@@ -24,6 +24,9 @@ from .media_probe import FFprobeAdapter, ProbeOutcome
 from .mix_domain import MixDomain
 from .production_summary import ProductionSummary, RETIRED_TASK_TYPES
 from .render_mix import FFmpegMixRenderer
+from .render_scratch import sweep_render_scratch
+
+SCRATCH_SWEEP_DELAY_SECONDS = 600
 
 
 FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
@@ -290,6 +293,7 @@ class ContentEngineService:
             if self._creative_jobs is not None:
                 self._creative_jobs.start()
                 self._enqueue_recovered_creative_tasks()
+                self._start_scratch_sweep(data_dir)
         except Exception:
             self.instance_lock.release()
             raise
@@ -298,7 +302,21 @@ class ContentEngineService:
     def connection(self):
         return self.database._require_connection()
 
+    def _start_scratch_sweep(self, data_dir: Path) -> None:
+        # Never holds up the start or the exit. It waits because the helper that installed a full update is still
+        # comparing the backup with this profile, and one from 1.3.81 or earlier counts these files as data.
+        self._closing = closing = threading.Event()
+
+        def run():
+            if not closing.wait(SCRATCH_SWEEP_DELAY_SECONDS):
+                sweep_render_scratch(Path(data_dir), stopped=closing.is_set)
+
+        threading.Thread(target=run, name="render-scratch-sweep", daemon=True).start()
+
     def close(self) -> None:
+        closing = getattr(self, "_closing", None)
+        if closing is not None:
+            closing.set()
         if self._creative_jobs is not None:
             self._pause_creative_tasks_for_shutdown()
             cancel = getattr(self.creative_renderer, "cancel", None)

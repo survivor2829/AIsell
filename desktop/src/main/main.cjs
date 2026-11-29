@@ -1316,7 +1316,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       try { selectionFailureAtStart = String(components.readJson(components.updatePaths(app.getPath("userData")).selection, {})?.failure || ""); } catch { /* Reported without it. */ }
       components.markHealthy(); cloudMaintenance?.refreshLocalState();
       // Retry only previously registered retirement, after the real page works.
-      // Unclassified historical backups and current/candidate versions stay protected.
+      // Current/candidate versions stay protected; old backups are pruned by startup maintenance.
       // An update helper that failed after the app had exited left its reason only in its status file.
       try {
         const userData = app.getPath("userData");

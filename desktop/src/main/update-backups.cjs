@@ -142,7 +142,8 @@ async function confirmSet(profile, id, { targetVersion, ack, dataCheck }) {
     current.state = "confirmed"; current.confirmedAt = new Date().toISOString(); current.targetVersion = targetVersion;
     delete current.confirmationFailure;
     delete current.confirmationTarget;
-    // Prepared/failed sets may be the sole evidence for an interrupted update.
+    // Prepared/failed sets may be the sole evidence for an interrupted update; pruneOldBackups (after the next
+    // successful start) archives what only they hold before removing them.
     // Only completed sets are retired automatically, never an unregistered path.
     // Old unclassified backups are historical candidates, never silently adopted.
     // An internal acceptance run that was never confirmed is superseded once a
@@ -202,7 +203,7 @@ async function retryRetiringBackups(profile) {
 }
 async function retryBackupMaintenance(profile, { version, runtimeRoot } = {}) {
   // Only an acknowledged successful launch of this exact version may retry.
-  // Unknown/failed updates and older unclassified snapshots stay protected.
+  // Unknown/failed updates stay protected here; pruneOldBackups later archives and removes them.
   const acknowledged = set => {
     if (!version) return false;
     if (set.confirmationTarget === version) return true;
@@ -364,5 +365,47 @@ async function inspectPreservedData(profile, data, options = {}) {
   }
   return { ok: true, issues: [] };
 }
+// After every successful start only one automatic backup stays (user 2026-11-29: a customer C: drive filled up with
+// five stacked copies; updates are frequent, so old ones go automatically, no button). Older ones take the normal
+// retirement path: anything only they still hold (a file an update lost, or one the customer deleted since) is first
+// kept, once, in preserved-backup-data, then the copy goes. Manual (pinned) sets stay. Backups from before the
+// registry (1.1.78 and earlier) go too, once they are a day old.
+const PENDING_CONFIRMATION_MS = 3600_000, UNREGISTERED_GRACE_MS = 24 * 3600_000;
+async function pruneOldBackups(profile, { version } = {}) {
+  profile = await fs.promises.realpath(profile);
+  const parent = path.join(path.dirname(profile), path.basename(profile) + "-update-backups");
+  return withRegistry(profile, async (registry, save) => {
+    const automatic = registry.sets.filter(set => set.rotationPolicy === "latest-confirmed");
+    const created = set => Date.parse(set.createdAt) || 0;
+    // An update still being confirmed decides first which copy is the rollback.
+    if (automatic.some(set => set.state === "prepared" && !set.confirmationFailure && Date.now() - created(set) < PENDING_CONFIRMATION_MS)) return 0;
+    const newest = list => list.reduce((best, set) => !best || created(set) > created(best) ? set : best, null);
+    const live = automatic.filter(set => set.state !== "retiring"), confirmed = live.filter(set => set.state === "confirmed");
+    const keep = newest(confirmed.filter(set => version && set.targetVersion === version)) || newest(confirmed) || newest(live);
+    const old = live.filter(set => set !== keep);
+    for (const set of old) set.state = "retiring";
+    if (old.length) save(registry);
+    const before = registry.sets.length;
+    await retireSets(profile, registry, save);
+    let removed = before - registry.sets.length;
+    // Compare by folder name too: a registered copy may be written under another spelling of the same path.
+    const names = new Set(registry.sets.flatMap(set => [set.id, set.data?.directory, ...(set.owners || []).map(owner => owner.directory)])
+      .filter(Boolean).map(file => path.basename(file).toLowerCase()));
+    let entries = [];
+    try { entries = await fs.promises.readdir(parent, { withFileTypes: true }); } catch { /* No backups folder. */ }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || !/^[0-9a-f-]{36}$/.test(entry.name) || names.has(entry.name.toLowerCase())) continue;
+      const directory = path.join(parent, entry.name), receipt = path.join(directory, "update-backup.json");
+      try {
+        // A capture registers right after writing its receipt; a young one may still be on its way.
+        if (Date.now() - (await fs.promises.stat(receipt)).mtimeMs < UNREGISTERED_GRACE_MS) continue;
+        if (JSON.parse(await fs.promises.readFile(receipt, "utf8")).kind !== "before-full-upgrade") continue;
+        await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+        removed++;
+      } catch (error) { if (error.code !== "ENOENT") console.warn(`Old backup kept for now: ${error.code || error.message}`); }
+    }
+    return removed;
+  });
+}
 async function checkPreservedData(profile, data, options) { return (await inspectPreservedData(profile, data, options)).ok; }
-module.exports = { readRegistry, withRegistry, dataInventory, verifyData, verifySet, captureData, reusableProgram, registerSet, markReused, confirmSet, checkPreservedData, inspectPreservedData, retryRetiringBackups, retryBackupMaintenance };
+module.exports = { pruneOldBackups, readRegistry, withRegistry, dataInventory, verifyData, verifySet, captureData, reusableProgram, registerSet, markReused, confirmSet, checkPreservedData, inspectPreservedData, retryRetiringBackups, retryBackupMaintenance };

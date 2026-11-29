@@ -4,6 +4,7 @@ const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { Transform } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
+const { isRenderScratch, isDisposable, videoOnDisk } = require("./render-scratch.cjs");
 const PHASES = { prepare: "校验更新文件", helper: "准备更新助手", launch: "启动更新助手", ready: "等待更新助手就绪",
   waiting: "等待程序退出", verifying: "校验更新文件", backup: "备份业务数据", installing: "安装更新", starting: "启动新版本", complete: "保存更新完成记录" };
 const normalize = file => {
@@ -20,7 +21,8 @@ const isRegenerableProfileFile = relative => {
     // left a 1.3.48 → 1.3.49 rollback set unconfirmed forever, pinning ~25 GB of backups and old generations.
     "content-engine/remotion-runtime-verification.json"].includes(name)
     // Short junctions into program resources (runtime-link.cjs), remade on the next start; never business data.
-    || name.startsWith("product-detail/.runtime-links/") || name.startsWith("content-engine/.runtime-links/");
+    || name.startsWith("product-detail/.runtime-links/") || name.startsWith("content-engine/.runtime-links/")
+    || isRenderScratch(name);
 };
 function backupFilter(userData) {
   const root = normalize(userData);
@@ -28,6 +30,7 @@ function backupFilter(userData) {
     const relative = path.relative(root, normalize(file)).replaceAll("\\", "/").toLowerCase();
     // Only named, regenerable Electron caches. Never match arbitrary nested
     // folders called Cache: customer assets and production outputs are data.
+    if (isRenderScratch(relative)) return !isDisposable(relative, videoOnDisk(userData));
     return !isRegenerableProfileFile(relative) && !["data/cloud-maintenance", "data/tutorials", "update-helper-profile", "cache", "code cache", "gpucache",
       "dawncache", "dawngraphitecache", "dawnwebgpucache", "shadercache", "grshadercache",
       "crashpad", "crash reports"].some(dir => relative === dir || relative.startsWith(dir + "/"));

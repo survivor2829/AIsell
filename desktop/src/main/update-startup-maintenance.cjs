@@ -23,9 +23,20 @@ if (!isMainThread && workerData?.startupMaintenance) {
         if (!["complete", "error"].includes(status.phase)) return;
       }
       await require("./update-helper.cjs").retainHelperRuntimes(require("./component-paths.cjs").updatePaths(workerData.options.profile));
+      // Scratch first, so no retirement archives render working files.
+      try {
+        const bytes = await require("./render-scratch.cjs").pruneBackupScratch(workerData.options.profile);
+        if (bytes) console.info(`Backup scratch removed: ${bytes} bytes`);
+      } catch (error) { console.warn(`Backup scratch cleanup deferred: ${error.code || error.message}`); }
+      let maintained = true;
       try {
         await require("./update-backups.cjs").retryBackupMaintenance(workerData.options.profile, workerData.options);
-      } catch (error) { console.warn(`Backup cleanup deferred: ${error.code || error.message}`); }
+      } catch (error) { maintained = false; console.warn(`Backup cleanup deferred: ${error.code || error.message}`); }
+      // This runs only once this version's page has rendered; older backups go after confirmation had its turn.
+      if (maintained) try {
+        const removed = await require("./update-backups.cjs").pruneOldBackups(workerData.options.profile, workerData.options);
+        if (removed) console.info(`Old backups removed: ${removed}`);
+      } catch (error) { console.warn(`Old backup cleanup deferred: ${error.code || error.message}`); }
       // Full-backup confirmation must not gate retrying independently occupied
       // component artifacts. The base worker still owns the deletion policy.
       await require("./update-retention.cjs").retainComponentArtifacts(workerData.root);
