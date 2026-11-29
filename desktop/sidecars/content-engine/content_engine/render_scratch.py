@@ -13,6 +13,7 @@ import re
 import shutil
 import stat
 import time
+import uuid
 
 _FILES = ("visual-track.mp4", "mezzanine-base.mp4", "video-base.mp4")
 _VISUAL = re.compile(r"(?:visual|bounded)-\d+\.mp4|concat\.txt")
@@ -81,6 +82,15 @@ def sweep_render_scratch(data_dir: Path, *, stopped=lambda: False, now=time.time
             return False
         return now() - newest > _ORPHAN_AGE_SECONDS
 
+    def discard(path):
+        # Renamed first: a render that resumes now gets its own fresh folder, never one being deleted.
+        aside = path.with_name(f".creative-render-{uuid.uuid4().hex}")
+        try:
+            path.rename(aside)
+        except OSError:
+            return
+        shutil.rmtree(aside, ignore_errors=True)
+
     if not _plain_dir(root):
         return 0
     for project in children(root):
@@ -88,7 +98,7 @@ def sweep_render_scratch(data_dir: Path, *, stopped=lambda: False, now=time.time
             break
         if _ORPHAN.fullmatch(project.name):
             if orphan(project):
-                shutil.rmtree(project, ignore_errors=True)
+                discard(project)
             continue
         if not project.name.startswith("creative_project_"):
             continue
@@ -97,7 +107,7 @@ def sweep_render_scratch(data_dir: Path, *, stopped=lambda: False, now=time.time
                 break
             if _ORPHAN.fullmatch(video.name):
                 if orphan(video):
-                    shutil.rmtree(video, ignore_errors=True)
+                    discard(video)
             elif video.name.startswith("generated_video_"):
                 freed += discard_render_scratch(video)
     return freed
