@@ -371,6 +371,11 @@ async function inspectPreservedData(profile, data, options = {}) {
 // kept, once, in preserved-backup-data, then the copy goes. Manual (pinned) sets stay. Backups from before the
 // registry (1.1.78 and earlier) go too, once they are a day old.
 const PENDING_CONFIRMATION_MS = 3600_000, UNREGISTERED_GRACE_MS = 24 * 3600_000;
+// An update still being confirmed decides first which copy is the rollback.
+function awaitingConfirmation(registry) {
+  return registry.sets.some(set => set.rotationPolicy === "latest-confirmed" && set.state === "prepared" && !set.confirmationFailure
+    && Date.now() - (Date.parse(set.createdAt) || 0) < PENDING_CONFIRMATION_MS);
+}
 async function pruneOldBackups(profile, { version } = {}) {
   profile = await fs.promises.realpath(profile);
   const parent = path.join(path.dirname(profile), path.basename(profile) + "-update-backups");
@@ -378,7 +383,7 @@ async function pruneOldBackups(profile, { version } = {}) {
     const automatic = registry.sets.filter(set => set.rotationPolicy === "latest-confirmed");
     const created = set => Date.parse(set.createdAt) || 0;
     // An update still being confirmed decides first which copy is the rollback.
-    if (automatic.some(set => set.state === "prepared" && !set.confirmationFailure && Date.now() - created(set) < PENDING_CONFIRMATION_MS)) return 0;
+    if (awaitingConfirmation(registry)) return 0;
     const newest = list => list.reduce((best, set) => !best || created(set) > created(best) ? set : best, null);
     const live = automatic.filter(set => set.state !== "retiring"), confirmed = live.filter(set => set.state === "confirmed");
     const keep = newest(confirmed.filter(set => version && set.targetVersion === version)) || newest(confirmed) || newest(live);
@@ -408,4 +413,4 @@ async function pruneOldBackups(profile, { version } = {}) {
   });
 }
 async function checkPreservedData(profile, data, options) { return (await inspectPreservedData(profile, data, options)).ok; }
-module.exports = { pruneOldBackups, readRegistry, withRegistry, dataInventory, verifyData, verifySet, captureData, reusableProgram, registerSet, markReused, confirmSet, checkPreservedData, inspectPreservedData, retryRetiringBackups, retryBackupMaintenance };
+module.exports = { awaitingConfirmation, pruneOldBackups, readRegistry, withRegistry, dataInventory, verifyData, verifySet, captureData, reusableProgram, registerSet, markReused, confirmSet, checkPreservedData, inspectPreservedData, retryRetiringBackups, retryBackupMaintenance };
