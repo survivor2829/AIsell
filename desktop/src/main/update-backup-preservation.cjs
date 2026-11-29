@@ -39,7 +39,10 @@ async function preserveBackup(profile, old, retained, verifySet) {
     await verifySet(next);
     for (const file of next.data.files) if (file.sha256) hashes.add(file.sha256);
   }
-  const preserved = old.data.files.filter(file => file.link || !hashes.has(file.sha256));
+  // Render working files are never worth keeping (2026-11-29); scratch beside a missing video still is.
+  const { isDisposable } = require("./render-scratch.cjs");
+  const videos = new Set(old.data.files.filter(file => file.size > 0).map(file => file.path.replaceAll("\\", "/").toLowerCase()));
+  const preserved = old.data.files.filter(file => file.link || (!hashes.has(file.sha256) && !isDisposable(file.path, name => videos.has(name))));
   const unique = [...new Map(preserved.filter(file => !file.link).map(file => [file.sha256, file])).values()];
   await checkCopySpace([{ path: root, bytes: unique.filter(file => !fs.existsSync(objectPath(file.sha256))).reduce((n, file) => n + file.size, 0) }]);
   for (const file of unique) {

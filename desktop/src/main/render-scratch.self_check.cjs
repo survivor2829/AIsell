@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { isRenderScratch, pruneBackupScratch } = require("./render-scratch.cjs");
 const { backupProgram } = require("./update-program-backup.cjs");
 const backups = require("./update-backups.cjs");
@@ -117,20 +117,45 @@ const left = (root, at = "") => fs.readdirSync(path.join(root, at), { withFileTy
     fs.writeFileSync(path.join(damaged, "license.enc"), "damaged");
     await pruneBackupScratch(profile);
     await assert.rejects(backups.verifySet(find(damagedId)), /verification_failed/);
-    // After a successful start only the newest automatic backup stays (user 2026-11-29); manual copies stay.
-    const count = () => fs.readdirSync(parent).filter(name => /^[0-9a-f-]{36}$/.test(name)).length;
-    const before = count();
+    // After a successful start only one automatic backup stays (user 2026-11-29); manual copies stay.
+    const ids = () => fs.readdirSync(parent).filter(name => /^[0-9a-f-]{36}$/.test(name)).sort();
+    const backdate = (id, hours) => {
+      const at = new Date(Date.now() - hours * 3600_000);
+      const registry = backups.readRegistry(profile), set = registry.sets.find(entry => entry.id === id);
+      if (set) { set.createdAt = at.toISOString(); fs.writeFileSync(path.join(profile, "data/cloud-maintenance/components/backup-registry.json"), JSON.stringify(registry)); }
+    };
+    // A file only an old backup still holds (the customer deleted it since).
+    const onlyOld = "content-engine/video-imports/x/base.mp4";
+    put(crashed, onlyOld, "the only copy");
+    const crashedSet = backups.readRegistry(profile).sets.find(set => set.id === crashedId);
+    crashedSet.data.files = await backups.dataInventory(crashed, file => path.basename(file) !== "update-backup.json");
+    { const registry = backups.readRegistry(profile); registry.sets = registry.sets.map(set => set.id === crashedId ? crashedSet : set); delete crashedSet.data.verification;
+      fs.writeFileSync(path.join(profile, "data/cloud-maintenance/components/backup-registry.json"), JSON.stringify(registry)); }
+    for (const [id, hours] of [[registeredId, 30], [archivedId, 20], [crashedId, 10], [damagedId, 5]]) backdate(id, hours);
+    // While the newest update is still being confirmed nothing goes.
     const newestId = randomUUID(), newest = await copyOld(newestId);
-    assert.ok(count() > 3);
-    assert.ok(await backups.pruneOldBackups(profile) > 0);
+    assert.equal(await backups.pruneOldBackups(profile, { version: "1.3.82" }), 0);
+    await backups.confirmSet(profile, newestId, { targetVersion: "1.3.82", ack: { ok: true, version: "1.3.82" }, dataCheck: true });
+    const young = path.join(parent, randomUUID());
+    put(young, "update-backup.json", JSON.stringify({ kind: "before-full-upgrade" }));
+    const old = d => { const t = new Date(Date.now() - 48 * 3600_000); fs.utimesSync(path.join(d, "update-backup.json"), t, t); };
+    old(unregistered); old(unfinished);
+    await backups.pruneOldBackups(profile, { version: "1.3.82" });
     const sets = backups.readRegistry(profile).sets;
-    assert.deepEqual(sets.map(set => set.id).sort(), [newestId, pinnedId].sort());
-    assert.deepEqual(fs.readdirSync(parent).filter(name => /^[0-9a-f-]{36}$/.test(name)).sort(), [path.basename(newest), path.basename(pinned), path.basename(stranger)].sort(),
-      "registered and pre-registry automatic backups go; a folder without our receipt stays");
-    assert.ok(before > 3);
+    const survivors = sets.map(set => set.id);
+    assert.ok(survivors.includes(newestId) && survivors.includes(pinnedId));
+    assert.deepEqual(sets.filter(set => set.rotationPolicy === "latest-confirmed" && set.state !== "retiring").map(set => set.id), [newestId], "one automatic backup stays");
+    for (const directory of [registered, crashed, unregistered, unfinished]) assert.ok(!fs.existsSync(directory), directory);
+    // A damaged copy stays, as evidence, until someone looks at it.
+    assert.ok(fs.existsSync(damaged));
+    for (const directory of [newest, pinned, stranger, young]) assert.ok(fs.existsSync(directory), "kept: newest, manual, foreign and young folders");
     await backups.verifySet(sets.find(set => set.id === newestId));
-    assert.equal(fs.readdirSync(path.join(profile, "data/cloud-maintenance/components/program-backups")).length, 2, "their program copies go too");
-    assert.equal(await backups.pruneOldBackups(profile), 0);
+    assert.deepEqual(left(outside), ["video.mp4", "visual-track.mp4"], "links are never followed");
+    // What only the old backup held is archived; its render scratch is not.
+    const archive = path.join(profile, "data/cloud-maintenance/preserved-backup-data");
+    const receiptOf = id => JSON.parse(fs.readFileSync(path.join(archive, id + ".json"), "utf8"));
+    assert.deepEqual(receiptOf(crashedId).preserved.map(file => file.path.replaceAll("\\", "/")).filter(name => !name.endsWith("update-backup.json")), [onlyOld]);
+    assert.equal(fs.readFileSync(path.join(archive, "objects", createHash("sha256").update("the only copy").digest("hex")), "utf8"), "the only copy");
     console.log("render-scratch self-check passed");
   } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
