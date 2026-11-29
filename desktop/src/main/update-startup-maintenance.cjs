@@ -24,6 +24,10 @@ if (!isMainThread && workerData?.startupMaintenance) {
       }
       await require("./update-helper.cjs").retainHelperRuntimes(require("./component-paths.cjs").updatePaths(workerData.options.profile));
       try {
+        const bytes = await require("./render-scratch.cjs").pruneBackupScratch(workerData.options.profile);
+        if (bytes) console.info(`Backup scratch removed: ${bytes} bytes`);
+      } catch (error) { console.warn(`Backup scratch cleanup deferred: ${error.code || error.message}`); }
+      try {
         await require("./update-backups.cjs").retryBackupMaintenance(workerData.options.profile, workerData.options);
       } catch (error) { console.warn(`Backup cleanup deferred: ${error.code || error.message}`); }
       // Full-backup confirmation must not gate retrying independently occupied

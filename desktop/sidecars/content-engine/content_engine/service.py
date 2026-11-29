@@ -24,6 +24,7 @@ from .media_probe import FFprobeAdapter, ProbeOutcome
 from .mix_domain import MixDomain
 from .production_summary import ProductionSummary, RETIRED_TASK_TYPES
 from .render_mix import FFmpegMixRenderer
+from .render_scratch import sweep_render_scratch
 
 
 FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
@@ -290,6 +291,7 @@ class ContentEngineService:
             if self._creative_jobs is not None:
                 self._creative_jobs.start()
                 self._enqueue_recovered_creative_tasks()
+                self._start_scratch_sweep(data_dir)
         except Exception:
             self.instance_lock.release()
             raise
@@ -298,7 +300,18 @@ class ContentEngineService:
     def connection(self):
         return self.database._require_connection()
 
+    def _start_scratch_sweep(self, data_dir: Path) -> None:
+        # Gigabytes of deletes on a slow disk: never hold up the start or the exit.
+        self._closing = threading.Event()
+        threading.Thread(
+            target=sweep_render_scratch, args=(Path(data_dir),),
+            kwargs={"stopped": self._closing.is_set}, name="render-scratch-sweep", daemon=True,
+        ).start()
+
     def close(self) -> None:
+        closing = getattr(self, "_closing", None)
+        if closing is not None:
+            closing.set()
         if self._creative_jobs is not None:
             self._pause_creative_tasks_for_shutdown()
             cancel = getattr(self.creative_renderer, "cancel", None)

@@ -4,6 +4,7 @@ const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { Transform } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
+const { isRenderScratch } = require("./render-scratch.cjs");
 const PHASES = { prepare: "校验更新文件", helper: "准备更新助手", launch: "启动更新助手", ready: "等待更新助手就绪",
   waiting: "等待程序退出", verifying: "校验更新文件", backup: "备份业务数据", installing: "安装更新", starting: "启动新版本", complete: "保存更新完成记录" };
 const normalize = file => {
@@ -20,6 +21,7 @@ const isRegenerableProfileFile = relative => {
     // left a 1.3.48 → 1.3.49 rollback set unconfirmed forever, pinning ~25 GB of backups and old generations.
     "content-engine/remotion-runtime-verification.json"].includes(name)
     // Short junctions into program resources (runtime-link.cjs), remade on the next start; never business data.
+    || isRenderScratch(name)
     || name.startsWith("product-detail/.runtime-links/") || name.startsWith("content-engine/.runtime-links/");
 };
 function backupFilter(userData) {

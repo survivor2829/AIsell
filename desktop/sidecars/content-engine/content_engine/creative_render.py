@@ -21,6 +21,7 @@ from .remotion_render import (
     RenderCancelledError,
     _kill_process_tree,
 )
+from .render_scratch import discard_render_scratch
 from .render_mix import discover_media_executable, _windows_process_options
 
 
@@ -339,6 +340,7 @@ class FFmpegCreativeRenderer:
             output_dir.parent.mkdir(parents=True, exist_ok=True)
             if output_dir.exists():
                 raise ContentEngineError("render_target_exists", "The render target already exists.")
+            discard_render_scratch(temp_dir)
             temp_dir.replace(output_dir)
             result = {
                 "video_path": output_dir / "video.mp4",
@@ -3209,6 +3211,7 @@ class HybridCreativeRenderer:
         output_dir.parent.mkdir(parents=True, exist_ok=True)
         if output_dir.exists():
             raise RemotionRenderError("output-quality", "render_target_conflict")
+        discard_render_scratch(staging)
         staging.replace(output_dir)
         result = {
             "video_path": output_dir / "video.mp4",
