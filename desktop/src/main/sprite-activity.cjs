@@ -163,7 +163,8 @@ const SPRITE_FEATURES = [
   { feature: "一键成片", channel: "digital-human:viral-pipeline" },
   { feature: "关键词获客", channel: "keyword-acquisition:update" },
   { feature: "评论区获客", channel: "social-acquisition:update" },
-  { feature: "地图获客", channel: "map-acquisition:update" }
+  { feature: "地图获客", channel: "map-acquisition:update" },
+  { feature: "更新后清理旧备份", source: "storage-cleanup-feedback setExternalActivity: storageCleanup" }
 ];
 // Messages that exist but are not work a customer is waiting on, or that report through another row above.
 const SPRITE_NOT_WORK = new Set(["account:changed", "account:trial-blocked", "cloud:update", "feedback:update", "official-materials:searchUpdate", "role-preferences:update", "social-accounts:update", "tutorials:progress",

@@ -107,6 +107,7 @@ const checks = [
   "src/main/version-history.self_check.cjs",
   "scripts/update-backups.self_check.cjs",
   "src/main/render-scratch.self_check.cjs",
+  "src/main/storage-cleanup-feedback.self_check.cjs",
   "scripts/relocate-update-backup.self_check.cjs",
   "scripts/update-helper.e2e.cjs",
   "scripts/component-update-selftest.cjs",

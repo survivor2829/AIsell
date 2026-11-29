@@ -1337,9 +1337,14 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         });
       } catch { /* Reporting never blocks the started app. */ }
       if (app.isPackaged) {
+        // 小玺 shows the cleanup while old backups go; the result reaches the field reports (user 2026-11-29).
+        const storage = require("./storage-cleanup-feedback.cjs").storageCleanupFeedback({
+          sprite: () => workflowController,
+          log: (event, details, options) => logger.event("maintenance", event, details, options)
+        });
         await require("./update-startup-maintenance.cjs").maintainAfterStartup(components.updatePaths(app.getPath("userData")).directory,
-          { profile: app.getPath("userData"), version: components.businessVersion(app), runtimeRoot: components.currentRoot() })
-          .catch(error => logger.event("app", "startup_housekeeping_deferred", { code: error.code || error.message }));
+          { profile: app.getPath("userData"), version: components.businessVersion(app), runtimeRoot: components.currentRoot() }, storage)
+          .catch(error => { storage.failed(error); logger.event("app", "startup_housekeeping_deferred", { code: error.code || error.message }); });
         await require("./update-exit-maintenance.cjs").prepareExitMaintenance({ profile: app.getPath("userData"), runtimeRoot: components.currentRoot() });
       }
     }).catch(error => logger.event("app", "startup_housekeeping_deferred", { code: error.code || "housekeeping_failed" }));
