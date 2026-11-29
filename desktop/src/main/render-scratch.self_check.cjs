@@ -117,6 +117,20 @@ const left = (root, at = "") => fs.readdirSync(path.join(root, at), { withFileTy
     fs.writeFileSync(path.join(damaged, "license.enc"), "damaged");
     await pruneBackupScratch(profile);
     await assert.rejects(backups.verifySet(find(damagedId)), /verification_failed/);
+    // After a successful start only the newest automatic backup stays (user 2026-11-29); manual copies stay.
+    const count = () => fs.readdirSync(parent).filter(name => /^[0-9a-f-]{36}$/.test(name)).length;
+    const before = count();
+    const newestId = randomUUID(), newest = await copyOld(newestId);
+    assert.ok(count() > 3);
+    assert.ok(await backups.pruneOldBackups(profile) > 0);
+    const sets = backups.readRegistry(profile).sets;
+    assert.deepEqual(sets.map(set => set.id).sort(), [newestId, pinnedId].sort());
+    assert.deepEqual(fs.readdirSync(parent).filter(name => /^[0-9a-f-]{36}$/.test(name)).sort(), [path.basename(newest), path.basename(pinned), path.basename(stranger)].sort(),
+      "registered and pre-registry automatic backups go; a folder without our receipt stays");
+    assert.ok(before > 3);
+    await backups.verifySet(sets.find(set => set.id === newestId));
+    assert.equal(fs.readdirSync(path.join(profile, "data/cloud-maintenance/components/program-backups")).length, 2, "their program copies go too");
+    assert.equal(await backups.pruneOldBackups(profile), 0);
     console.log("render-scratch self-check passed");
   } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -364,5 +364,45 @@ async function inspectPreservedData(profile, data, options = {}) {
   }
   return { ok: true, issues: [] };
 }
+// After every successful start: only the newest automatic backup stays (user 2026-11-29: a customer C: drive filled
+// up with five stacked copies; updates are frequent, so old ones go automatically, no button). Manual (pinned) sets
+// stay; so do copies another set still shares. Backups from before the registry (1.1.78 and earlier) go too.
+async function pruneOldBackups(profile) {
+  profile = await fs.promises.realpath(profile);
+  const { removeOwnedDirectory } = require("./update-storage.cjs");
+  const parent = path.join(path.dirname(profile), path.basename(profile) + "-update-backups");
+  return withRegistry(profile, async (registry, save) => {
+    let removed = 0;
+    const automatic = registry.sets.filter(set => set.rotationPolicy === "latest-confirmed");
+    const newest = automatic.reduce((best, set) => !best || Date.parse(set.createdAt) > Date.parse(best.createdAt) ? set : best, null);
+    const old = automatic.filter(set => set !== newest);
+    const kept = registry.sets.filter(set => !old.includes(set));
+    const protectedPaths = kept.flatMap(set => [set.data?.directory, set.programBackup?.program]).filter(Boolean);
+    for (const set of old) {
+      let complete = true;
+      for (const owner of set.owners || []) {
+        if (protectedPaths.some(file => contains(owner.directory, file))) continue;
+        try { await removeOwnedDirectory(owner); }
+        catch (error) { if (error.code !== "ENOENT") { complete = false; console.warn(`Old backup kept for now: ${error.code || error.message}`); } }
+      }
+      if (complete) { registry.sets = registry.sets.filter(entry => entry !== set); removed++; save(registry); }
+      else { set.state = "retiring"; save(registry); }
+    }
+    const registered = registry.sets.flatMap(set => [set.data?.directory, ...(set.owners || []).map(owner => owner.directory)]).filter(Boolean);
+    let entries = [];
+    try { entries = await fs.promises.readdir(parent, { withFileTypes: true }); } catch { /* No backups folder. */ }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || !/^[0-9a-f-]{36}$/.test(entry.name)) continue;
+      const directory = path.join(parent, entry.name);
+      if (registered.some(file => contains(directory, file) || contains(file, directory))) continue;
+      try {
+        if (JSON.parse(await fs.promises.readFile(path.join(directory, "update-backup.json"), "utf8")).kind !== "before-full-upgrade") continue;
+        await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+        removed++;
+      } catch (error) { if (error.code !== "ENOENT") console.warn(`Old backup kept for now: ${error.code || error.message}`); }
+    }
+    return removed;
+  });
+}
 async function checkPreservedData(profile, data, options) { return (await inspectPreservedData(profile, data, options)).ok; }
-module.exports = { readRegistry, withRegistry, dataInventory, verifyData, verifySet, captureData, reusableProgram, registerSet, markReused, confirmSet, checkPreservedData, inspectPreservedData, retryRetiringBackups, retryBackupMaintenance };
+module.exports = { pruneOldBackups, readRegistry, withRegistry, dataInventory, verifyData, verifySet, captureData, reusableProgram, registerSet, markReused, confirmSet, checkPreservedData, inspectPreservedData, retryRetiringBackups, retryBackupMaintenance };
