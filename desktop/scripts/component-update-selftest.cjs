@@ -346,39 +346,6 @@ test("exit cleanup waits for the executable hardlink lock and retains active and
   }
 });
 
-test("local acceptance backs up the active application and business data without historical runtime copies", async t => {
-  const { root, source, base } = await fixture(t);
-  const profile = path.join(root, "中文日常数据"), outputRoot = path.join(root, "本机备份");
-  const envelope = sign(base.manifest), id = digest(envelope.payload);
-  const components = path.join(profile, "data/cloud-maintenance/components");
-  await fs.mkdir(components, { recursive: true });
-  await fs.cp(source, path.join(components, "generations", id), { recursive: true });
-  await fs.writeFile(path.join(components, "generations", id, "component-complete.json"), JSON.stringify(envelope));
-  await fs.writeFile(path.join(components, "selection.json"), JSON.stringify({ active: id, previous: null }));
-  await fs.writeFile(path.join(profile, "费用回执.json"), "retained receipt bytes");
-  await fs.mkdir(path.join(outputRoot, "unmanaged-history"), { recursive: true });
-  const { backupLocalInstall } = require("./backup-local-install.cjs");
-  for (let round = 0; round < 2; round++) {
-    const acceptance = await backupLocalInstall({ program: source, profile, outputRoot, purpose: "acceptance", updateKind: "components" });
-    assert.equal(acceptance.copiedBytes, 0, "Component acceptance uses selection rollback, not a full data copy");
-  }
-  assert.deepEqual(await fs.readdir(outputRoot), ["unmanaged-history"]);
-  const snapshots = [];
-  for (let index = 0; index < 3; index++) {
-    snapshots.push(await backupLocalInstall({ program: source, profile, outputRoot }));
-    if (index === 0) await fs.unlink(path.join(profile, "费用回执.json"));
-  }
-  await fs.access(path.join(snapshots[0].directory, "program"));
-  assert.equal(await fs.readFile(path.join(snapshots[0].directory, "userData/费用回执.json"), "utf8"), "retained receipt bytes", "Unconfirmed installation cannot retire any complete rollback set");
-  assert.equal(snapshots[2].directory, snapshots[1].directory, "identical verified manual backup is reused");
-  for (const snapshot of snapshots.slice(1)) {
-    await fs.access(path.join(snapshot.directory, "program"));
-    await assert.rejects(fs.stat(path.join(snapshot.directory, "userData/data/cloud-maintenance")), { code: "ENOENT" });
-    assert.equal(JSON.parse(await fs.readFile(path.join(snapshot.directory, "backup.json"), "utf8")).programSource, await fs.realpath(path.join(components, "generations", id)));
-  }
-  await fs.access(path.join(outputRoot, "unmanaged-history"));
-  await fs.access(path.join(components, "generations", id));
-});
 test("signed composition rejects tampering, omitted components, incompatible base and schema", async t => {
   const { root, source, base } = await fixture(t);
   const envelope = sign(base.manifest);

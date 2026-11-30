@@ -357,6 +357,17 @@ class ServiceTest(unittest.TestCase):
             with store.connect() as db:
                 self.assertEqual(db.execute("SELECT payload_hash FROM feedback").fetchone()[0], payload_hash)
 
+    def test_storage_cleanup_numbers_survive_report(self):
+        client = {"schema": 1, "appId": "com.aihuoke.desktop.test", "channel": "test", "installId": "12345678-1234-1234-1234-123456789012", "version": "1.3.84", "platform": "win32", "arch": "x64"}
+        entry = {"id": "b" * 64, "ts": "2026-11-30T10:00:00.000Z", "level": "info", "module": "maintenance", "event": "storage_cleanup", "code": "done",
+                 "details": {"outcome": "done", "freed_mb": 21000, "free_mb": 26000, "backups_before": 5, "backups_after": 0, "removed_count": 9,
+                             "s_data_generated": 7538, "complete": True, "s_../escape": 1, "freed_mb_text": "x", "huge_mb": 10 ** 12}}
+        details = validate_report({**client, "entries": [entry]})["entries"][0]["details"]
+        for key, value in {"freed_mb": 21000, "free_mb": 26000, "backups_before": 5, "backups_after": 0, "removed_count": 9, "s_data_generated": 7538, "complete": True}.items():
+            self.assertEqual(details[key], value, key)
+        for key in ("s_../escape", "freed_mb_text", "huge_mb"):
+            self.assertNotIn(key, details)
+
     def test_ingestion_dedupe_and_private_admin(self):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(directory)

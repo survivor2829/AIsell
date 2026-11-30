@@ -4,58 +4,12 @@ const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { Transform } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
-const { isRenderScratch, isDisposable, videoOnDisk } = require("./render-scratch.cjs");
 const PHASES = { prepare: "校验更新文件", helper: "准备更新助手", launch: "启动更新助手", ready: "等待更新助手就绪",
   waiting: "等待程序退出", verifying: "校验更新文件", backup: "备份业务数据", installing: "安装更新", starting: "启动新版本", complete: "保存更新完成记录" };
 const normalize = file => {
   const value = path.toNamespacedPath(path.resolve(file));
   return process.platform === "win32" ? value.toLowerCase() : value;
 };
-const isRegenerableProfileFile = relative => {
-  const name = relative.replaceAll("\\", "/").toLowerCase();
-  // InstanceLock holds this one-byte OS lock while the worker is alive. It
-  // contains no business state and must not be read after the new worker starts.
-  return ["devtoolsactiveport", "lockfile", "sharedstorage", "sharedstorage-wal", "sharedstorage-shm",
-    "network/network persistent state", "network/transportsecurity", "content-engine/content-engine.lock", "product-detail/.runtime-links", "content-engine/.runtime-links",
-    // Hash cache of the packaged video runtime (main.cjs); every new runtime rewrites it. Treating it as business data
-    // left a 1.3.48 → 1.3.49 rollback set unconfirmed forever, pinning ~25 GB of backups and old generations.
-    "content-engine/remotion-runtime-verification.json"].includes(name)
-    // Short junctions into program resources (runtime-link.cjs), remade on the next start; never business data.
-    || name.startsWith("product-detail/.runtime-links/") || name.startsWith("content-engine/.runtime-links/")
-    || isRenderScratch(name);
-};
-function backupFilter(userData) {
-  const root = normalize(userData);
-  return file => {
-    const relative = path.relative(root, normalize(file)).replaceAll("\\", "/").toLowerCase();
-    // Only named, regenerable Electron caches. Never match arbitrary nested
-    // folders called Cache: customer assets and production outputs are data.
-    if (isRenderScratch(relative)) return !isDisposable(relative, videoOnDisk(userData));
-    return !isRegenerableProfileFile(relative) && !["data/cloud-maintenance", "data/tutorials", "update-helper-profile", "cache", "code cache", "gpucache",
-      "dawncache", "dawngraphitecache", "dawnwebgpucache", "shadercache", "grshadercache",
-      "crashpad", "crash reports"].some(dir => relative === dir || relative.startsWith(dir + "/"));
-  };
-}
-async function copyProfile(source, destination, filter = backupFilter(source)) {
-  const links = [];
-  // Node cp recreates a Windows junction as a privileged directory symlink.
-  // Copy regular data first, then preserve directory links without traversing
-  // customer-owned external materials or requiring Developer Mode.
-  await fs.promises.cp(source, destination, { recursive: true, force: false, filter: async (file, target) => {
-    if (!filter(file)) return false;
-    if (!(await fs.promises.lstat(file)).isSymbolicLink()) return true;
-    links.push({ file, target }); return false;
-  } });
-  for (const { file, target } of links) {
-    const link = path.resolve(path.dirname(file), await fs.promises.readlink(file));
-    let type;
-    if (process.platform === "win32") {
-      try { if ((await fs.promises.stat(file)).isDirectory()) type = "junction"; }
-      catch (error) { if (error.code !== "ENOENT") throw error; }
-    }
-    await fs.promises.symlink(link, target, type);
-  }
-}
 const fileIdentity = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String).join(":");
 async function metadataInventory(root, filter = () => true, relative = "") {
   const result = [];
@@ -231,5 +185,5 @@ function formatUpdateFailure(failure) {
   }
   return `${stage}失败。${detail}${failure.path ? `\n位置：${failure.path}` : ""}${failure.cleanupCode ? `\n本次临时副本未能回收（${failure.cleanupCode}）。` : ""}`;
 }
-module.exports = { backupFilter, isRegenerableProfileFile, copyProfile, copyBytes, checkCopySpace, createOwnedDirectory, removeOwnedDirectory, updateFailure, formatUpdateFailure,
+module.exports = { copyBytes, checkCopySpace, createOwnedDirectory, removeOwnedDirectory, updateFailure, formatUpdateFailure,
   metadataInventory, copySnapshot, verifySnapshot };

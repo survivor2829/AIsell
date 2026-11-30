@@ -1,0 +1,78 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+const { reclaimStorage } = require("./storage-reclaim.cjs");
+const { reportEntry } = require("../shared/cloud-report.cjs");
+
+const put = (file, bytes = 1024) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, Buffer.alloc(bytes)); };
+const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSync(file, t, t); };
+
+(async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "storage-reclaim-")));
+  try {
+    const profile = path.join(root, "xiaoxi-active-touch-test");
+    const cloud = path.join(profile, "data/cloud-maintenance"), components = path.join(cloud, "components");
+    const sha = "a".repeat(64), fresh = "b".repeat(64);
+    // What stays: the customer's own data, the current and previous program, an update starting now.
+    const kept = [
+      path.join(profile, "content-engine/generated/creative_project_x/generated_video_y/video.mp4"),
+      path.join(profile, "data/active_touch/tasks.json"),
+      path.join(components, "generations/current/app.exe"),
+      path.join(components, "selection.json"),
+      path.join(cloud, "state.json"),
+      path.join(components, "helper-runtime/new-runtime/helper.exe"),
+      // This program's own updater copy, days old, reused by the next update.
+      path.join(components, "helper-runtime/current-identity/helper.exe"),
+      // A full update preparing its program copy right now.
+      path.join(components, "program-backups/33333333-3333-3333-3333-333333333333/program/app.exe"),
+      path.join(cloud, `${fresh}.part`)
+    ];
+    // What goes: every earlier update copy, the archive of them, their ledger, an installed installer.
+    const gone = [
+      path.join(root, "xiaoxi-active-touch-test-update-backups/11111111-1111-1111-1111-111111111111/data/big.bin"),
+      path.join(root, "xiaoxi-active-touch-test-update-backups/not-even-registered/x.bin"),
+      path.join(components, "program-backups/22222222-2222-2222-2222-222222222222/program/app.exe"),
+      path.join(components, "helper-runtime/.discard-old/helper.exe"),
+      path.join(components, "helper-runtime/old-runtime/helper.exe"),
+      path.join(cloud, "preserved-backup-data/objects/abc"),
+      path.join(components, "backup-registry.json"),
+      path.join(cloud, `${sha}.exe`),
+      path.join(cloud, `${sha}.exe.verified.json`)
+    ];
+    for (const file of [...kept, ...gone]) put(file, 4096);
+    fs.writeFileSync(path.join(cloud, "state.json"), JSON.stringify({ pending: null }));
+    for (const directory of ["old-runtime", ".discard-old", "current-identity"]) old(path.join(components, "helper-runtime", directory));
+    old(path.join(components, "program-backups/22222222-2222-2222-2222-222222222222"));
+    for (const file of [`${sha}.exe`, `${sha}.exe.verified.json`]) old(path.join(cloud, file));
+
+    const result = await reclaimStorage(profile, { keepHelperRuntime: "current-identity" });
+    for (const file of gone) assert.equal(fs.existsSync(file), false, `removed: ${path.relative(root, file)}`);
+    for (const file of kept) assert.equal(fs.existsSync(file), true, `kept: ${path.relative(root, file)}`);
+    assert.ok(result.freed_bytes >= gone.length * 4096, "freed bytes are what was deleted");
+    assert.equal(result.failed, 0);
+    assert.deepEqual(await reclaimStorage(profile, { keepHelperRuntime: "current-identity" }), { freed_bytes: 0, removed: 0, failed: 0 }, "a second run finds nothing");
+
+    // A ledger that still points at copies elsewhere stays, so they can be found; an unreadable state keeps installers.
+    put(path.join(components, "backup-registry.json"));
+    fs.writeFileSync(path.join(components, "backup-registry.json"), JSON.stringify({ sets: [{ data: { directory: path.join(root, "elsewhere/x") } }] }));
+    fs.writeFileSync(path.join(cloud, "state.json"), "{ torn");
+    put(path.join(cloud, `${sha}.exe`)); old(path.join(cloud, `${sha}.exe`));
+    const external = await reclaimStorage(profile);
+    assert.equal(external.external_backups, 1);
+    assert.equal(fs.existsSync(path.join(components, "backup-registry.json")), true);
+    assert.equal(fs.existsSync(path.join(cloud, `${sha}.exe`)), true, "no readable state: no installer is deleted");
+
+    // A full installer still waiting to be installed stays.
+    put(path.join(cloud, `${sha}.exe`)); old(path.join(cloud, `${sha}.exe`));
+    fs.writeFileSync(path.join(cloud, "state.json"), JSON.stringify({ pending: { payload: "{}" } }));
+    await reclaimStorage(profile);
+    assert.equal(fs.existsSync(path.join(cloud, `${sha}.exe`)), true);
+
+    // The numbers reach the field report (2026-11-30: they were filtered out, only "done" arrived).
+    const report = reportEntry({ ts: new Date().toISOString(), run_id: "11111111-2222-4333-8444-555555555555", seq: 1, level: "info", module: "maintenance", event: "storage_cleanup",
+      code: "done", details: { outcome: "done", freed_mb: 21000, free_mb: 26000, backups_before: 5, backups_after: 0, removed_count: 9, s_data_generated: 7538, complete: true, drive: "C" } },
+    { appId: "a", channel: "test", installId: "00000000-0000-4000-8000-000000000000", version: "1.3.84", platform: "win32", arch: "x64" });
+    assert.ok(report, "a valid storage report"); for (const [key, value] of Object.entries({ freed_mb: 21000, free_mb: 26000, backups_before: 5, backups_after: 0, removed_count: 9, s_data_generated: 7538 }))
+      assert.equal(report.details[key], value, key);
+    console.log("storage-reclaim self-check passed");
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

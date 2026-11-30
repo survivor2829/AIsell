@@ -23,6 +23,12 @@ function reportEntry(entry, context) {
   }
   Object.assign(result.details, sanitizeWechatWindowDiagnostics(entry.details));
   Object.assign(result.details, sanitizeWechatInputDiagnostics(entry.details));
+  // Disk space after an update (storage_cleanup / storage_usage): MB figures, counts and per-folder sizes.
+  for (const [key, value] of Object.entries(entry.details || {})) {
+    if (!/^(?:[a-z_]+_mb|backups_(?:before|after)|removed_count|failed_count|external_backups_count|s_[a-z0-9_]{1,40})$/.test(key)) continue;
+    if (Number.isFinite(value) && value >= 0 && value <= 100_000_000) result.details[key] = Math.round(value);
+  }
+  if (typeof entry.details?.complete === "boolean") result.details.complete = entry.details.complete;
   for (const key of ["verification_capture_ms", "verification_ocr_ms", "verification_candidates_ms", "verification_feed_ocr_ms", "verification_post_count", "verification_text_length"]) {
     const value = entry.details?.[key];
     if (Number.isFinite(value) && value >= 0 && value <= 86400000) result.details[key] = Math.round(value);

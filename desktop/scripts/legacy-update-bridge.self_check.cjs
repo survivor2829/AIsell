@@ -194,15 +194,9 @@ async function main() {
   const bridgeApp = path.join(prepared.generationRoot, "resources/app");
   await checkContinuation(bridgeApp, root);
   const helper = require(path.join(bridgeApp, "src/main/legacy-update-helper.cjs"));
-  const runtimeLinks = path.join(profile, "product-detail/.runtime-links");
-  fs.mkdirSync(runtimeLinks, { recursive: true });
-  fs.symlinkSync(path.join(baseRoot, "resources"), path.join(runtimeLinks, "resource-link"), "junction");
+  // The update never copies customer data; it must still be untouched after the second leg.
   const customer = path.join(profile, "data/customer.json"), customerBytes = Buffer.from('{"customer":"fixture","history":[1,2]}');
   fs.writeFileSync(customer, customerBytes);
-  const backup = await helper.backupUserData(profile, crypto.randomUUID());
-  assert.equal(fs.existsSync(path.join(backup, "product-detail/.runtime-links")), false);
-  assert.deepEqual(fs.readFileSync(path.join(backup, "data/customer.json")), customerBytes);
-  assert.equal(fs.lstatSync(path.join(runtimeLinks, "resource-link")).isSymbolicLink(), true);
   const authFile = path.join(root, crypto.randomUUID() + ".json"), job = { id: crypto.randomUUID(), targetVersion: "1.1.81", parentPid: process.pid };
   await assert.rejects(helper.waitForAuthorization(authFile, job, 1), /not_committed/);
   fs.writeFileSync(authFile.replace(/\.json$/, ".ready.json"), JSON.stringify({ pid: process.pid }));

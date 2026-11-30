@@ -49,7 +49,7 @@ async function main() {
     for (const file of modules) await fs.copyFile(path.join(source, file), path.join(application, file));
     try { await fs.copyFile(path.join(source, "src/main/update-storage.cjs"), path.join(application, "src/main/update-storage.cjs")); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
-    for (const file of ["src/main/update-process-lock.cjs", "src/main/update-retention.cjs", "src/main/update-program-backup.cjs", "src/main/update-backups.cjs", "src/main/render-scratch.cjs", "src/main/cloud-release-config.json", "src/shared/artifact-retention.cjs",
+    for (const file of ["src/main/update-process-lock.cjs", "src/main/update-retention.cjs", "src/main/update-program-backup.cjs", "src/main/cloud-release-config.json", "src/shared/artifact-retention.cjs",
       "src/shared/launcher-contract.cjs", "src/shared/component-verification.cjs", "src/main/download-verification.cjs"]) {
       try { await fs.copyFile(path.join(source, file), path.join(application, file)); }
       catch (error) { if (error.code !== "ENOENT") throw error; }
@@ -83,11 +83,6 @@ async function main() {
       await fs.mkdir(runtimeLinks, { recursive: true });
       await fs.symlink(path.join(installed, "resources"), path.join(runtimeLinks, "resource-link"), "junction");
     }
-    const backupsRoot = path.join(root, "profile-update-backups");
-    const oldestBackup = path.join(backupsRoot, "old-success");
-    await fs.mkdir(oldestBackup, { recursive: true });
-    await fs.writeFile(path.join(oldestBackup, "unique-receipt.json"), "old receipt absent from live data");
-    await fs.writeFile(path.join(backupsRoot, ".artifact-retention.json"), JSON.stringify({ "successful-full-upgrades": { generations: [["old-success"]], owned: ["old-success"] } }));
     const cache = path.join(userData, "data/cloud-maintenance/components/generations/old/resources");
     await fs.mkdir(cache, { recursive: true });
     await fs.copyFile(path.join(electronRoot, "resources/default_app.asar"), path.join(cache, "default_app.asar"));
@@ -170,12 +165,8 @@ class FixtureInstaller { static int Main(string[] args) {
       assert.deepEqual(await inventory(job.programBackup.program), job.programBackup.files, "verified rollback program remains available");
       const selection = await readJson(path.join(userData, "data/cloud-maintenance/components/selection.json"));
       for (const [key, value] of Object.entries(savedSelection)) assert.deepEqual(selection[key], value, "saved selection restored");
-      const registry = await readJson(path.join(userData, "data/cloud-maintenance/components/backup-registry.json"));
-      const backup = registry.sets.find(set => set.id === parentReceipt.id);
-      assert.equal(backup.state, "prepared", "failed update keeps its recovery evidence instead of confirming cleanup");
-      for (const [file, value] of Object.entries(fixtureFiles)) assert.deepEqual(await fs.readFile(path.join(backup.data.directory, file)), value);
       assert.equal(await fs.readFile(path.join(userData, "data/new-receipt.txt"), "utf8"), "new business receipt after snapshot", "program rollback must not overwrite newer business data");
-      await assert.rejects(fs.stat(path.join(backup.data.directory, "data/new-receipt.txt")), { code: "ENOENT" });
+      await assert.rejects(fs.stat(path.join(root, "profile-update-backups")), { code: "ENOENT" }, "an update never copies customer data");
     } else {
       assert.equal(status.phase, "complete", JSON.stringify(status));
       assert.equal((await readJson(path.join(root, "installer-ran.json"))).ok, true);
@@ -183,19 +174,14 @@ class FixtureInstaller { static int Main(string[] args) {
       children.add(boot.pid);
       assert.equal(boot.version, targetVersion);
       assert.equal((await readJson(parentReceipt.file.replace(/\.json$/, ".ack.json"))).ok, true);
-      const backup = path.join(root, "profile-update-backups", parentReceipt.id);
-      for (const [file, value] of Object.entries(fixtureFiles)) assert.deepEqual(await fs.readFile(path.join(backup, file)), value);
-      await assert.rejects(fs.stat(path.join(backup, "data/cloud-maintenance")), { code: "ENOENT" });
-      await waitFor(async () => {
-        const ledger = await readJson(path.join(userData, "data/cloud-maintenance/components/backup-registry.json"));
-        return ledger?.sets.some(set => set.id === parentReceipt.id && set.state === "confirmed");
-      }, "successful upgrade confirms a verified complete rollback set after startup acknowledgement");
-      assert.equal(await fs.readFile(path.join(oldestBackup, "unique-receipt.json"), "utf8"), "old receipt absent from live data");
+      await assert.rejects(fs.stat(path.join(root, "profile-update-backups")), { code: "ENOENT" }, "an update never copies customer data");
+      const job = await readJson(parentReceipt.file);
+      if (job.programBackup?.owned) await waitFor(async () => { try { await fs.stat(job.programBackup.owned.directory); return false; } catch { return true; } },
+        "the program copy kept to undo the install is removed once the new version started");
     }
     for (const [file, value] of Object.entries(fixtureFiles)) assert.deepEqual(await fs.readFile(path.join(userData, file)), value);
     if (bridgeRecovery) {
       assert.equal((await fs.lstat(path.join(runtimeLinks, "resource-link"))).isSymbolicLink(), true);
-      await assert.rejects(fs.stat(path.join(root, "profile-update-backups", parentReceipt.id, "product-detail/.runtime-links")), { code: "ENOENT" });
     }
     const result = { ok: true, source, helperSha256, initialVersion, targetVersion, observedPhase: status.phase,
       legacyBlocked: legacy, bridgeRecovery, failureMode, installerEngine: nsisCompiler ? "NSIS" : "CSharp", programRollbackVerified: Boolean(failureMode), fixtureInstaller: true, productionInstallerVerified: false, dataUnchanged: true };

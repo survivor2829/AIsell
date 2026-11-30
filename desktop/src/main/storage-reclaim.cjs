@@ -1,0 +1,81 @@
+const fs = require("node:fs"), path = require("node:path");
+
+// What an update leaves behind and nothing reads once this version has started healthy (user 2026-11-29:
+// a customer's C drive went from 50 GB free to 5 GB; "你备份那么多，有什么用呢"):
+// - <profile>-update-backups: data copies taken before a full upgrade. A failed upgrade restores the
+//   program only and never these copies, so they were pure growth (21.7 GB on that customer machine).
+// - program-backups: the program copy used to undo a full install that failed; done once it started.
+// - preserved-backup-data: files kept back from those copies.
+// - helper-runtime: updater copies of an older program, including leftover .discard-* folders.
+// - backup-registry.json: the ledger of all of the above.
+// - <sha256>.exe / .part: a full installer already installed.
+// The caller runs this only after this version's page rendered and with no update helper alive. An update
+// may still start while this runs: what it prepares is new (under an hour old) or is this program's own
+// updater copy (keepHelperRuntime), and both stay.
+const HOUR = 3600_000;
+
+async function sizeOf(target) {
+  let total = 0;
+  const stack = [target];
+  while (stack.length) {
+    const current = stack.pop();
+    let stat;
+    try { stat = await fs.promises.lstat(current); } catch { continue; }
+    if (stat.isSymbolicLink()) continue;
+    if (!stat.isDirectory()) { total += stat.size; continue; }
+    let names = [];
+    try { names = await fs.promises.readdir(current); } catch { continue; }
+    for (const name of names) stack.push(path.join(current, name));
+  }
+  return total;
+}
+
+async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "" } = {}) {
+  const cloud = path.join(profile, "data", "cloud-maintenance"), components = path.join(cloud, "components");
+  const backups = path.join(path.dirname(profile), path.basename(profile) + "-update-backups");
+  const result = { freed_bytes: 0, removed: 0, failed: 0 };
+  const remove = async target => {
+    try { await fs.promises.lstat(target); } catch { return; }
+    const bytes = await sizeOf(target);
+    try {
+      await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 });
+      result.freed_bytes += bytes; result.removed += 1;
+    } catch {
+      // One locked file: what did go still counts.
+      result.freed_bytes += Math.max(0, bytes - await sizeOf(target)); result.failed += 1;
+    }
+  };
+  const children = async directory => { try { return (await fs.promises.readdir(directory)).map(name => path.join(directory, name)); } catch { return []; } };
+  const young = async target => { try { return now() - (await fs.promises.stat(target)).mtimeMs < HOUR; } catch { return true; } };
+
+  for (const target of await children(backups)) await remove(target);
+  for (const target of await children(path.join(components, "program-backups"))) if (!await young(target)) await remove(target);
+  for (const target of await children(path.join(components, "helper-runtime"))) {
+    if (keepHelperRuntime && path.basename(target) === keepHelperRuntime) continue;
+    if (!await young(target)) await remove(target);
+  }
+  await remove(path.join(cloud, "preserved-backup-data"));
+
+  // The ledger goes too, unless it still points at copies kept somewhere else (a developer's
+  // relocated backups): those stay findable.
+  const registry = path.join(components, "backup-registry.json");
+  try {
+    const sets = JSON.parse(fs.readFileSync(registry, "utf8")).sets || [];
+    const inside = place => [backups, components, cloud].some(root => path.resolve(String(place || "")).toLowerCase().startsWith(root.toLowerCase() + path.sep));
+    const places = sets.flatMap(set => [set.data?.directory, set.programBackup?.program, ...(set.owners || []).map(owner => owner.directory)]).filter(Boolean);
+    if (places.every(inside)) await remove(registry);
+    else result.external_backups = places.filter(place => !inside(place)).length;
+  } catch { await remove(registry); }
+
+  // A full installer still waiting to be installed stays; so does a download touched in the last hour.
+  // Without a readable state there is no knowing which one is waiting, so none goes.
+  let pending;
+  try { pending = JSON.parse(fs.readFileSync(path.join(cloud, "state.json"), "utf8")).pending; } catch { pending = undefined; }
+  if (pending === null || pending?.kind) for (const target of await children(cloud)) {
+    if (!/^[a-f0-9]{64}\.(?:exe|part)(?:\.verified\.json)?$/.test(path.basename(target))) continue;
+    if (!await young(target)) await remove(target);
+  }
+  return result;
+}
+
+module.exports = { reclaimStorage, sizeOf };

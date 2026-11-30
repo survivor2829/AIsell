@@ -1,7 +1,6 @@
 // What the customer sees and what we hear while startup maintenance frees disk space.
-// 小玺 shows a card only when there is more than the one kept automatic backup, and says how much
-// came free; every start reports the outcome, so a full drive is visible from the server.
-const STEP = { scratch: "清理视频临时文件", backups: "删除旧备份" };
+// 小玺 shows a card only when an earlier update left copies behind, and says how much came free; every start reports the outcome, so a full drive is visible from the server.
+const STEP = { backups: "删除旧备份和旧版本" };
 const gb = mb => (mb / 1024).toFixed(mb >= 10 * 1024 ? 0 : 1);
 
 function storageCleanupFeedback({ sprite, log }) {
@@ -12,7 +11,7 @@ function storageCleanupFeedback({ sprite, log }) {
   const report = (event, details, options = {}) => log(event, details, { trace: true, ...options });
   return {
     onProgress({ stage, backups } = {}) {
-      if (!shown && !(backups > 1)) return;
+      if (!shown && !(backups > 0)) return;
       // Opened here, so the card and the closing line have a window even before the workspace.
       if (!shown) try { sprite()?.showSprite?.(); } catch { /* Shown only. */ }
       shown = true;
@@ -21,7 +20,7 @@ function storageCleanupFeedback({ sprite, log }) {
     onResult(result) {
       if (shown) card(null);
       report("storage_cleanup", result, { code: result.outcome, durationMs: result.duration_ms,
-        ...(["done", "awaiting_confirmation", "update_running"].includes(result.outcome) ? {} : { level: "warn" }) });
+        ...(["done", "update_running"].includes(result.outcome) ? {} : { level: "warn" }) });
       const drive = /^[A-Z]$/.test(result.drive || "") ? `${result.drive} 盘` : "硬盘";
       if (shown && result.freed_mb >= 100) say({ text: `清理好了，腾出 ${gb(result.freed_mb)} GB`, sub: result.free_mb >= 0 ? `${drive}现在还剩 ${gb(result.free_mb)} GB` : "", mood: "done" });
     },

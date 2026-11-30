@@ -1343,7 +1343,11 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
           log: (event, details, options) => logger.event("maintenance", event, details, options)
         });
         await require("./update-startup-maintenance.cjs").maintainAfterStartup(components.updatePaths(app.getPath("userData")).directory,
-          { profile: app.getPath("userData"), version: components.businessVersion(app), runtimeRoot: components.currentRoot() }, storage)
+          { profile: app.getPath("userData"), version: components.businessVersion(app), runtimeRoot: components.currentRoot(), helperRuntime: (() => {
+            // This program's own updater copy is reused by the next update; it stays.
+            try { const installed = global.__xiaoxiComponents?.installedRoot || path.dirname(process.execPath);
+              return require("./update-helper.cjs").helperRuntimeIdentity(installed, global.__xiaoxiComponents?.applicationRoot || path.join(installed, "resources", "app")); } catch { return ""; }
+          })() }, storage)
           .catch(error => { storage.failed(error); logger.event("app", "startup_housekeeping_deferred", { code: error.code || error.message }); });
         await require("./update-exit-maintenance.cjs").prepareExitMaintenance({ profile: app.getPath("userData"), runtimeRoot: components.currentRoot() });
       }
