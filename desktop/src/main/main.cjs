@@ -337,6 +337,7 @@ function productDetailWebPreferences() {
 ipcMain.on("window-chrome:set-mode", (event, mode) => {
   if (event.sender !== mainWindow?.webContents || !["login", "workspace"].includes(mode)) return;
   rendererMode = mode;
+  if (mode === "workspace") rendererRecovery?.settled();
   // 小玺 is on screen from the moment the user is in the app (user decision 2026-10-30).
   if (mode === "workspace") {
     void workflowController?.showSprite?.();
@@ -345,7 +346,7 @@ ipcMain.on("window-chrome:set-mode", (event, mode) => {
   }
   mainWindow.setTitleBarOverlay({ color: mode === "login" ? "#f8f4f0" : "#e60000", symbolColor: mode === "login" ? "#302a2b" : "#ffffff", height: 36 });
 });
-ipcMain.handle("window-chrome:recovered", (event) => event.sender === mainWindow?.webContents && rendererRecovery?.takeReenter() === true);
+ipcMain.handle("window-chrome:recovered", (event) => event.sender === mainWindow?.webContents && rendererRecovery?.shouldReenter() === true);
 ipcMain.on('startup:mark', (event, stage) => {
   if (event.sender === mainWindow?.webContents && ['renderer_loaded', 'login_visible', 'login_interactive'].includes(stage)) startupTiming.mark(stage);
 });
@@ -373,9 +374,9 @@ function createWindow() {
       && (!global.__xiaoxiComponents || Boolean(global.__xiaoxiComponents.healthy || global.__xiaoxiComponents.proven)),
     inWorkspace: () => rendererMode === "workspace",
     ask: async () => {
-      const { response } = await dialog.showMessageBox(crashWindow, { type: "warning", noLink: true, defaultId: 0, cancelId: 1,
+      const { response } = await dialog.showMessageBox(crashWindow, { type: "warning", noLink: true, defaultId: 0, cancelId: 0,
         buttons: ["重新打开界面", "退出软件"], message: "界面连续出错，已停止自动恢复。", detail: "正在做的任务不受影响；退出软件会让任务暂停。" });
-      return response === 0 ? "reload" : "quit";
+      return response === 1 ? "quit" : "reload";
     },
     quit: () => app.quit(),
     // ".recovered" is kept in the log and lets the next crash be recorded again.
@@ -402,9 +403,11 @@ function createWindow() {
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     if (details.reason !== "clean-exit" && !global.__xiaoxiComponents?.healthy && !global.__xiaoxiComponents?.proven) components.invalidateVerification();
     diagnostics().event("renderer", "process_gone", details, { level: "fatal", code: details.reason || "renderer_gone" });
-    // A page that is gone cannot hold a permission to send.
-    disarmRealSend?.();
     void recovery.onGone(details);
+    // What the page would have switched off itself. None of it may get in the way of coming back.
+    for (const stop of [() => disarmRealSend?.(), () => phoneMatrixRegistration?.screens.stopAll(), () => phoneMatrixRegistration?.matrix.stop()]) {
+      try { stop(); } catch (error) { diagnostics().event("renderer", "cleanup_failed", { error_code: String(error?.code || error?.name || "unknown") }, { level: "error", code: "cleanup_failed" }); }
+    }
   });
   mainWindow.on("unresponsive", () => diagnostics().event("renderer", "unresponsive", {}, { level: "error", code: "renderer_unresponsive" }));
   mainWindow.on("responsive", () => diagnostics().event("renderer", "responsive"));
@@ -437,6 +440,8 @@ function createWindow() {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("window-chrome:shown", mainWindow.isVisible() && !mainWindow.isMinimized());
   };
   for (const change of ["minimize", "restore", "hide", "show"]) mainWindow.on(change, reportShown);
+  // A page that came back while minimized starts out believing it is on screen.
+  mainWindow.webContents.on("did-finish-load", () => { recovery.onLoaded(); reportShown(); });
   mainWindow.on("closed", () => {
     mainWindow = null;
     // The hidden workflow window must not keep Windows running after exit.
@@ -644,6 +649,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     // Who is signed in: the account when the gateway is on, otherwise the offline license.
     const identityStatus = () => providerGatewayClient.isEnabled() ? accountStore.status() : licenseStore.status();
     const onIdentityChanged = async ({ action }) => {
+        if (action === "logged_out") rendererRecovery?.settled();
         contentEngineController?.invalidateCatalogs?.();
         // A login change during startup must not reuse the former identity's session.
         // A password login already opened its session; logins by license or device renew it.

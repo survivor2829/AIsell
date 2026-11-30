@@ -443,8 +443,14 @@ export default function App() {
   const [license, setLicense] = useState<LicenseStatus | null>(null);
   const [sessionEntered, setSessionEntered] = useState(false);
   useEffect(() => window.xiaoxiWindowChrome?.setMode(license?.authorized && sessionEntered ? "workspace" : "login"), [license?.authorized, sessionEntered]);
-  // The page came back after a crash: straight in again (a sign-in that is no longer valid still shows the login page).
-  useEffect(() => { void window.xiaoxiWindowChrome?.recovered?.().then((inside) => { if (inside) setSessionEntered(true); }).catch(() => undefined); }, []);
+  // The page came back after a crash: straight in again, once the sign-in is read and asks for nothing first.
+  const [comingBack, setComingBack] = useState(false);
+  useEffect(() => { void window.xiaoxiWindowChrome?.recovered?.().then(setComingBack).catch(() => undefined); }, []);
+  useEffect(() => {
+    if (!comingBack || !license) return;
+    setComingBack(false);
+    if (license.authorized && !license.setupRequired && !license.mustChangePassword) setSessionEntered(true);
+  }, [comingBack, license]);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const rolePreferences = useRolePreferences();
   const [personalizingRole, setPersonalizingRole] = useState<AgentRoleKey | null>(null);

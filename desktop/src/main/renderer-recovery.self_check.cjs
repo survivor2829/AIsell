@@ -21,24 +21,30 @@ function setup(options = {}) {
 async function main() {
   // One crash: the page comes back, once, and goes straight in again.
   let { state, recovery, crash } = setup();
-  assert.equal(recovery.takeReenter(), false, "an ordinary start stops at the login page");
+  assert.equal(recovery.shouldReenter(), false, "an ordinary start stops at the login page");
+  recovery.onLoaded(); assert.deepEqual(state.log, [], "an ordinary load is not a recovery");
   await Promise.all([recovery.onGone({ reason: "crashed" }), recovery.onGone({ reason: "crashed" })]); await tick();
   assert.equal(state.reloads, 1);
-  assert.deepEqual([recovery.takeReenter(), recovery.takeReenter()], [true, false]);
+  assert.deepEqual(state.log, [], "not recovered until the page has loaded");
+  recovery.onLoaded(); recovery.onLoaded();
+  assert.deepEqual(state.log, ["reloaded"]);
+  assert.equal(recovery.shouldReenter(), true);
+  recovery.settled();
+  assert.equal(recovery.shouldReenter(), false, "in again, or signed out");
   // A crash on the login page comes back to the login page.
   ({ state, recovery, crash } = setup());
   state.workspace = false; await crash();
-  assert.deepEqual([state.reloads, recovery.takeReenter()], [1, false]);
-  // A crash before the reloaded page asked does not forget that the customer was inside.
+  assert.deepEqual([state.reloads, recovery.shouldReenter()], [1, false]);
+  // A second crash on the way back in (the page asked, but never got in) does not forget the customer was inside.
   ({ state, recovery, crash } = setup());
-  await crash(); state.workspace = false; await crash();
-  assert.equal(recovery.takeReenter(), true);
+  await crash(); state.workspace = false; assert.equal(recovery.shouldReenter(), true); await crash();
+  assert.equal(recovery.shouldReenter(), true);
   // Nothing to recover: a normal exit, Windows shutting down, a new version proving itself, the app leaving.
   ({ state, recovery, crash } = setup());
   await crash({ reason: "clean-exit", exitCode: 0 });
   await crash({ reason: "killed", exitCode: SESSION_ENDING });
   state.allowed = false; await crash();
-  assert.deepEqual([state.reloads, state.asked, recovery.takeReenter()], [0, 0, false]);
+  assert.deepEqual([state.reloads, state.asked, recovery.shouldReenter()], [0, 0, false]);
   state.allowed = true;
   await recovery.onGone({ reason: "crashed" }); state.allowed = false; await tick();
   assert.equal(state.reloads, 0, "the app began to leave before the reload");
@@ -50,13 +56,13 @@ async function main() {
   assert.deepEqual([state.reloads, state.asked, state.quits], [MAX_RELOADS + 1, 2, 1]);
   await crash();
   assert.deepEqual([state.reloads, state.asked], [MAX_RELOADS + 2, 2], "counting starts over");
-  // Crashes far apart are never counted together; a dialog that cannot be shown quits instead of looping.
+  // Crashes far apart are never counted together; a dialog that cannot be shown stops no running task.
   ({ state, recovery, crash } = setup());
   for (let n = 0; n < 8; n += 1) { await crash(); state.now += WINDOW_MS; }
   assert.deepEqual([state.reloads, state.asked], [8, 0]);
   ({ state, recovery, crash } = setup());
   state.answer = "throw"; for (let n = 0; n <= MAX_RELOADS; n += 1) await crash();
-  assert.equal(state.quits, 1);
+  assert.deepEqual([state.quits, state.reloads], [0, MAX_RELOADS]);
   // Only the two newest dumps stay, and nothing else is touched.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-dumps-"));
   try {

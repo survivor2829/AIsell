@@ -154,10 +154,26 @@ class ProviderBillingTest(unittest.TestCase):
             retry = self.run_of("a1")
         self.assertEqual({(first, "failed"), (between, "failed"), (retry, "succeeded")}, set(self.send()[1]))
 
+    def test_a_call_made_after_the_cancel_is_never_billed_to_the_retry(self):
+        for status in ("queued", "paused"):
+            with self.inside("a1", status):
+                billing_outbox.cancel(self.data, "a1")  # still before its first paid call
+                between = self.run_of("a1")
+            self.assertEqual([(between, "failed")], self.send()[1])
+
+    def test_the_hold_does_not_depend_on_how_the_folder_is_spelled(self):
+        other = self.data / "x" / ".."
+        (self.data / "x").mkdir()
+        with billing_outbox.running(other, "a1", lambda _task: "cancelled"):
+            job = self.run_of("a1", data_dir=other)
+            billing_outbox.cancel(other, "a1")
+            self.assertEqual((True, []), self.send())
+        self.assertEqual([(job, "failed")], self.send()[1])
+
     def test_a_cancel_with_nothing_open_leaves_no_hold_behind(self):
         with self.inside("a1", "paused"):
             billing_outbox.cancel(self.data, "a1")
-            self.assertEqual({}, billing_outbox._held)
+        self.assertEqual({}, billing_outbox._held)
         with self.inside("a1", "completed"):
             job = self.run_of("a1")
         self.assertEqual([(job, "succeeded")], self.send()[1])

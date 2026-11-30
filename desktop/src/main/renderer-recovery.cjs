@@ -10,16 +10,17 @@ const SESSION_ENDING = 1073807364;
 const KEEP_DUMPS = 2;
 
 // allowed(): false while a new version is still proving itself (the bootstrap judges that start) or on exit.
-// inWorkspace(): whether the customer was past the login page. ask(): "reload" or "quit" after repeated crashes.
+// inWorkspace(): whether the customer was past the login page. ask(): "reload" or "quit" after repeated crashes;
+// anything else (the question could not be shown) leaves things as they are: running tasks are never stopped for it.
 function createRendererRecovery({ webContents, allowed, inWorkspace, ask, quit, log, delayMs = 500, now = Date.now }) {
-  let reloads = [], reenter = false, waiting = false;
+  let reloads = [], reenter = false, waiting = false, reloading = false;
 
   function reload() {
     setTimeout(() => {
       waiting = false;
       if (webContents.isDestroyed() || !allowed()) return;
-      try { webContents.reload(); log("reloaded", { recent: reloads.length }); }
-      catch (error) { log("reload_failed", { error_code: String(error?.code || error?.name || "unknown") }); }
+      try { reloading = true; webContents.reload(); }
+      catch (error) { reloading = false; log("reload_failed", { error_code: String(error?.code || error?.name || "unknown") }); }
     }, delayMs);
   }
   async function onGone(details = {}) {
@@ -30,17 +31,20 @@ function createRendererRecovery({ webContents, allowed, inWorkspace, ask, quit, 
     reloads = reloads.filter((time) => at - time < WINDOW_MS);
     if (reloads.length >= MAX_RELOADS) {
       log("gave_up", { recent: reloads.length });
-      const choice = await Promise.resolve().then(ask).catch(() => "quit");
-      if (choice !== "reload") { waiting = false; quit(); return; }
+      const choice = await Promise.resolve().then(ask).catch(() => "");
+      if (choice !== "reload") { waiting = false; if (choice === "quit") quit(); return; }
       reloads = [];
     }
     reloads.push(at);
     reload();
   }
-  // Asked once by the page that comes back: go straight in again instead of stopping at the login page.
-  // Whether the sign-in is still valid is checked by the page as on any start.
-  function takeReenter() { const value = reenter; reenter = false; return value; }
-  return { onGone, takeReenter };
+  // Asked by the page that comes back: go straight in again instead of stopping at the login page. It stays so
+  // until the page is really in (a second crash on the way changes nothing) or the customer signs out.
+  const shouldReenter = () => reenter;
+  const settled = () => { reenter = false; };
+  // Only a page that has loaded counts as recovered.
+  function onLoaded() { if (reloading) { reloading = false; log("reloaded", { recent: reloads.length }); } }
+  return { onGone, onLoaded, shouldReenter, settled };
 }
 
 // Crash dumps stay on this computer and are never part of a report: they can hold customer data.

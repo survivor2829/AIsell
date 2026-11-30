@@ -32,7 +32,7 @@ _open: dict = {}  # (data_dir, task, account) -> the run's file content
 _unsaved: dict = {}  # path -> content whose outcome could not be written yet
 _set_aside: set = set()  # unknown under this login, or refused: not tried again until the next start
 _inside: dict = {}  # (data_dir, task) -> how many times run_task is inside it (a cover runs inside its video)
-_held: dict = {}  # (data_dir, task) -> paths of cancelled runs whose paid requests may still be under way
+_held: dict = {}  # (data_dir, task) -> cancelled runs whose paid requests may still be under way; may be empty
 _wake = threading.Event()
 _sender = None
 
@@ -131,10 +131,10 @@ def cancel(data_dir, task_id) -> None:
     key = (str(data_dir), task_id)
     with _lock:  # one decision with running(): either it sees the hold, or we see that it has left
         if _inside.get(key):
-            paths = {str(path) for path, value in _runs(data_dir) if value["task"] == task_id and not value.get("outcome")}
-            paths |= {str(_path_of(data_dir, value)) for open_key, value in _open.items() if open_key[:2] == key}
-            if paths:
-                _held.setdefault(key, set()).update(paths)
+            runs = {value["run"] for _path, value in _runs(data_dir) if value["task"] == task_id and not value.get("outcome")}
+            runs |= {value["run"] for open_key, value in _open.items() if open_key[:2] == key}
+            # Kept even when nothing is open yet: a call made after this cancel is not the restarted task's.
+            _held.setdefault(key, set()).update(runs)
         finish(data_dir, task_id, "failed")
 
 
@@ -156,9 +156,9 @@ def running(data_dir, task_id, status_of):
             if not _inside[key]:
                 del _inside[key]
                 held = _held.pop(key, None)
-                # Cancelled and queued again before the worker noticed: what it did in between belongs to neither.
+                # Cancelled and started again before the worker noticed: what it did in between belongs to neither.
                 outcome = {"completed": "succeeded", "failed": "failed", "cancelled": "failed"}.get(status) or (
-                    "failed" if held and status == "queued" else "")
+                    "failed" if held is not None and status in {"queued", "paused"} else "")
                 if outcome:
                     finish(data_dir, task_id, outcome)
                 elif held:
@@ -216,7 +216,8 @@ def send(data_dir) -> bool:
             if value.get("account") != owner or str(path) in _set_aside:
                 continue
             with _lock:
-                if any(str(path) in paths for paths in _held.values()):
+                # By run, never by path: the same folder can be spelled two ways (short names on Windows).
+                if any(value["run"] in runs for runs in _held.values()):
                     continue
             # No lock while talking to the gateway: a run's file never changes again once it has an outcome.
             result, answer = _post({"jobId": job_id(value["task"], value["run"]), "outcome": value["outcome"], "durable": True})
