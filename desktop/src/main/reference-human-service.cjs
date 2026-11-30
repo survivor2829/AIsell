@@ -568,7 +568,11 @@ function createReferenceHumanService(options = {}) {
     // 算力: this video's AI calls are held under one job and charged only when it completes.
     const promise = withBillingJob(`dh:${id}`, 'digital_human', () => Promise.resolve().then(async () => {
       const task = read(id);
-      if (task.status === 'completed' && ['planned', 'submitted'].includes(task.autoCoverState)) return automaticCover(task, true);
+      if (task.status === 'completed' && ['planned', 'submitted'].includes(task.autoCoverState)) {
+        // The program may have closed between the finished video and its report; a repeated report charges nothing.
+        void options.gatewayClient?.settleBillingJob?.(`dh:${id}`, 'succeeded');
+        return automaticCover(task, true);
+      }
       if (!RUNNING.has(task.status)) return;
       try {
         await advance(task);

@@ -1,4 +1,7 @@
+const fs = require("node:fs");
 const https = require("node:https");
+const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { AsyncLocalStorage } = require("node:async_hooks");
 
 const PREFIX = "/v1/provider-gateway";
@@ -431,9 +434,14 @@ function createProviderGatewayClient(options = {}) {
         throw createError("PROMPT_LIBRARY_UNAVAILABLE", "云端智能服务暂未就绪，请求没有发出，不会扣费；请稍后重试。");
       }
       const billing = billingScope.getStore();
-      if (billing?.job) headers["X-Xiaoxi-Billing-Job"] = billing.job;
+      if (billing?.job) {
+        headers["X-Xiaoxi-Billing-Job"] = billing.job;
+        if (outboxReady()) headers["X-Xiaoxi-Billing-Protocol"] = "2";
+      }
       if (billing?.feature && !headers["X-Xiaoxi-Billing-Feature"]) headers["X-Xiaoxi-Billing-Feature"] = billing.feature;
     }
+    // Reports left from an earlier run or sign-in go out with the first request that works.
+    if (!flushing && Date.now() - lastFlushAt > 10 * 60_000 && outboxFile && fs.existsSync(outboxFile)) void flushSettlements();
     const result = await requestImpl({
       url,
       method: String(requestOptions.method || "GET").toUpperCase(),
@@ -447,17 +455,67 @@ function createProviderGatewayClient(options = {}) {
     return normalizeResponse(result);
   }
 
-  // Settling is best effort: a job nobody settles is treated as failed (free) by the gateway.
-  async function settleBillingJob(job, outcome) {
-    if (!enabled || !BILLING_JOB_PATTERN.test(String(job || "")) || !["succeeded", "failed"].includes(outcome)) return null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+  // Settlements are saved before they are sent and removed only when the gateway confirms them, so a lost
+  // reply, a restart or a new sign-in cannot turn a finished video into a free one.
+  const outboxFile = String(options.billingOutboxFile || "");
+  const OUTBOX_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+  let flushing = null, lastFlushAt = 0;
+  // null: the file is there but cannot be read (it is then left alone, never overwritten).
+  function readOutbox() {
+    try {
+      const value = JSON.parse(fs.readFileSync(outboxFile, "utf8"));
+      return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+    } catch (error) { return error.code === "ENOENT" ? {} : null; }
+  }
+  function writeOutbox(value) {
+    const temporary = `${outboxFile}.${randomUUID()}.tmp`;
+    fs.mkdirSync(path.dirname(outboxFile), { recursive: true });
+    fs.writeFileSync(temporary, JSON.stringify(value));
+    fs.renameSync(temporary, outboxFile);
+  }
+  let outboxWritable;
+  // Protocol 2 tells the gateway this client will report the outcome; without a working file it does not say so.
+  function outboxReady() {
+    if (outboxWritable === undefined) {
+      try { const value = readOutbox(); if (!outboxFile || !value) throw new Error("outbox"); writeOutbox(value); outboxWritable = true; }
+      catch { outboxWritable = false; }
+    }
+    return outboxWritable;
+  }
+  async function sendOutbox() {
+    for (const [job, entry] of Object.entries(readOutbox() || {})) {
+      let answer = null;
       try {
         const response = await fetchGateway(endpoint("/billing/settle"), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({ jobId: String(job), outcome }) });
-        if (response.ok) return await response.json();
-        if (response.status >= 400 && response.status < 500) return null;
-      } catch { /* retried below */ }
-      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
+          body: JSON.stringify({ jobId: job, outcome: entry.outcome, durable: true }) });
+        if (response.ok) answer = await response.json();
+      } catch { /* kept for the next try */ }
+      if (answer?.ok !== true) return false;
+      // Unknown under this login: kept for the account it belongs to, dropped when old.
+      if (answer.known === false && Date.now() - Number(entry.at || 0) < OUTBOX_MAX_AGE_MS) continue;
+      const current = readOutbox();
+      if (current?.[job]?.id === entry.id) { delete current[job]; writeOutbox(current); }
+    }
+    return true;
+  }
+  function flushSettlements() {
+    if (!enabled || closed || !outboxReady()) return Promise.resolve(false);
+    if (flushing) return flushing;
+    lastFlushAt = Date.now();
+    flushing = sendOutbox().catch(() => false).finally(() => { flushing = null; });
+    return flushing;
+  }
+  async function settleBillingJob(job, outcome) {
+    if (!enabled || !BILLING_JOB_PATTERN.test(String(job || "")) || !["succeeded", "failed"].includes(outcome)) return null;
+    if (!outboxReady()) return null; // its calls were never held, so there is nothing to settle
+    const outbox = readOutbox();
+    if (!outbox) return null;
+    outbox[String(job)] = { id: randomUUID(), outcome, at: Date.now() };
+    writeOutbox(outbox);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (flushing) await flushing; // a pass already under way may have started before this one was saved
+      if (await flushSettlements()) return { ok: true };
+      await new Promise((resolve) => setTimeout(resolve, options.settleRetryMs ?? 2000 * (attempt + 1)));
     }
     return null;
   }

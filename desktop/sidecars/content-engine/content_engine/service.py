@@ -291,6 +291,7 @@ class ContentEngineService:
             )
             self._recover_inflight_tasks()
             if self._creative_jobs is not None:
+                self.creative_domain.report_unsettled_billing()
                 self._creative_jobs.start()
                 self._enqueue_recovered_creative_tasks()
                 self._start_scratch_sweep(data_dir)

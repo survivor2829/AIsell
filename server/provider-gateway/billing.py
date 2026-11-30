@@ -376,18 +376,21 @@ class Billing:
             self._settle_locked(subject, job_id, "expired", now)
 
     def _settle_locked(self, subject, job_id, outcome, now):
+        # An unreported job expires after a day and its charges come off hold, but they stay apart from
+        # waived ones: a success reported late (the computer was off) still charges them.
         if outcome == "succeeded":
             total = self.db.execute("""SELECT COALESCE(SUM(points),0) FROM billing_charges
-                WHERE subject=? AND job_id=? AND state='pending'""", (subject, job_id)).fetchone()[0]
+                WHERE subject=? AND job_id=? AND state IN ('pending','expired')""", (subject, job_id)).fetchone()[0]
             pool = self._team_locked(subject)[0]
             self._account(pool)
             self.db.execute("UPDATE billing_accounts SET balance=balance-? WHERE subject=?", (total, pool))
             self.db.execute("""UPDATE billing_charges SET state='charged', settled_at=?
-                WHERE subject=? AND job_id=? AND state='pending'""", (now, subject, job_id))
+                WHERE subject=? AND job_id=? AND state IN ('pending','expired')""", (now, subject, job_id))
         else:
             total = 0
-            self.db.execute("""UPDATE billing_charges SET state='waived', settled_at=?
-                WHERE subject=? AND job_id=? AND state='pending'""", (now, subject, job_id))
+            self.db.execute("""UPDATE billing_charges SET state=?, settled_at=?
+                WHERE subject=? AND job_id=? AND state IN ('pending','expired')""",
+                            ("expired" if outcome == "expired" else "waived", now, subject, job_id))
         self.db.execute("UPDATE billing_jobs SET state=?, updated_at=? WHERE subject=? AND job_id=?",
                         (outcome, now, subject, job_id))
         return total
@@ -541,7 +544,9 @@ class Billing:
         if item:
             self.record(row[0], row[1], row[2], provider, item, dedupe=f"async:{provider}:{task_id}")
 
-    def settle(self, subject, job_id, outcome):
+    def settle(self, subject, job_id, outcome, durable=False):
+        """durable: the client keeps reporting until the job is known. A report under another login finds no
+        job here, and must neither create one nor be taken as delivered."""
         if outcome not in ("succeeded", "failed"):
             raise ValueError("outcome")
         now = time.time()
@@ -550,7 +555,9 @@ class Billing:
             self._account(pool)
             self._expire_jobs(now)
             job = self.db.execute("SELECT state FROM billing_jobs WHERE subject=? AND job_id=?", (subject, job_id)).fetchone()
-            if job is None:
+            if job is None and durable:
+                charged = 0
+            elif job is None:
                 self.db.execute("""INSERT INTO billing_jobs (subject, job_id, feature, state, created_at, updated_at)
                     VALUES (?,?,?,?,?,?)""", (subject, job_id, "other", outcome, now, now))
                 charged = 0
@@ -560,7 +567,7 @@ class Billing:
                 charged = self._settle_locked(subject, job_id, outcome, now)
             self.db.commit()
             balance = self.db.execute("SELECT balance FROM billing_accounts WHERE subject=?", (pool,)).fetchone()[0]
-        return {"jobId": job_id, "outcome": outcome, "charged": charged, "balance": balance}
+        return {"jobId": job_id, "outcome": outcome, "charged": charged, "balance": balance, "known": job is not None}
 
     # -- operator -------------------------------------------------------------------------
     def recharge(self, subject, amount_cny=None, points=None, note="", request_id=""):
@@ -640,12 +647,12 @@ class Billing:
         who = "" if subjects is None else "subject IN (" + ",".join("?" for _ in subjects) + ") AND "
         with self.lock:
             rows = self.db.execute("SELECT id, subject, feature, points, state, created_at FROM billing_charges WHERE " + who
-                                   + ("id<? AND " if before else "") + "state IN ('charged','pending','waived') ORDER BY id DESC LIMIT ?",
+                                   + ("id<? AND " if before else "") + "state IN ('charged','pending','waived','expired') ORDER BY id DESC LIMIT ?",
                                    (*(subjects or []), *([int(before)] if before else []), int(limit))).fetchall()
             ledger = self.db.execute("SELECT kind, points, amount_cny, note, created_at FROM billing_ledger"
                                      + (" WHERE " + who[:-5] if who else "") + " ORDER BY id DESC LIMIT 50", subjects or []).fetchall()
         return {"charges": [{"id": row[0], "subject": row[1], "feature": row[2], "name": FEATURE_NAMES.get(row[2], row[2]),
-                             "points": row[3], "state": row[4], "at": row[5]} for row in rows],
+                             "points": row[3], "state": "waived" if row[4] == "expired" else row[4], "at": row[5]} for row in rows],
                 "ledger": [{"kind": row[0], "points": row[1], "amountCny": row[2], "note": row[3], "at": row[4]} for row in ledger]}
 
     def detail(self, subject):
@@ -660,7 +667,7 @@ class Billing:
                 FROM billing_charges WHERE subject=? AND state='charged' GROUP BY feature""",
                 (month_start, month_start, subject)).fetchall()
             waived = self.db.execute("""SELECT COALESCE(SUM(cost_cny),0) FROM billing_charges
-                WHERE subject=? AND state='waived'""", (subject,)).fetchone()[0]
+                WHERE subject=? AND state IN ('waived','expired')""", (subject,)).fetchone()[0]
             jobs = dict(self.db.execute("SELECT state, count(*) FROM billing_jobs WHERE subject=? GROUP BY state",
                                         (subject,)).fetchall())
             ledger = self.db.execute("""SELECT kind, points, amount_cny, note, created_at FROM billing_ledger

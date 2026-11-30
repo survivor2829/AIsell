@@ -589,6 +589,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       channel: maintenanceConfig.channel,
       version: components.businessVersion(app),
       buildId: build.buildId || process.env.XIAOXI_BUILD_ID || "",
+      billingOutboxFile: path.join(app.getPath("userData"), "billing-outbox.json"),
       installId: (() => {
         try { return fs.readFileSync(path.join(logger.logsDir, "install-id"), "utf8").trim(); }
         catch { return ""; }

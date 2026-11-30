@@ -1629,7 +1629,7 @@ class Handler(BaseHTTPRequestHandler):
             job = Billing.clean_job(body.get("jobId"))
             if not job:
                 raise ValueError("job")
-            settled = self.server.billing.settle(subject, job, body.get("outcome"))
+            settled = self.server.billing.settle(subject, job, body.get("outcome"), durable=body.get("durable") is True)
         except (ValueError, UnicodeError, json.JSONDecodeError):
             return self._reply_json(400, {"error": "invalid_billing_request"})
         return self._reply_json(200, {"ok": True, **settled})

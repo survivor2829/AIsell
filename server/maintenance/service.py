@@ -394,6 +394,16 @@ class Handler(BaseHTTPRequestHandler):
             value = self.headers.get(name)
             if value and len(value) <= 512 and all(0x20 <= ord(char) <= 0x7e for char in value):
                 headers[name] = value
+        # 算力: what the call was for, and which video it belongs to. The job is passed on only for clients that
+        # report a finished video until it is confirmed (protocol 2); an older client's lost report would make
+        # a finished video free, so its calls keep being charged at once.
+        tags = ["X-Xiaoxi-Billing-Feature"]
+        if self.headers.get("X-Xiaoxi-Billing-Protocol") == "2":
+            tags.append("X-Xiaoxi-Billing-Job")
+        for name in tags:
+            value = self.headers.get(name, "")
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", value):
+                headers[name] = value
         headers["X-Xiaoxi-Client-Ip"] = self.client_address[0]
         if body is not None:
             headers["Content-Length"] = str(len(body))
