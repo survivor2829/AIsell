@@ -63,6 +63,12 @@ async function main() {
   ({ state, recovery, crash } = setup());
   state.answer = "throw"; for (let n = 0; n <= MAX_RELOADS; n += 1) await crash();
   assert.deepEqual([state.quits, state.reloads], [0, MAX_RELOADS]);
+  // A reload that cannot be read is tried again and asked about like a crash; an ordinary failed load is not ours.
+  ({ state, recovery, crash } = setup());
+  await recovery.onLoadFailed(); await tick(); assert.equal(state.reloads, 0);
+  await crash();
+  for (let n = 0; n < MAX_RELOADS; n += 1) { await recovery.onLoadFailed(); await tick(); }
+  assert.deepEqual([state.reloads, state.asked, state.log.includes("reloaded")], [MAX_RELOADS, 1, false]);
   // Only the two newest dumps stay, and nothing else is touched.
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-dumps-"));
   try {

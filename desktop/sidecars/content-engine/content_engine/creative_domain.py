@@ -606,6 +606,7 @@ class CreativeDomain:
         for row in existing:
             saved = json.loads(row["payload_json"])
             if saved.get("source_id") == source_id:
+                self._end_cancelled_billing(row["id"], self._task_status(row["id"]))
                 self.connection.execute("UPDATE content_tasks SET status='queued',error_code=NULL,error_message=NULL,resume_from_status=NULL,updated_at=? WHERE id=? AND status IN ('failed','paused','cancelled')", (self._now(), row["id"]))
                 return {**self._public_task(self._task_row(row["id"])), "project_id": saved["project_id"]}
         project_id = self._new_id("creative_project")
@@ -2540,6 +2541,7 @@ class CreativeDomain:
                 operation["status"] in {"planned", "submitted"}
                 and task["status"] in {"paused", "failed", "cancelled"}
             ):
+                self._end_cancelled_billing(task_id, task["status"])
                 connection.execute(
                     """
                     UPDATE content_tasks
@@ -7110,6 +7112,11 @@ class CreativeDomain:
                          **{key: payload.get(key) for key in ("batch_id", "project_id", "run_id", "session_id")}):
             return self._run_task_with_usage(task_id)
 
+    def _end_cancelled_billing(self, task_id, status):
+        """Before a cancelled task is queued again: what its old attempt spent since is never the new attempt's."""
+        if status == "cancelled":
+            billing_outbox.cancel(self.data_dir, task_id)
+
     def report_unsettled_billing(self):
         """At start: report runs whose outcome never reached the gateway (closed, offline, signed in again)."""
         outcomes = {"completed": "succeeded", "failed": "failed", "cancelled": "failed"}
@@ -9258,6 +9265,7 @@ class CreativeDomain:
                 }
                 and operation["status"] in {"planned", "submitted"}
             ):
+                self._end_cancelled_billing(task_id, persisted_task["status"])
                 connection.execute(
                     """
                     UPDATE content_tasks

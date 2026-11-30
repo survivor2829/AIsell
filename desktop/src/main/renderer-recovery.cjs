@@ -44,7 +44,9 @@ function createRendererRecovery({ webContents, allowed, inWorkspace, ask, quit, 
   const settled = () => { reenter = false; };
   // Only a page that has loaded counts as recovered.
   function onLoaded() { if (reloading) { reloading = false; log("reloaded", { recent: reloads.length }); } }
-  return { onGone, onLoaded, shouldReenter, settled };
+  // The reload itself could not be read (a locked file): the window is just as empty as after a crash.
+  function onLoadFailed() { if (reloading) { reloading = false; return onGone({ reason: "load-failed" }); } return undefined; }
+  return { onGone, onLoaded, onLoadFailed, shouldReenter, settled };
 }
 
 // Crash dumps stay on this computer and are never part of a report: they can hold customer data.

@@ -150,15 +150,49 @@ class ProviderBillingTest(unittest.TestCase):
             first = self.run_of("a1")
             billing_outbox.cancel(self.data, "a1")
             between = self.run_of("a1")
+            billing_outbox.cancel(self.data, "a1")  # started again
         with self.inside("a1", "completed"):
             retry = self.run_of("a1")
         self.assertEqual({(first, "failed"), (between, "failed"), (retry, "succeeded")}, set(self.send()[1]))
+
+    def test_the_new_attempt_keeps_its_run_when_it_is_paused_before_the_worker_left(self):
+        with self.inside("a1", "paused"):
+            first = self.run_of("a1")
+            billing_outbox.cancel(self.data, "a1")
+            billing_outbox.cancel(self.data, "a1")  # started again, then paused
+            retry = self.run_of("a1")
+        self.assertEqual([(first, "failed")], self.send()[1])
+        self.assertEqual(retry, self.run_of("a1"), "paused, not failed: it goes on and is charged when it completes")
+
+    def test_what_was_spent_between_cancel_and_restart_stays_free_after_a_crash(self):
+        with self.inside("a1", "queued"):
+            billing_outbox.cancel(self.data, "a1")
+            between = self.run_of("a1")
+            billing_outbox.cancel(self.data, "a1")  # started again
+            for memory in (billing_outbox._held, billing_outbox._inside, billing_outbox._open):  # the program was killed
+                memory.clear()
+            billing_outbox.resolve(self.data, lambda _task: "")
+            self.assertEqual([(between, "failed")], self.send()[1])
+            self.assertNotEqual(between, self.run_of("a1"))
+            billing_outbox._inside[(str(self.data), "a1")] = 1
+
+    def test_restarting_a_cancelled_import_ends_the_old_attempts_run(self):
+        from content_engine.service import ContentEngineService
+        service = ContentEngineService(self.data, start_background_jobs=False)
+        self.addCleanup(service.close)
+        domain = service.creative_domain
+        for status, ends in (("cancelled", True), ("paused", False)):
+            billing_outbox._open.clear()
+            with mock.patch.object(billing_outbox, "cancel") as cancel:
+                domain._end_cancelled_billing("t1", status)
+            self.assertEqual(ends, cancel.called, "a paused task goes on with its run")
 
     def test_a_call_made_after_the_cancel_is_never_billed_to_the_retry(self):
         for status in ("queued", "paused"):
             with self.inside("a1", status):
                 billing_outbox.cancel(self.data, "a1")  # still before its first paid call
                 between = self.run_of("a1")
+                billing_outbox.cancel(self.data, "a1")  # started again
             self.assertEqual([(between, "failed")], self.send()[1])
 
     def test_the_hold_does_not_depend_on_how_the_folder_is_spelled(self):

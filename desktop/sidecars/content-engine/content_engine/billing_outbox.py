@@ -32,7 +32,7 @@ _open: dict = {}  # (data_dir, task, account) -> the run's file content
 _unsaved: dict = {}  # path -> content whose outcome could not be written yet
 _set_aside: set = set()  # unknown under this login, or refused: not tried again until the next start
 _inside: dict = {}  # (data_dir, task) -> how many times run_task is inside it (a cover runs inside its video)
-_held: dict = {}  # (data_dir, task) -> cancelled runs whose paid requests may still be under way; may be empty
+_held: dict = {}  # (data_dir, task) -> cancelled runs whose paid requests may still be under way
 _wake = threading.Event()
 _sender = None
 
@@ -127,14 +127,16 @@ def finish(data_dir, task_id, outcome) -> None:
 def cancel(data_dir, task_id) -> None:
     """The task was cancelled. Its current run ends here, so a restart is a new run. While run_task is inside it
     a paid request may be on its way: a report sent now could reach the gateway first and leave that request's
-    charge open (real run 2026-11-30, half a second apart), so it waits until run_task has left."""
+    charge open (real run 2026-11-30, half a second apart), so it waits until run_task has left.
+    Called again when a cancelled task is started again: calls made in between belong to neither attempt, and
+    from then on the open run is the new attempt's, whatever happens to it (pause, completion, a killed program)."""
     key = (str(data_dir), task_id)
     with _lock:  # one decision with running(): either it sees the hold, or we see that it has left
         if _inside.get(key):
             runs = {value["run"] for _path, value in _runs(data_dir) if value["task"] == task_id and not value.get("outcome")}
             runs |= {value["run"] for open_key, value in _open.items() if open_key[:2] == key}
-            # Kept even when nothing is open yet: a call made after this cancel is not the restarted task's.
-            _held.setdefault(key, set()).update(runs)
+            if runs:
+                _held.setdefault(key, set()).update(runs)
         finish(data_dir, task_id, "failed")
 
 
@@ -156,9 +158,7 @@ def running(data_dir, task_id, status_of):
             if not _inside[key]:
                 del _inside[key]
                 held = _held.pop(key, None)
-                # Cancelled and started again before the worker noticed: what it did in between belongs to neither.
-                outcome = {"completed": "succeeded", "failed": "failed", "cancelled": "failed"}.get(status) or (
-                    "failed" if held is not None and status in {"queued", "paused"} else "")
+                outcome = {"completed": "succeeded", "failed": "failed", "cancelled": "failed"}.get(status, "")
                 if outcome:
                     finish(data_dir, task_id, outcome)
                 elif held:

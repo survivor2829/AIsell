@@ -398,14 +398,18 @@ function createWindow() {
     // Only a new version's first page can prove it broken; a page that failed or crashed later (memory,
     // a GPU driver) is not undone by going back a version (2026-11-30).
     if (isMainFrame && errorCode !== -3 && !global.__xiaoxiComponents?.healthy && !global.__xiaoxiComponents?.proven) components.invalidateVerification();
+    if (isMainFrame && errorCode !== -3) void recovery.onLoadFailed();
     diagnostics().event("renderer", "load_failed", { error_code: errorCode, error: errorDescription, url: validatedUrl }, { level: "error", code: `load_${errorCode}` });
   });
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     if (details.reason !== "clean-exit" && !global.__xiaoxiComponents?.healthy && !global.__xiaoxiComponents?.proven) components.invalidateVerification();
     diagnostics().event("renderer", "process_gone", details, { level: "fatal", code: details.reason || "renderer_gone" });
     void recovery.onGone(details);
-    // What the page would have switched off itself. None of it may get in the way of coming back.
-    for (const stop of [() => disarmRealSend?.(), () => phoneMatrixRegistration?.screens.stopAll(), () => phoneMatrixRegistration?.matrix.stop()]) {
+    // What the page would have switched off itself, unless a running batch still needs it. The permission to send
+    // belongs to tasks in this process too and is left alone. None of it may get in the way of coming back.
+    const screensIdle = () => !phoneMatrixRegistration?.batch.status()?.running;
+    for (const stop of [() => screensIdle() && phoneMatrixRegistration?.screens.stopAll(), () => screensIdle() && phoneMatrixRegistration?.matrix.stop(),
+      () => pruneCrashDumps(app.getPath("crashDumps"))]) {
       try { stop(); } catch (error) { diagnostics().event("renderer", "cleanup_failed", { error_code: String(error?.code || error?.name || "unknown") }, { level: "error", code: "cleanup_failed" }); }
     }
   });
