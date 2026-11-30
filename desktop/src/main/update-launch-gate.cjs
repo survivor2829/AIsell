@@ -1,6 +1,6 @@
 // 打开即更新：发现新版就先装好再进入，不能跳过；失败自动重试直到装好。
 // 只在这些情况下直接进入当前版本：连不上更新服务器、这台电脑不能自动安装、
-// 上次更新失败已回滚（避免反复安装同一个装不上的版本）、已安装的程序文件缺失或损坏、磁盘空间不足（重试都无法修复）。
+// 上次更新失败已回滚且已自动重试过一次（避免反复安装同一个装不上的版本）、已安装的程序文件缺失或损坏、磁盘空间不足（重试都无法修复）。
 // The gate keeps the update hold on while it runs, so no business work starts before it opens.
 const SETTLED = new Set(["current", "ready", "error", "blocked", "idle", "disabled"]);
 // What counts as the download failing (the network or the transfer), not a bad package or a full disk:
@@ -12,7 +12,7 @@ const downloadFailure = (state) => state === "stalled" || (state?.stage === "err
 // connection) retried here without end and the customer could not use the software at all. After
 // downloadFailureLimit failures in a row the customer goes in on the current version; the download keeps
 // resuming in the background (bytes already fetched are kept) and installs as usual once it is ready.
-function createLaunchGate({ controller, request, setHold, onOpen = () => {}, publish = () => {}, now = Date.now,
+function createLaunchGate({ controller, request, setHold, retryAfterRollback = () => false, onOpen = () => {}, publish = () => {}, now = Date.now,
   checkTimeoutMs = 20_000, retryBaseMs = 2_000, retryMaxMs = 60_000, downloadFailureLimit = 3, stallMs = 3 * 60_000, stallPollMs = 15_000,
   backgroundRetryMs = 2 * 60_000, backgroundRetryMaxMs = 10 * 60_000,
   sleep = ms => new Promise(resolve => { const timer = setTimeout(resolve, ms); timer.unref?.(); }) }) {
@@ -73,7 +73,9 @@ function createLaunchGate({ controller, request, setHold, onOpen = () => {}, pub
     try {
       const initial = controller.status();
       if (!initial.enabled || !initial.canInstall) return open("unsupported");
-      if (initial.updateFailure) return open("rolled_back");
+      // After a rollback it updates once more by itself; only a second rollback in a row keeps the old version.
+      // The one retry is spent only when an install starts, not on a check that finds nothing or no network.
+      const afterRollback = Boolean(initial.updateFailure);
       for (;;) {
         const state = await attempt();
         if (!state) return open("offline");
@@ -90,6 +92,7 @@ function createLaunchGate({ controller, request, setHold, onOpen = () => {}, pub
         if (state.stage === "current") return open("current");
         if (state.stage === "blocked") return open("blocked");
         if (state.stage === "ready") {
+          if (afterRollback && !retryAfterRollback()) return open("rolled_back");
           downloadFailures = 0; // "in a row": a finished download starts the count again
           emit({ phase: "installing", retryAt: 0 });
           const next = await request();

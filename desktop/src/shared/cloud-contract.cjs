@@ -61,7 +61,9 @@ function reportEntry(entry, context) {
   };
   // Finite technical counters / enums useful for RPA failure diagnosis.
   result.details = {};
-  for (const key of ["receipt_stage", "receipt_code", "receipt_draft_read_stage", "state", "status", "phase", "reason_code", "error_code", "stage", "wx_hook_stage", "wx_hook_error_code", "blocked_reason", "outcome", "side_effect", "retryability", "failure_stage", "parent_trace_id"]) {
+  for (const key of ["receipt_stage", "receipt_code", "receipt_draft_read_stage", "state", "status", "phase", "reason_code", "error_code", "stage", "wx_hook_stage", "wx_hook_error_code", "blocked_reason", "outcome", "side_effect", "retryability", "failure_stage", "parent_trace_id",
+    // Which local service failed and why the version was or was not undone (b070e34b's rollback arrived without them, 2026-11-30).
+    "service_kind", "rollback_code", "failure_code"]) {
     const value = token(entry.details?.[key]);
     if (value) result.details[key] = value;
   }

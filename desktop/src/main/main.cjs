@@ -369,11 +369,13 @@ function createWindow() {
     }
   });
   mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
-    if (isMainFrame && errorCode !== -3) components.invalidateVerification();
+    // Only a new version's first page can prove it broken; a page that failed or crashed later (memory,
+    // a GPU driver) is not undone by going back a version (2026-11-30).
+    if (isMainFrame && errorCode !== -3 && !global.__xiaoxiComponents?.healthy && !global.__xiaoxiComponents?.proven) components.invalidateVerification();
     diagnostics().event("renderer", "load_failed", { error_code: errorCode, error: errorDescription, url: validatedUrl }, { level: "error", code: `load_${errorCode}` });
   });
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
-    if (details.reason !== "clean-exit") components.invalidateVerification();
+    if (details.reason !== "clean-exit" && !global.__xiaoxiComponents?.healthy && !global.__xiaoxiComponents?.proven) components.invalidateVerification();
     diagnostics().event("renderer", "process_gone", details, { level: "fatal", code: details.reason || "renderer_gone" });
   });
   mainWindow.on("unresponsive", () => diagnostics().event("renderer", "unresponsive", {}, { level: "error", code: "renderer_unresponsive" }));
@@ -819,14 +821,12 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     });
     for (const [controller, prefix] of [[productDetailController, "resources/product-detail/"], [contentEngineController, "resources/content-engine/"]]) {
       controller.onUpdate(state => {
-        // A start that works ends a run of slow starts (three in a row undo the update).
-        if (state.state === "ready") { try { components.clearSlowStarts?.(prefix); } catch {} return; }
         if (!["failed", "unavailable"].includes(state.state)) return;
-        const decision = components.serviceRollbackDecision(state.code, prefix);
+        const decision = components.serviceRollbackDecision(state.code);
         if (decision.basis === "not_a_start_failure") return;
         // The failure that decided it travels with the event; a rollback is an error, so it reaches the
         // field reports with its cause (8a275cd0's rollbacks were only warnings without the code).
-        logger.event("app", "service_failure_version_decision", { service_kind: prefix.split("/")[1], rollback_code: decision.basis, rollback: decision.rollback,
+        logger.event("app", "service_failure_version_decision", { service_kind: prefix.split("/")[1], rollback_code: decision.basis,
           failure_code: String(state.code || "").toLowerCase().slice(0, 64) },
           { level: decision.rollback ? "error" : "warn", code: decision.rollback ? "version_rollback_requested" : "version_kept" });
         if (decision.rollback) components.invalidateVerification();
@@ -1232,6 +1232,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         // Started before cloudMaintenance.start(), so the gate owns the launch check.
         void require("./update-launch-gate.cjs").createLaunchGate({
           controller: cloudMaintenance, request: updater.request,
+          retryAfterRollback: () => components.claimRollbackRetry(),
           setHold: value => { updateHolds.launch = value; applyUpdateHold(); },
           publish: state => cloudMaintenance.setLaunchGate(state),
           onOpen: (reason, gate) => {

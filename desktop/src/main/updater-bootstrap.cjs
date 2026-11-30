@@ -10,6 +10,7 @@ async function start(context) {
     global.__xiaoxiComponents = { ...context,
       resourcesRoot: path.join(context.root, "resources"), applicationRoot: path.join(context.root, "resources/app"),
       healthy: false, verification: require("./component-paths.cjs").createRuntimeVerification() };
+    require("./component-paths.cjs").forgetBootOfProvenVersion(global.__xiaoxiComponents);
   }
   require("./main.cjs");
 }
