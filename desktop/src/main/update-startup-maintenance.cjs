@@ -77,7 +77,16 @@ if (!isMainThread && workerData?.startupMaintenance) {
     const result = { outcome: "done", backups_before: countBackups(profile), freed_mb: 0 };
     const say = stage => parentPort.postMessage({ stage, backups: result.backups_before });
     try {
-      release = await require("./update-process-lock.cjs").acquireProcessLock(path.join(workerData.root, "maintenance.lock"), { timeoutMs: 0 });
+      // Right after an update the previous version's exit cleanup still holds the lock for a minute or so;
+      // giving up at once skipped exactly this start's cleanup (760ae424, 1.3.83 and 1.3.85). Wait for it,
+      // with 小玺 already showing the cleanup.
+      if (result.backups_before > 0) say("backups");
+      release = await require("./update-process-lock.cjs").acquireProcessLock(path.join(workerData.root, "maintenance.lock"), { timeoutMs: 5 * 60_000 });
+      result.lock_wait_ms = Date.now() - startedAt;
+      // An update the customer starts meanwhile writes its job before its helper waits (120 s) for this
+      // lock: it goes first, the cleanup stops between deletions and runs at the next start.
+      const jobs = path.join(workerData.root, "jobs");
+      const updateStarting = () => { try { return fs.readdirSync(jobs).some(name => /^[a-f0-9-]{36}.json$/.test(name) && fs.statSync(path.join(jobs, name)).mtimeMs >= startedAt); } catch { return false; } };
       // A pre-upgrade helper may not implement the shared lease yet.
       const activeFile = path.join(workerData.root, "active-job.json");
       if (require("./update-helper.cjs").hasLiveUpdateHelper(workerData.root)) {
@@ -86,8 +95,10 @@ if (!isMainThread && workerData?.startupMaintenance) {
         if (!["complete", "error"].includes(status.phase)) { result.outcome = "update_running"; return; }
       }
       // This version's page has rendered: nothing an earlier update left behind is needed any more.
+      if (updateStarting()) { result.outcome = "update_running"; return; }
       say("backups");
-      const reclaimed = await require("./storage-reclaim.cjs").reclaimStorage(profile, { keepHelperRuntime: workerData.options.helperRuntime });
+      const reclaimed = await require("./storage-reclaim.cjs").reclaimStorage(profile, { keepHelperRuntime: workerData.options.helperRuntime, stopped: updateStarting });
+      if (reclaimed.stopped) { result.outcome = "update_running"; result.freed_mb = Math.round(reclaimed.freed_bytes / 1024 ** 2); return; }
       result.freed_mb = Math.round(reclaimed.freed_bytes / 1024 ** 2);
       result.removed_count = reclaimed.removed;
       if (reclaimed.failed) { result.outcome = "partial"; result.failed_count = reclaimed.failed; }

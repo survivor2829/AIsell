@@ -75,6 +75,24 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
     assert.ok(report, "a valid storage report"); for (const [key, value] of Object.entries({ freed_mb: 21000, free_mb: 26000, backups_before: 5, backups_after: 0, removed_count: 9, s_data_generated: 7538, browser_cache_mb: 160, some_new_step_ms: 42 }))
       assert.equal(report.details[key], value, key);
     for (const key of ["contact_name_mb", "Phone_count", "huge_mb"]) assert.ok(!(key in report.details), key);
+    // Right after an update the previous version's exit cleanup still holds the lock: the cleanup waits
+    // for it instead of giving up (760ae424 reported lock_busy with 4 backups left, 2026-11-30).
+    const busyProfile = path.join(root, "busy-profile"), busyRoot = path.join(busyProfile, "data/cloud-maintenance/components");
+    put(path.join(root, "busy-profile-update-backups", "old-set", "data.bin"));
+    fs.mkdirSync(busyRoot, { recursive: true });
+    const release = await require("./update-process-lock.cjs").acquireProcessLock(path.join(busyRoot, "maintenance.lock"), { timeoutMs: 0 });
+    setTimeout(release, 2000);
+    const waited = await require("./update-startup-maintenance.cjs").maintainAfterStartup(busyRoot, { profile: busyProfile, version: "1.3.86" });
+    assert.equal(waited.outcome, "done", JSON.stringify(waited));
+    assert.ok(waited.lock_wait_ms >= 1500, "it really waited: " + waited.lock_wait_ms);
+    assert.ok(!fs.existsSync(path.join(root, "busy-profile-update-backups", "old-set")), "old backup removed after the wait");
+    // An update the customer starts during the wait goes first; the cleanup leaves the rest for next time.
+    put(path.join(root, "busy-profile-update-backups", "second-set", "data.bin"));
+    const held = await require("./update-process-lock.cjs").acquireProcessLock(path.join(busyRoot, "maintenance.lock"), { timeoutMs: 0 });
+    setTimeout(() => { put(path.join(busyRoot, "jobs", "22222222-3333-4444-8555-666666666666.json"), 10); held(); }, 1500);
+    const yielded = await require("./update-startup-maintenance.cjs").maintainAfterStartup(busyRoot, { profile: busyProfile, version: "1.3.86" });
+    assert.equal(yielded.outcome, "update_running", JSON.stringify(yielded));
+    assert.ok(fs.existsSync(path.join(root, "busy-profile-update-backups", "second-set")), "nothing deleted while an update starts");
     console.log("storage-reclaim self-check passed");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
