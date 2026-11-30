@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 FOLDER = "billing-outbox"
@@ -30,6 +31,8 @@ _lock = threading.RLock()
 _open: dict = {}  # (data_dir, task, account) -> the run's file content
 _unsaved: dict = {}  # path -> content whose outcome could not be written yet
 _set_aside: set = set()  # unknown under this login, or refused: not tried again until the next start
+_inside: dict = {}  # (data_dir, task) -> how many times run_task is inside it (a cover runs inside its video)
+_held: dict = {}  # (data_dir, task) -> cancelled runs whose paid requests may still be under way
 _wake = threading.Event()
 _sender = None
 
@@ -121,6 +124,47 @@ def finish(data_dir, task_id, outcome) -> None:
     send_later(data_dir)
 
 
+def cancel(data_dir, task_id) -> None:
+    """The task was cancelled. Its current run ends here, so a restart is a new run. While run_task is inside it
+    a paid request may be on its way: a report sent now could reach the gateway first and leave that request's
+    charge open (real run 2026-11-30, half a second apart), so it waits until run_task has left.
+    Called again when a cancelled task is started again: calls made in between belong to neither attempt, and
+    from then on the open run is the new attempt's, whatever happens to it (pause, completion, a killed program)."""
+    key = (str(data_dir), task_id)
+    with _lock:  # one decision with running(): either it sees the hold, or we see that it has left
+        if _inside.get(key):
+            runs = {value["run"] for _path, value in _runs(data_dir) if value["task"] == task_id and not value.get("outcome")}
+            runs |= {value["run"] for open_key, value in _open.items() if open_key[:2] == key}
+            if runs:
+                _held.setdefault(key, set()).update(runs)
+        finish(data_dir, task_id, "failed")
+
+
+@contextmanager
+def running(data_dir, task_id, status_of):
+    """Around everything run_task does. On leaving, the task's real status ends the run that is still open."""
+    key = (str(data_dir), task_id)
+    with _lock:
+        _inside[key] = _inside.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        try:
+            status = status_of(task_id)
+        except Exception:
+            status = ""
+        with _lock:
+            _inside[key] -= 1
+            if not _inside[key]:
+                del _inside[key]
+                held = _held.pop(key, None)
+                outcome = {"completed": "succeeded", "failed": "failed", "cancelled": "failed"}.get(status, "")
+                if outcome:
+                    finish(data_dir, task_id, outcome)
+                elif held:
+                    send_later(data_dir)
+
+
 def resolve(data_dir, outcome_of) -> None:
     """At start: runs whose end was never saved (the program crashed or was closed at that moment)."""
     for task_id in {value["task"] for _path, value in _runs(data_dir) if not value.get("outcome")}:
@@ -171,6 +215,10 @@ def send(data_dir) -> bool:
                 continue
             if value.get("account") != owner or str(path) in _set_aside:
                 continue
+            with _lock:
+                # By run, never by path: the same folder can be spelled two ways (short names on Windows).
+                if any(value["run"] in runs for runs in _held.values()):
+                    continue
             # No lock while talking to the gateway: a run's file never changes again once it has an outcome.
             result, answer = _post({"jobId": job_id(value["task"], value["run"]), "outcome": value["outcome"], "durable": True})
             if result == "later":
