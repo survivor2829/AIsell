@@ -76,7 +76,7 @@ const productDisplayName = productBrand.displayName.replace(/版本$/u, "");
 
 type WechatIdentity = { account_id: string; nickname: string; avatar_url: string; synced_at: string };
 type LicenseStatus = { authorized: boolean; licenseId?: string; expiresAt?: string; code?: string; error?: string;
-  mode?: "account" | "license"; phone?: string; displayName?: string; setupRequired?: boolean; mustChangePassword?: boolean; updateError?: string; isAdmin?: boolean; demo?: boolean };
+  mode?: "account" | "license"; phone?: string; displayName?: string; setupRequired?: boolean; mustChangePassword?: boolean; updateError?: string; isAdmin?: boolean; isOwner?: boolean; isMember?: boolean; demo?: boolean };
 type AccountApi = {
   status: () => Promise<LicenseStatus>;
   login: (payload: { phone: string; password: string }) => Promise<LicenseStatus>;
@@ -770,7 +770,7 @@ export default function App() {
             </button>
             {accountMenuOpen && <div className="account-menu" role="menu">
               <div className="account-menu-status"><span>{license.mode === "account" ? "登录账号" : "软件授权"}</span><strong>{license.mode === "account" ? (license.phone || license.displayName || "已登录") : (license.licenseId || "已授权")}</strong></div>
-              {license.mode === "account" && license.isAdmin && <button role="menuitem" onClick={() => { setActive("account-admin"); setAccountMenuOpen(false); }}><UsersRound size={16} />账号管理</button>}
+              {license.mode === "account" && (license.isAdmin || license.isOwner) && <button role="menuitem" onClick={() => { setActive("account-admin"); setAccountMenuOpen(false); }}><UsersRound size={16} />{license.isAdmin ? "账号管理" : "团队账号"}</button>}
               <button role="menuitem" onClick={() => { setActive("contact-sync"); setAccountMenuOpen(false); }}><RefreshCw size={16} />重新同步微信</button>
               <button role="menuitem" onClick={() => { openFeedback(); setAccountMenuOpen(false); }}><MessageCircle size={16} />吐槽中心</button>
               <button role="menuitem" onClick={() => { setAccountMenuOpen(false); setSessionEntered(false);
@@ -795,7 +795,7 @@ export default function App() {
           {license.mode === "account" && license.authorized && license.demo && <TrialBanner onSignOut={() => { setSessionEntered(false);
             void window.xiaoxiAccount?.logout().then(setLicense); }} />}
           {rolePreferences.error && <p className="touch-notice" role="alert">{rolePreferences.error}</p>}
-          {active === "account-admin" && license.mode === "account" && license.isAdmin && <AccountManagementPage selfPhone={license.phone || ""} />}
+          {active === "account-admin" && license.mode === "account" && (license.isAdmin || license.isOwner) && <AccountManagementPage selfPhone={license.phone || ""} />}
           {active === "overview" && <AgentOverview preferences={rolePreferences.preferences} onOpenRole={selectRole}
             onStart={() => selectChild("production", "workspace")} workflowTasks={workflow.state.tasks as unknown as Record<string, unknown>[]} />}
           {activeGroup?.key === "business" && active !== "business" && <BusinessAssistantPage module={isBusinessModule(active) ? active : undefined} appearance={appearanceFor("business", visiblePreference("business").appearanceId)} onPersonalize={() => setPersonalizingRole("business")} onOpenModule={module => selectChild("business", module)} />}

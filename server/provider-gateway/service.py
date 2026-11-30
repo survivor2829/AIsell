@@ -66,6 +66,9 @@ ADMIN_BILLING_ROUTE = re.compile(re.escape(ADMIN_PREFIX) + r"/accounts/(\d{1,9})
 # Account management inside the desktop app: an administrator's session plus a short-lived ticket.
 APP_ADMIN_PREFIX = PREFIX + "/account/admin"
 APP_ADMIN_ACTIONS = {"reset-password", "status", "sign-out", "multi-device", "device-sign-out", "expires"}
+# Team management (user 2026-11-30): a main account manages its own sub-accounts; recharge stays with administrators.
+APP_TEAM_ACTIONS = (APP_ADMIN_ACTIONS - {"multi-device"}) | {"quota"}
+APP_ADMIN_ONLY_ACTIONS = {"recharge", "multi-device"}
 APP_ADMIN_ACCOUNT_ROUTE = re.compile(re.escape(APP_ADMIN_PREFIX) + r"/accounts/(\d{1,9})/([a-z-]{1,20})")
 # Free supplier routes never need credit: uploads, voice enrollment and avatar asset registration.
 UNMETERED_POST = ("/apimart/uploads/images", "/apimart/seedance2/private-avatar/assets", "/services/audio/tts/customization")
@@ -185,6 +188,7 @@ def _bounded_timeout(value, default=DEFAULT_UPSTREAM_TIMEOUT_SECONDS) -> int:
 
 # The trial account (accounts.DEMO_SUBJECT) is refused all paid work with this.
 DEMO_MESSAGE = "这是体验账号，只能看示例。开通正式账号后就能使用这个功能，请联系顾问开通。"
+QUOTA_MESSAGE = "子账号的算力额度用完了，请联系主账号调整额度。"
 
 class _NoProviderRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -266,6 +270,9 @@ class SessionStore:
         self._sessions: dict[bytes, tuple[float, str, str]] = {}
         self._lock = threading.Lock()
         self.receipts = None
+        # Set by the server: False once an account (or its main account) is disabled or expired, so every
+        # route that reads a session stops at once, not when the session runs out.
+        self.usable = None
 
     def _digest(self, token: str) -> bytes:
         return hmac.new(self.secret, token.encode("utf-8"), hashlib.sha256).digest()
@@ -297,9 +304,11 @@ class SessionStore:
         with self._lock:
             self._cleanup_locked(now)
             entry = self._sessions.get(digest)
-            if entry and entry[0] > now:
-                return entry[1]
-            return self.receipts.lookup_session(digest, now) if self.receipts is not None else None
+            subject = entry[1] if entry and entry[0] > now else (
+                self.receipts.lookup_session(digest, now) if self.receipts is not None else None)
+        if subject and self.usable is not None and not self.usable(subject):
+            return None
+        return subject
 
     def install(self, token: str) -> str:
         """Which computer a session belongs to; '' for sessions from before computers were recorded."""
@@ -745,6 +754,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.receipts = ReceiptStore(config.receipt_db_path or ":memory:", config.sessions.secret)
         config.sessions.receipts = self.receipts
         self.accounts = AccountStore(self.receipts.db, self.receipts.lock, config.sessions.secret)
+        config.sessions.usable = self.accounts.usable_subject
         self.admin_tickets_lock = threading.Lock()
         self.admin_tickets = {}
         self.billing = Billing(self.receipts.db, self.receipts.lock, markup=config.billing_markup,
@@ -1513,9 +1523,7 @@ class Handler(BaseHTTPRequestHandler):
         return value
 
     def _session(self) -> bool:
-        value = self.headers.get("Authorization", "")
-        match = re.fullmatch(r"Bearer\s+(.+)", value, re.I)
-        return bool(match and self.config.sessions.validate(match.group(1).strip()))
+        return self._session_subject() is not None
 
     def _client_address(self):
         """The customer's address. Requests arrive from the local proxy, which states it in this header
@@ -1562,7 +1570,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json_result(429, {"error": "account_rate_limited", "message": ACCOUNT_RATE_MESSAGE},
                                          {"Content-Type": "application/json; charset=utf-8", "Retry-After": str(limit["retry_after"]),
                                           "X-Xiaoxi-Error-Origin": "gateway_rate_limit"})  # the origin existing clients already back off on
-            balance = self.server.billing.balance(subject)["balance"]
+            state = self.server.billing.balance(subject)
+            balance = state["balance"]
+            if state.get("quotaReached") and (state["unblocked"] or balance > 0):
+                # Same error every client already stops on (a new code would read as a supplier fault); the reason
+                # lets an updated client tell the person to ask their main account instead of customer service.
+                return self._json_result(402, {"error": "credit_exhausted", "reason": "member_quota", "message": QUOTA_MESSAGE, "balance": balance},
+                                         {"Content-Type": "application/json; charset=utf-8"})
         except Exception:
             return None
         return self._json_result(402, {"error": "credit_exhausted", "message": CREDIT_MESSAGE, "balance": balance},
@@ -1708,7 +1722,7 @@ class Handler(BaseHTTPRequestHandler):
         if not subject:
             self._reply_json(401, {"error": "session_required"})
             return None
-        if not self.server.accounts.is_admin(subject):
+        if self.server.accounts.role(subject) not in ("admin", "owner"):
             self._reply_json(403, {"error": "admin_required"})
             return None
         if not self.server.admin_ticket_valid(self.headers.get("X-Xiaoxi-Admin-Ticket", ""), subject):
@@ -1730,19 +1744,112 @@ class Handler(BaseHTTPRequestHandler):
         return self._reply_json(200, {"ok": True, "ticket": self.server.issue_admin_ticket(subject), "expiresIn": ADMIN_TICKET_SECONDS})
 
     def _app_admin(self, method, route):
+        """In-app management. An administrator sees and manages every customer account, recharges and reads every
+        trail; a main account sees itself and its sub-accounts and manages the sub-accounts only."""
         subject = self._app_admin_subject()
         if not subject:
             return None
-        if route == APP_ADMIN_PREFIX + "/accounts":
-            return self._accounts_admin_apply(method, ADMIN_PREFIX + "/accounts", acting_subject=subject)
-        matched = APP_ADMIN_ACCOUNT_ROUTE.fullmatch(route)
-        if method != "POST" or not matched or matched.group(2) not in APP_ADMIN_ACTIONS:
-            return self._reply_json(404, {"error": "not_found"})
-        return self._accounts_admin_apply(method, f"{ADMIN_PREFIX}/accounts/{matched.group(1)}/{matched.group(2)}", acting_subject=subject)
+        accounts, billing = self.server.accounts, self.server.billing
+        role = accounts.role(subject)
+        me = accounts.by_subject(subject)
+        query = parse_qs(urlsplit(self.path).query)
 
-    def _accounts_admin_apply(self, method, route, acting_subject=None):
+        def number(name):
+            value = query.get(name, [""])[0]
+            return int(value) if re.fullmatch(r"\d{1,12}", value) else None
+
+        try:
+            if method == "GET":
+                if route == APP_ADMIN_PREFIX + "/accounts":
+                    rows = accounts.admin_list(lambda _: {}, owner_id=None if role == "admin" else me["id"])
+                    usage = billing.team_usage([row["subject"] for row in rows])
+                    for row in rows:
+                        row["usage"] = usage[row["subject"]]
+                        if not row["parentId"] and not row["isAdmin"] and not accounts.is_demo(row["subject"]):
+                            row["balance"] = billing.peek_balance(row["subject"])
+                        del row["subject"]
+                        if role != "admin":
+                            # The operator's own records about this customer stay with the operator.
+                            del row["limits"], row["converted"]
+                            if row["id"] == me["id"]:
+                                row["note"] = ""
+                    return self._reply_json(200, {"ok": True, "role": role, "selfId": me["id"], "accounts": rows})
+                if route == APP_ADMIN_PREFIX + "/events":
+                    return self._reply_json(200, {"ok": True, "events": accounts.events(subject, number("accountId"), number("before"))})
+                if route == APP_ADMIN_PREFIX + "/charges":
+                    account_id = number("accountId")
+                    if account_id and account_id != me["id"]:
+                        target = accounts.managed(subject, account_id)
+                        people = {target["subject"]: target["id"]}
+                    elif role == "owner" or account_id == me["id"]:
+                        owner, members = accounts.team(subject)
+                        people = {owner["subject"]: owner["id"], **{member["subject"]: member["id"] for member in members}}
+                        if account_id:
+                            people = {subject: me["id"]}
+                    else:
+                        people = None  # an administrator with no filter: everyone's newest charges
+                    found = billing.charges(None if people is None else list(people), number("before"))
+                    if people is None:
+                        ids = accounts.ids_by_subject([charge["subject"] for charge in found["charges"]])
+                        people = ids
+                    for charge in found["charges"]:
+                        charge["accountId"] = people.get(charge.pop("subject"))
+                    if role != "admin":
+                        for entry in found["ledger"]:
+                            entry.pop("note")
+                    return self._reply_json(200, {"ok": True, **found})
+                return self._reply_json(404, {"error": "not_found"})
+            if method != "POST":
+                return self._reply_json(404, {"error": "not_found"})
+            if route == APP_ADMIN_PREFIX + "/accounts":
+                body = self._read_json()
+                expires = body.get("expiresAt")
+                expires = float(expires) if isinstance(expires, (int, float)) and not isinstance(expires, bool) else None
+                parent = body.get("parentId")
+                if role == "owner" or parent is not None:
+                    owner_id = me["id"] if role == "owner" else parent
+                    if type(owner_id) is not int:
+                        raise AccountError("owner_invalid")
+                    account = accounts.create_member(subject, owner_id, body.get("phone"), body.get("password"), body.get("displayName", ""),
+                                                     body.get("note", ""), expires, body.get("quotaPoints"))
+                    return self._reply_json(200, {"ok": True, "id": account["id"]})
+                return self._accounts_admin_apply("POST", ADMIN_PREFIX + "/accounts", acting_subject=subject, body=body)
+            matched = APP_ADMIN_ACCOUNT_ROUTE.fullmatch(route)
+            allowed = APP_TEAM_ACTIONS | (APP_ADMIN_ONLY_ACTIONS if role == "admin" else set())
+            if not matched or matched.group(2) not in allowed:
+                return self._reply_json(404, {"error": "not_found"})
+            account_id, action = int(matched.group(1)), matched.group(2)
+            target = accounts.managed(subject, account_id)
+            if action in ("quota", "recharge"):
+                # A sub-account's top-up lands in its main account, so that account is checked too.
+                pool = accounts.team(target["subject"], usable=False)[0] if action == "recharge" else target
+                for checked in (target, pool):
+                    if checked["subject"] == subject:
+                        raise AccountError("cannot_change_self", 400)
+                    if checked["is_admin"]:
+                        raise AccountError("admin_protected", 403)
+            if action == "quota":
+                body = self._read_json()
+                accounts.set_quota(subject, account_id, body.get("quotaPoints"))
+                return self._reply_json(200, {"ok": True, "id": account_id})
+            if action == "recharge":
+                body = self._read_json()
+                points = body.get("points")
+                balance, applied = billing.recharge_once(target["subject"], points=points, note=str(body.get("note") or "软件内调整")[:200],
+                                           request_id=body.get("requestId", ""))
+                if applied:
+                    accounts.log(subject, account_id, "recharge", {"points": points, "note": str(body.get("note") or "")[:200], "balance": balance})
+                return self._reply_json(200, {"ok": True, "balance": balance})
+            return self._accounts_admin_apply("POST", f"{ADMIN_PREFIX}/accounts/{account_id}/{action}", acting_subject=subject)
+        except AccountError as error:
+            return self._reply_json(error.status, {"error": error.code})
+        except (ValueError, UnicodeError, json.JSONDecodeError):
+            return self._reply_json(400, {"error": "invalid_admin_request"})
+
+    def _accounts_admin_apply(self, method, route, acting_subject=None, body=None):
         accounts = self.server.accounts
         billing = self.server.billing
+        actor = acting_subject or ""  # "" is the SSH-only page, recorded as 服务器后台
         try:
             if method == "GET":
                 detail = ADMIN_BILLING_ROUTE.fullmatch(route)
@@ -1752,24 +1859,29 @@ class Handler(BaseHTTPRequestHandler):
                 # The in-app page manages logins only; money stays on the SSH-only page.
                 usage = (lambda subject: {}) if acting_subject else (lambda subject: {**self.server.receipts.usage(subject), "billing": billing.summary(subject)})
                 return self._reply_json(200, {"ok": True, "accounts": accounts.admin_list(usage)})
-            body = self._read_json()
+            body = self._read_json() if body is None else body
             billing_action = ADMIN_ACCOUNT_ROUTE.fullmatch(route)
             if billing_action and billing_action.group(2) in ("recharge", "billing-access"):
                 subject = accounts.admin_subject(int(billing_action.group(1)))
                 if billing_action.group(2) == "recharge":
                     amount, points = body.get("amountCny"), body.get("points")
-                    balance = billing.recharge(subject, amount_cny=amount if amount is not None else None,
+                    balance, applied = billing.recharge_once(subject, amount_cny=amount if amount is not None else None,
                                                points=points if amount is None else None, note=body.get("note", ""),
                                                request_id=body.get("requestId", ""))
+                    if applied:
+                        accounts.log(actor, int(billing_action.group(1)), "recharge",
+                                 {"amountCny": amount, "points": points if amount is None else None, "note": str(body.get("note") or "")[:200], "balance": balance})
                     return self._reply_json(200, {"ok": True, "balance": balance})
                 if not isinstance(body.get("unblocked"), bool):
                     raise ValueError("unblocked")
                 billing.set_unblocked(subject, body["unblocked"])
+                accounts.log(actor, int(billing_action.group(1)), "billing_access", {"unblocked": body["unblocked"]})
                 return self._reply_json(200, {"ok": True, **billing.summary(subject)})
             if route == ADMIN_PREFIX + "/accounts":
                 expires = body.get("expiresAt")
                 account = accounts.admin_create(body.get("phone"), body.get("password"), body.get("displayName", ""), body.get("note", ""),
                                                 float(expires) if isinstance(expires, (int, float)) and not isinstance(expires, bool) else None)
+                accounts.log(actor, account["id"], "create", {"phone": account["phone"], "expiresAt": account["expires_at"]})
                 return self._reply_json(200, {"ok": True, "id": account["id"]})
             account_id, action = ADMIN_ACCOUNT_ROUTE.fullmatch(route).groups()
             if acting_subject:
@@ -1786,20 +1898,25 @@ class Handler(BaseHTTPRequestHandler):
                     self.config.sessions.revoke_subject(account["subject"], keep_install=kept)
                 elif kept == "":
                     self.config.sessions.revoke_subject(account["subject"])
+                accounts.log(actor, account["id"], "multi_device", {"enabled": body.get("enabled")})
                 return self._reply_json(200, {"ok": True, "id": account["id"]})
             if action == "device-sign-out":
                 account, install = accounts.admin_remove_device(int(account_id), body.get("deviceId"))
                 self.config.sessions.revoke_subject(account["subject"], install_id=install)
                 # Sessions from before computers were recorded cannot be told apart, so they end too.
                 self.config.sessions.revoke_subject(account["subject"], install_id="")
+                accounts.log(actor, account["id"], "device_sign_out", {"computer": (install or "")[-4:].upper()})
                 return self._reply_json(200, {"ok": True, "id": account["id"]})
             if action == "expires":
+                previous = accounts.managed(acting_subject, int(account_id))["expires_at"] if acting_subject else None
                 account = accounts.admin_set_expiry(int(account_id), body.get("expiresAt"))
                 if account["expires_at"] and account["expires_at"] <= time.time():
                     self.config.sessions.revoke_subject(account["subject"])
+                accounts.log(actor, account["id"], "expires", {"from": previous, "to": account["expires_at"]})
                 return self._reply_json(200, {"ok": True, "id": account["id"]})
             if action == "admin":
                 account = accounts.admin_set_admin(int(account_id), body.get("enabled"))
+                accounts.log(actor, account["id"], "admin", {"enabled": body.get("enabled")})
                 return self._reply_json(200, {"ok": True, "id": account["id"]})
             if action == "reset-password":
                 account = accounts.admin_reset_password(int(account_id), body.get("password"))
@@ -1810,6 +1927,8 @@ class Handler(BaseHTTPRequestHandler):
             # Disabling, resetting or signing out ends the customer's current session immediately.
             if action != "status" or account["status"] == "disabled":
                 self.config.sessions.revoke_subject(account["subject"])
+            # The new password itself is never written to the trail.
+            accounts.log(actor, account["id"], action.replace("-", "_"), {"to": account["status"]} if action == "status" else {})
             return self._reply_json(200, {"ok": True, "id": account["id"]})
         except AccountError as error:
             return self._reply_json(error.status, {"error": error.code})
@@ -2545,7 +2664,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply_json(200, {"ok": True, "account": AccountStore.public(account)})
         if route == ADMIN_PREFIX + "/accounts" or ADMIN_BILLING_ROUTE.fullmatch(route):
             return self._accounts_admin("GET", route)
-        if route == APP_ADMIN_PREFIX + "/accounts":
+        if route in (APP_ADMIN_PREFIX + "/accounts", APP_ADMIN_PREFIX + "/events", APP_ADMIN_PREFIX + "/charges"):
             return self._app_admin("GET", route)
         if route == PREFIX + "/billing/balance":
             return self._billing_customer("GET")

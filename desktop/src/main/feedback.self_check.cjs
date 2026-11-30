@@ -327,4 +327,29 @@ async function nicknameCheck() {
   } finally { controller.stop(); fs.rmSync(root, { recursive: true, force: true }); }
 }
 
-main().then(nicknameCheck).then(() => console.log("feedback nickname self-check passed")).catch((error) => { console.error(error); process.exitCode = 1; });
+// 大家的声音 counts (2026-11-30): only numbers and well-formed public names reach the page; a failure keeps the last numbers.
+async function statsCheck() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-stats-check-"));
+  const safeStorage = { isEncryptionAvailable: () => true, encryptString: (value) => Buffer.from("enc:" + value), decryptString: (value) => value.toString().slice(4) };
+  let reply = null;
+  const transport = { close() {}, async request(route) {
+    if (route !== "/v1/feedback/stats" || !reply) throw new Error("cloud_http_404");
+    return reply;
+  } };
+  const controller = createFeedbackController({ rootDir: root, config: { enabled: true }, version: "1.0.0", buildId: "t", safeStorage, transport, identity: () => null });
+  try {
+    assert.equal(await controller.publicStats(), null, "an older server without the counts shows no board");
+    reply = { total: 3, people: 2, statuses: { pending: 1, resolved: 2, extra: 9 }, days: [{ date: "2026-11-30", count: 3 }, { date: "bad", count: 1 }],
+      ranking: [{ nickname: "深圳王总", avatarSeed: "0123456789ab", count: 2, installId: "leak" }, { nickname: "<b>坏名字</b>", count: 1 }, { nickname: "稳重的技术员·69", count: 1 }] };
+    const stats = await controller.publicStats();
+    assert.deepEqual(stats.statuses, { pending: 1, in_progress: 0, resolved: 2 });
+    assert.deepEqual(stats.days, [{ date: "2026-11-30", count: 3 }]);
+    assert.deepEqual(stats.ranking, [{ nickname: "深圳王总", count: 2, avatarSeed: "0123456789ab" }, { nickname: "稳重的技术员·69", count: 1 }], "only public names and counts");
+    reply = null;
+    const stale = await controller.publicStats();
+    assert.equal(stale.total, 3, "a failed refresh keeps the last numbers");
+    assert.equal(stale.error, "stale");
+  } finally { controller.stop(); fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+main().then(nicknameCheck).then(statsCheck).then(() => console.log("feedback nickname and stats self-check passed")).catch((error) => { console.error(error); process.exitCode = 1; });

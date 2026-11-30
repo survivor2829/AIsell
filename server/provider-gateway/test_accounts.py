@@ -172,8 +172,8 @@ class AccountTest(unittest.TestCase):
 
     def test_app_account_management_needs_an_administrator_and_a_fresh_password(self):
         customer = self.new_account("13800000002")
+        # A main account may open management (for its own team only, see test_teams); a ticket is still required.
         plain = self.session(INSTALL_B, phone="13800000002", password="abc12345")[1]["token"]
-        self.assertEqual(403, self.app_call("/ticket", {"password": "abc12345"}, plain)[0])
         self.assertEqual(403, self.app_call("/accounts", token=plain)[0])
         admin_id, token = self.admin_session()
         self.assertEqual(403, self.app_call("/accounts", token=token)[0], "no ticket yet")
@@ -182,15 +182,16 @@ class AccountTest(unittest.TestCase):
         self.assertEqual(200, status, granted)
         ticket = granted["ticket"]
         self.assertEqual(403, self.app_call("/accounts", token=plain, ticket=ticket)[0], "a ticket belongs to one administrator")
-        self.assertEqual({}, self.app_call("/accounts", token=token, ticket=ticket)[1]["accounts"][0]["usage"])
+        self.assertEqual(0, self.app_call("/accounts", token=token, ticket=ticket)[1]["accounts"][0]["usage"]["totalPoints"])
         self.assertEqual(200, self.app_call(f"/accounts/{customer}/multi-device", {"enabled": True}, token, ticket)[0])
         self.assertTrue(self.listed(customer)["multiDevice"])
-        self.assertEqual(404, self.app_call(f"/accounts/{customer}/recharge", {"amountCny": 1}, token, ticket)[0])
+        self.assertEqual(400, self.app_call(f"/accounts/{customer}/recharge", {"amountCny": 1}, token, ticket)[0], "points only in the app")
         self.assertEqual(404, self.app_call(f"/accounts/{customer}/admin", {"enabled": True}, token, ticket)[0])
         self.assertFalse(self.listed(customer)["isAdmin"])
         self.assertEqual(400, self.app_call(f"/accounts/{admin_id}/status", {"status": "disabled"}, token, ticket)[0])
         self.assertEqual(200, self.admin_action(admin_id, "admin", {"enabled": False})[0])
-        self.assertEqual(403, self.app_call("/accounts", token=token, ticket=ticket)[0], "losing the role ends the ticket")
+        listed = self.app_call("/accounts", token=token, ticket=ticket)[1]["accounts"]
+        self.assertEqual([admin_id], [item["id"] for item in listed], "losing the role narrows the view to the own team")
 
 
     def test_license_converts_once_into_a_phone_account_with_the_same_identity(self):

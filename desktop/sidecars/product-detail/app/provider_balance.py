@@ -14,6 +14,7 @@ from typing import Any
 
 API_BALANCE_MESSAGE = "API余额不足，请联系客服处理后再试。"
 CREDIT_MESSAGE = "算力已用完，请联系客服充值后继续使用。"
+MEMBER_QUOTA_MESSAGE = "子账号的算力额度用完了，请联系主账号调整额度。"
 
 _SUPPLIER_BALANCE = re.compile(
     r"insufficient[_\s-]*(?:account[_\s-]*)?(?:balance|quota|user[_\s-]*quota|funds|credit)"
@@ -40,5 +41,5 @@ def balance_message(body: Any) -> str:
         except (TypeError, ValueError):
             text = ""
     if isinstance(body, dict) and body.get("error") == "credit_exhausted":
-        return CREDIT_MESSAGE
+        return MEMBER_QUOTA_MESSAGE if body.get("reason") == "member_quota" else CREDIT_MESSAGE
     return API_BALANCE_MESSAGE if _SUPPLIER_BALANCE.search(text) else ""

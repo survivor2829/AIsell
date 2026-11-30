@@ -70,6 +70,15 @@ async function main() {
     assert.equal(login.ready, true);
     assert.deepEqual([sessions.at(-1).phone, sessions.at(-1).password], ["13900139000", "start2026"]);
     assert.equal(store.status().isAdmin, true, "the administrator flag reaches the account menu");
+    assert.deepEqual([store.status().isOwner, store.status().isMember], [false, false]);
+    reply.body.account = { ...reply.body.account, isAdmin: false, isOwner: true };
+    await client.login({ phone: "13900139000", password: "start2026" });
+    assert.deepEqual([store.status().isAdmin, store.status().isOwner], [false, true], "a main account gets the 团队账号 menu");
+    // Team accounts: a sub-account past its cap is told to ask its main account, not customer service.
+    const { creditMessage, CREDIT_MESSAGE, supplierBalanceRefused } = require("./provider-balance.cjs");
+    assert.match(creditMessage({ error: "credit_exhausted", reason: "member_quota" }), /主账号/u);
+    assert.equal(creditMessage({ error: "credit_exhausted" }), CREDIT_MESSAGE);
+    assert.equal(supplierBalanceRefused({ error: "credit_exhausted", reason: "member_quota", message: "额度用完了" }), false, "never read as a supplier fault");
     // Account management: nothing is sent without a ticket, the ticket stays in the main process, a refusal drops it.
     assert.deepEqual(await client.adminRequest("GET", "/accounts"), { ok: false, error: "admin_ticket_required" });
     assert.equal(lastAdminHeaders, null);

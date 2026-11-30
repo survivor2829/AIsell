@@ -3,6 +3,7 @@ import { ChevronDown, ImageIcon, MessageCircle, RefreshCw, Send, X } from "lucid
 import { FeedbackImages, useFeedbackImages } from "./FeedbackImages";
 import { CartoonAvatar } from "./CartoonAvatar";
 import { NicknameDialog, type NicknameState } from "./NicknameDialog";
+import { CommunityBoard, type CommunityStats } from "./CommunityBoard";
 import { characterAsset } from "./role-appearance";
 import "./feedback-center.css";
 
@@ -24,7 +25,7 @@ type Result = { ok: boolean; data?: FeedbackState; error?: string };
 declare global {
   interface Window {
     xiaoxiFeedback?: {
-      publicList(offset: number): Promise<Result>; withdraw(id: string): Promise<Result>;
+      publicList(offset: number): Promise<Result>; publicStats(): Promise<{ ok: boolean; data?: CommunityStats | null }>; withdraw(id: string): Promise<Result>;
       adminAvailable(): Promise<{ ok: boolean; data?: { available: boolean } }>;
       adminList(value: { offset: number; status: string }): Promise<{ ok: boolean; data?: AdminPage; error?: string }>;
       adminUpdate(value: { id: string; status: string; officialReply: string; hidden: boolean }): Promise<{ ok: boolean; error?: string }>;
@@ -54,6 +55,7 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
 }) {
   const [state, setState] = useState<FeedbackState>();
   const [draft, setDraft] = useState<Draft>();
+  const [stats, setStats] = useState<CommunityStats | null>(null);
   const [tab, setTab] = useState<"compose" | "mine" | "community" | "admin">("compose");
   const [adminAvailable, setAdminAvailable] = useState(false);
   const [adminPage, setAdminPage] = useState<AdminPage>();
@@ -135,6 +137,8 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
   const loadPublic = useCallback(async (offset = 0) => {
     if (!window.xiaoxiFeedback || publicPending.current) return;
     publicPending.current = true; setListBusy(true);
+    // The counts come from their own route; an older server without it just shows no board.
+    void window.xiaoxiFeedback.publicStats?.().then(result => { if (result?.ok && result.data) setStats(result.data); }).catch(() => {});
     try { const result = await window.xiaoxiFeedback.publicList(offset); if (!result.ok || !result.data) throw new Error(result.error); receive(result.data); }
     catch { setError("读取公开反馈失败，请重试。"); }
     finally { publicPending.current = false; setListBusy(false); }
@@ -244,6 +248,7 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
           {item.error && <div className="feedback-item-error"><p>{item.error}</p>{item.delivery === "failed" && item.retryable && <button className="secondary-button" disabled={busy || !state.enabled} onClick={() => void retry(item.id)}>重新发送</button>}</div>}
         </li>)}</ol>}
     </div> : tab === "community" ? <div id={id + "-community"} role="tabpanel" aria-labelledby={id + "-community-tab"}>
+      {stats && stats.total > 0 && <CommunityBoard stats={stats} me={state?.nickname?.value} />}
       <div className="feedback-list-toolbar"><p>{state?.enabled && <span className="feedback-nickname">{state.nickname?.value ? <>我的昵称 <strong>{state.nickname.value}</strong>{state.nickname.pending && "（联网后保存）"}</> : "还没有昵称"}<button type="button" onClick={() => setNicknameOpen(true)}>{state.nickname?.value ? "修改" : "起个名字"}</button> · </span>}共 {state?.community?.total || 0} 条{state?.community?.lastRefresh && " · 最近同步：" + date(state.community.lastRefresh)}</p><button className="secondary-button" disabled={listBusy} onClick={() => void loadPublic(state?.community?.offset || 0)}><RefreshCw size={16} />{listBusy ? "正在刷新…" : "刷新反馈"}</button></div>
       {state?.community?.error && <p className="feedback-note" role="status">{state.community.error}</p>}
       {!state?.community?.items.length ? <div className="feedback-empty"><MessageCircle size={32} /><h2>{listBusy ? "正在读取公开反馈…" : "还没有公开反馈"}</h2><p>公开分享你的想法，让大家一起看到进展。</p></div> :

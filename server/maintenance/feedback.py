@@ -185,15 +185,19 @@ class FeedbackStoreMixin:
             db.execute("""INSERT INTO nicknames (install_id,nickname,nickname_key,token_hash,updated) VALUES (?,?,?,?,?)
                 ON CONFLICT(install_id) DO UPDATE SET nickname=excluded.nickname,nickname_key=excluded.nickname_key,updated=excluded.updated""",
                        (body["installId"], nickname, key, token_hash, now))
+        self._stats_cache = None
         return {"nickname": nickname, "updatedAt": now}
 
     def nicknames_for(self, install_ids):
         ids = [value for value in dict.fromkeys(install_ids) if value]
-        if not ids:
-            return {}
+        found = {}
         with self.connect() as db:
-            return {row["install_id"]: row["nickname"] for row in db.execute(
-                "SELECT install_id,nickname FROM nicknames WHERE install_id IN (" + ",".join("?" for _ in ids) + ")", ids)}
+            # Chunked so a large user base stays under SQLite's variable limit.
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                found.update({row["install_id"]: row["nickname"] for row in db.execute(
+                    "SELECT install_id,nickname FROM nicknames WHERE install_id IN (" + ",".join("?" for _ in chunk) + ")", chunk)})
+        return found
 
     def install_for_nickname(self, nickname):
         """The computer holding this nickname (case and width ignored), or None."""
@@ -208,6 +212,7 @@ class FeedbackStoreMixin:
     def release_nickname(self, body):
         """Administrator only: frees a computer's nickname and its claim secret, so a computer that lost
         its local secret (feedback state reset) can name itself again."""
+        self._stats_cache = None
         if not isinstance(body, dict) or not UUID.fullmatch(str(body.get("installId", ""))):
             raise ValueError("nickname_release")
         with self.connect() as db:
@@ -314,6 +319,61 @@ class FeedbackStoreMixin:
                           "receivedAt": row["received"], "updatedAt": row["updated"], "status": row["status"], "officialReply": row["official_reply"],
                           **persona})
         return {"items": items, "total": total}
+
+    STATS_RANKING = 100
+
+    def feedback_stats(self, now=None, days=30):
+        """Counts behind 大家的声音 (user 2026-11-30): every feedback counts, public or not, but only numbers leave
+        the server; a post the developer hid from the public list is left out. People are grouped by computer.
+        The anonymous route is cached until a feedback or nickname changes or the Beijing day turns."""
+        now = int(time.time() if now is None else now)
+        beijing = 8 * 3600
+        today = (now + beijing) // 86400
+        with self.connect() as db:
+            # Every feedback change raises its row's updated by at least one, so the sum moves; nickname writes clear the cache.
+            signature = (today, days, tuple(db.execute("SELECT COUNT(*),SUM(updated),SUM(hidden) FROM feedback").fetchone()))
+        cached = getattr(self, "_stats_cache", None)
+        if cached and cached[0] == signature:
+            return cached[1]
+        result = self._feedback_stats(today, days)
+        self._stats_cache = (signature, result)
+        return result
+
+    def _feedback_stats(self, today, days):
+        beijing = 8 * 3600
+        first = today - days + 1
+        per_day = [0] * days
+        statuses = {state: 0 for state in STATES}
+        people = {}
+        with self.connect() as db:
+            rows = db.execute("SELECT id,received,status,body FROM feedback WHERE hidden=0").fetchall()
+        for row in rows:
+            statuses[row["status"]] = statuses.get(row["status"], 0) + 1
+            day = (row["received"] + beijing) // 86400
+            if first <= day <= today:
+                per_day[day - first] += 1
+            try:
+                install_id = (json.loads(row["body"]).get("client") or {}).get("installId")
+            except (TypeError, ValueError):
+                install_id = None
+            person = people.setdefault(install_id or row["id"], {"count": 0, "last": 0})
+            person["count"] += 1
+            person["last"] = max(person["last"], row["received"])
+        key, chosen = self.persona_key(), self.nicknames_for(list(people))
+        ranking = []
+        for source, person in people.items():
+            persona = feedback_persona(source, key)
+            if chosen.get(source):
+                persona["nickname"] = chosen[source]
+            ranking.append({**persona, "count": person["count"], "last": person["last"]})
+        ranking.sort(key=lambda item: (-item["count"], -item["last"]))
+        people_count = len(ranking)
+        ranking = ranking[:self.STATS_RANKING]
+        for item in ranking:
+            del item["last"]
+        return {"total": len(rows), "people": people_count, "statuses": statuses, "ranking": ranking,
+                "days": [{"date": time.strftime("%Y-%m-%d", time.gmtime((first + index) * 86400)), "count": count}
+                         for index, count in enumerate(per_day)]}
 
     def feedback_statuses(self, body):
         if not isinstance(body, dict) or not isinstance(body.get("items"), list) or not 1 <= len(body["items"]) <= 100:

@@ -733,11 +733,15 @@ function createPreloadApis(ipcRenderer) {
       adminList: () => ipcRenderer.invoke("account:admin-list"),
       adminCreate: (payload) => ipcRenderer.invoke("account:admin-create", {
         phone: String(payload?.phone || ""), password: String(payload?.password || ""), displayName: String(payload?.displayName || ""),
-        note: String(payload?.note || ""), expiresAt: Number.isFinite(payload?.expiresAt) ? payload.expiresAt : null
+        note: String(payload?.note || ""), expiresAt: Number.isFinite(payload?.expiresAt) ? payload.expiresAt : null,
+        parentId: payload?.parentId, quotaPoints: payload?.quotaPoints
       }),
+      adminEvents: (payload) => ipcRenderer.invoke("account:admin-events", { accountId: payload?.accountId, before: payload?.before }),
+      adminCharges: (payload) => ipcRenderer.invoke("account:admin-charges", { accountId: payload?.accountId, before: payload?.before }),
       adminAction: (payload) => ipcRenderer.invoke("account:admin-action", {
         id: payload?.id, action: String(payload?.action || ""), enabled: payload?.enabled, status: payload?.status,
-        deviceId: payload?.deviceId, password: payload?.password, expiresAt: payload?.expiresAt
+        deviceId: payload?.deviceId, password: payload?.password, expiresAt: payload?.expiresAt,
+        quotaPoints: payload?.quotaPoints, points: payload?.points, note: payload?.note, requestId: payload?.requestId
       }),
       onChanged: (callback) => {
         const handler = () => callback();

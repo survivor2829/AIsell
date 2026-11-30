@@ -35,9 +35,51 @@
 .account-admin-more, .account-admin-detail button { padding: 6px 13px; border: 1px solid var(--admin-line); border-radius: 7px; background: #fff; color: inherit; font-size: 13px; }
 .account-admin-detail { padding: 2px 4px 16px; }
 .account-admin-detail h2 { margin: 0 0 8px; font-size: 14px; }
+.account-admin-detail > p.account-admin-muted { margin-bottom: 14px; }
 .account-admin-detail ul { display: grid; gap: 6px; margin: 0 0 14px; padding: 0; list-style: none; }
 .account-admin-detail li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; font-size: 13px; color: var(--admin-muted); }
 .account-admin-detail li span:first-child { min-width: 86px; color: #1d1412; font-weight: 700; }
 .account-admin-detail li button { margin-left: auto; }
 .account-admin-actions { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
 @media (max-width: 860px) { .account-admin-summary { grid-template-columns: 1fr auto; } .account-admin-facts { grid-column: 1 / -1; grid-row: 2; } }
+/* Team accounts (2026-11-30): main-account board, sub-accounts under their main account, and the trail. */
+.account-admin-head h1 { margin: 0; }
+.account-admin-head-tools { display: flex; align-items: center; gap: 12px; }
+.account-admin-head-tools .account-admin-mode button { display: inline-flex; align-items: center; gap: 6px; }
+.account-admin-primary { display: inline-flex; align-items: center; gap: 6px; }
+.account-team-board { display: grid; gap: 12px; margin-bottom: 18px; }
+.account-team-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.account-team-tile { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border: 1px solid var(--admin-line); border-radius: 12px; background: #fff; }
+.account-team-tile i { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: #f1ecea; color: #5a4d49; }
+.account-team-tile.is-brand i { background: #fff0f0; color: var(--admin-red); }
+.account-team-tile.is-warn i { background: #fff4e0; color: #8a5a00; }
+.account-team-tile div { display: grid; gap: 2px; }
+.account-team-tile strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+.account-team-tile span { color: var(--admin-muted); font-size: 13px; }
+.account-team-usage { margin: 0; padding: 14px 16px; border: 1px solid var(--admin-line); border-radius: 12px; background: #fff; }
+.account-team-usage figcaption { margin-bottom: 10px; font-size: 14px; font-weight: 700; }
+.account-team-usage ol { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; max-height: 232px; overflow: auto; }
+.account-team-usage li { display: grid; grid-template-columns: minmax(90px, 140px) 1fr auto; align-items: center; gap: 10px; font-size: 13px; }
+.account-team-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-team-name em { margin-left: 6px; padding: 0 6px; border-radius: 4px; background: #f1ecea; color: #5a4d49; font-size: 11px; font-style: normal; }
+.account-team-bar, .account-quota-bar { position: relative; height: 10px; border-radius: 5px; background: #f4efed; overflow: hidden; }
+.account-team-bar span, .account-quota-bar span { position: absolute; inset: 0 auto 0 0; border-radius: 5px; background: var(--admin-red); }
+.account-team-usage strong { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.account-quota { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.account-quota .account-quota-bar { width: 72px; height: 8px; }
+.account-quota .account-quota-bar span { background: #3b7d57; }
+.account-quota.is-full { color: #a4001a; font-weight: 700; }
+.account-quota.is-full .account-quota-bar span { background: #a4001a; }
+.account-admin-row.is-member .account-admin-summary { padding-left: 28px; background: linear-gradient(90deg, transparent 12px, var(--admin-line) 12px, var(--admin-line) 14px, transparent 14px); }
+.account-admin-row.is-member .account-admin-detail { padding-left: 28px; }
+.account-admin-actions label input[aria-invalid="true"] { border-color: #a4001a; }
+.account-trail-tools { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.account-trail-filter, .account-trail-more, .account-admin-error button { padding: 5px 12px; border: 1px solid var(--admin-line); border-radius: 7px; background: #fff; color: inherit; font-size: 13px; }
+.account-admin-error button { margin-left: 10px; }
+.account-trail-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.account-trail-table th { position: sticky; top: 0; padding: 8px 10px; background: #faf7f6; color: var(--admin-muted); font-weight: 600; text-align: left; }
+.account-trail-table td { padding: 8px 10px; border-top: 1px solid var(--admin-line); }
+.account-trail-table td:first-child { white-space: nowrap; color: var(--admin-muted); font-variant-numeric: tabular-nums; }
+.account-trail-table tr.is-waived td { color: var(--admin-muted); }
+.account-trail-more { display: block; margin: 14px auto 0; }
+@media (max-width: 860px) { .account-team-tiles { grid-template-columns: 1fr; } .account-admin-head { flex-wrap: wrap; } }

@@ -39,7 +39,14 @@ const ADMIN_ERRORS = {
   device_not_found: "这台电脑已经下线了，请刷新。",
   cannot_change_self: "不能在这里修改你自己的账号。",
   admin_protected: "管理员账号不能在这里修改，请到网页后台操作。",
-  expires_invalid: "到期日不正确。"
+  expires_invalid: "到期时间不正确。",
+  expires_after_owner: "子账号的到期时间不能晚于主账号。",
+  quota_invalid: "额度要填 0 或正整数。",
+  quota_members_only: "只有子账号能设额度。",
+  member_limit: "子账号已到上限（50 个）。",
+  owner_invalid: "只能给已设置手机号的主账号开子账号。",
+  manager_required: "这个账号不能管理别的账号。",
+  invalid_admin_request: "填写的内容不对，请检查后重试。"
 };
 const adminFailure = (error) => ({ ok: false, error: ADMIN_ERRORS[error] || "操作没有完成，请稍后重试。" });
 const ADMIN_ACTIONS = {
@@ -48,7 +55,16 @@ const ADMIN_ACTIONS = {
   "reset-password": (payload) => typeof payload.password === "string" ? { password: payload.password } : null,
   "sign-out": () => ({}),
   "device-sign-out": (payload) => Number.isSafeInteger(payload.deviceId) ? { deviceId: payload.deviceId } : null,
-  expires: (payload) => payload.expiresAt === null || Number.isFinite(payload.expiresAt) ? { expiresAt: payload.expiresAt } : null
+  expires: (payload) => payload.expiresAt === null || Number.isFinite(payload.expiresAt) ? { expiresAt: payload.expiresAt } : null,
+  quota: (payload) => payload.quotaPoints === null || Number.isSafeInteger(payload.quotaPoints) ? { quotaPoints: payload.quotaPoints } : null,
+  // Administrators only (the server refuses it for anyone else): plus to add 算力, minus to take some back.
+  recharge: (payload) => Number.isSafeInteger(payload.points) && payload.points !== 0
+    ? { points: payload.points, note: String(payload.note || "").slice(0, 200), requestId: String(payload.requestId || "").slice(0, 80) } : null
+};
+const listQuery = (payload) => {
+  const parts = [];
+  for (const name of ["accountId", "before"]) if (Number.isSafeInteger(payload?.[name]) && payload[name] > 0) parts.push(`${name}=${payload[name]}`);
+  return parts.length ? `?${parts.join("&")}` : "";
 };
 
 function registerAccountAuthIpc({ ipcMain, accountStore, licenseStore, gatewayClient, onChanged }) {
@@ -112,8 +128,13 @@ function registerAccountAuthIpc({ ipcMain, accountStore, licenseStore, gatewayCl
   ipcMain.handle("account:admin-create", (_event, payload) => adminGuarded(() => {
     const expiresAt = Number.isFinite(payload?.expiresAt) ? payload.expiresAt : undefined;
     return gatewayClient.adminRequest("POST", "/accounts", { phone: String(payload?.phone || ""), password: String(payload?.password || ""),
-      displayName: String(payload?.displayName || ""), note: String(payload?.note || ""), ...(expiresAt ? { expiresAt } : {}) });
+      displayName: String(payload?.displayName || ""), note: String(payload?.note || ""), ...(expiresAt ? { expiresAt } : {}),
+      ...(Number.isSafeInteger(payload?.parentId) && payload.parentId > 0 ? { parentId: payload.parentId } : {}),
+      ...(Number.isSafeInteger(payload?.quotaPoints) && payload.quotaPoints >= 0 ? { quotaPoints: payload.quotaPoints } : {}) });
   }));
+  // 留痕: management steps and logins, and 扣费明细 — the server limits each person to what they may see.
+  ipcMain.handle("account:admin-events", (_event, payload) => adminGuarded(() => gatewayClient.adminRequest("GET", `/events${listQuery(payload)}`)));
+  ipcMain.handle("account:admin-charges", (_event, payload) => adminGuarded(() => gatewayClient.adminRequest("GET", `/charges${listQuery(payload)}`)));
   ipcMain.handle("account:admin-action", (_event, payload) => adminGuarded(async () => {
     const shape = Object.prototype.hasOwnProperty.call(ADMIN_ACTIONS, payload?.action) ? ADMIN_ACTIONS[payload.action] : null;
     const body = shape ? shape(payload) : null;

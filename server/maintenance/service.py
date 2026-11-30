@@ -696,6 +696,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, self.server.store.public_feedback(int(offset), int(limit)))
             except Exception:
                 return self.reply(503, {"error": "unavailable"})
+        if route == "/v1/feedback/stats":
+            limit = self.server.rate_limit(self.client_address[0], PUBLIC_FEEDBACK_RATE_LIMITS, ":public")
+            if not limit["allowed"]:
+                return self.reply(
+                    429,
+                    {"error": "rate_limit", "scope": limit["scope"]},
+                    {"X-Xiaoxi-Error-Origin": "maintenance_rate_limit", "Retry-After": str(limit["retry_after"])},
+                )
+            try:
+                return self.reply(200, self.server.store.feedback_stats())
+            except Exception:
+                return self.reply(503, {"error": "unavailable"})
         match = re.fullmatch(r"/v([12])/releases/(test|delivery|smoke)/latest", route)
         if match:
             try:

@@ -5,6 +5,10 @@
 "use strict";
 
 const API_BALANCE_MESSAGE = "API余额不足，请联系客服处理后再试。";
+const CREDIT_MESSAGE = "算力已用完，请联系客服充值后继续使用。";
+// A sub-account past the cap its main account set (team accounts, 2026-11-30): the pool itself is fine.
+const MEMBER_QUOTA_MESSAGE = "子账号的算力额度用完了，请联系主账号调整额度。";
+const creditMessage = (body) => body?.reason === "member_quota" ? MEMBER_QUOTA_MESSAGE : CREDIT_MESSAGE;
 const SUPPLIER_BALANCE = /insufficient[_\s-]*(?:account[_\s-]*)?(?:balance|quota|user[_\s-]*quota|funds|credit)|arrearage|account[_\s-]*overdue|overdue[_\s-]*payment|quota[_\s-]*exhausted|余额不足|欠费|额度不足|额度已用完/iu;
 
 function bodyText(body) {
@@ -18,4 +22,4 @@ function supplierBalanceRefused(body) {
   return SUPPLIER_BALANCE.test(bodyText(body));
 }
 
-module.exports = { API_BALANCE_MESSAGE, supplierBalanceRefused };
+module.exports = { API_BALANCE_MESSAGE, CREDIT_MESSAGE, MEMBER_QUOTA_MESSAGE, creditMessage, supplierBalanceRefused };
