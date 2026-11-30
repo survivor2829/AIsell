@@ -59,6 +59,7 @@ class ProviderBillingTest(unittest.TestCase):
         billing_outbox._open.clear()
         billing_outbox._set_aside.clear()
         billing_outbox._unsaved.clear()
+        billing_outbox._inside.clear()
         billing_outbox._held.clear()
         # Sending is driven by hand here; the background sender has its own test.
         self.later = mock.patch.object(billing_outbox, "send_later")
@@ -124,49 +125,121 @@ class ProviderBillingTest(unittest.TestCase):
             billing_outbox.finish(self.data, "task_1", "succeeded")
             self.assertEqual([(job, "succeeded")], self.send()[1])
 
-    def test_a_running_task_reports_its_cancel_only_after_its_requests_ended(self):
-        job = self.run_of("a1")
-        billing_outbox.cancel(self.data, "a1", lambda: True)
-        self.assertEqual((True, []), self.send(), "a request may still be uploading")
-        late = self.run_of("a1")  # one more call before the worker notices, then the task is restarted
-        self.assertNotEqual(job, late)
-        billing_outbox.release(self.data, "a1")
-        self.assertEqual({(job, "failed"), (late, "failed")}, set(self.send()[1]))
-        rerun = self.run_of("a1")
-        self.assertNotIn(rerun, {job, late})
-        billing_outbox.finish(self.data, "a1", "succeeded")
-        billing_outbox.release(self.data, "a1")
-        self.assertEqual([(rerun, "succeeded")], self.send()[1])
+    def inside(self, task_id, status):
+        return billing_outbox.running(self.data, task_id, lambda _task: status)
 
-    def test_a_cancel_while_paused_or_just_as_the_worker_leaves_is_reported_at_once(self):
-        paused = self.run_of("a1")
-        billing_outbox.cancel(self.data, "a1", lambda: False)
-        leaving = self.run_of("b2")
-        answers = [True, False]
-        billing_outbox.cancel(self.data, "b2", lambda: answers.pop(0))
-        self.assertEqual({(paused, "failed"), (leaving, "failed")}, set(self.send()[1]))
+    def test_a_running_task_reports_its_cancel_only_after_its_requests_ended(self):
+        with self.inside("a1", "cancelled"):
+            job = self.run_of("a1")
+            billing_outbox.cancel(self.data, "a1")
+            self.assertEqual((True, []), self.send(), "a request may still be uploading")
+            late = self.run_of("a1")  # one more call before the worker notices
+            self.assertNotEqual(job, late)
+        self.assertEqual({(job, "failed"), (late, "failed")}, set(self.send()[1]))
+        self.assertEqual(({}, {}), (billing_outbox._held, billing_outbox._inside))
+
+    def test_cancelled_then_retried_and_completed_by_the_same_worker_is_charged(self):
+        with self.inside("a1", "completed"):
+            first = self.run_of("a1")
+            billing_outbox.cancel(self.data, "a1")
+            retry = self.run_of("a1")
+        self.assertEqual({(first, "failed"), (retry, "succeeded")}, set(self.send()[1]))
+
+    def test_cancelled_and_queued_again_starts_the_retry_on_its_own_run(self):
+        with self.inside("a1", "queued"):
+            first = self.run_of("a1")
+            billing_outbox.cancel(self.data, "a1")
+            between = self.run_of("a1")
+        with self.inside("a1", "completed"):
+            retry = self.run_of("a1")
+        self.assertEqual({(first, "failed"), (between, "failed"), (retry, "succeeded")}, set(self.send()[1]))
+
+    def test_a_cancel_with_nothing_open_leaves_no_hold_behind(self):
+        with self.inside("a1", "paused"):
+            billing_outbox.cancel(self.data, "a1")
+            self.assertEqual({}, billing_outbox._held)
+        with self.inside("a1", "completed"):
+            job = self.run_of("a1")
+        self.assertEqual([(job, "succeeded")], self.send()[1])
+
+    def test_a_paused_task_is_reported_at_once_and_a_paused_run_stays_open(self):
+        with self.inside("a1", "paused"):
+            job = self.run_of("a1")
+        self.assertEqual((True, []), self.send())
+        self.assertEqual(job, self.run_of("a1"))
+        billing_outbox.cancel(self.data, "a1")
+        self.assertEqual([(job, "failed")], self.send()[1])
+
+    def test_a_cover_inside_its_video_is_held_too_and_a_crash_releases(self):
+        with self.assertRaises(RuntimeError), self.inside("video", "failed"):
+            with self.inside("cover", "cancelled"):
+                cover = self.run_of("cover")
+                billing_outbox.cancel(self.data, "cover")
+                self.assertEqual((True, []), self.send())
+            self.assertEqual([(cover, "failed")], self.send()[1])
+            video = self.run_of("video")
+            raise RuntimeError("worker error")
+        self.assertEqual([(video, "failed")], self.send()[1])
+        self.assertEqual({}, billing_outbox._inside)
 
     def test_a_held_cancel_is_reported_after_a_restart(self):
-        job = self.run_of("a1")
-        billing_outbox.cancel(self.data, "a1", lambda: True)
-        billing_outbox._held.clear()  # the program was closed
-        self.assertEqual([(job, "failed")], self.send()[1])
+        with self.inside("a1", "cancelled"):
+            job = self.run_of("a1")
+            billing_outbox.cancel(self.data, "a1")
+            billing_outbox._held.clear()  # the program was closed
+            self.assertEqual([(job, "failed")], self.send()[1])
 
-    def test_the_service_holds_the_report_of_a_running_task(self):
+    def test_cancels_at_any_moment_never_leave_a_run_unreported(self):
+        for round_number in range(40):
+            task, state, started = f"t{round_number}", {"status": "analyzing"}, threading.Event()
+
+            def work():
+                with billing_outbox.running(self.data, task, lambda _task: state["status"]):
+                    self.run_of(task)
+                    started.set()
+                    time.sleep(0.001 * (round_number % 5))
+
+            thread = threading.Thread(target=work)
+            thread.start()
+            started.wait(5)
+            time.sleep(0.0007 * (round_number % 7))
+            state["status"] = "cancelled"
+            billing_outbox.cancel(self.data, task)
+            thread.join()
+        self.assertEqual(({}, {}), (billing_outbox._held, billing_outbox._inside))
+        done, sent = self.send()
+        self.assertEqual((True, 40, {"failed"}), (done, len(sent), {outcome for _job, outcome in sent}))
+
+    def test_the_real_worker_holds_the_report_until_its_request_ended(self):
         from content_engine.service import ContentEngineService
-        service = ContentEngineService(self.data, start_background_jobs=False)
-        self.addCleanup(service.close)
-        service.database._require_connection().execute(
-            "INSERT INTO content_tasks(id,task_type,status,payload_json,created_at,updated_at) VALUES('t1','creative_analysis','analyzing','{}','2026','2026')")
-        service.database._require_connection().commit()
-        service._creative_jobs = mock.Mock(is_running=lambda task: task == "t1")
-        data = service.database.data_dir.resolve()
-        job = self.run_of("t1", data_dir=data)
-        service.update_task("t1", "cancelled")
-        self.assertEqual((True, []), self.send())
-        service.creative_domain._settle_task_billing("t1")
-        self.assertEqual([(job, "failed")], self.send()[1])
-        service._creative_jobs = None
+        calling, answer = threading.Event(), threading.Event()
+        jobs = []
+
+        def analysis(domain, task_id, _payload):
+            jobs.append(billing_outbox.open_run(domain.data_dir, task_id))
+            calling.set()
+            answer.wait(10)
+            return {}
+
+        with mock.patch.dict(os.environ, {"XIAOXI_PROVIDER_ACCOUNT": "a"}), \
+                mock.patch("content_engine.creative_domain.CreativeDomain._run_analysis", autospec=True, side_effect=analysis):
+            service = ContentEngineService(self.data)
+            try:
+                service.database._require_connection().execute(
+                    "INSERT INTO content_tasks(id,task_type,status,payload_json,created_at,updated_at) VALUES('t1','creative_analysis','queued','{}','2026','2026')")
+                service.database._require_connection().commit()
+                service._creative_jobs.enqueue("t1")
+                self.assertTrue(calling.wait(10))
+                service.update_task("t1", "cancelled")
+                self.assertEqual((True, []), self.send())
+                answer.set()
+                deadline = time.time() + 10
+                while billing_outbox._inside and time.time() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual([(jobs[0], "failed")], self.send()[1])
+            finally:
+                answer.set()
+                service.close()
 
     def test_each_login_settles_its_own_part(self):
         mine, theirs = self.run_of("task_1", "a"), self.run_of("task_1", "b")

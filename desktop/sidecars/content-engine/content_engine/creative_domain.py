@@ -7096,29 +7096,19 @@ class CreativeDomain:
             return False
 
     def run_task(self, task_id):
+        # A completed task's AI usage is charged; a failed or cancelled one is free. A paused or interrupted task
+        # keeps its run open (the gateway frees it after a day unless its success is reported later).
+        with billing_outbox.running(self.data_dir, task_id, self._task_status):
+            return self._run_task(task_id)
+
+    def _run_task(self, task_id):
         task = self._task_row(task_id)
         if task["task_type"] in RETIRED_TASK_TYPES:
             raise ContentEngineError("feature_retired", "原声拆条与混剪已停用，制作记录和已有成片仍可查看。")
         payload = json.loads(task["payload_json"])
         with usage_scope(self.data_dir, task_id=task_id, task_type=task["task_type"],
                          **{key: payload.get(key) for key in ("batch_id", "project_id", "run_id", "session_id")}):
-            try:
-                return self._run_task_with_usage(task_id)
-            finally:
-                self._settle_task_billing(task_id)
-
-    def _settle_task_billing(self, task_id):
-        """A completed task's AI usage is charged; a failed or cancelled one is free.
-        A paused or interrupted task keeps its charges open (the gateway frees them after a day)."""
-        billing_outbox.release(self.data_dir, task_id)
-        try:
-            status = self._task_status(task_id)
-        except Exception:
-            return
-        if status == "completed":
-            billing_outbox.finish(self.data_dir, task_id, "succeeded")
-        elif status in {"failed", "cancelled"}:
-            billing_outbox.finish(self.data_dir, task_id, "failed")
+            return self._run_task_with_usage(task_id)
 
     def report_unsettled_billing(self):
         """At start: report runs whose outcome never reached the gateway (closed, offline, signed in again)."""

@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 FOLDER = "billing-outbox"
@@ -30,7 +31,8 @@ _lock = threading.RLock()
 _open: dict = {}  # (data_dir, task, account) -> the run's file content
 _unsaved: dict = {}  # path -> content whose outcome could not be written yet
 _set_aside: set = set()  # unknown under this login, or refused: not tried again until the next start
-_held: dict = {}  # (data_dir, task) -> paths of cancelled runs whose paid requests are still under way
+_inside: dict = {}  # (data_dir, task) -> how many times run_task is inside it (a cover runs inside its video)
+_held: dict = {}  # (data_dir, task) -> paths of cancelled runs whose paid requests may still be under way
 _wake = threading.Event()
 _sender = None
 
@@ -122,27 +124,45 @@ def finish(data_dir, task_id, outcome) -> None:
     send_later(data_dir)
 
 
-def cancel(data_dir, task_id, is_running) -> None:
-    """The task was cancelled. While the worker is still inside it, a paid request may be on its way: reporting
-    now could reach the gateway first and leave that request's charge open (real run 2026-11-30, half a second
-    apart). The run ends here, so a restart of the task is a new run, and is reported by release()."""
+def cancel(data_dir, task_id) -> None:
+    """The task was cancelled. Its current run ends here, so a restart is a new run. While run_task is inside it
+    a paid request may be on its way: a report sent now could reach the gateway first and leave that request's
+    charge open (real run 2026-11-30, half a second apart), so it waits until run_task has left."""
     key = (str(data_dir), task_id)
-    if is_running():
-        with _lock:
-            paths = [str(path) for path, value in _runs(data_dir) if value["task"] == task_id and not value.get("outcome")]
-            paths += [str(_path_of(data_dir, value)) for open_key, value in _open.items() if open_key[:2] == key]
-            _held.setdefault(key, set()).update(paths)
-    finish(data_dir, task_id, "failed")
-    if key in _held and not is_running():  # the worker left it meanwhile
-        release(data_dir, task_id)
-
-
-def release(data_dir, task_id) -> None:
-    """The worker has left the task: whatever it still did after a cancel has ended with it."""
-    with _lock:
-        held = _held.pop((str(data_dir), task_id), None)
-    if held is not None:
+    with _lock:  # one decision with running(): either it sees the hold, or we see that it has left
+        if _inside.get(key):
+            paths = {str(path) for path, value in _runs(data_dir) if value["task"] == task_id and not value.get("outcome")}
+            paths |= {str(_path_of(data_dir, value)) for open_key, value in _open.items() if open_key[:2] == key}
+            if paths:
+                _held.setdefault(key, set()).update(paths)
         finish(data_dir, task_id, "failed")
+
+
+@contextmanager
+def running(data_dir, task_id, status_of):
+    """Around everything run_task does. On leaving, the task's real status ends the run that is still open."""
+    key = (str(data_dir), task_id)
+    with _lock:
+        _inside[key] = _inside.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        try:
+            status = status_of(task_id)
+        except Exception:
+            status = ""
+        with _lock:
+            _inside[key] -= 1
+            if not _inside[key]:
+                del _inside[key]
+                held = _held.pop(key, None)
+                # Cancelled and queued again before the worker noticed: what it did in between belongs to neither.
+                outcome = {"completed": "succeeded", "failed": "failed", "cancelled": "failed"}.get(status) or (
+                    "failed" if held and status == "queued" else "")
+                if outcome:
+                    finish(data_dir, task_id, outcome)
+                elif held:
+                    send_later(data_dir)
 
 
 def resolve(data_dir, outcome_of) -> None:
