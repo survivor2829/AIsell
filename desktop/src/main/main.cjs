@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, nativeImage, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, clipboard, Menu } = require("electron");
+const { app, BrowserWindow, crashReporter, dialog, ipcMain, nativeImage, net, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, clipboard, Menu } = require("electron");
 // 免费体验 (2026-11-18): installed before any feature registers its requests. The trial flag is
 // cached and refreshed whenever the account changes (account-store onChange below).
 let trialAccountSignedIn = false;
@@ -13,6 +13,7 @@ const fs = require("node:fs");
 const startupTiming = global.__xiaoxiStartupTiming ||= require('./startup-timing.cjs').createStartupTiming();
 startupTiming.mark('main_loaded');
 const path = require("node:path");
+const { createRendererRecovery, startLocalCrashDumps, pruneCrashDumps } = require("./renderer-recovery.cjs");
 const components = require("./component-paths.cjs");
 const ROLLBACK_REASON_CODES = [
   [/上次未能完成启动/, "previous_launch_unfinished"],
@@ -312,6 +313,12 @@ if (productDetailReleaseSmokeMode && productDetailReleaseSmokeDataDirIsValid) {
   app.setPath("userData", path.join(app.getPath("appData"), "xiaoxi-active-touch-delivery"));
 }
 
+// After userData is set: dumps live with this edition's data, on this computer only.
+if (!productDetailReleaseSmokeMode && startLocalCrashDumps({ crashReporter })) {
+  setTimeout(() => { try { pruneCrashDumps(app.getPath("crashDumps")); } catch { /* next start */ } }, 60_000).unref?.();
+}
+let rendererMode = "login", rendererRecovery = null;
+
 // Right-click 剪切/复制/粘贴/全选 in every input, for customers who do not know Ctrl+V.
 require("./edit-context-menu.cjs").installEditContextMenu({ app, Menu, BrowserWindow });
 
@@ -329,6 +336,7 @@ function productDetailWebPreferences() {
 
 ipcMain.on("window-chrome:set-mode", (event, mode) => {
   if (event.sender !== mainWindow?.webContents || !["login", "workspace"].includes(mode)) return;
+  rendererMode = mode;
   // 小玺 is on screen from the moment the user is in the app (user decision 2026-10-30).
   if (mode === "workspace") {
     void workflowController?.showSprite?.();
@@ -337,6 +345,7 @@ ipcMain.on("window-chrome:set-mode", (event, mode) => {
   }
   mainWindow.setTitleBarOverlay({ color: mode === "login" ? "#f8f4f0" : "#e60000", symbolColor: mode === "login" ? "#302a2b" : "#ffffff", height: 36 });
 });
+ipcMain.handle("window-chrome:recovered", (event) => event.sender === mainWindow?.webContents && rendererRecovery?.takeReenter() === true);
 ipcMain.on('startup:mark', (event, stage) => {
   if (event.sender === mainWindow?.webContents && ['renderer_loaded', 'login_visible', 'login_interactive'].includes(stage)) startupTiming.mark(stage);
 });
@@ -357,6 +366,22 @@ function createWindow() {
   keepWindowInWorkArea(mainWindow, screen);
   tapRendererUpdates(mainWindow.webContents, (channel, state) => spriteFeeds?.onRendererUpdate(channel, state));
 
+  const crashWindow = mainWindow;
+  const recovery = rendererRecovery = createRendererRecovery({
+    webContents: crashWindow.webContents,
+    allowed: () => !quitCleanupStarted && !crashWindow.isDestroyed() && !productDetailReleaseSmokeMode
+      && (!global.__xiaoxiComponents || Boolean(global.__xiaoxiComponents.healthy || global.__xiaoxiComponents.proven)),
+    inWorkspace: () => rendererMode === "workspace",
+    ask: async () => {
+      const { response } = await dialog.showMessageBox(crashWindow, { type: "warning", noLink: true, defaultId: 0, cancelId: 1,
+        buttons: ["重新打开界面", "退出软件"], message: "界面连续出错，已停止自动恢复。", detail: "正在做的任务不受影响；退出软件会让任务暂停。" });
+      return response === 0 ? "reload" : "quit";
+    },
+    quit: () => app.quit(),
+    // ".recovered" is kept in the log and lets the next crash be recorded again.
+    log: (event, details) => event === "reloaded" ? diagnostics().event("renderer", "process.recovered", details)
+      : diagnostics().event("renderer", `recovery_${event}`, details, { level: "error", code: `recovery_${event}` })
+  });
   mainWindow.setMenu(null);
   mainWindow.webContents.once('did-finish-load', () => startupTiming.mark('window_loaded'));
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -377,6 +402,9 @@ function createWindow() {
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     if (details.reason !== "clean-exit" && !global.__xiaoxiComponents?.healthy && !global.__xiaoxiComponents?.proven) components.invalidateVerification();
     diagnostics().event("renderer", "process_gone", details, { level: "fatal", code: details.reason || "renderer_gone" });
+    // A page that is gone cannot hold a permission to send.
+    disarmRealSend?.();
+    void recovery.onGone(details);
   });
   mainWindow.on("unresponsive", () => diagnostics().event("renderer", "unresponsive", {}, { level: "error", code: "renderer_unresponsive" }));
   mainWindow.on("responsive", () => diagnostics().event("renderer", "responsive"));

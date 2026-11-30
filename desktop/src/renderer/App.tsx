@@ -218,7 +218,7 @@ type ProductDetailAiSettingsResult = {
 declare global {
   interface Window {
     xiaoxiStartup?: { mark: (stage: 'renderer_loaded' | 'login_visible' | 'login_interactive') => void };
-    xiaoxiWindowChrome?: { setMode: (mode: "login" | "workspace") => void; onShownChange?: (callback: (shown: boolean) => void) => () => void };
+    xiaoxiWindowChrome?: { setMode: (mode: "login" | "workspace") => void; recovered?: () => Promise<boolean>; onShownChange?: (callback: (shown: boolean) => void) => () => void };
     xiaoxiAccount?: AccountApi;
     xiaoxiLicenseAuth?: {
       status: () => Promise<LicenseStatus>;
@@ -443,6 +443,8 @@ export default function App() {
   const [license, setLicense] = useState<LicenseStatus | null>(null);
   const [sessionEntered, setSessionEntered] = useState(false);
   useEffect(() => window.xiaoxiWindowChrome?.setMode(license?.authorized && sessionEntered ? "workspace" : "login"), [license?.authorized, sessionEntered]);
+  // The page came back after a crash: straight in again (a sign-in that is no longer valid still shows the login page).
+  useEffect(() => { void window.xiaoxiWindowChrome?.recovered?.().then((inside) => { if (inside) setSessionEntered(true); }).catch(() => undefined); }, []);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const rolePreferences = useRolePreferences();
   const [personalizingRole, setPersonalizingRole] = useState<AgentRoleKey | null>(null);
