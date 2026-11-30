@@ -40,9 +40,15 @@ function recordVerification(paths, receipt, phase) {
   if (!["prepared", "healthy"].includes(phase) || !path.isAbsolute(receipt?.root || "") || !HEX.test(receipt.identity)) throw Error("component_receipt_invalid");
   const current = bootVerificationReceipt(paths, receipt.root);
   if (current.identity !== receipt.identity) throw Error("component_manifest_changed_during_startup");
+  // The stable launcher reads only three records. The installed program needs none, so the current and the
+  // previous version come first: a rollback whose previous version had been pushed out failed again and
+  // landed on the installer's own version (588e832a and c4e40b85 back on 1.3.49, 2026-11-28/29).
+  const selection = readJson(path.join(paths.directory, "selection.json"), {}) || {};
+  const kept = [selection.active, selection.previous].filter(id => HEX.test(String(id || ""))).map(id => path.resolve(paths.directory, "generations", id));
+  const others = verificationRecords(paths).filter(item => item.root !== receipt.root);
   writeJsonAtomic(path.join(paths.directory, "verification-cache.json"), { schema: 2, records: [
     { root: receipt.root, identity: receipt.identity, completed: true, phase, verifiedAt: new Date().toISOString() },
-    ...verificationRecords(paths).filter(item => item.root !== receipt.root)
+    ...others.filter(item => kept.includes(path.resolve(item.root))), ...others.filter(item => !kept.includes(path.resolve(item.root)))
   ].slice(0, 3) });
 }
 function invalidateVerification() {
@@ -83,74 +89,42 @@ function runtimeLaunchFailed(binary, error) {
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return;
   try { invalidateVerification(); } catch { /* Keep the original actionable process error. */ }
 }
-// Whether a local service that failed should send the app back to the
-// previous version. Missing or unlaunchable files mean this generation is
-// broken. A timeout or an early exit can come from the computer (a slow first
-// browser start, antivirus scanning), and rolling back helps only when this
-// update changed that service's files: otherwise the previous version runs
-// the same files, fails the same way, and a working update is lost and then
-// downloaded again (seen 2026-10-29 with product detail at browser_check).
-const SERVICE_BROKEN = /_(?:RUNTIME_(?:UNAVAILABLE|LINK_FAILED)|SPAWN_FAILED|PIPE_FAILED)$/;
-const SERVICE_SOFT_FAILURE = /_EXITED$/;
-// A service that is only slow to start is not broken: on a slow computer the first start after an
-// update (antivirus scanning thousands of fresh files) passed 30 s, the version was rolled back,
-// updated again and rolled back again (customer 8a275cd0, Windows 10 1909, 2026-11-18). Only when
-// a service this update changed fails to start in time on SLOW_START_LIMIT launches in a row (a
-// real hang, not a slow first start) is the previous version restored; a start that works resets it.
-const SERVICE_SLOW_START = /_START_TIMEOUT$/;
-const SLOW_START_LIMIT = 3;
-// Counted once per launch: a service reports "failed" more than once for one timeout, and the
-// customer pressing retry in the same session is not another launch (review 2026-11-18).
-const slowStartsThisRun = new Map();
-function slowStartFile(paths) { return path.join(paths.directory, "slow-starts.json"); }
-function slowStartCount(context, prefix, add) {
-  const file = slowStartFile(context.paths), saved = readJson(file, {});
-  const counts = saved.root === path.resolve(context.root) && saved.counts && typeof saved.counts === "object" ? { ...saved.counts } : {};
-  counts[prefix] = add ? (Number(counts[prefix]) || 0) + 1 : 0;
-  try { writeJsonAtomic(file, { root: path.resolve(context.root), counts }); } catch { /* counting is best effort */ }
-  return counts[prefix];
-}
-function clearSlowStarts(prefix, context = global.__xiaoxiComponents) {
-  if (!context?.paths || !context.root) return;
-  const key = `${path.resolve(context.root)}|${prefix}`;
-  if (slowStartsThisRun.get(key) === "cleared") return;
-  slowStartsThisRun.set(key, "cleared");
-  const saved = readJson(slowStartFile(context.paths), {});
-  if (saved.root === path.resolve(context.root) && Number(saved.counts?.[prefix]) > 0) slowStartCount(context, prefix, false);
-}
-// true when this update changed the files under prefix, false when not, null when unknown.
-function serviceChangedByUpdate(prefix, context) {
-  const selection = readJson(context.paths.selection, {});
-  if (!selection.active) return false;
-  let previousRoot;
-  try { previousRoot = generationPath(context.paths, selection.previous, context.installedRoot); } catch { return null; }
-  const files = root => new Map((readJson(path.join(root || "", "component-base.json"), {}).files || [])
-    .filter(file => String(file.path).startsWith(prefix)).map(file => [file.path, `${file.sha256}:${file.size}`]));
-  const now = files(context.root), before = files(previousRoot);
-  if (!now.size || !before.size) return null;
-  return now.size !== before.size || [...now].some(([file, identity]) => before.get(file) !== identity);
-}
-function serviceRollbackDecision(code, prefix, context = global.__xiaoxiComponents) {
+// Whether a local service that failed should send the app back to the previous version: only when its
+// files are missing or cannot be launched. A broken pipe is the process dying while it ran, and a runtime
+// link is made in the data folder the previous version uses too: neither is undone by going back. A timeout or an early exit comes from the computer as often as
+// from the release (slow first start, antivirus, a busy disk); undoing a working version for it was
+// patched three times (10-29, 11-16, 11-18) and still sent customers back (b070e34b, 2026-11-29). The
+// service shows its own error and its retry instead.
+const SERVICE_BROKEN = /_(?:RUNTIME_UNAVAILABLE|SPAWN_FAILED)$/;
+const SERVICE_START_FAILURE = /_(?:EXITED|START_TIMEOUT|PIPE_FAILED|RUNTIME_LINK_FAILED)$/;
+function serviceRollbackDecision(code) {
   const value = String(code || "");
   if (SERVICE_BROKEN.test(value)) return { rollback: true, basis: "service_files_broken" };
-  if (SERVICE_SLOW_START.test(value)) {
-    if (!context?.paths || !context.root) return { rollback: false, basis: "service_slow_start" };
-    // Checked first: a repeated report in this launch needs no disk reads.
-    const key = `${path.resolve(context.root)}|${prefix}`;
-    if (slowStartsThisRun.has(key)) return { rollback: false, basis: "service_slow_start" };
-    slowStartsThisRun.set(key, "counted");
-    if (serviceChangedByUpdate(prefix, context) !== true) return { rollback: false, basis: "service_slow_start" };
-    if (slowStartCount(context, prefix, true) < SLOW_START_LIMIT) return { rollback: false, basis: "service_slow_start" };
-    // The count is spent on this rollback: the same release applied again starts from zero.
-    slowStartCount(context, prefix, false);
-    return { rollback: true, basis: "service_slow_start_repeated" };
-  }
-  if (!SERVICE_SOFT_FAILURE.test(value)) return { rollback: false, basis: "not_a_start_failure" };
-  if (!context?.paths || !context.root) return { rollback: true, basis: "generation_unknown" };
-  const changed = serviceChangedByUpdate(prefix, context);
-  if (changed === null) return { rollback: true, basis: "generation_unknown" };
-  if (!readJson(context.paths.selection, {}).active) return { rollback: false, basis: "no_update_to_undo" };
-  return changed ? { rollback: true, basis: "service_changed_by_update" } : { rollback: false, basis: "service_unchanged_by_update" };
+  if (SERVICE_START_FAILURE.test(value)) return { rollback: false, basis: "service_start_failed" };
+  return { rollback: false, basis: "not_a_start_failure" };
+}
+// A version that already started healthy is not undone because a later launch did not finish (closed
+// while loading, the computer shut down, a crash): the stable launcher rolls back on a leftover
+// boot-attempt.json, so it goes as soon as this launch is known to run a proven version. A new version's
+// first start keeps it until its page renders (markHealthy).
+function forgetBootOfProvenVersion(context = global.__xiaoxiComponents) {
+  if (!context?.paths) return;
+  const selection = readJson(context.paths.selection, {}) || {};
+  if (selection.pending) return;
+  // Proven for this whole launch: a page that crashes before it renders does not undo it either (main.cjs).
+  context.proven = true;
+  try { fs.rmSync(path.join(context.paths.directory, "boot-attempt.json"), { force: true }); } catch { /* The launcher's own check stays. */ }
+  // Left by the slow-start counter (1.3.40-1.3.86), which nothing reads any more.
+  try { fs.rmSync(path.join(context.paths.directory, "slow-starts.json"), { force: true }); } catch { /* Harmless. */ }
+}
+// After a rollback the launch update runs once more by itself (customers pressed 立即更新 and it worked);
+// a second rollback before an update succeeds stops it, so a release that cannot start is not installed
+// again and again. The mark goes when an update starts healthy.
+function claimRollbackRetry(paths = global.__xiaoxiComponents?.paths) {
+  if (!paths) return false;
+  const file = path.join(paths.directory, "rollback-retry.json");
+  if (fs.existsSync(file)) return false;
+  try { writeJsonAtomic(file, { at: new Date().toISOString() }); return true; } catch { return false; }
 }
 function saveSelection(paths, selection) {
   fs.mkdirSync(paths.directory, { recursive: true });
@@ -182,12 +156,11 @@ function markHealthy() {
   if (!selection.pending || selection.active !== context.id) return;
   const complete = { version: context.version, notes: context.notes || "", completedAt: new Date().toISOString(), unread: true };
   saveSelection(context.paths, { ...selection, pending: null, failure: "", lastUpdate: complete });
+  fs.rmSync(path.join(context.paths.directory, "rollback-retry.json"), { force: true });
   if (selection.pending.jobId && /^[a-f0-9-]{36}$/.test(selection.pending.jobId)) {
     writeJsonAtomic(path.join(context.paths.jobs, selection.pending.jobId + ".ack.json"), { ok: true, version: context.version });
   }
 }
-// Tests only: start a new launch.
-function resetSlowStartRun() { slowStartsThisRun.clear(); }
-module.exports = { clearSlowStarts, resetSlowStartRun, readJson, updatePaths, generationPath, verifySelected, saveSelection, rollbackSelection,
+module.exports = { forgetBootOfProvenVersion, claimRollbackRetry, readJson, updatePaths, generationPath, verifySelected, saveSelection, rollbackSelection,
   applicationPath, resourcesPath, businessVersion, currentRoot, markHealthy, createRuntimeVerification, ensureRuntimeGroup, beginBoot,
   bootVerificationReceipt, recordVerification, invalidateVerification, runtimeLaunchFailed, serviceRollbackDecision };

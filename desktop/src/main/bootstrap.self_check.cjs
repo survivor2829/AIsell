@@ -122,6 +122,53 @@ async function main() {
   assert.equal(JSON.parse(fs.readFileSync(healthy.paths.selection)).failure, "", "a healthy run clears the rollback message");
   assert.equal(JSON.parse(fs.readFileSync(healthy.paths.selection)).active, target.id);
 
+  // A version that already ran is not undone because a later launch did not finish (closed while loading,
+  // shut down, crashed): 47d2578f went back from 1.3.71 to 1.3.70 (2026-11-26). The stable launcher still
+  // rolls back on a leftover boot-attempt.json; the updater removes it once the version is known proven.
+  {
+    const test = setup("proven-unfinished"), previous = candidate(test, "1.1.106"), current = candidate(test, "1.1.107");
+    json(test.paths.selection, { active: current.id, previous: previous.id, pending: null });
+    const crashed = await launch(test);
+    assert.equal(crashed.loaded.root, current.root);
+    assert.equal((await launch(test)).loaded.root, previous.root, "reproduced: a leftover attempt sends a proven version back");
+    json(test.paths.selection, { active: current.id, previous: previous.id, pending: null });
+    fs.rmSync(path.join(test.paths.directory, "boot-attempt.json"), { force: true });
+    assert.equal((await launch(test)).loaded.root, current.root);
+    global.__xiaoxiComponents = { paths: test.paths };
+    pathsApi.forgetBootOfProvenVersion(); // updater-bootstrap, before the page; then the launch dies
+    assert.equal((await launch(test)).loaded.root, current.root, "a proven version stays after an unfinished launch");
+    assert.equal(global.__xiaoxiComponents.proven, true, "a page crash before render in this launch does not undo it");
+    // A new version's first start keeps the attempt until its page renders: that rollback stays.
+    json(test.paths.selection, { active: current.id, previous: previous.id, pending: { attempted: false, jobId: "fixture" } });
+    fs.rmSync(path.join(test.paths.directory, "boot-attempt.json"), { force: true });
+    assert.equal((await launch(test)).loaded.root, current.root);
+    global.__xiaoxiComponents = { paths: test.paths };
+    pathsApi.forgetBootOfProvenVersion();
+    assert.equal(global.__xiaoxiComponents.proven, undefined, "a new version's first start is not proven");
+    assert.equal((await launch(test)).loaded.root, previous.root, "an unfinished first start of a new version is still undone");
+  }
+  // The launcher reads three receipts. Later downloads pushed the previous version's out, so a rollback
+  // failed once more and landed on the installed program (588e832a and c4e40b85 on 1.3.49, 2026-11-28/29).
+  {
+    const test = setup("receipt-order"), previous = candidate(test, "1.1.106"), current = candidate(test, "1.1.107");
+    json(test.paths.selection, { active: current.id, previous: previous.id, pending: null });
+    candidate(test, "1.1.108"); candidate(test, "1.1.109");
+    json(path.join(current.root, "component-complete.json"), { ...current.envelope, signature: "invalid" });
+    assert.equal((await launch(test)).loaded.root, previous.root, "the rollback reaches the previous version, not the installer's");
+  }
+  // After a rollback the launch update runs once more by itself; a second rollback before an update works stops it.
+  {
+    const test = setup("rollback-retry"), current = candidate(test, "1.1.107");
+    assert.equal(pathsApi.claimRollbackRetry(test.paths), true);
+    assert.equal(pathsApi.claimRollbackRetry(test.paths), false, "only once in a row");
+    json(test.paths.selection, { active: current.id, previous: null, pending: { attempted: true, jobId: "11111111-2222-4333-8444-555555555555" } });
+    fs.mkdirSync(test.paths.jobs, { recursive: true });
+    global.__xiaoxiComponents = { paths: test.paths, root: current.root, id: current.id, version: "1.1.107",
+      receipt: pathsApi.bootVerificationReceipt(test.paths, current.root), healthy: false };
+    pathsApi.markHealthy();
+    assert.equal(pathsApi.claimRollbackRetry(test.paths), true, "an update that started healthy allows the next retry");
+  }
+
   for (const failure of ["signature", "receipt", "missing-entry", "unfinished"]) {
     const test = setup(failure), previous = candidate(test, "1.1.106"), current = candidate(test, "1.1.107", { receipt: failure !== "receipt" });
     json(test.paths.selection, { active: current.id, previous: previous.id, pending: { attempted: failure === "unfinished" } });
@@ -187,7 +234,8 @@ async function main() {
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "updater-bootstrap.cjs"), "utf8"), {
     global: entryContext, module: entryModule, require(id) {
       if (id === "node:path") return path;
-      if (id === "./component-paths.cjs") return { createRuntimeVerification: pathsApi.createRuntimeVerification };
+      if (id === "./component-paths.cjs") return { createRuntimeVerification: pathsApi.createRuntimeVerification,
+        forgetBootOfProvenVersion(context) { entryCalls.push("forget:" + context.root); } };
       if (id === "./main.cjs") { entryCalls.push("main"); return; }
       if (id === "./update-helper.cjs") return { async runHelper(job) { entryCalls.push(job); } };
       throw Error("unexpected updater import " + id);
@@ -198,7 +246,8 @@ async function main() {
   assert.equal(entryContext.__xiaoxiComponents.root, target.root);
   assert.equal(entryContext.__xiaoxiComponents.healthy, false);
   await entryModule.exports.start({ mode: "helper", jobFile: "job-fixture", userData: helper.profile });
-  assert.equal(entryCalls[0], "main"); assert.equal(entryCalls[1].jobFile, "job-fixture");
+  assert.deepEqual(entryCalls.slice(0, 2), ["forget:" + target.root, "main"]);
+  assert.equal(entryCalls.length, 3); assert.equal(entryCalls[2].jobFile, "job-fixture", "helper mode never loads main.cjs");
 
   const metadata = await pathsApi.verifySelected(target.root, healthy.installed, config, { structure: false });
   assert.equal(metadata.version, target.manifest.version);

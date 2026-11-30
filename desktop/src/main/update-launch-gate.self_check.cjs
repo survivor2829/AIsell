@@ -31,11 +31,12 @@ function fakeController(outcomes, initial = {}) {
   };
 }
 
-function harness(controller, { request } = {}) {
+function harness(controller, { request, retryAfterRollback } = {}) {
   const holds = [], phases = [], opened = [], sleeps = [], waits = [];
   const gate = createLaunchGate({
     controller,
     request: request || (async () => controller.status()),
+    ...(retryAfterRollback ? { retryAfterRollback } : {}),
     setHold: value => holds.push(value),
     onOpen: (reason, wait) => { opened.push(reason); waits.push(wait); },
     publish: state => phases.push(state.phase),
@@ -136,7 +137,7 @@ function harness(controller, { request } = {}) {
   for (const [label, controller, reason] of [
     ["offline", fakeController([{ stage: "error", error: "更新检查或下载失败" }]), "offline"],
     ["slow server", fakeController([{ hang: true }]), "offline"],
-    ["rolled back", fakeController([], { updateFailure: "新版上次未能完成启动，已恢复上一版本。" }), "rolled_back"],
+    ["rolled back", fakeController([{ stage: "ready", nextVersion: "1.3.0" }], { updateFailure: "新版上次未能完成启动，已恢复上一版本。" }), "rolled_back"],
     ["not installable", fakeController([], { canInstall: false }), "unsupported"],
     ["full package pending", fakeController([{ stage: "error", error: "新版正在准备，请稍后重试。故障编号：full_upgrade_required" }]), "not_ready"],
     ["license blocked", fakeController([{ stage: "blocked", nextVersion: "1.2.14" }]), "blocked"],
@@ -151,6 +152,25 @@ function harness(controller, { request } = {}) {
     await run.gate.start();
     assert.deepEqual(run.opened, [reason], label);
     assert.equal(run.holds.at(-1) ?? false, false, `${label}: the hold is released`);
+  }
+  // 回滚后自动再更新一次（客户以前要自己点“立即更新”，点了就好，2026-11-30）；第二次回滚才停下
+  {
+    let claims = 0, installs = 0;
+    const failure = { updateFailure: "新版上次未能完成启动，已恢复上一版本。" };
+    const offline = harness(fakeController([{ stage: "error", error: "更新检查或下载失败" }], failure), { retryAfterRollback: () => ++claims === 1 });
+    await offline.gate.start();
+    assert.deepEqual(offline.opened, ["offline"]); assert.equal(claims, 0, "no install, so the retry is not spent");
+    const controller = fakeController([{ stage: "ready", nextVersion: "1.3.0" }], failure);
+    const run = harness(controller, { retryAfterRollback: () => ++claims === 1,
+      request: async () => { installs += 1; controller.notify({ stage: "current" }); return controller.status(); } });
+    void run.gate.start();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(installs, 1, "after a rollback the update installs again by itself");
+    const again = harness(fakeController([{ stage: "ready", nextVersion: "1.3.0" }], failure), { retryAfterRollback: () => ++claims === 1,
+      request: async () => { installs += 1; return {}; } });
+    await again.gate.start();
+    assert.deepEqual(again.opened, ["rolled_back"], "a second rollback in a row keeps the old version");
+    assert.equal(installs, 1);
   }
   // 下载好了、安装时备份空间不够：再检查只会回到 ready 再失败一次，直接放行并提示要清多少
   {
