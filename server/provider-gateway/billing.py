@@ -5,7 +5,8 @@ Rules (decided by the operator, 2026-11-06):
 - Every account starts with a 20,000,000 算力 grant (new and existing accounts alike).
 - Usage is deducted after the fact. A video's calls are held under its job id and
   charged only when the client reports the video succeeded; a failed video is free.
-  A job nobody settles within 24 hours counts as failed.
+  A job nobody settles within 24 hours counts as failed, unless its success is reported
+  later (the computer was off or offline): then it is charged after all.
 - A balance <= 0 blocks new paid work. Work already running (an open job) finishes,
   so a balance can go negative; a recharge pays the negative off first.
 - Accounts the operator marks "unblocked" are metered the same way but never blocked.
@@ -32,9 +33,6 @@ SPIKE_FACTOR = 5
 SPIKE_MIN_POINTS = 50 * POINTS_PER_CNY
 DAY_OFFSET_SECONDS = 8 * 60 * 60  # report days in Beijing time
 JOB_EXPIRY_SECONDS = 24 * 60 * 60
-# Charges of an unreported job are not taken, but for a week they still count toward the debt floor and a
-# sub-account's cap: never reporting must not be a way to work for nothing.
-EXPIRED_HOLD_SECONDS = 7 * 24 * 60 * 60
 JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 FEATURES = ("mix", "product_video", "digital_human", "product_detail", "wechat", "geo", "writing", "other")
 FEATURE_NAMES = {
@@ -356,8 +354,7 @@ class Billing:
 
     def _used_locked(self, subject):
         return int(self.db.execute("""SELECT COALESCE(SUM(points),0) FROM billing_charges
-            WHERE subject=? AND (state IN ('charged','pending') OR (state='expired' AND created_at>?))""",
-                                   (subject, time.time() - EXPIRED_HOLD_SECONDS)).fetchone()[0] or 0)
+            WHERE subject=? AND state IN ('charged','pending')""", (subject,)).fetchone()[0] or 0)
 
     def _account(self, subject):
         row = self.db.execute("SELECT balance, unblocked FROM billing_accounts WHERE subject=?", (subject,)).fetchone()
@@ -447,8 +444,7 @@ class Billing:
         A team pool counts every member's held charges."""
         members = [members] if isinstance(members, str) else list(members)
         held = self.db.execute("SELECT COALESCE(SUM(points), 0) FROM billing_charges WHERE subject IN (" + ",".join("?" for _ in members)
-                               + ") AND (state='pending' OR (state='expired' AND created_at>?))",
-                               (*members, time.time() - EXPIRED_HOLD_SECONDS)).fetchone()[0]
+                               + ") AND state='pending'", members).fetchone()[0]
         return account["balance"] - int(held or 0)
 
     def usage_alerts(self, now=None):

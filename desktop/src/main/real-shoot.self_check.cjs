@@ -351,8 +351,9 @@ async function run() {
     }
   };
   let rendered = null;
+    const settled = []; let openRuns = [];
   const service = createProductVideoService({ rootDir: root, provider, pollMs: 1, readPrices: async () => prices(),
-    gatewayClient: { isEnabled: () => true, initialize: async () => ({ ready: true, capabilities: { apimart: true, bailian: true, bailian_video: true } }) },
+    gatewayClient: { settleBillingJob: (job, outcome) => settled.push(`${job} ${outcome}`), unsettledBillingJobs: () => openRuns, isEnabled: () => true, initialize: async () => ({ ready: true, capabilities: { apimart: true, bailian: true, bailian_video: true } }) },
     mediaTools: {
       referenceJpeg: async ({ source, destination }) => fs.writeFileSync(destination, fs.readFileSync(source)),
       normalizeAndAssemble: async ({ shots, destination }) => { assert.ok([15, 30].includes(shots.reduce((sum, shot) => sum + shot.seconds, 0))); fs.writeFileSync(destination, clip); },
@@ -577,6 +578,12 @@ async function run() {
     const kept = await until(stubborn.id, (t) => t.status === 'completed' && Boolean(t.redoNote));
     assert.match(kept.redoNote, /原来的成片还在/u); assert.equal(kept.canExport, true); assert.equal(kept.canRedoShot, false);
     assert.ok(fs.existsSync(path.join(root, stubborn.id, 'final.mp4')));
+    // 算力: the finished video was charged, the failed redo is free — also when the report is only made after a restart.
+    const charged = () => settled.filter((item) => item.startsWith(`pv:${stubborn.id}`));
+    assert.deepEqual(charged(), [`pv:${stubborn.id} succeeded`, `pv:${stubborn.id}:redo failed`]);
+    openRuns = [`pv:${stubborn.id}`, `pv:${stubborn.id}:redo`, 'pv:deleted', `dh:${stubborn.id}`];
+    settled.length = 0; service.resumeAfterUpdate(); openRuns = [];
+    assert.deepEqual(settled, [`pv:${stubborn.id} succeeded`, `pv:${stubborn.id}:redo failed`]);
     // real-3 (客户：选的卖点一个也没拍出来、想改动作和角度、机器身后冒出黑色工作站): each shot gets a keyframe the
     // customer checks and may change before any video; the video starts from it; a shot with something extra in it
     // is made again once by itself.

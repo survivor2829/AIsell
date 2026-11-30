@@ -22,11 +22,13 @@ FOLDER = "billing-outbox"
 ACCOUNT_ENV = "XIAOXI_PROVIDER_ACCOUNT"
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
 MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+OPEN_MAX_AGE_SECONDS = 90 * 24 * 60 * 60  # a run nobody ever ended (a deleted task)
 RETRY_SECONDS = (2, 10, 30, 120, 600)
 OUTCOMES = {"succeeded", "failed"}
 
 _lock = threading.RLock()
-_open: dict = {}
+_open: dict = {}  # (data_dir, task, account) -> the run's file content
+_unsaved: dict = {}  # path -> content whose outcome could not be written yet
 _set_aside: set = set()  # unknown under this login, or refused: not tried again until the next start
 _wake = threading.Event()
 _sender = None
@@ -43,6 +45,10 @@ def _folder(data_dir):
 def _runs(data_dir):
     found = []
     for path in sorted(_folder(data_dir).glob("*.json")):
+        ended = _unsaved.get(str(path))
+        if ended is not None:
+            found.append((path, ended))
+            continue
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(value, dict) and value.get("task") and value.get("run"):
@@ -66,6 +72,10 @@ def _write(path, value):
             time.sleep(0.05)
 
 
+def _path_of(data_dir, value):
+    return _folder(data_dir) / f"{value['task']}.{value['run']}.json"
+
+
 def job_id(task_id, run) -> str:
     return f"ce:{task_id}.{run}"
 
@@ -78,19 +88,18 @@ def open_run(data_dir, task_id) -> str:
     key = (str(data_dir), task_id, owner)
     with _lock:
         if key in _open:
-            return job_id(task_id, _open[key])
+            return job_id(task_id, _open[key]["run"])
         try:
             # A task paused before a restart goes on with the same run.
-            run = next((value["run"] for _path, value in _runs(data_dir)
-                        if value["task"] == task_id and value.get("account") == owner and not value.get("outcome")), "")
-            if not run:
-                run = uuid.uuid4().hex[:12]
-                _write(_folder(data_dir) / f"{task_id}.{run}.json",
-                       {"task": task_id, "run": run, "account": owner, "outcome": "", "at": time.time()})
+            value = next((value for _path, value in _runs(data_dir)
+                          if value["task"] == task_id and value.get("account") == owner and not value.get("outcome")), None)
+            if value is None:
+                value = {"task": task_id, "run": uuid.uuid4().hex[:12], "account": owner, "outcome": "", "at": time.time()}
+                _write(_path_of(data_dir, value), value)
         except OSError:
             return ""
-        _open[key] = run
-        return job_id(task_id, run)
+        _open[key] = value
+        return job_id(task_id, value["run"])
 
 
 def finish(data_dir, task_id, outcome) -> None:
@@ -98,14 +107,17 @@ def finish(data_dir, task_id, outcome) -> None:
     if not data_dir or outcome not in OUTCOMES:
         return
     with _lock:
+        # From memory first: a file that cannot be read right now must still end, or the retry would adopt it.
+        ending = {str(path): value for path, value in _runs(data_dir) if value["task"] == task_id and not value.get("outcome")}
         for key in [key for key in _open if key[0] == str(data_dir) and key[1] == task_id]:
-            del _open[key]
-        for path, value in _runs(data_dir):
-            if value["task"] == task_id and not value.get("outcome"):
-                try:
-                    _write(path, {**value, "outcome": outcome})
-                except OSError:
-                    pass  # still open on disk: the next start reads the task's status and reports it
+            value = _open.pop(key)
+            ending[str(_path_of(data_dir, value))] = value
+        for path, value in ending.items():
+            ended = {**value, "outcome": outcome, "at": time.time()}
+            try:
+                _write(Path(path), ended)
+            except OSError:
+                _unsaved[path] = ended  # sent from memory; after a crash the next start reads the task's status
     send_later(data_dir)
 
 
@@ -141,16 +153,21 @@ def _post(body):
         return "later", None
 
 
+def _remove(path):
+    path.unlink(missing_ok=True)
+    _unsaved.pop(str(path), None)
+
+
 def send(data_dir) -> bool:
     """Send every ended run of the signed-in account. True when none is left to try."""
     owner, done = account(), True
     for path, value in _runs(data_dir):
-        if value.get("outcome") not in OUTCOMES:
-            continue
+        ended = value.get("outcome") in OUTCOMES
         try:
-            old = time.time() - float(value.get("at") or 0) > MAX_AGE_SECONDS
-            if old:
-                path.unlink(missing_ok=True)
+            if time.time() - float(value.get("at") or 0) > (MAX_AGE_SECONDS if ended else OPEN_MAX_AGE_SECONDS):
+                _remove(path)
+                continue
+            if not ended:
                 continue
             if value.get("account") != owner or str(path) in _set_aside:
                 continue
@@ -162,7 +179,7 @@ def send(data_dir) -> bool:
             if result == "refused" or answer.get("known") is False:
                 _set_aside.add(str(path))
             else:
-                path.unlink(missing_ok=True)
+                _remove(path)
         except (OSError, TypeError, ValueError):
             continue
     return done

@@ -281,16 +281,14 @@ class BillingTest(unittest.TestCase):
             self.settle("ce:video-3", "succeeded", durable=True)
             self.assertEqual(20_000_000 - 104_000, self.balance(), "a late success is charged, once")
 
-    def test_never_reporting_is_not_a_way_past_the_floor(self):
+    def test_a_failed_video_nobody_reported_does_not_block_later_work(self):
         account = self.account_id()
         self.call(f"/v1/accounts-admin/accounts/{account}/recharge", {"points": -19_999_000}, admin=ADMIN)
-        billing = self.server.billing
-        billing.debt_floor_points = 100_000
+        self.server.billing.debt_floor_points = 100_000
         self.assertEqual(200, self.chat(job="ce:one")[0])
+        self.assertEqual(402, self.chat(job="ce:two")[0], "in progress: it counts")
         self.expire_jobs()
-        self.assertEqual(402, self.chat(job="ce:two")[0], "the unreported charge still counts toward the floor")
-        self.settle("ce:one", "failed", durable=True)
-        self.assertEqual(200, self.chat(job="ce:two")[0], "a reported failure is released at once")
+        self.assertEqual(200, self.chat(job="ce:two")[0])
 
     def test_a_report_in_the_trial_opens_no_account(self):
         token = self.demo_session()[1]["token"]

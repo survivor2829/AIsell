@@ -1032,11 +1032,16 @@ function createProductVideoService(options = {}) {
     }
     if (task.review?.shots?.[redo.index]) task.review.shots[redo.index] = { ...task.review.shots[redo.index], redone: false, redoFailed: true };
     delete task.redoInProgress; task.status = 'completed'; task.error = ''; task.errorCode = '';
+    // The finished video is the earlier one: the redo itself failed and is free, also when reported after a restart.
+    task.redoFree = true;
     task.redoNote = `重拍第 ${redo.index + 1} 镜没有成功（${cleanMessage(error.message || '生成失败')}），原来的成片还在，可以直接用。`;
     save(task); return true;
   }
   function pause(task, error) {
-    if (undoFailedRedo(task, error)) return;
+    if (undoFailedRedo(task, error)) {
+      if (task.redoFree) options.gatewayClient?.settleBillingJob?.(`pv:${task.id}:redo`, 'failed');
+      return;
+    }
     task.resumeStatus = task.status; task.status = error.outcomeUnknown ? 'outcome_unknown' : 'needs_attention';
     task.error = cleanMessage(error.message || '制作需要处理。'); task.errorCode = error.code || 'product_video_step_failed';
     if (['product_video_native_audio_missing', 'product_video_shot_too_short'].includes(error.code)
@@ -1176,6 +1181,7 @@ function createProductVideoService(options = {}) {
       fs.copyFileSync(contained(root, task.shots[index].file), contained(root, kept));
       task.failedShotIndex = index;
       await prepareVideoRetry(task);
+      delete task.redoFree;
       task.redoneShots = [...(task.redoneShots || []), { index, before: kept, at: new Date().toISOString() }];
       task.redoInProgress = { index, before: kept };
       if (task.review?.shots?.[index]) task.review.shots[index] = { ...task.review.shots[index], redone: true };
@@ -1329,8 +1335,11 @@ function createProductVideoService(options = {}) {
     updatePaused = false;
     // Finished just before the program closed: report it now (its run is still open on disk).
     for (const job of options.gatewayClient?.unsettledBillingJobs?.() || []) {
-      const id = /^pv:(.+?)(?::redo)?$/u.exec(job)?.[1];
-      try { if (id && !active.has(id) && read(id).status === 'completed') options.gatewayClient.settleBillingJob(job, 'succeeded'); } catch { /* deleted or unreadable: stays free */ }
+      const [, id, redo] = /^pv:(.+?)(:redo)?$/u.exec(job) || [];
+      try {
+        const task = id && !active.has(id) ? read(id) : null;
+        if (task?.status === 'completed') options.gatewayClient.settleBillingJob(job, redo && task.redoFree ? 'failed' : 'succeeded');
+      } catch { /* deleted or unreadable: stays free */ }
     }
     for (const id of taskIds()) { try { if (runnable(read(id))) schedule(id); } catch { /* Retain unreadable tasks for diagnosis. */ } }
   }

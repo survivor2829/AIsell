@@ -58,6 +58,7 @@ class ProviderBillingTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         billing_outbox._open.clear()
         billing_outbox._set_aside.clear()
+        billing_outbox._unsaved.clear()
         # Sending is driven by hand here; the background sender has its own test.
         self.later = mock.patch.object(billing_outbox, "send_later")
         self.later.start()
@@ -104,6 +105,23 @@ class ProviderBillingTest(unittest.TestCase):
         billing_outbox.resolve(self.data, {"done": "succeeded", "stopped": "failed", "paused": ""}.get)
         self.assertEqual({(done, "succeeded"), (stopped, "failed")}, set(self.send()[1]))
         self.assertEqual(paused, self.run_of("paused"))
+
+    def test_a_run_whose_end_could_not_be_written_is_never_adopted_by_the_retry(self):
+        first = self.run_of("task_1")
+        with mock.patch.object(billing_outbox.os, "replace", side_effect=PermissionError), mock.patch.object(billing_outbox.time, "sleep"):
+            billing_outbox.finish(self.data, "task_1", "failed")
+        second = self.run_of("task_1")
+        self.assertNotEqual(first, second)
+        billing_outbox.finish(self.data, "task_1", "succeeded")
+        self.assertEqual({(first, "failed"), (second, "succeeded")}, set(self.send()[1]))
+        self.assertEqual((True, []), self.send())
+
+    def test_a_video_finished_long_after_it_started_is_still_reported(self):
+        job = self.run_of("task_1")
+        now = time.time()
+        with mock.patch.object(billing_outbox.time, "time", return_value=now + 40 * 86400):
+            billing_outbox.finish(self.data, "task_1", "succeeded")
+            self.assertEqual([(job, "succeeded")], self.send()[1])
 
     def test_each_login_settles_its_own_part(self):
         mine, theirs = self.run_of("task_1", "a"), self.run_of("task_1", "b")

@@ -7,13 +7,15 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const OPEN_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000; // a run nobody ever ended (a deleted or abandoned video)
 const RETRY_MS = [2_000, 10_000, 30_000, 120_000, 600_000];
 const OUTCOMES = new Set(["succeeded", "failed"]);
 
 // account(): the signed-in account ("" when none). post(body): { result: "ok" | "refused" | "later", answer }.
 function createBillingOutbox({ directory, account, post, retryMs = RETRY_MS }) {
-  const open = new Map(); // `${account}|${job}` -> run
+  const open = new Map(); // `${account}|${job}` -> the run's file content
   const unsaved = new Map(); // file -> entry whose outcome could not be written yet
+  let asideFor = "";
   const setAside = new Set(); // unknown under this login, or refused: not tried again until the next start
   let sending = null, again = false, timer = null, attempt = 0, closed = false;
 
@@ -35,6 +37,7 @@ function createBillingOutbox({ directory, account, post, retryMs = RETRY_MS }) {
     fs.writeFileSync(temporary, JSON.stringify(entry));
     fs.renameSync(temporary, file);
   }
+  const fileOf = (entry) => path.join(directory, `${entry.run}.json`);
   const jobId = (entry) => `${entry.job}.${entry.run}`;
 
   // The billing job of this video's current run; "" when it cannot be kept (the call is then charged at once).
@@ -42,22 +45,22 @@ function createBillingOutbox({ directory, account, post, retryMs = RETRY_MS }) {
     const owner = account();
     if (!directory || !owner) return "";
     const key = `${owner}|${job}`;
-    if (open.has(key)) return `${job}.${open.get(key)}`;
-    let run = runs().find(({ entry }) => entry.job === job && entry.account === owner && !entry.outcome)?.entry.run;
-    if (!run) {
-      run = randomUUID().replace(/-/gu, "").slice(0, 12);
-      try { write(path.join(directory, `${run}.json`), { job, run, account: owner, outcome: "", at: Date.now() }); }
-      catch { return ""; }
+    if (open.has(key)) return jobId(open.get(key));
+    let entry = runs().find((item) => item.entry.job === job && item.entry.account === owner && !item.entry.outcome)?.entry;
+    if (!entry) {
+      entry = { job, run: randomUUID().replace(/-/gu, "").slice(0, 12), account: owner, outcome: "", at: Date.now() };
+      try { write(fileOf(entry), entry); } catch { return ""; }
     }
-    open.set(key, run);
-    return `${job}.${run}`;
+    open.set(key, entry);
+    return jobId(entry);
   }
   function finish(job, outcome) {
     if (!directory || !OUTCOMES.has(outcome)) return;
-    for (const key of [...open.keys()]) if (key.endsWith(`|${job}`)) open.delete(key);
-    for (const { file, entry } of runs()) {
-      if (entry.job !== job || entry.outcome) continue;
-      const ended = { ...entry, outcome };
+    // From memory first: a file that cannot be read right now must still end, or a redo would adopt it.
+    const ending = new Map(runs().filter(({ entry }) => entry.job === job && !entry.outcome).map(({ file, entry }) => [file, entry]));
+    for (const [key, entry] of [...open]) if (entry.job === job) { open.delete(key); ending.set(fileOf(entry), entry); }
+    for (const [file, entry] of ending) {
+      const ended = { ...entry, outcome, at: Date.now() };
       try { write(file, ended); }
       catch { unsaved.set(file, ended); } // sent from memory; after a crash the service reports the finished video again
     }
@@ -67,14 +70,18 @@ function createBillingOutbox({ directory, account, post, retryMs = RETRY_MS }) {
   const openJobs = () => [...new Set(runs().filter(({ entry }) => !entry.outcome).map(({ entry }) => entry.job))];
 
   async function pass() {
+    const owner = account();
+    if (owner !== asideFor) { asideFor = owner; setAside.clear(); }
     for (const { file, entry } of runs()) {
-      if (!OUTCOMES.has(entry.outcome)) continue;
+      const ended = OUTCOMES.has(entry.outcome);
       const remove = () => { unsaved.delete(file); fs.rmSync(file, { force: true }); };
       try {
-        if (Date.now() - Number(entry.at || 0) > MAX_AGE_MS) { remove(); continue; }
-        if (entry.account !== account() || setAside.has(file)) continue;
+        if (Date.now() - Number(entry.at || 0) > (ended ? MAX_AGE_MS : OPEN_MAX_AGE_MS)) { remove(); continue; }
+        if (!ended || entry.account !== owner || account() !== owner || setAside.has(file)) continue;
         const { result, answer } = await post({ jobId: jobId(entry), outcome: entry.outcome, durable: true });
         if (result === "later") return false;
+        // Signed in as someone else meanwhile: the answer says nothing about this report.
+        if (account() !== owner && answer?.known !== true) return false;
         if (result === "refused" || answer?.known === false) setAside.add(file);
         else remove();
       } catch { /* a locked file: tried again next time */ }
