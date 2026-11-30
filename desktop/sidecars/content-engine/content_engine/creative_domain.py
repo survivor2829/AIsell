@@ -7110,6 +7110,7 @@ class CreativeDomain:
     def _settle_task_billing(self, task_id):
         """A completed task's AI usage is charged; a failed or cancelled one is free.
         A paused or interrupted task keeps its charges open (the gateway frees them after a day)."""
+        billing_outbox.release(self.data_dir, task_id)
         try:
             status = self._task_status(task_id)
         except Exception:

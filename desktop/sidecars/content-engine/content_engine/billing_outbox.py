@@ -23,9 +23,6 @@ ACCOUNT_ENV = "XIAOXI_PROVIDER_ACCOUNT"
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
 MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 OPEN_MAX_AGE_SECONDS = 90 * 24 * 60 * 60  # a run nobody ever ended (a deleted task)
-# A cancel can be reported while its paid request is still uploading, before the gateway knows the job
-# (real run 2026-11-30: half a second apart). "Unknown" is final only after this long.
-UNKNOWN_GRACE_SECONDS = 60 * 60
 RETRY_SECONDS = (2, 10, 30, 120, 600)
 OUTCOMES = {"succeeded", "failed"}
 
@@ -33,6 +30,7 @@ _lock = threading.RLock()
 _open: dict = {}  # (data_dir, task, account) -> the run's file content
 _unsaved: dict = {}  # path -> content whose outcome could not be written yet
 _set_aside: set = set()  # unknown under this login, or refused: not tried again until the next start
+_held: dict = {}  # (data_dir, task) -> paths of cancelled runs whose paid requests are still under way
 _wake = threading.Event()
 _sender = None
 
@@ -124,6 +122,29 @@ def finish(data_dir, task_id, outcome) -> None:
     send_later(data_dir)
 
 
+def cancel(data_dir, task_id, is_running) -> None:
+    """The task was cancelled. While the worker is still inside it, a paid request may be on its way: reporting
+    now could reach the gateway first and leave that request's charge open (real run 2026-11-30, half a second
+    apart). The run ends here, so a restart of the task is a new run, and is reported by release()."""
+    key = (str(data_dir), task_id)
+    if is_running():
+        with _lock:
+            paths = [str(path) for path, value in _runs(data_dir) if value["task"] == task_id and not value.get("outcome")]
+            paths += [str(_path_of(data_dir, value)) for open_key, value in _open.items() if open_key[:2] == key]
+            _held.setdefault(key, set()).update(paths)
+    finish(data_dir, task_id, "failed")
+    if key in _held and not is_running():  # the worker left it meanwhile
+        release(data_dir, task_id)
+
+
+def release(data_dir, task_id) -> None:
+    """The worker has left the task: whatever it still did after a cancel has ended with it."""
+    with _lock:
+        held = _held.pop((str(data_dir), task_id), None)
+    if held is not None:
+        finish(data_dir, task_id, "failed")
+
+
 def resolve(data_dir, outcome_of) -> None:
     """At start: runs whose end was never saved (the program crashed or was closed at that moment)."""
     for task_id in {value["task"] for _path, value in _runs(data_dir) if not value.get("outcome")}:
@@ -174,16 +195,16 @@ def send(data_dir) -> bool:
                 continue
             if value.get("account") != owner or str(path) in _set_aside:
                 continue
+            with _lock:
+                if any(str(path) in paths for paths in _held.values()):
+                    continue
             # No lock while talking to the gateway: a run's file never changes again once it has an outcome.
             result, answer = _post({"jobId": job_id(value["task"], value["run"]), "outcome": value["outcome"], "durable": True})
             if result == "later":
                 done = False
                 break
             if result == "refused" or answer.get("known") is False:
-                if result != "refused" and time.time() - float(value.get("at") or 0) < UNKNOWN_GRACE_SECONDS:
-                    done = False  # asked again later; the reports after it are not held up
-                else:
-                    _set_aside.add(str(path))
+                _set_aside.add(str(path))
             else:
                 _remove(path)
         except (OSError, TypeError, ValueError):

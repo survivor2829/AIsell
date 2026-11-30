@@ -2236,8 +2236,9 @@ class ContentEngineService:
             if callable(cancel_task):
                 cancel_task(task_id)
         if status == "cancelled" and row["task_type"] in CREATIVE_TASK_TYPES:
-            # Cancelled while paused: no worker will report it, and a restart of the task is a new run.
-            billing_outbox.finish(self.database.data_dir.resolve(), task_id, "failed")
+            # Cancelled while paused: no worker will report it. Cancelled while running: reported when it stops.
+            running = getattr(self._creative_jobs, "is_running", None)
+            billing_outbox.cancel(self.database.data_dir.resolve(), task_id, lambda: bool(callable(running) and running(task_id)))
         return self._get_public_task(task_id)
 
     @staticmethod

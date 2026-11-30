@@ -59,6 +59,7 @@ class ProviderBillingTest(unittest.TestCase):
         billing_outbox._open.clear()
         billing_outbox._set_aside.clear()
         billing_outbox._unsaved.clear()
+        billing_outbox._held.clear()
         # Sending is driven by hand here; the background sender has its own test.
         self.later = mock.patch.object(billing_outbox, "send_later")
         self.later.start()
@@ -123,22 +124,49 @@ class ProviderBillingTest(unittest.TestCase):
             billing_outbox.finish(self.data, "task_1", "succeeded")
             self.assertEqual([(job, "succeeded")], self.send()[1])
 
-    def test_a_cancel_that_overtakes_its_paid_request_is_reported_again(self):
-        job, other = self.run_of("a1"), self.run_of("b2")
-        for task in ("a1", "b2"):
-            billing_outbox.finish(self.data, task, "failed")
-        early = lambda body: ("ok", {"ok": True, "known": body["jobId"] != job})
-        self.assertEqual((False, {(job, "failed"), (other, "failed")}), (lambda r: (r[0], set(r[1])))(self.send(early)))
-        self.assertEqual((True, [(job, "failed")]), self.send(), "the request has arrived meanwhile")
-        self.assertEqual((True, []), self.send())
+    def test_a_running_task_reports_its_cancel_only_after_its_requests_ended(self):
+        job = self.run_of("a1")
+        billing_outbox.cancel(self.data, "a1", lambda: True)
+        self.assertEqual((True, []), self.send(), "a request may still be uploading")
+        late = self.run_of("a1")  # one more call before the worker notices, then the task is restarted
+        self.assertNotEqual(job, late)
+        billing_outbox.release(self.data, "a1")
+        self.assertEqual({(job, "failed"), (late, "failed")}, set(self.send()[1]))
+        rerun = self.run_of("a1")
+        self.assertNotIn(rerun, {job, late})
+        billing_outbox.finish(self.data, "a1", "succeeded")
+        billing_outbox.release(self.data, "a1")
+        self.assertEqual([(rerun, "succeeded")], self.send()[1])
 
-    def test_a_job_no_gateway_ever_heard_of_is_not_asked_about_forever(self):
-        job = self.run_of("a1")  # its call was refused: no job was opened
-        billing_outbox.finish(self.data, "a1", "failed")
-        unknown = ("ok", {"ok": True, "known": False})
-        with mock.patch.object(billing_outbox.time, "time", return_value=time.time() + 2 * 3600):
-            self.assertEqual((True, [(job, "failed")]), self.send(unknown))
-            self.assertEqual((True, []), self.send(unknown))
+    def test_a_cancel_while_paused_or_just_as_the_worker_leaves_is_reported_at_once(self):
+        paused = self.run_of("a1")
+        billing_outbox.cancel(self.data, "a1", lambda: False)
+        leaving = self.run_of("b2")
+        answers = [True, False]
+        billing_outbox.cancel(self.data, "b2", lambda: answers.pop(0))
+        self.assertEqual({(paused, "failed"), (leaving, "failed")}, set(self.send()[1]))
+
+    def test_a_held_cancel_is_reported_after_a_restart(self):
+        job = self.run_of("a1")
+        billing_outbox.cancel(self.data, "a1", lambda: True)
+        billing_outbox._held.clear()  # the program was closed
+        self.assertEqual([(job, "failed")], self.send()[1])
+
+    def test_the_service_holds_the_report_of_a_running_task(self):
+        from content_engine.service import ContentEngineService
+        service = ContentEngineService(self.data, start_background_jobs=False)
+        self.addCleanup(service.close)
+        service.database._require_connection().execute(
+            "INSERT INTO content_tasks(id,task_type,status,payload_json,created_at,updated_at) VALUES('t1','creative_analysis','analyzing','{}','2026','2026')")
+        service.database._require_connection().commit()
+        service._creative_jobs = mock.Mock(is_running=lambda task: task == "t1")
+        data = service.database.data_dir.resolve()
+        job = self.run_of("t1", data_dir=data)
+        service.update_task("t1", "cancelled")
+        self.assertEqual((True, []), self.send())
+        service.creative_domain._settle_task_billing("t1")
+        self.assertEqual([(job, "failed")], self.send()[1])
+        service._creative_jobs = None
 
     def test_each_login_settles_its_own_part(self):
         mine, theirs = self.run_of("task_1", "a"), self.run_of("task_1", "b")

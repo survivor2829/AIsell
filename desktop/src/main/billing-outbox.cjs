@@ -8,9 +8,6 @@ const { randomUUID } = require("node:crypto");
 
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const OPEN_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000; // a run nobody ever ended (a deleted or abandoned video)
-// A report can overtake its own paid request (a cancel while a picture is still uploading); "unknown" is final
-// only after this long.
-const UNKNOWN_GRACE_MS = 60 * 60 * 1000;
 const RETRY_MS = [2_000, 10_000, 30_000, 120_000, 600_000];
 const OUTCOMES = new Set(["succeeded", "failed"]);
 
@@ -74,7 +71,6 @@ function createBillingOutbox({ directory, account, post, retryMs = RETRY_MS }) {
 
   async function pass() {
     const owner = account();
-    let delivered = true;
     if (owner !== asideFor) { asideFor = owner; setAside.clear(); }
     for (const { file, entry } of runs()) {
       const ended = OUTCOMES.has(entry.outcome);
@@ -86,12 +82,11 @@ function createBillingOutbox({ directory, account, post, retryMs = RETRY_MS }) {
         if (result === "later") return false;
         // Signed in as someone else meanwhile: the answer says nothing about this report.
         if (account() !== owner && answer?.known !== true) return false;
-        if (result !== "refused" && answer?.known === false && Date.now() - Number(entry.at || 0) < UNKNOWN_GRACE_MS) delivered = false;
-        else if (result === "refused" || answer?.known === false) setAside.add(file);
+        if (result === "refused" || answer?.known === false) setAside.add(file);
         else remove();
       } catch { /* a locked file: tried again next time */ }
     }
-    return delivered;
+    return true;
   }
   // One sender that keeps trying until everything is delivered; a newly ended run starts it at once.
   function send() {
