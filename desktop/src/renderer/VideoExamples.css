@@ -118,7 +118,7 @@
 /* 成片示例 · 素材 → 成片 (user 2026-11-29, after Apple's product pages): a centred headline and one quiet line,
    two small actions, then the input and the finished video at the same height with a thin arrow between.
    Plenty of white, one accent colour, no numbers, pills or overlaid tags. */
-.example-banner.is-compare:not(.is-collapsed) { --phone-h: clamp(300px, 46vh, 420px); position: relative; display: grid; gap: 28px; justify-items: center; padding: 40px 28px 36px; border: 0; border-radius: 24px; background: #fbfbfd; box-shadow: none; }
+.example-banner.is-compare:not(.is-collapsed) { --phone-h: clamp(300px, 46vh, 420px); position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; justify-items: center; padding: 40px 28px 36px; border: 0; border-radius: 24px; background: #fbfbfd; box-shadow: none; }
 .example-compare-head { display: grid; justify-items: center; gap: 10px; max-width: 760px; text-align: center; }
 .example-compare-head h2 { margin: 0; color: #1d1d1f; font-size: clamp(24px, 2.6vw, 34px); font-weight: 700; line-height: 1.2; letter-spacing: -0.01em; }
 .example-compare-head p { margin: 0; color: #6e6e73; font-size: 16px; line-height: 1.6; }

@@ -150,30 +150,47 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
       return value;
     } catch { throw Object.assign(new Error("feedback_secure_storage"), { code: "feedback_secure_storage" }); }
   }
-  // The maintenance identity lets the server join this feedback (and the nickname) to the
-  // automatic reports and failure capsules of the same computer.
-  function currentInstallId() {
-    let shared = null;
-    try { shared = identity(); } catch {}
-    return UUID.test(shared?.installId || "") ? shared.installId : state.installId;
-  }
+  // The maintenance identity lets the server join this feedback to the automatic reports and
+  // failure capsules of the same computer.
+  function currentInstallId() { return maintenanceInstallId() || state.installId; }
   // Sends the pending nickname. Resolves true when the server took it; a name someone else holds
   // is reported and the previous name kept; anything else stays pending for the next attempt.
+  // The name must be filed under the maintenance identity (the ID on this computer's capsules and
+  // reports); until that identity is up, a pending name simply waits for the next flush.
+  function maintenanceInstallId() {
+    try { const shared = identity(); return UUID.test(shared?.installId || "") ? shared.installId : ""; } catch { return ""; }
+  }
+  const SECURE_STORAGE_MESSAGE = "Windows 安全存储暂不可用，昵称没有保存；请在原 Windows 账户下重新打开软件。";
+  function refuseNickname(message) {
+    const nickname = state.nickname || {};
+    // A computer left without any name is asked again.
+    commit({ ...state, nickname: { ...nickname, value: nickname.confirmed || "", sync: nickname.confirmed ? "sent" : "", error: message,
+      ...(nickname.confirmed ? {} : { promptedVersion: "" }) } });
+    throw validationError(message);
+  }
   async function syncNickname() {
     const pending = state.nickname;
     if (!network || stopped || pending?.sync !== "pending") return false;
+    const installId = maintenanceInstallId();
+    if (!installId) return false;
     try {
-      const result = await network.request("/v1/nickname", { body: { installId: currentInstallId(), nickname: pending.value, token: decrypt(pending) } });
-      if (state.nickname?.value !== pending.value) return false;
-      commit({ ...state, nickname: { ...state.nickname, value: typeof result?.nickname === "string" ? result.nickname : pending.value, confirmed: pending.value, sync: "sent", error: "" } });
-      return true;
+      let token;
+      try { token = decrypt(pending); } catch { refuseNickname(SECURE_STORAGE_MESSAGE); }
+      const result = await network.request("/v1/nickname", { body: { installId, nickname: pending.value, token } });
+      const accepted = typeof result?.nickname === "string" ? result.nickname : pending.value;
+      // The server now holds this name even when a newer one was typed meanwhile.
+      const current = state.nickname || {};
+      commit({ ...state, nickname: current.value === pending.value
+        ? { ...current, value: accepted, confirmed: accepted, sync: "sent", error: "" }
+        : { ...current, confirmed: accepted } });
+      return current.value === pending.value;
     } catch (error) {
+      if (error?.code === "feedback_validation") throw error;
       const code = String(error?.code || error?.message || "");
       if (state.nickname?.value !== pending.value) return false;
       if (/cloud_http_(?:400|403|409)$/.test(code)) {
-        const message = code.endsWith("409") ? takenMessage(pending.value) : code.endsWith("400") ? "这个昵称不能用，换一个吧。" : "这台电脑的昵称暂时改不了，请把诊断包发给客服。";
-        commit({ ...state, nickname: { ...state.nickname, value: state.nickname.confirmed || "", sync: state.nickname.confirmed ? "sent" : "", error: message } });
-        throw validationError(message);
+        refuseNickname(code.endsWith("409") ? takenMessage(pending.value) : code.endsWith("400") ? "这个昵称不能用，换一个吧。"
+          : "这台电脑的昵称暂时改不了，请联系客服帮你重置。");
       }
       return false;
     } finally { notify(); }
@@ -183,10 +200,13 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
     const current = state.nickname || {};
     if (current.value === value && current.sync === "sent") return status();
     // One secret per computer, chosen at the first claim; only it may rename this computer later.
-    const secret = current.secret || encrypt(crypto.randomBytes(32).toString("hex"));
-    commit({ ...state, nickname: { ...current, value, secret, sync: "pending", error: "", promptedVersion: version } });
-    try { await syncNickname(); }
-    catch (error) { if (error?.code === "feedback_validation") throw error; }
+    let secret = current.secret;
+    if (!secret) { try { secret = encrypt(crypto.randomBytes(32).toString("hex")); } catch { throw validationError(SECURE_STORAGE_MESSAGE); } }
+    commit({ ...state, nickname: { ...current, value, secret, sync: "pending", error: "" } });
+    await syncNickname();
+    // Accepted, or kept to send when the server can be reached: either way this version has asked.
+    commit({ ...state, nickname: { ...state.nickname, promptedVersion: version } });
+    notify();
     return status();
   }
   function dismissNicknamePrompt() {

@@ -2037,7 +2037,8 @@
     let extension = header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47 ? 'png' :
       header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff ? 'jpg' :
       String.fromCharCode(...header.slice(0, 4)) === 'RIFF' && String.fromCharCode(...header.slice(8, 12)) === 'WEBP' ? 'webp' : null;
-    if (format && extension !== format) { blob = await reencodeImage(blob, format); extension = format; }
+    // Only bytes the page can name are converted; anything else is saved as it came.
+    if (format && extension && extension !== format) { blob = await reencodeImage(blob, format); extension = format; }
     triggerBlobDownload(blob, extension ? filename.replace(/\.[^.]+$/, '.' + extension) : filename);
   }
 

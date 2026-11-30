@@ -473,6 +473,9 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path == "/api/feedback/status":
                     updated = self.server.store.update_feedback(self.body())
                     return self.reply(200 if updated else 404, {"ok": updated})
+                if self.path == "/api/nicknames/release":
+                    released = self.server.store.release_nickname(self.body())
+                    return self.reply(200 if released else 404, {"ok": released})
             if self.server.admin and self.path == "/api/issues":
                 # Only same-origin JSON from the loopback admin UI is accepted.
                 if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):

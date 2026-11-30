@@ -272,9 +272,23 @@ async function nicknameCheck() {
     if (mode === "taken") throw Object.assign(new Error("cloud_http_409"), { code: "cloud_http_409" });
     return { nickname: body.nickname, updatedAt: 1 };
   } };
-  const make = (version = "1.0.0") => createFeedbackController({ rootDir: root, config: { enabled: true }, version, buildId: "t", safeStorage, transport, identity: () => ({ installId }) });
+  let shared = null;
+  const make = (version = "1.0.0") => createFeedbackController({ rootDir: root, config: { enabled: true }, version, buildId: "t", safeStorage, transport, identity: () => shared });
   let controller = make();
   try {
+    // Review 2026-11-29: before the maintenance identity is up, the name waits instead of going out under another ID.
+    mode = "online";
+    await controller.setNickname("早到的名字");
+    assert.equal(requests.length, 0, "no identity yet: nothing sent");
+    assert.equal(controller.status().nickname.pending, true);
+    shared = { installId }; mode = "taken";
+    // A refused first name leaves the computer unnamed and still asked, so the dialog can show why.
+    await controller.flush();
+    assert.equal(controller.status().nickname.value, "");
+    assert.equal(controller.status().nickname.prompt, true, "a refused first name keeps asking");
+    assert.match(controller.status().nickname.error, /已经有人用了/);
+    requests = []; mode = "offline";
+    controller.stop(); fs.rmSync(path.join(root, "feedback"), { recursive: true, force: true }); controller = make();
     assert.equal(controller.status().nickname.prompt, true, "a computer without a name is asked");
     for (const bad of ["王", "一二三四五六七八九十一二三", "王总😀", "王总1380013800", "小玺官方"]) await assert.rejects(controller.setNickname(bad), (error) => error.code === "feedback_validation", bad);
     await controller.setNickname(" 深圳王总 ");
@@ -289,6 +303,17 @@ async function nicknameCheck() {
     mode = "taken";
     await assert.rejects(controller.setNickname("广州王总"), /已经有人用了/);
     assert.equal(controller.status().nickname.value, "深圳王总", "a taken name keeps the previous one");
+    // Two renames in flight: the one the server accepted is what a later refusal falls back to.
+    const releases = []; mode = "online";
+    const slow = { ...transport, request: (route, options) => new Promise((resolve) => { releases.push(() => resolve(transport.request(route, options))); }) };
+    controller.stop();
+    controller = createFeedbackController({ rootDir: root, config: { enabled: true }, version: "1.0.0", buildId: "t", safeStorage, transport: slow, identity: () => shared });
+    const first = controller.setNickname("北京王总");
+    await new Promise((resolve) => setImmediate(resolve));
+    const second = controller.setNickname("上海王总");
+    releases.shift()(); await first;
+    mode = "taken"; releases.shift()(); await assert.rejects(second, /已经有人用了/);
+    assert.equal(controller.status().nickname.value, "北京王总", "falls back to the name the server holds");
     controller.stop();
     controller = make("1.0.1");
     assert.equal(controller.status().nickname.prompt, false, "a named computer is not asked again after an update");

@@ -33,10 +33,9 @@ export function NicknameDialog({ current, first, onClose }: { current: NicknameS
     <form className="fbq nick" role="dialog" aria-modal="true" aria-labelledby="nick-title" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <header><h2 id="nick-title">{first ? "给这台电脑起个名字" : "修改昵称"}</h2>
         <button type="button" className="fbq-close" aria-label="关闭" disabled={busy} onClick={later}><X size={20} /></button></header>
-      <p className="nick-lead">遇到问题时，我们按这个名字找到你的电脑。</p>
       <input ref={input} className="nick-input" value={value} maxLength={24} disabled={busy} placeholder="例如：深圳王总" aria-describedby="nick-hint"
         aria-invalid={Boolean(error)} onChange={(event) => { setValue(event.target.value); setError(""); }} />
-      <p id="nick-hint" className={error ? "fbq-error" : "nick-hint"} role={error ? "alert" : undefined}>{error || "2～12 个字，中文、英文或数字，会显示在「大家的声音」"}</p>
+      <p id="nick-hint" className={error ? "fbq-error" : "nick-hint"} role={error ? "alert" : undefined}>{error || "会显示在「大家的声音」"}</p>
       <div className="fbq-actions">
         {first && <button type="button" className="secondary-button" disabled={busy} onClick={later}>以后再说</button>}
         <button type="submit" className="primary-button" disabled={busy || length < 2}>{busy ? "正在保存…" : "保存"}</button>
@@ -49,13 +48,15 @@ export function NicknameDialog({ current, first, onClose }: { current: NicknameS
 // been asked in this version.
 export function NicknamePrompt() {
   const [nickname, setNickname] = useState<NicknameState>();
-  const [closed, setClosed] = useState(false);
+  // Once shown, the dialog stays until it closes itself: saving updates the state mid-request.
+  const [open, setOpen] = useState<"no" | "yes" | "done">("no");
+  useEffect(() => { if (nickname?.prompt) setOpen((value) => value === "no" ? "yes" : value); }, [nickname?.prompt]);
   useEffect(() => {
     const api = window.xiaoxiFeedback;
     if (!api) return;
     void api.status().then((result) => { if (result.ok && result.data) setNickname(result.data.nickname); }).catch(() => {});
     return api.onUpdate((state) => setNickname(state.nickname));
   }, []);
-  if (closed || !nickname?.prompt) return null;
-  return <NicknameDialog current={nickname} first onClose={() => setClosed(true)} />;
+  if (open !== "yes") return null;
+  return <NicknameDialog current={nickname} first onClose={() => setOpen("done")} />;
 }

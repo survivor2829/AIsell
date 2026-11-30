@@ -32,7 +32,6 @@
 
 /* 给这台电脑起个名字 (2026-11-29): one field, one action. */
 .fbq.nick { width: min(460px, 100%); gap: 14px; }
-.nick-lead { margin: -6px 0 0; color: #6b7280; font-size: 15px; }
 .nick-input { height: 52px; padding: 0 16px; border: 2px solid #f1dfe1; border-radius: 14px; font: inherit; font-size: 18px; font-weight: 700; color: #1f2937; }
 .nick-input:focus { outline: none; border-color: #e60000; box-shadow: 0 0 0 4px rgba(230, 0, 0, .08); }
 .nick-input[aria-invalid="true"] { border-color: #dc2626; }

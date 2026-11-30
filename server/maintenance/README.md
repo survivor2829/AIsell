@@ -37,7 +37,7 @@
 
 1.2.23 起另有 `POST /v1/capsules/attachments`（`{client, capsuleId, name, data}`，文件名限小写字母数字与 `_.-`，扩展名 png/jpg/json，单个 ≤4MB，每包 ≤60 个，只有上报该现场包的电脑可补充），承载逐步飞行记录与任务护照；管理端 `GET /api/capsules/{id}/attachments/{name}` 读取，`GET /api/health` 按电脑、版本、任务类型汇总微信任务成功次数，用于确认修复后同一电脑已跑通。
 
-自定义昵称（2026-11-29）：`POST /v1/nickname`（公网 HTTPS；`{installId, nickname, token}`，2～12 个中英文或数字，不含 7 位以上连续数字和保留词）。一台电脑一个、全局不重名（NFKC 后忽略大小写），重名返回 409 `nickname_taken`；首次认领时的 64 位 `token` 只存哈希，之后改名必须带同一个，否则 403。「大家的声音」有自定义昵称就显示它，否则仍是随机昵称；管理端 `GET /api/nicknames` 列出全部昵称与安装编号，反馈列表和现场包也带上昵称。数据表 `nicknames` 在启动时自动创建。
+自定义昵称（2026-11-29）：`POST /v1/nickname`（公网 HTTPS；`{installId, nickname, token}`，2～12 个中英文或数字，不含 7 位以上连续数字和保留词）。一台电脑一个、全局不重名（NFKC 后忽略大小写），重名返回 409 `nickname_taken`；首次认领时的 64 位 `token` 只存哈希，之后改名必须带同一个，否则 403。「大家的声音」有自定义昵称就显示它，否则仍是随机昵称；管理端 `GET /api/nicknames` 列出全部昵称与安装编号，`POST /api/nicknames/release`（`{installId}`）清掉某台电脑的昵称和认领凭据，供本机反馈状态丢失后重新起名，反馈列表和现场包也带上昵称。数据表 `nicknames` 在启动时自动创建。
 
 现场包与截图保留 30 天，另有 2 万条与截图总量 2GB 上限（超出先删最旧截图）。反馈的 `context.capsules` 列出同任务的现场包 ID（最多 5 个）；未带该字段的旧反馈重试哈希不变。
 

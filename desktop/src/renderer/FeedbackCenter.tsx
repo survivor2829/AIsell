@@ -258,7 +258,7 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
       <summary><div><strong>日志诊断</strong><span>需要进一步排查时，查看日志或导出诊断包。</span></div><ChevronDown size={18} /></summary>
       {diagnosticsOpen && <Suspense fallback={<p className="feedback-note">正在读取诊断工具…</p>}><Diagnostics appVersion={appVersion} edition={edition} buildId={buildId} /></Suspense>}
     </details>}
-    {nicknameOpen && <NicknameDialog current={state?.nickname} onClose={() => setNicknameOpen(false)} />}
+    {nicknameOpen && !state?.nickname?.prompt && <NicknameDialog current={state?.nickname} onClose={() => setNicknameOpen(false)} />}
   </section>;
 }
 

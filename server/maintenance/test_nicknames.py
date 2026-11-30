@@ -1,5 +1,7 @@
 """Custom nicknames (user 2026-11-29): one per computer, unique, shown in 大家的声音, searchable by the administrator."""
+import json
 import unittest
+import urllib.request
 from urllib.parse import quote
 
 from feedback import normalize_nickname
@@ -43,6 +45,13 @@ class NicknameTest(unittest.TestCase):
         # The old name is free again once its computer moved on.
         self.assertEqual("深圳王总", self.claim(OTHER, "深圳王总", THEIRS)["nickname"])
         self.assertEqual({"广州王总", "深圳王总"}, {item["nickname"] for item in self.get("/api/nicknames")["items"]})
+        # A computer that lost its secret is reset by the administrator, then claims again with a new one.
+        self.assertEqual(403, self.rejected("/v1/nickname", {"installId": CLIENT["installId"], "nickname": "新名字", "token": THEIRS}))
+        request = urllib.request.Request(self.admin_origin + "/api/nicknames/release", json.dumps({"installId": CLIENT["installId"]}).encode(),
+                                         {"Content-Type": "application/json", "Origin": self.admin_origin})
+        with urllib.request.urlopen(request) as response:
+            self.assertEqual({"ok": True}, json.load(response))
+        self.assertEqual("新名字", self.claim(CLIENT, "新名字", THEIRS)["nickname"])
 
     def test_public_feedback_and_administrator_views_use_the_nickname(self):
         self.post("/v1/feedback", feedback(CLIENT["installId"], "12345678-1234-1234-1234-1234567890a1"))

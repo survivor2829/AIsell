@@ -205,6 +205,14 @@ class FeedbackStoreMixin:
             row = db.execute("SELECT install_id FROM nicknames WHERE nickname_key=?", (key,)).fetchone()
         return row["install_id"] if row else None
 
+    def release_nickname(self, body):
+        """Administrator only: frees a computer's nickname and its claim secret, so a computer that lost
+        its local secret (feedback state reset) can name itself again."""
+        if not isinstance(body, dict) or not UUID.fullmatch(str(body.get("installId", ""))):
+            raise ValueError("nickname_release")
+        with self.connect() as db:
+            return db.execute("DELETE FROM nicknames WHERE install_id=?", (body["installId"],)).rowcount > 0
+
     def nickname_overview(self):
         with self.connect() as db:
             return {"items": [{"installId": row["install_id"], "nickname": row["nickname"], "updatedAt": row["updated"]}
