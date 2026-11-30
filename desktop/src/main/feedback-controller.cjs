@@ -82,6 +82,18 @@ function receiptView(value) {
     ...(value.visibility === "public" || value.visibility === "private" ? { visibility: value.visibility } : {}),
     hidden: value.hidden === true, officialReply: typeof value.officialReply === "string" ? value.officialReply.slice(0, 4000) : "" };
 }
+// Counts behind 大家的声音 (2026-11-30): numbers and public names only, checked before the page sees them.
+const count = (value) => Number.isSafeInteger(value) && value >= 0;
+function statsView(value) {
+  if (!count(value?.total) || !count(value.people) || !Array.isArray(value.days) || value.days.length > 60
+    || !Array.isArray(value.ranking) || value.ranking.length > 5000 || typeof value.statuses !== "object" || !value.statuses) throw new Error("feedback_stats_invalid");
+  const statuses = {};
+  for (const name of ["pending", "in_progress", "resolved"]) statuses[name] = count(value.statuses[name]) ? value.statuses[name] : 0;
+  const days = value.days.filter((day) => /^\d{4}-\d{2}-\d{2}$/u.test(day?.date) && count(day.count)).map((day) => ({ date: day.date, count: day.count }));
+  const ranking = value.ranking.filter((person) => count(person?.count) && person.count > 0 && typeof person.nickname === "string" && PUBLIC_NICKNAME.test(person.nickname))
+    .map((person) => ({ nickname: person.nickname, count: person.count, ...(/^[a-f0-9]{12}$/u.test(person.avatarSeed || "") ? { avatarSeed: person.avatarSeed } : {}) }));
+  return { total: value.total, people: value.people, statuses, days, ranking };
+}
 function publicView(value) {
   if (!UUID.test(value?.id || "") || !validReceipt(value, value.id) || !CATEGORIES.has(value.category)
     || typeof value.text !== "string" || Array.from(value.text).length > 2000 || typeof value.createdAt !== "string") throw new Error("feedback_public_invalid");
@@ -381,6 +393,14 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
     } catch { community = { ...community, error: "暂时无法刷新公开反馈，保留最近一次内容；请稍后重试。" }; }
     notify(); return status();
   }
+  let communityStats = null;
+  async function publicStats() {
+    try {
+      if (!network) throw new Error("offline");
+      communityStats = { ...statsView(await network.request("/v1/feedback/stats")), lastRefresh: new Date(clock()).toISOString(), error: "" };
+    } catch { communityStats = communityStats ? { ...communityStats, error: "stale" } : null; }
+    return communityStats;
+  }
   async function withdraw(id) {
     const item = state.items.find((value) => value.payload.id === id);
     if (!item || item.delivery !== "sent" || (item.receipt?.visibility || item.payload.visibility) !== "public") return status();
@@ -399,7 +419,7 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
     timer = setInterval(() => void flush().catch(() => {}), 15_000); timer.unref?.();
   }
   function stop() { stopped = true; clearInterval(timer); network?.close?.(); }
-  return { status, submit, retry, refresh, publicList, withdraw, saveDraft, setNickname, dismissNicknamePrompt, start, stop, flush,
+  return { status, submit, retry, refresh, publicList, publicStats, withdraw, saveDraft, setNickname, dismissNicknamePrompt, start, stop, flush,
     onUpdate(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
 }
 module.exports = { createFeedbackController };

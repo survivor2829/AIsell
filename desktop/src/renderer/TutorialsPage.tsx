@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, Clock3, Film, FolderOpen, Image, MessageCircle, Play, RefreshCw, Search, Smartphone, Target, X } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import type { Tutorial, TutorialCatalog, TutorialCategory, TutorialTopic } from './tutorials-types';
 import { SpeedVideo } from './SpeedVideo';
 import './TutorialsPage.css';
@@ -12,14 +13,11 @@ const CATEGORIES = [
   { id: 'product-detail' as const, label: '产品详情图', icon: Image },
   { id: 'materials' as const, label: '场景素材库', icon: FolderOpen }
 ];
-const TOPICS: { id: TutorialTopic; label: string }[] = [{ id: 'digital-human', label: '数字人' }, { id: 'ai-editing', label: '线索视频混剪' }, { id: 'product-video', label: '场景效果视频' }];
 const duration = (value: number) => `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, '0')}`;
 
 export function TutorialsPage({ category: initialCategory = 'short-video', topic: initialTopic = '', compact = false }: {
   category?: TutorialCategory; topic?: TutorialTopic | ''; compact?: boolean;
 }) {
-  const [category, setCategory] = useState<TutorialCategory>(initialCategory);
-  const [topic, setTopic] = useState<TutorialTopic | ''>(initialTopic);
   const [query, setQuery] = useState('');
   const [catalog, setCatalog] = useState<TutorialCatalog | null>(null);
   const [loading, setLoading] = useState(true);
@@ -33,7 +31,6 @@ export function TutorialsPage({ category: initialCategory = 'short-video', topic
   const mounted = useRef(true);
   const player = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { setCategory(initialCategory); setTopic(initialTopic); }, [initialCategory, initialTopic]);
   async function load(refresh = true) {
     setLoading(true);
     try {
@@ -72,25 +69,49 @@ export function TutorialsPage({ category: initialCategory = 'short-video', topic
     } catch { if (mounted.current && request.current === current) setNotice('这段教程暂时无法播放，请重试。'); }
     finally { if (mounted.current && request.current === current) { setPreparing(false); player.current?.focus(); } }
   }
-  const visible = (catalog?.items || []).filter(item => item.category === category && (!topic || item.topic === topic) && (!query.trim() || item.title.toLowerCase().includes(query.trim().toLowerCase())));
-  const categoryLabel = CATEGORIES.find(row => row.id === category)?.label;
-  const hasFilters = Boolean(topic || query);
+  // Video wall (user 2026-11-30, version A): one featured video, then a row per feature that has videos;
+  // features without videos stay out of sight instead of showing an empty box. Opened from a module, its row comes first.
+  const needle = query.trim().toLowerCase();
+  const items = (catalog?.items || []).filter(item => !needle || item.title.toLowerCase().includes(needle));
+  const ordered = compact ? [...CATEGORIES].sort((a, b) => Number(b.id === initialCategory) - Number(a.id === initialCategory)) : CATEGORIES;
+  const rows = ordered.map(row => ({ ...row, items: items.filter(item => item.category === row.id)
+    .sort((a, b) => Number(Boolean(initialTopic) && b.topic === initialTopic) - Number(Boolean(initialTopic) && a.topic === initialTopic)) }))
+    .filter(row => row.items.length);
+  const featured = !compact && !needle ? rows[0]?.items[0] : undefined;
+  const card = (item: Tutorial) => <button key={item.id} type="button" className="tutorials-card" onClick={() => void play(item)} disabled={preparing && selection?.id === item.id}>
+    <Cover item={item} /><strong>{item.title}</strong></button>;
   return <section className={`tutorials-page${compact ? ' tutorials-compact' : ''}`}>
-    <div className="tutorials-heading-layout">
-    {!compact && <header className="tutorials-hero">
-      <div><h1>操作教程</h1><p className="tutorials-intro">每个功能怎么用，看视频就会。</p><p>选一个操作，视频默认 2 倍速，随时暂停、重看。</p></div>
-    </header>}
-    <div className="tutorials-discovery">
-    <div className="tutorials-tools"><nav className="tutorials-categories" aria-label="教程分类">{CATEGORIES.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={category === id} onClick={() => { setCategory(id); setTopic(''); setQuery(''); closePlayer(); }}><Icon size={20} /><span>{label}</span></button>)}</nav><button type="button" className="tutorials-refresh" onClick={() => void load()} disabled={loading} aria-label="刷新教程"><RefreshCw size={18} />刷新</button></div>
-    <div className="tutorials-filters">{category === 'short-video' && <div className="tutorials-topics" aria-label="短视频教程类型"><button type="button" aria-pressed={!topic} onClick={() => setTopic('')}>全部</button>{TOPICS.map(row => <button type="button" key={row.id} aria-pressed={topic === row.id} onClick={() => setTopic(row.id)}>{row.label}</button>)}</div>}<label className="tutorials-search"><Search size={17} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="找一个操作" aria-label="搜索教程标题" /></label></div>
-    </div>
-    </div>
+    <header className="tutorials-top">
+      {!compact && <h1>操作教程</h1>}
+      <label className="tutorials-search"><Search size={17} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="找一个操作" aria-label="搜索教程标题" /></label>
+      <button type="button" className="tutorials-refresh" onClick={() => void load()} disabled={loading} aria-label="刷新教程"><RefreshCw size={18} /></button>
+    </header>
     {notice && <p role="status" className="tutorials-notice">{notice}</p>}
     {selection && <div className="tutorials-player" ref={player} tabIndex={-1}>
       <header><h2>{selection.title}</h2><button type="button" onClick={closePlayer} aria-label="关闭教程播放器"><X size={20} /></button></header>
       {videoUrl ? <SpeedVideo src={videoUrl} poster={selection.coverUrl || undefined} controls autoPlay playsInline onError={() => setNotice('这段录屏无法播放，请重试或换一段教程。')} /> : <div className="tutorials-buffer">{preparing ? <><Film size={36} /><strong>正在准备播放 · {progress}%</strong><progress max={100} value={progress} aria-label="教程准备进度" /><button type="button" onClick={closePlayer}>取消</button></> : <><Play size={36} /><p>暂时没能播放这段教程</p><button type="button" className="tutorials-primary" onClick={() => void play(selection)}>重新播放</button></>}</div>}
     </div>}
-    <div className="tutorials-list-heading"><h2>{categoryLabel}{topic ? ` · ${TOPICS.find(row => row.id === topic)?.label || ''}` : ''}</h2><span>每段只讲一个操作</span></div>
-    {loading && !catalog ? <div className="tutorials-loading" role="status">正在读取教程…</div> : visible.length ? <div className="tutorials-grid">{visible.map(item => <button key={item.id} type="button" className="tutorials-card" onClick={() => void play(item)} disabled={preparing && selection?.id === item.id}><span className="tutorials-cover">{item.coverUrl ? <img src={item.coverUrl} alt="" loading="lazy" /> : <Film size={44} />}<span className="tutorials-play"><Play size={23} fill="currentColor" /></span><span className="tutorials-duration"><Clock3 size={13} />{duration(item.durationSeconds)}</span></span><strong>{item.title}</strong><span className="tutorials-card-caption">{item.availableOffline ? '已准备 · 离线可看' : '点击观看'}</span></button>)}</div> : <div className="tutorials-empty"><BookOpen size={40} /><h3>{hasFilters ? '还没有匹配的教程' : '这类短教程正在准备中'}</h3><p>{hasFilters ? '换个关键词，或查看这个分类的全部教程。' : '视频发布后会出现在这里。'}</p><div>{hasFilters && <button type="button" onClick={() => { setQuery(''); setTopic(''); }}>查看全部教程</button>}</div></div>}
+    {loading && !catalog ? <div className="tutorials-loading" role="status">正在读取教程…</div> : !rows.length ? <div className="tutorials-empty"><BookOpen size={40} /><h3>{needle ? '没有找到这个操作' : '教程正在准备中'}</h3>{needle && <div><button type="button" onClick={() => setQuery('')}>查看全部教程</button></div>}</div> : <>
+      {featured && !selection && <button type="button" className="tutorials-featured" onClick={() => void play(featured)}>
+        <Cover item={featured} /><span className="tutorials-featured-text"><Category id={featured.category} /><strong>{featured.title}</strong><span className="tutorials-featured-play"><Play size={18} fill="currentColor" />播放 · {duration(featured.durationSeconds)}</span></span>
+      </button>}
+      {rows.map(row => <section key={row.id} className="tutorials-row" aria-label={row.label}>
+        <h2><Category id={row.id} /><span>{row.items.length} 段</span></h2>
+        <div className="tutorials-grid">{row.items.map(card)}</div>
+      </section>)}
+    </>}
   </section>;
+}
+
+function Cover({ item }: { item: Tutorial }) {
+  return <span className="tutorials-cover">{item.coverUrl ? <img src={item.coverUrl} alt="" loading="lazy" /> : <Film size={44} />}
+    <span className="tutorials-play"><Play size={23} fill="currentColor" /></span>
+    <span className="tutorials-duration"><Clock3 size={13} />{duration(item.durationSeconds)}</span>
+    {item.availableOffline && <span className="tutorials-offline">离线可看</span>}</span>;
+}
+
+function Category({ id }: { id: TutorialCategory }) {
+  const row = CATEGORIES.find(value => value.id === id);
+  const Icon: LucideIcon = row?.icon || Film;
+  return <span className={`tutorials-category is-${id}`}><Icon size={16} />{row?.label}</span>;
 }

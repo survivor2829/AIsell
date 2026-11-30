@@ -207,9 +207,29 @@
 
     /* ── Center Panel: Empty State ──────────────────────────── */
     #empty_state {
-      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      gap: 14px; padding: 40px;
+      flex: 1; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
+      gap: 14px; padding: 20px;
     }
+    /* AI 精修示例 (user 2026-11-30): until a customer has a refined page of their own, they see a finished one,
+       marked as an example and replaced by their own product once generated. */
+    .air-example { display: grid; gap: 14px; }
+    .air-example-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-radius: 12px; background: #fff7e6; border: 1px solid #ffe2b3; }
+    .air-example-tag { background: #1d1d1f; color: #fff; font-weight: 800; font-size: 12px; letter-spacing: .12em; padding: 3px 9px; border-radius: 6px; }
+    .air-example-head strong { font-size: 15px; color: #1d1d1f; }
+    .air-example-head span.air-example-count { color: #8a5a00; font-size: 13px; }
+    .air-example-head button { margin-left: auto; border: 0; border-radius: 8px; background: #e60012; color: #fff; font-weight: 700; font-size: 13px; padding: 7px 16px; cursor: pointer; }
+    .air-example-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px; }
+    .air-example-grid button { position: relative; display: grid; padding: 0; border: 1px solid #eceef2; border-radius: 10px; overflow: hidden; background: #fff; cursor: zoom-in; text-align: left; }
+    .air-example-grid button:hover { border-color: #e60012; }
+    .air-example-grid img { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: cover; }
+    .air-example-grid button::after { content: "示例"; position: absolute; right: 6px; bottom: 6px; background: rgba(29,29,31,.78); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; }
+    .air-example-grid span { padding: 5px 40px 5px 7px; font-size: 12px; font-weight: 600; color: #1d1d1f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .air-example-grid b { color: #e60012; margin-right: 4px; }
+    .air-example-view { margin: auto; border: 0; padding: 0; background: transparent; max-width: min(92vw, 480px); outline: none; }
+    .air-example-view::backdrop { background: rgba(0,0,0,.72); }
+    .air-example-view img { display: block; width: 100%; max-height: 86vh; object-fit: contain; border-radius: 12px; }
+    .air-example-view p { margin: 8px 0 0; color: #fff; text-align: center; font-size: 13px; }
+    #ai_img_example { padding: 20px; }
     .empty-icon { font-size: 54px; line-height: 1; opacity: 0.6; }
     .empty-title {
       font-size: 18px; font-weight: 600; color: var(--color-title);
@@ -731,9 +751,7 @@
 
     <!-- Empty State -->
     <div id="empty_state">
-      <div class="empty-icon">📋</div>
-      <div class="empty-title">上传产品图 → 粘贴文案 → 一键生成</div>
-      <div class="empty-subtitle">生成后可在「一键生成版」「主图」「AI精修版」「产品参数」之间切换对比</div>
+      <div class="air-example" data-air-example></div>
     </div>
 
     <!-- Detail Tab: Preview Wrapper -->
@@ -757,7 +775,9 @@
         </div>
       </div>
       <div id="ai_img_results" style="display:flex; flex-direction:column; align-items:center; gap:12px; padding:20px;"></div>
+      <div id="ai_img_example" hidden><div class="air-example" data-air-example></div></div>
     </div>
+    <dialog class="air-example-view" id="air_example_view" aria-label="示例大图"><img alt=""><p></p></dialog>
 
     <!-- Main Image Tab -->
     <div id="main_img_wrapper">
@@ -1958,6 +1978,59 @@
   }
 
   /* ── Center Tab Switching ────────────────────────────────────── */
+  const AI_EXAMPLE = {
+    name: '电动叉车',
+    screens: ['电动叉车 节能高效', '每小时不到 3 度电', '5 年 TCO 省 50%', '大功率电机', '45 度高温作业', '450Ah 锂电快充',
+      '箱型底盘承载 +30%', '大轮胎离地高', '铸造转向桥', '加强型门架', '电池 IP65 防护', '自动驻坡 3-5 秒',
+      '人机工程驾驶舱', '起升电位计', '产品参数'],
+  };
+  function renderAiExample(container) {
+    if (container.childElementCount) return;
+    const tiles = AI_EXAMPLE.screens.map((title, index) => {
+      const src = `/static/ai-refine-example/${String(index + 1).padStart(2, '0')}.jpg`;
+      return `<button type="button" data-air-example-open="${src}" data-title="${index + 1} · ${title}"><img src="${src}" alt="示例第 ${index + 1} 屏：${title}" loading="lazy"><span><b>${index + 1}</b>${title}</span></button>`;
+    }).join('');
+    container.innerHTML = `<div class="air-example-head"><span class="air-example-tag">示例</span><strong>${AI_EXAMPLE.name}</strong>
+      <span class="air-example-count">AI 精修 · ${AI_EXAMPLE.screens.length} 屏 · 生成后换成你的产品</span>
+      <button type="button" data-air-example-start>生成我的</button></div><div class="air-example-grid">${tiles}</div>`;
+  }
+  // The example sits beside the results, never inside them, and shows only while there is nothing of the customer's own.
+  function syncAiExample() {
+    const example = document.getElementById('ai_img_example');
+    const results = document.getElementById('ai_img_results');
+    const loading = document.getElementById('ai_img_loading');
+    if (!example || !results) return;
+    const show = !results.childElementCount && loading?.style.display !== 'block';
+    if (show) renderAiExample(example.querySelector('[data-air-example]'));
+    example.hidden = !show;
+  }
+  document.addEventListener('click', (event) => {
+    const open = event.target.closest?.('[data-air-example-open]');
+    if (open) {
+      const view = document.getElementById('air_example_view');
+      view.querySelector('img').src = open.dataset.airExampleOpen;
+      view.querySelector('img').alt = '示例：' + open.dataset.title;
+      view.querySelector('p').textContent = '示例 · ' + open.dataset.title;
+      view.showModal();
+      return;
+    }
+    if (event.target.closest?.('#air_example_view')) { document.getElementById('air_example_view').close(); return; }
+    if (event.target.closest?.('[data-air-example-start]')) {
+      const upload = document.getElementById('upload_product');
+      upload?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      upload?.focus({ preventScroll: true });
+    }
+  });
+  document.addEventListener('DOMContentLoaded', () => {
+    renderAiExample(document.querySelector('#empty_state [data-air-example]'));
+    const results = document.getElementById('ai_img_results');
+    const loading = document.getElementById('ai_img_loading');
+    const observer = new MutationObserver(syncAiExample);
+    if (results) observer.observe(results, { childList: true });
+    if (loading) observer.observe(loading, { attributes: true, attributeFilter: ['style'] });
+    syncAiExample();
+  });
+
   function switchCenterTab(tab) {
     document.querySelectorAll('.center-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
     document.getElementById('preview_wrapper').style.display = tab === 'detail' ? 'block' : 'none';

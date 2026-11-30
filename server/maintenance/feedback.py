@@ -315,6 +315,44 @@ class FeedbackStoreMixin:
                           **persona})
         return {"items": items, "total": total}
 
+    def feedback_stats(self, now=None, days=30):
+        """Counts behind 大家的声音 (user 2026-11-30): every feedback counts, public or not, but only numbers leave
+        the server; a post the developer hid from the public list is left out. People are grouped by computer."""
+        now = int(time.time() if now is None else now)
+        beijing = 8 * 3600
+        today = (now + beijing) // 86400
+        first = today - days + 1
+        per_day = [0] * days
+        statuses = {state: 0 for state in STATES}
+        people = {}
+        with self.connect() as db:
+            rows = db.execute("SELECT id,received,status,body FROM feedback WHERE hidden=0").fetchall()
+        for row in rows:
+            statuses[row["status"]] = statuses.get(row["status"], 0) + 1
+            day = (row["received"] + beijing) // 86400
+            if first <= day <= today:
+                per_day[day - first] += 1
+            try:
+                install_id = (json.loads(row["body"]).get("client") or {}).get("installId")
+            except (TypeError, ValueError):
+                install_id = None
+            person = people.setdefault(install_id or row["id"], {"count": 0, "last": 0})
+            person["count"] += 1
+            person["last"] = max(person["last"], row["received"])
+        key, chosen = self.persona_key(), self.nicknames_for(list(people))
+        ranking = []
+        for source, person in people.items():
+            persona = feedback_persona(source, key)
+            if chosen.get(source):
+                persona["nickname"] = chosen[source]
+            ranking.append({**persona, "count": person["count"], "last": person["last"]})
+        ranking.sort(key=lambda item: (-item["count"], -item["last"]))
+        for item in ranking:
+            del item["last"]
+        return {"total": len(rows), "people": len(ranking), "statuses": statuses, "ranking": ranking,
+                "days": [{"date": time.strftime("%Y-%m-%d", time.gmtime((first + index) * 86400)), "count": count}
+                         for index, count in enumerate(per_day)]}
+
     def feedback_statuses(self, body):
         if not isinstance(body, dict) or not isinstance(body.get("items"), list) or not 1 <= len(body["items"]) <= 100:
             raise ValueError("feedback_query")
