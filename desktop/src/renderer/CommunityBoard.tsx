@@ -33,14 +33,14 @@ export function CommunityBoard({ stats, me }: { stats: CommunityStats; me?: stri
       <figure className="board-panel"><figcaption>处理进度</figcaption><Progress stats={stats} /></figure>
       <figure className="board-panel board-ranking">
         <figcaption>谁吐槽最多{mine >= 0 && <span>我排第 {mine + 1}</span>}</figcaption>
-        <ol>{ranking.map((person, index) => <li key={person.nickname} className={person.nickname === me ? "is-me" : ""}>
+        <ol>{ranking.map((person, index) => <li key={index} className={person.nickname === me ? "is-me" : ""}>
           <span className="board-rank">{index + 1}</span>
           <CartoonAvatar seed={person.avatarSeed || person.nickname} size={28} />
           <span className="board-name">{person.nickname}</span>
           <span className="board-bar"><span style={{ width: `${Math.max(4, person.count / top * 100)}%` }} /></span>
           <strong>{person.count}</strong>
         </li>)}</ol>
-        {stats.ranking.length > SHOWN && <button type="button" className="board-more" onClick={() => setAll(value => !value)}>{all ? "收起" : `看全部 ${stats.ranking.length} 人`}</button>}
+        {stats.ranking.length > SHOWN && <button type="button" className="board-more" onClick={() => setAll(value => !value)}>{all ? "收起" : stats.people > stats.ranking.length ? `看前 ${stats.ranking.length} 名` : `看全部 ${stats.people} 人`}</button>}
       </figure>
     </div>
   </section>;

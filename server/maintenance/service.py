@@ -697,7 +697,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 return self.reply(503, {"error": "unavailable"})
         if route == "/v1/feedback/stats":
-            limit = self.server.rate_limit(self.client_address[0], PUBLIC_FEEDBACK_RATE_LIMITS, ":stats")
+            limit = self.server.rate_limit(self.client_address[0], PUBLIC_FEEDBACK_RATE_LIMITS, ":public")
             if not limit["allowed"]:
                 return self.reply(
                     429,

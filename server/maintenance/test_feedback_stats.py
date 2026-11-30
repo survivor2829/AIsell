@@ -27,7 +27,8 @@ class FeedbackStatsTest(unittest.TestCase):
         empty = self.stats()
         self.assertEqual((0, 0, []), (empty["total"], empty["people"], empty["ranking"]))
         self.assertEqual(30, len(empty["days"]))
-        self.assertEqual(time.strftime("%Y-%m-%d", time.gmtime(time.time() + 8 * 3600)), empty["days"][-1]["date"], "days are Beijing dates")
+        # Days are Beijing dates; a run that crosses midnight may see yesterday as the last day.
+        self.assertIn(empty["days"][-1]["date"], {time.strftime("%Y-%m-%d", time.gmtime(time.time() + 8 * 3600 - lag)) for lag in (0, 86400)})
 
         ids = [f"12345678-1234-1234-1234-1234567890b{index}" for index in range(5)]
         self.post("/v1/feedback", feedback(CLIENT["installId"], ids[0]))
@@ -47,8 +48,13 @@ class FeedbackStatsTest(unittest.TestCase):
         self.assertEqual(["深圳王总", 3], [stats["ranking"][0]["nickname"], stats["ranking"][0]["count"]], "private feedback counts too")
         self.assertRegex(stats["ranking"][1]["nickname"], r"^[一-鿿]{4,8}·\d{1,2}$")
         self.assertEqual(1, stats["ranking"][1]["count"])
-        self.assertEqual(4, stats["days"][-1]["count"])
+        self.assertEqual(4, stats["days"][-1]["count"] + stats["days"][-2]["count"])
         self.assertEqual({"nickname", "avatarSeed", "count"}, set(stats["ranking"][0]))
+        # The ranking is capped; the people count still covers everyone.
+        self.store.STATS_RANKING = 1
+        self.store.update_feedback({"id": ids[1], "status": "in_progress"})
+        capped = self.stats()
+        self.assertEqual((2, 1, 1), (capped["people"], len(capped["ranking"]), capped["statuses"]["in_progress"]), "a change shows at once")
         raw = json.dumps(stats, ensure_ascii=False)
         for secret in ("只给开发者看的内容", "导出卡住了", CLIENT["installId"], OTHER["installId"]):
             self.assertNotIn(secret, raw, "only numbers and public names leave the server")

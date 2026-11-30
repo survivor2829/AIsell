@@ -1,5 +1,6 @@
 .tutorials-page{--tutorial-accent:var(--agent-accent-strong,#31556c);padding:24px 30px 40px;color:#263342;min-width:0}
 .tutorials-page button,.tutorials-page input{font:inherit}
+.tutorials-refresh,.tutorials-empty button,.tutorials-buffer button{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:11px 14px;min-height:44px;background:#fff;border:1px solid #d5dce4;border-radius:9px;color:#34465b;cursor:pointer}
 .tutorials-search{display:flex;align-items:center;gap:8px;padding:0 12px;background:white;border:1px solid #cdd5df;border-radius:8px;margin-left:auto}
 .tutorials-search input{border:0;padding:10px 0;outline:none;min-width:120px;width:180px;color:#263342;background:transparent}
 .tutorials-search input::placeholder{color:#687589}

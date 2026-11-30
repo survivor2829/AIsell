@@ -86,11 +86,12 @@ function receiptView(value) {
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 function statsView(value) {
   if (!count(value?.total) || !count(value.people) || !Array.isArray(value.days) || value.days.length > 60
-    || !Array.isArray(value.ranking) || value.ranking.length > 5000 || typeof value.statuses !== "object" || !value.statuses) throw new Error("feedback_stats_invalid");
+    || !Array.isArray(value.ranking) || typeof value.statuses !== "object" || !value.statuses) throw new Error("feedback_stats_invalid");
   const statuses = {};
   for (const name of ["pending", "in_progress", "resolved"]) statuses[name] = count(value.statuses[name]) ? value.statuses[name] : 0;
   const days = value.days.filter((day) => /^\d{4}-\d{2}-\d{2}$/u.test(day?.date) && count(day.count)).map((day) => ({ date: day.date, count: day.count }));
-  const ranking = value.ranking.filter((person) => count(person?.count) && person.count > 0 && typeof person.nickname === "string" && PUBLIC_NICKNAME.test(person.nickname))
+  // The server sends the top 100; anything beyond is cut here rather than dropping the whole board.
+  const ranking = value.ranking.slice(0, 100).filter((person) => count(person?.count) && person.count > 0 && typeof person.nickname === "string" && PUBLIC_NICKNAME.test(person.nickname))
     .map((person) => ({ nickname: person.nickname, count: person.count, ...(/^[a-f0-9]{12}$/u.test(person.avatarSeed || "") ? { avatarSeed: person.avatarSeed } : {}) }));
   return { total: value.total, people: value.people, statuses, days, ranking };
 }
