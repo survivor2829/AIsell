@@ -21,6 +21,7 @@ async function settlementCheck(expiresAt) {
         const body = JSON.parse(request.body);
         if (mode === "refuse-first" && !settled.length) { settled.push(body); return { status: 400, body: "{}" }; }
         settled.push(body);
+        if (mode === "early" && settled.filter((item) => item.jobId === body.jobId).length < 3) return { status: 200, body: JSON.stringify({ ok: true, known: false }) };
         return { status: 200, body: JSON.stringify({ ok: true, known: true }) };
       }
       calls.push(request);
@@ -77,6 +78,14 @@ async function settlementCheck(expiresAt) {
     mode = "refuse-first";
     await until(() => settled.length === 2, "the second report is sent after the refused one");
     await third.close();
+    // A report that arrives before its own paid request is asked about again until the gateway knows it.
+    const fourth = make(path.join(root, "early"));
+    mode = "early"; settled = [];
+    const early = await post(fourth, "pv:7");
+    fourth.settleBillingJob("pv:7", "failed");
+    await until(() => fs.readdirSync(path.join(root, "early")).length === 0, "delivered once the request has arrived");
+    assert.deepEqual(settled.map((item) => item.jobId), [early, early, early]);
+    await fourth.close();
     const none = make("");
     assert.equal(await post(none, "pv:6"), undefined, "nowhere to keep reports: charged at once as before");
     await none.close();

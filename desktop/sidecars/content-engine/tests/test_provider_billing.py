@@ -123,6 +123,23 @@ class ProviderBillingTest(unittest.TestCase):
             billing_outbox.finish(self.data, "task_1", "succeeded")
             self.assertEqual([(job, "succeeded")], self.send()[1])
 
+    def test_a_cancel_that_overtakes_its_paid_request_is_reported_again(self):
+        job, other = self.run_of("a1"), self.run_of("b2")
+        for task in ("a1", "b2"):
+            billing_outbox.finish(self.data, task, "failed")
+        early = lambda body: ("ok", {"ok": True, "known": body["jobId"] != job})
+        self.assertEqual((False, {(job, "failed"), (other, "failed")}), (lambda r: (r[0], set(r[1])))(self.send(early)))
+        self.assertEqual((True, [(job, "failed")]), self.send(), "the request has arrived meanwhile")
+        self.assertEqual((True, []), self.send())
+
+    def test_a_job_no_gateway_ever_heard_of_is_not_asked_about_forever(self):
+        job = self.run_of("a1")  # its call was refused: no job was opened
+        billing_outbox.finish(self.data, "a1", "failed")
+        unknown = ("ok", {"ok": True, "known": False})
+        with mock.patch.object(billing_outbox.time, "time", return_value=time.time() + 2 * 3600):
+            self.assertEqual((True, [(job, "failed")]), self.send(unknown))
+            self.assertEqual((True, []), self.send(unknown))
+
     def test_each_login_settles_its_own_part(self):
         mine, theirs = self.run_of("task_1", "a"), self.run_of("task_1", "b")
         billing_outbox.finish(self.data, "task_1", "succeeded")

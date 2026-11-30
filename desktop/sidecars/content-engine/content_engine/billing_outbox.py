@@ -23,6 +23,9 @@ ACCOUNT_ENV = "XIAOXI_PROVIDER_ACCOUNT"
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
 MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 OPEN_MAX_AGE_SECONDS = 90 * 24 * 60 * 60  # a run nobody ever ended (a deleted task)
+# A cancel can be reported while its paid request is still uploading, before the gateway knows the job
+# (real run 2026-11-30: half a second apart). "Unknown" is final only after this long.
+UNKNOWN_GRACE_SECONDS = 60 * 60
 RETRY_SECONDS = (2, 10, 30, 120, 600)
 OUTCOMES = {"succeeded", "failed"}
 
@@ -177,7 +180,10 @@ def send(data_dir) -> bool:
                 done = False
                 break
             if result == "refused" or answer.get("known") is False:
-                _set_aside.add(str(path))
+                if result != "refused" and time.time() - float(value.get("at") or 0) < UNKNOWN_GRACE_SECONDS:
+                    done = False  # asked again later; the reports after it are not held up
+                else:
+                    _set_aside.add(str(path))
             else:
                 _remove(path)
         except (OSError, TypeError, ValueError):
