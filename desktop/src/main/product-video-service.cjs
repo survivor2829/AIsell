@@ -1327,6 +1327,11 @@ function createProductVideoService(options = {}) {
   function resumeAfterUpdate() {
     if (closed) return;
     updatePaused = false;
+    // Finished just before the program closed: report it now (its run is still open on disk).
+    for (const job of options.gatewayClient?.unsettledBillingJobs?.() || []) {
+      const id = /^pv:(.+?)(?::redo)?$/u.exec(job)?.[1];
+      try { if (id && !active.has(id) && read(id).status === 'completed') options.gatewayClient.settleBillingJob(job, 'succeeded'); } catch { /* deleted or unreadable: stays free */ }
+    }
     for (const id of taskIds()) { try { if (runnable(read(id))) schedule(id); } catch { /* Retain unreadable tasks for diagnosis. */ } }
   }
   async function close() { closed = true; prepareForUpdate(); await Promise.allSettled([...active.values()]); }

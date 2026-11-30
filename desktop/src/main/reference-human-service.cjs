@@ -568,11 +568,7 @@ function createReferenceHumanService(options = {}) {
     // 算力: this video's AI calls are held under one job and charged only when it completes.
     const promise = withBillingJob(`dh:${id}`, 'digital_human', () => Promise.resolve().then(async () => {
       const task = read(id);
-      if (task.status === 'completed' && ['planned', 'submitted'].includes(task.autoCoverState)) {
-        // The program may have closed between the finished video and its report; a repeated report charges nothing.
-        void options.gatewayClient?.settleBillingJob?.(`dh:${id}`, 'succeeded');
-        return automaticCover(task, true);
-      }
+      if (task.status === 'completed' && ['planned', 'submitted'].includes(task.autoCoverState)) return automaticCover(task, true);
       if (!RUNNING.has(task.status)) return;
       try {
         await advance(task);
@@ -759,7 +755,14 @@ function createReferenceHumanService(options = {}) {
       transition(task, 'packaging', { error: '', errorCode: '', packagingQueryTimeouts: 0 });
     }
   }
-  const startup = setTimeout(() => { try { if (!closed) recoverPackagingTimeouts(); } catch { /* Tried again at the next start; never ends the app. */ } pending(); }, 0); startup.unref?.();
+  // Finished just before the program closed: report it now (its run is still open on disk).
+  function reportFinished() {
+    for (const job of options.gatewayClient?.unsettledBillingJobs?.() || []) {
+      const id = /^dh:(.+)$/u.exec(job)?.[1];
+      try { if (id && !active.has(id) && read(id).status === 'completed') options.gatewayClient.settleBillingJob(job, 'succeeded'); } catch { /* deleted or unreadable: stays free */ }
+    }
+  }
+  const startup = setTimeout(() => { try { if (!closed) { reportFinished(); recoverPackagingTimeouts(); } } catch { /* Tried again at the next start; never ends the app. */ } pending(); }, 0); startup.unref?.();
   return { capabilities, workspace, saveWorkspace, confirmConsent, scriptQuota, sourceStatus: sources.status, sourceConnect: sources.connect, sourceSearch: sources.search, sourceRead: sources.read, importVideo: admit(importVideo), assets: () => ({ items: records('assets').map(publicAsset) }),
     trainVoice: admit(trainVoice), voiceStatus: admit(voiceStatus), writeScript: admit(writeScript), create, quote: admit(quote), prepare: admit(prepare), confirm: admit(confirm), refresh: admit(refresh), resume: admit(resume), repackage: admit(repackage), repackageVideo: admit(repackageVideo), repackageable, coverFrame: admit(coverFrame), coverSource: admit(coverSource), coverQuote: admit(coverQuote), generateCover: admit(generateCover),
     list: () => ({ items: records('tasks').map(publicTask).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))) }), get: (id) => publicTask(read(id)),

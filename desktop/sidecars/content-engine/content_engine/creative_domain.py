@@ -68,7 +68,7 @@ from .creative_analysis import COURSE_RANKING_BATCH_SIZE, COURSE_RANKING_CANDIDA
 from .errors import ContentEngineError
 from . import failure_journal
 from .provider_usage import usage_scope, provider_usage_summary
-from .provider_tls import flush_billing_jobs_later, resolve_billing_jobs, settle_billing_job
+from . import billing_outbox
 from .hashing import canonical_json_sha256
 from .packaging import (
     COVER_PROMPT_VERSION,
@@ -7115,15 +7115,14 @@ class CreativeDomain:
         except Exception:
             return
         if status == "completed":
-            settle_billing_job(task_id, "succeeded", self.data_dir)
+            billing_outbox.finish(self.data_dir, task_id, "succeeded")
         elif status in {"failed", "cancelled"}:
-            settle_billing_job(task_id, "failed", self.data_dir)
+            billing_outbox.finish(self.data_dir, task_id, "failed")
 
     def report_unsettled_billing(self):
-        """At start: report tasks whose outcome never reached the gateway (closed, offline, signed in again)."""
+        """At start: report runs whose outcome never reached the gateway (closed, offline, signed in again)."""
         outcomes = {"completed": "succeeded", "failed": "failed", "cancelled": "failed"}
-        resolve_billing_jobs(self.data_dir, lambda task_id: outcomes.get(self._task_status(task_id), ""))
-        flush_billing_jobs_later(self.data_dir)
+        billing_outbox.resolve(self.data_dir, lambda task_id: outcomes.get(self._task_status(task_id), ""))
 
     def get_provider_usage(self, *, task_id=None, batch_id=None, limit=100):
         if task_id is not None:

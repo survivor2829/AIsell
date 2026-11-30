@@ -2,53 +2,85 @@ const assert = require("node:assert/strict");
 
 const { createProviderGatewayClient, withBodyLength } = require("./provider-gateway-client.cjs");
 
-// 算力: a finished video's report survives a lost connection and a restart, and is delivered once.
+// 算力: a finished video's report survives a lost connection, a restart and a file error, and is delivered once.
 async function settlementCheck(expiresAt) {
   const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
   const { withBillingJob } = require("./provider-gateway-client.cjs");
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-billing-"));
-  const billingOutboxFile = path.join(dir, "billing-outbox.json");
-  let mode = "offline", calls = [], settled = [];
-  const make = (file) => createProviderGatewayClient({
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-billing-"));
+  const billingOutboxDir = path.join(root, "billing-outbox");
+  let mode = "offline", login = "a", calls = [], settled = [];
+  const left = () => fs.readdirSync(billingOutboxDir).filter((name) => name.endsWith(".json")).length;
+  const until = async (done, message) => { for (let wait = 0; wait < 200 && !done(); wait += 1) await new Promise((resolve) => setTimeout(resolve, 10)); assert.ok(done(), message); };
+  const make = (directory = billingOutboxDir) => createProviderGatewayClient({
     config: { enabled: true, origin: "https://gateway.test" }, licenseStore: { readCode: () => "signed-license" },
     appId: "com.aihuoke.desktop.test", channel: "test", version: "1.3.90", installId: "12345678-1234-1234-1234-123456789012",
-    billingOutboxFile: file, settleRetryMs: 1,
+    billingOutboxDir: directory, billingAccount: () => login, billingRetryMs: [5],
     requestImpl: async (request) => {
       if (request.url.endsWith("/billing/settle")) {
         if (mode === "offline") throw new Error("offline");
-        settled.push(JSON.parse(request.body));
-        return { status: 200, body: JSON.stringify({ ok: true, known: mode !== "other-login" }) };
+        const body = JSON.parse(request.body);
+        if (mode === "refuse-first" && !settled.length) { settled.push(body); return { status: 400, body: "{}" }; }
+        settled.push(body);
+        return { status: 200, body: JSON.stringify({ ok: true, known: true }) };
       }
       calls.push(request);
       return { status: 200, headers: {}, body: JSON.stringify({ ok: true, service: "provider-gateway", schema: 1, token: "gateway-session-token-abcdefghijklmnopqrstuvwxyz",
         expiresAt, capabilities: {}, upstream_timeout_seconds: 180, runtime_revision: "r1" }) };
     }
   });
-  const post = (client) => withBillingJob("pv:1", "product_video", () => client.fetch("https://gateway.test/v1/provider-gateway/apimart/videos/generations", { method: "POST", body: "{}" }));
+  const post = async (client, job) => {
+    await withBillingJob(job, "product_video", () => client.fetch("https://gateway.test/v1/provider-gateway/apimart/videos/generations", { method: "POST", body: "{}" }));
+    return calls.at(-1).headers["X-Xiaoxi-Billing-Job"];
+  };
   try {
-    const first = make(billingOutboxFile);
-    await post(first);
-    assert.deepEqual([calls.at(-1).headers["X-Xiaoxi-Billing-Job"], calls.at(-1).headers["X-Xiaoxi-Billing-Protocol"]], ["pv:1", "2"]);
-    assert.equal(await first.settleBillingJob("pv:1", "succeeded"), null, "offline: kept");
+    const first = make();
+    const run = await post(first, "pv:1");
+    assert.match(run, /^pv:1\.[0-9a-f]{12}$/u);
+    assert.equal(calls.at(-1).headers["X-Xiaoxi-Billing-Protocol"], "2");
+    assert.equal(await post(first, "pv:1"), run, "one run until the video ends");
+    // The services report from inside the video's own scope.
+    await withBillingJob("pv:1", "product_video", async () => first.settleBillingJob("pv:1", "succeeded"));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(left(), 1, "reporting opens no new run");
+    const redo = await post(first, "pv:1");
+    assert.notEqual(redo, run, "a redo is its own run, even while the first report waits for the network");
+    const unseen = await post(first, "pv:2");
     await first.close();
-    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(billingOutboxFile, "utf8"))), ["pv:1"]);
-    mode = "other-login";
-    const second = make(billingOutboxFile);
-    await second.settleBillingJob("pv:2", "succeeded");
-    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(billingOutboxFile, "utf8"))).sort(), ["pv:1", "pv:2"], "kept for the login it belongs to");
+    // After a restart: the saved report goes out by itself, and the run that ended unseen can be found and reported.
+    mode = "online";
+    const second = make();
+    assert.deepEqual(second.unsettledBillingJobs().sort(), ["pv:1", "pv:2"]);
+    assert.equal(await post(second, "pv:1"), redo, "an unfinished run goes on");
+    await until(() => settled.length === 1, "the waiting report is sent with the first request");
+    second.settleBillingJob("pv:2", "succeeded");
+    second.settleBillingJob("pv:1", "failed");
+    await until(() => left() === 0, "everything is delivered");
+    assert.deepEqual(settled.map((item) => `${item.jobId} ${item.outcome}`).sort(), [`${run} succeeded`, `${redo} failed`, `${unseen} succeeded`].sort());
+    // Another login never takes over this login's report.
+    mode = "offline"; settled = [];
+    const mine = await post(second, "pv:3");
+    second.settleBillingJob("pv:3", "succeeded");
+    login = "b"; mode = "online";
+    await post(second, "pv:4");
+    second.settleBillingJob("pv:4", "succeeded");
+    await until(() => settled.length === 1, "the other login sends its own");
+    assert.notEqual(settled[0].jobId, mine);
+    assert.equal(left(), 1, "kept for the login it belongs to");
     await second.close();
-    mode = "online"; settled = [];
-    const third = make(billingOutboxFile);
-    await post(third);
-    for (let wait = 0; wait < 100 && Object.keys(JSON.parse(fs.readFileSync(billingOutboxFile, "utf8"))).length; wait += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.deepEqual(settled.map((item) => [item.jobId, item.outcome, item.durable]).sort(), [["pv:1", "succeeded", true], ["pv:2", "succeeded", true]], "sent after the restart, once each");
-    assert.deepEqual(JSON.parse(fs.readFileSync(billingOutboxFile, "utf8")), {});
+    // A report the gateway refuses does not hold up the next one; a write error does not lose one.
+    login = "a"; mode = "offline"; settled = [];
+    const third = make();
+    await post(third, "pv:5");
+    const rename = fs.renameSync;
+    fs.renameSync = () => { throw Object.assign(new Error("locked"), { code: "EPERM" }); };
+    try { third.settleBillingJob("pv:5", "succeeded"); } finally { fs.renameSync = rename; }
+    mode = "refuse-first";
+    await until(() => settled.length === 2, "the second report is sent after the refused one");
     await third.close();
     const none = make("");
-    await post(none);
-    assert.equal(calls.at(-1).headers["X-Xiaoxi-Billing-Protocol"], undefined, "no file to keep reports in: charged at once as before");
+    assert.equal(await post(none, "pv:6"), undefined, "nowhere to keep reports: charged at once as before");
     await none.close();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
 async function main() {

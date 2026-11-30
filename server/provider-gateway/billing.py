@@ -32,6 +32,9 @@ SPIKE_FACTOR = 5
 SPIKE_MIN_POINTS = 50 * POINTS_PER_CNY
 DAY_OFFSET_SECONDS = 8 * 60 * 60  # report days in Beijing time
 JOB_EXPIRY_SECONDS = 24 * 60 * 60
+# Charges of an unreported job are not taken, but for a week they still count toward the debt floor and a
+# sub-account's cap: never reporting must not be a way to work for nothing.
+EXPIRED_HOLD_SECONDS = 7 * 24 * 60 * 60
 JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 FEATURES = ("mix", "product_video", "digital_human", "product_detail", "wechat", "geo", "writing", "other")
 FEATURE_NAMES = {
@@ -353,7 +356,8 @@ class Billing:
 
     def _used_locked(self, subject):
         return int(self.db.execute("""SELECT COALESCE(SUM(points),0) FROM billing_charges
-            WHERE subject=? AND state IN ('charged','pending')""", (subject,)).fetchone()[0] or 0)
+            WHERE subject=? AND (state IN ('charged','pending') OR (state='expired' AND created_at>?))""",
+                                   (subject, time.time() - EXPIRED_HOLD_SECONDS)).fetchone()[0] or 0)
 
     def _account(self, subject):
         row = self.db.execute("SELECT balance, unblocked FROM billing_accounts WHERE subject=?", (subject,)).fetchone()
@@ -443,7 +447,8 @@ class Billing:
         A team pool counts every member's held charges."""
         members = [members] if isinstance(members, str) else list(members)
         held = self.db.execute("SELECT COALESCE(SUM(points), 0) FROM billing_charges WHERE subject IN (" + ",".join("?" for _ in members)
-                               + ") AND state='pending'", members).fetchone()[0]
+                               + ") AND (state='pending' OR (state='expired' AND created_at>?))",
+                               (*members, time.time() - EXPIRED_HOLD_SECONDS)).fetchone()[0]
         return account["balance"] - int(held or 0)
 
     def usage_alerts(self, now=None):
@@ -552,12 +557,13 @@ class Billing:
         now = time.time()
         with self.lock:
             pool = self._team_locked(subject)[0]
-            self._account(pool)
             self._expire_jobs(now)
             job = self.db.execute("SELECT state FROM billing_jobs WHERE subject=? AND job_id=?", (subject, job_id)).fetchone()
             if job is None and durable:
-                charged = 0
-            elif job is None:
+                self.db.commit()
+                return {"jobId": job_id, "outcome": outcome, "charged": 0, "known": False}
+            self._account(pool)
+            if job is None:
                 self.db.execute("""INSERT INTO billing_jobs (subject, job_id, feature, state, created_at, updated_at)
                     VALUES (?,?,?,?,?,?)""", (subject, job_id, "other", outcome, now, now))
                 charged = 0

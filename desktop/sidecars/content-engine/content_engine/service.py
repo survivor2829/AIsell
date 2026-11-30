@@ -9,6 +9,7 @@ import threading
 from typing import Any, Iterable
 import uuid
 
+from . import billing_outbox
 from .apimart_cover import APIMartCoverClient
 from .creative_analysis import FFmpegCreativeAnalyzer
 from .creative_domain import CREATIVE_TASK_TYPES, CreativeDomain, missing_file_evidence as _missing_file_evidence
@@ -2234,6 +2235,9 @@ class ContentEngineService:
             cancel_task = getattr(self._creative_jobs, "cancel_task", None)
             if callable(cancel_task):
                 cancel_task(task_id)
+        if status == "cancelled" and row["task_type"] in CREATIVE_TASK_TYPES:
+            # Cancelled while paused: no worker will report it, and a restart of the task is a new run.
+            billing_outbox.finish(self.database.data_dir.resolve(), task_id, "failed")
         return self._get_public_task(task_id)
 
     @staticmethod
