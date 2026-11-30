@@ -120,19 +120,19 @@
    Plenty of white, one accent colour, no numbers, pills or overlaid tags. */
 .example-banner.is-compare:not(.is-collapsed) { --phone-h: clamp(300px, 46vh, 420px); position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; justify-items: center; padding: 40px 28px 36px; border: 0; border-radius: 24px; background: #fbfbfd; box-shadow: none; }
 .example-compare-head { display: grid; justify-items: center; gap: 10px; max-width: 760px; text-align: center; }
-.example-compare-head h2 { margin: 0; color: #1d1d1f; font-size: clamp(24px, 2.6vw, 34px); font-weight: 700; line-height: 1.2; letter-spacing: -0.01em; }
-.example-compare-head p { margin: 0; color: #6e6e73; font-size: 16px; line-height: 1.6; }
+.example-banner.is-compare .example-compare-head h2 { margin: 0; color: #1d1d1f; font-size: clamp(24px, 2.6vw, 34px); font-weight: 700; line-height: 1.2; letter-spacing: -0.01em; }
+.example-banner.is-compare .example-compare-head p { margin: 0; color: #6e6e73; font-size: 16px; line-height: 1.6; }
 .example-compare-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 22px; margin-top: 8px; }
 .example-banner.is-compare .example-compare-play { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 20px; border: 0; border-radius: 999px; background: var(--brand-red); color: #fff; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; transition: background .15s; }
 .example-banner.is-compare .example-compare-play:hover:not(:disabled) { background: var(--brand-red-dark, #c40000); }
 .example-banner.is-compare .example-compare-play:disabled { opacity: .4; cursor: default; }
-.example-compare-link { display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; background: none; color: var(--brand-red); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
-.example-compare-link:hover { text-decoration: underline; }
-.example-compare-collapse { position: absolute; top: 16px; right: 18px; display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px; border: 0; background: none; color: #86868b; font: inherit; font-size: 13px; cursor: pointer; }
-.example-compare-collapse:hover { color: #1d1d1f; }
+.example-banner.is-compare .example-compare-link { height: auto; box-shadow: none; display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; background: none; color: var(--brand-red); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
+.example-banner.is-compare .example-compare-link:hover { text-decoration: underline; }
+.example-banner.is-compare .example-compare-collapse { height: auto; box-shadow: none; position: absolute; top: 16px; right: 18px; display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px; border: 0; background: none; color: #86868b; font: inherit; font-size: 13px; cursor: pointer; }
+.example-banner.is-compare .example-compare-collapse:hover { color: #1d1d1f; }
 .example-compare-stage { display: flex; align-items: center; justify-content: center; gap: clamp(20px, 4vw, 56px); }
 .example-compare-stage figure { display: grid; justify-items: center; gap: 12px; margin: 0; }
-.example-compare-stage figcaption { color: #6e6e73; font-size: 14px; }
+.example-banner.is-compare .example-compare-stage figcaption { color: #6e6e73; font-size: 14px; }
 .example-compare-frame { position: relative; height: var(--phone-h); aspect-ratio: 3 / 4; overflow: hidden; border-radius: 20px; background: #fff; box-shadow: 0 10px 30px #1d1d1f14; }
 .example-compare-frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .example-compare-pile { position: absolute; inset: 0; display: grid; place-content: center; grid-template-columns: repeat(2, 96px); gap: 14px; background: #fff; }
