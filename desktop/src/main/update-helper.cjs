@@ -9,7 +9,7 @@ const { readJson, updatePaths, verifySelected, saveSelection, rollbackSelection 
 const { verifyManifest, VERSION } = require("../shared/cloud-contract.cjs");
 const { digest, HEX } = require("../shared/component-contract.cjs");
 const { safePath, retainArtifacts, artifactOwnershipRegistered } = require("../shared/artifact-retention.cjs");
-const { backupFilter, copyBytes, checkCopySpace, createOwnedDirectory, removeOwnedDirectory, updateFailure, formatUpdateFailure, metadataInventory, copySnapshot } = require("./update-storage.cjs");
+const { copyBytes, checkCopySpace, createOwnedDirectory, removeOwnedDirectory, updateFailure, formatUpdateFailure, metadataInventory, copySnapshot } = require("./update-storage.cjs");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const productBrand = require("../../product-brand.json");
 const PROCESS_QUERY_TIMEOUT_MS = 60000;
@@ -186,9 +186,6 @@ async function stopLaunch(pid, tracked, onStage) {
     await sleep(250);
   }
 }
-async function backupUserData(userData, id) {
-  return (await require("./update-backups.cjs").captureData(userData, id)).directory;
-}
 async function reclaimFinishedHelpers(paths, processes) {
   const parent = safePath(paths.directory, "helper-runtime");
   if (!fs.existsSync(parent)) return;
@@ -347,7 +344,6 @@ async function prepareHelperRuntime(options) {
   return helperPreparations.get(key);
 }
 async function createUpdateJob({ userData, prepared, currentVersion, channel = "test" }) {
-  await require("./update-backups.cjs").retryRetiringBackups(userData).catch(error => console.warn(`Backup cleanup deferred: ${error.message}`));
   const paths = updatePaths(userData); fs.mkdirSync(paths.jobs, { recursive: true });
   // Command lines stay out of the job file: they are only read live by the helper.
   const id = crypto.randomUUID(), snapshot = await processSnapshot(), processes = descendants(snapshot, process.pid).map(({ commandLine, ...row }) => row);
@@ -355,24 +351,19 @@ async function createUpdateJob({ userData, prepared, currentVersion, channel = "
   const installedRoot = global.__xiaoxiComponents?.installedRoot || path.dirname(process.execPath);
   const applicationRoot = global.__xiaoxiComponents?.applicationRoot || path.join(installedRoot, "resources", "app");
   await reclaimFinishedHelpers(paths, snapshot);
-  const parts = [];
-  if (prepared.kind !== "components") {
-    const source = await fs.promises.realpath(userData);
-    parts.push({ path: path.join(path.dirname(userData), path.basename(userData) + "-update-backups"), bytes: await copyBytes(source, backupFilter(source)) });
-  }
-  // Budget our own copies before the parent exits; the signed v1 manifest has no NSIS expanded size.
-  const copyBudget = parts.length ? await checkCopySpace(parts) : [];
+  // Customer data is never copied for an update: it stays where it is, and a failed full install
+  // restores the program only (user 2026-11-29: stacked data copies filled a customer's C drive).
+  const copyBudget = [];
   const started = performance.now();
   const runtime = await prepareHelperRuntime({ paths, installedRoot, applicationRoot, executable: process.execPath });
   const runtimeDurationMs = Math.round(performance.now() - started);
   const owned = runtime.owned;
   let createdProgramBackup;
   try {
-    if (parts.length) await checkCopySpace(parts);
     const helperExecutable = runtime.helperExecutable;
     const selection = readJson(paths.selection, {});
-    let programBackup = prepared.kind === "components" ? null : await require("./update-backups.cjs").reusableProgram(userData, installedRoot, selection);
-    if (prepared.kind !== "components" && !programBackup) programBackup = createdProgramBackup = await require("./update-program-backup.cjs").backupProgram(installedRoot, path.join(paths.directory, "program-backups"), id, selection);
+    let programBackup = null;
+    if (prepared.kind !== "components") programBackup = createdProgramBackup = await require("./update-program-backup.cjs").backupProgram(installedRoot, path.join(paths.directory, "program-backups"), id, selection);
     const job = { channel, programBackup, id, parentPid: process.pid, processes, currentVersion, targetVersion: prepared.version, prepared,
       installedRoot, executable: process.execPath, helperExecutable, helperCopyVersion: 2, helperRuntimeIdentity: runtime.identity,
       helperIdentity: owned.identity, copyBudget, helperTiming: { durationMs: runtimeDurationMs, bytes: runtime.created ? runtime.bytes : 0,
@@ -445,7 +436,6 @@ async function runHelper({ jobFile, userData }) {
     stage("waiting", "等待软件和工作进程退出", "退出完成后将继续安装更新。");
     await waitForExit(job, stage, undefined, { roots: [job.installedRoot, userData], appExecutable: job.executable });
     const prepared = job.prepared;
-    let dataBackup;
     stage("verifying", "正在校验更新", "正在核对签名和完整版本文件。");
     if (prepared.kind === "components") {
       const expected = path.join(paths.generations, path.basename(prepared.generationRoot));
@@ -460,10 +450,6 @@ async function runHelper({ jobFile, userData }) {
       const manifest = verifyManifest(prepared.envelope, config);
       if (manifest.version !== job.targetVersion) throw Error("cloud_download_invalid");
       await require("./download-verification.cjs").verifyDownload(prepared.file, manifest);
-      stage("backup", "正在备份本机数据", "保留配置、授权和业务记录，备份完成后开始完整升级。");
-      const backups = require("./update-backups.cjs");
-      dataBackup = await backups.captureData(userData, job.id);
-      await backups.registerSet(userData, { id: job.id, version: job.currentVersion, programBackup: job.programBackup, data: dataBackup });
       stage("installing", "正在安装完整更新", "正在安装，请勿关闭电脑。");
       if (!job.programBackup) throw Error("update_backup_missing");
       installationStarted = true;
@@ -508,13 +494,9 @@ async function runHelper({ jobFile, userData }) {
       : "新版本已成功启动，你的配置和业务数据已保留。");
     // Housekeeping cannot turn a successful update into a failed update.
     try {
-      await require("./update-backups.cjs").retryRetiringBackups(userData);
-      if (dataBackup) {
-        const backups = require("./update-backups.cjs");
-        await backups.confirmSet(userData, job.id, { targetVersion: job.targetVersion, ack: readJson(ack),
-          dataCheck: await backups.inspectPreservedData(userData, dataBackup, { runtimeRoot: job.installedRoot }) });
-      }
-      // Recalculate references after backup retirement, not before it.
+      // The new version started: the program copy kept to undo the install has done its job.
+      if (job.programBackup?.owned) await removeOwnedDirectory(job.programBackup.owned);
+      // Recalculate references after the program copy is gone.
       await require("./update-retention.cjs").retainComponentArtifacts(paths.directory);
     } catch (error) { console.warn(`Post-update cleanup deferred: ${error.code || error.message}`); }
     finished = true; setTimeout(() => app.quit(), 1800);
@@ -547,4 +529,4 @@ async function runHelper({ jobFile, userData }) {
   }
   app.on("window-all-closed", () => app.quit());
 }
-module.exports = { hasLiveUpdateHelper, processSnapshot, descendants, trackLaunch, waitForExit, backupUserData, createUpdateJob, authorizeUpdateJob, revokeUpdateJob, waitForAuthorization, runHelper, prepareHelperRuntime, helperRuntimeIdentity, retainHelperRuntimes };
+module.exports = { hasLiveUpdateHelper, processSnapshot, descendants, trackLaunch, waitForExit, createUpdateJob, authorizeUpdateJob, revokeUpdateJob, waitForAuthorization, runHelper, prepareHelperRuntime, helperRuntimeIdentity, retainHelperRuntimes };

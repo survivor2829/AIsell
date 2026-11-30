@@ -254,10 +254,7 @@ async function main(contextFile) {
       const directory = path.dirname(created.job.helperExecutable);
       await storage.removeOwnedDirectory({ parent: path.dirname(directory), directory, identity: created.job.helperIdentity });
       const backup = created.job.programBackup;
-      const registry = require(child(payload, 'src/main/update-backups.cjs')).readRegistry(profile);
-      if (backup?.owned && !registry.sets.some(set => inside(backup.owned.directory, set.programBackup.program))) {
-        await storage.removeOwnedDirectory(backup.owned);
-      }
+      if (backup?.owned) await storage.removeOwnedDirectory(backup.owned);
     } } catch (error) { cleanupFailure = error; }
     if (reserved && fs.existsSync(activeFile)) {
       const owner = read(activeFile);

@@ -31,6 +31,7 @@ VERSION = re.compile(r"(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}\Z")
 APP_IDS = {"test": "com.aihuoke.desktop.test", "delivery": "com.aihuoke.desktop", "smoke": "com.aihuoke.maintenance.smoke"}
 WINDOW_STAGES = ("bootstrap", "compile", "process", "enumerate", "select", "shell", "recover", "selected", "restore", "focus", "verify", "complete")
 MOMENTS_STAGES = ("bootstrap", "window_identity", "moments_entry", "discover_entry", "first_capture", "first_surface", "first_candidates", "stability_wait", "second_capture", "second_surface", "second_candidates", "complete")
+STORAGE_METRIC = re.compile(r"(?:[a-z_]+_mb|backups_(?:before|after)|removed_count|failed_count|external_backups_count|s_[a-z0-9_]{1,40})")
 MOMENTS_METRICS = ("moments_elapsed_ms", "moments_timeout_ms", "moments_discover_scan_ms", "moments_discover_candidate_count", "moments_discover_match_count") + tuple(f"moments_{stage}_ms" for stage in MOMENTS_STAGES)
 WINDOW_METRICS = ("elapsed_ms", "total_ms", "timeout_ms", "process_count", "native_count", "candidate_count", "main_count", "render_count", "hidden_count", "minimized_count", "rejected_layout_count", "recovery_candidate_count", "recovery_main_count", "obstacle_width", "obstacle_height") + tuple(f"{stage}_ms" for stage in WINDOW_STAGES)
 INPUT_PHASES = ("preflight", "prepare_wechat_window", "click_search_result", "before_search_result_click",
@@ -115,6 +116,12 @@ def validate_report(body):
             for key in ("elapsed_ms", "duration_ms", "current_index", "done", "total", "pending_count", "process_count", "dpi", "window_width", "window_height", "candidate_count", "outgoing_exact_count", "previous_exact_count", "new_outgoing_exact_count", "receipt_verification_attempts"):
                 if type(details.get(key)) is int and 0 <= details[key] <= 86400000:
                     row["details"][key] = details[key]
+            # Disk space after an update (storage_cleanup / storage_usage): MB figures, counts, per-folder sizes.
+            for key, value in details.items():
+                if STORAGE_METRIC.fullmatch(str(key)) and type(value) is int and 0 <= value <= 100000000:
+                    row["details"][key] = value
+            if type(details.get("complete")) is bool:
+                row["details"]["complete"] = details["complete"]
             if details.get("window_stage") in WINDOW_STAGES:
                 row["details"]["window_stage"] = details["window_stage"]
             if details.get("moments_stage") in MOMENTS_STAGES:

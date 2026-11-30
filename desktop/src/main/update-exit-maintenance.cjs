@@ -19,8 +19,6 @@ function retirementStatus(profile) {
     const inbox = path.join(directory, ".artifact-retention-requests");
     if (fs.existsSync(inbox) && fs.readdirSync(inbox).some(name => name.endsWith(".json"))) reasons.push("retention_requests_pending");
   }
-  const registry = path.join(root, "backup-registry.json");
-  if (fs.existsSync(registry) && read(registry).sets.some(set => set.state === "retiring")) reasons.push("backup_retirement_pending");
   return { pending: reasons.length > 0, reasons: [...new Set(reasons)] };
 }
 function writeDeferred(profile, error, details = {}) {
@@ -68,8 +66,6 @@ async function collectAfterExit({ profile, parentPid, parentCreated, runtimeRoot
     }
     await require("./update-helper.cjs").retainHelperRuntimes(updatePaths(profile), null, await snapshot());
     const failures = [];
-    try { await require("./update-backups.cjs").retryRetiringBackups(profile); }
-    catch (error) { failures.push(error.code || error.message); }
     const retained = await require("./update-retention.cjs").retainComponentArtifacts(root);
     if (!retained.ok) failures.push(retained.reason);
     if (!require("../shared/artifact-retention.cjs").retryArtifacts(path.dirname(root))) failures.push("download_retention_deferred");

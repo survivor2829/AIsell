@@ -24,32 +24,10 @@ if (!process.versions.electron) {
 } else {
   const { app } = require("electron");
   const fs = require("original-fs");
-  const { backupUserData } = require("../src/main/update-helper.cjs");
   const suppliedRoot = process.env.XIAOXI_UPDATE_BACKUP_TEST_ROOT;
   assert.ok(suppliedRoot, "a parent-created isolated test root is required");
   const root = path.resolve(suppliedRoot);
   app.setPath("userData", path.join(root, "electron-profile"));
-
-  async function checkBackupCapacityAndFailure(userData) {
-    const open = fs.promises.open, statfs = fs.promises.statfs;
-    const failures = [];
-    try {
-      fs.promises.open = async (source, ...args) => {
-        if (!source.startsWith(userData + path.sep)) return open(source, ...args);
-        const partial = path.join(path.dirname(userData), path.basename(userData) + "-update-backups/failed-copy/partial.bin");
-        fs.writeFileSync(partial, "owned incomplete copy");
-        throw Object.assign(Error("fixture write failure"), { code: "ENOSPC", path: partial, syscall: "open" });
-      };
-      await assert.rejects(backupUserData(userData, "failed-copy"), { code: "ENOSPC" });
-      try { assert.equal(fs.existsSync(path.join(root, "user-data-update-backups/failed-copy")), false,
-        "a failed backup must remove only its own partial copy instead of accumulating on retry"); } catch (error) { failures.push(error); }
-      fs.promises.open = open;
-      fs.promises.statfs = async file => ({ ...await statfs(file), bavail: 0 });
-      try { await assert.rejects(backupUserData(userData, "insufficient-space"), { code: "update_disk_space_insufficient" },
-        "backup capacity must be checked before copying any business data"); } catch (error) { failures.push(error); }
-    } finally { fs.promises.open = open; fs.promises.statfs = statfs; }
-    if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join("\n"));
-  }
 
   async function checkCopyAccounting() {
     const { checkCopySpace, copyBytes, createOwnedDirectory, removeOwnedDirectory } = require("../src/main/update-storage.cjs");
@@ -297,7 +275,8 @@ if (!process.versions.electron) {
     assert.match(source, /progress\[hidden\],#actions\[hidden\]\{display:none\}/u, "a hidden progress bar really disappears");
   }
 
-  async function checkFailedBackupStopsInstaller(userData, failureMode = "existing-backup") {
+  // A full update copies no customer data; a failure before the install must still start nothing.
+  async function checkFailureStopsInstaller(userData, failureMode) {
     const crypto = require("node:crypto");
     const { createRequire } = require("node:module");
     const { promisify } = require("node:util");
@@ -318,11 +297,6 @@ if (!process.versions.electron) {
     const jobFile = path.join(paths.jobs, id + ".json");
     fs.writeFileSync(jobFile, JSON.stringify({ id, processes: [], parentPid: process.pid, currentVersion: "1.1.26", targetVersion: "1.1.27",
       executable: process.execPath, helperExecutable: process.execPath, installedRoot: path.dirname(process.execPath), prepared }));
-    const destination = path.join(path.dirname(userData), path.basename(userData) + "-update-backups", id);
-    if (failureMode === "existing-backup") {
-      fs.mkdirSync(destination, { recursive: true });
-      fs.writeFileSync(path.join(destination, "settings.json"), "existing backup must not be overwritten");
-    }
     let spawned = 0, closeHandler;
     const scripts = [];
     const execFile = () => assert.fail("processSnapshot must use its promise interface");
@@ -343,13 +317,7 @@ if (!process.versions.electron) {
         async loadURL() {} on(name, handler) { if (name === "close") closeHandler = handler; } isDestroyed() { return false; }
       } }
     };
-    if (failureMode !== "existing-backup") {
-      mocks["./update-backups.cjs"] = { ...load("./update-backups.cjs"), captureData: async () => {
-        throw Object.assign(Error("fixture disk write failed"), { code: "ENOSPC", path: path.join(destination, "settings.json"), syscall: "copyfile" });
-      } };
-      mocks["original-fs"] = { ...fs, promises: { ...fs.promises, cp: async () => {
-        throw Object.assign(Error("fixture disk write failed"), { code: "ENOSPC", path: path.join(destination, "settings.json"), syscall: "copyfile" });
-      } } };
+    {
       mocks["./atomic-file.cjs"] = { writeJsonAtomic(file, value) {
         if (failureMode === "status-write" && value.phase === "error") throw Object.assign(Error("status also failed"), { code: "EACCES" });
         if (failureMode === "ready-write" && file.endsWith(".ready.json") || failureMode === "active-write" && file.endsWith("active-job.json")) {
@@ -367,19 +335,13 @@ if (!process.versions.electron) {
     }));
     await helperModule.exports.runHelper({ jobFile, userData });
     const status = readJson(path.join(paths.jobs, id + ".status.json"));
-    if (failureMode !== "existing-backup") {
-      assert.ok(scripts.some(script => script.includes("ENOSPC")), "a failed status write must not hide the original backup error from the window");
-      closeHandler({ preventDefault() { assert.fail("an error window must remain closable even when its status cannot be saved"); } });
-      assert.equal(fs.existsSync(destination), false);
-      if (failureMode !== "status-write") assert.equal(status.failure.phase, "ready", "startup receipt failure must retain its true phase");
-    } else {
-      assert.equal(status.phase, "error");
-      assert.match(status.detail, /ERR_FS_CP_EEXIST/, "retain the concrete backup failure");
-      assert.equal(fs.readFileSync(path.join(destination, "settings.json"), "utf8"), "existing backup must not be overwritten");
-    }
-    assert.equal(spawned, 0, "a failed backup must never start the installer or replacement app");
-    assert.equal(fs.existsSync(paths.selection), false, "a failed backup must not change the selected version");
-    assert.equal(fs.existsSync(path.join(destination, "update-backup.json")), false);
+    // The fixture job carries no program backup: the install is refused before anything starts.
+    assert.ok(scripts.some(script => script.includes(failureMode === "status-write" ? "update_backup_missing" : "ENOSPC")), "a failed status write must not hide the original error from the window");
+    closeHandler({ preventDefault() { assert.fail("an error window must remain closable even when its status cannot be saved"); } });
+    if (failureMode !== "status-write") assert.equal(status.failure.phase, "ready", "startup receipt failure must retain its true phase");
+    assert.equal(spawned, 0, "a failed update must never start the installer or replacement app");
+    assert.equal(fs.existsSync(paths.selection), false, "a failed update must not change the selected version");
+    assert.equal(fs.existsSync(path.join(path.dirname(userData), path.basename(userData) + "-update-backups")), false, "no data copy is made");
   }
 
   async function run() {
@@ -402,28 +364,13 @@ if (!process.versions.electron) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, content);
     }
-    for (const [label, source] of [["ordinary", userData], ["namespaced", path.toNamespacedPath(userData)]]) {
-      const backup = await backupUserData(source, label);
-      for (const [relative, content] of Object.entries(kept)) {
-        assert.deepEqual(fs.readFileSync(path.join(backup, relative)), content, `${label}: preserve physical bytes for ${relative}`);
-      }
-      assert.equal(fs.existsSync(path.join(backup, "data/cloud-maintenance")), false, `${label}: omit the update cache directory`);
-      assert.equal(fs.existsSync(path.join(backup, "update-helper-profile")), false, `${label}: omit the helper profile directory`);
-      assert.equal(JSON.parse(fs.readFileSync(path.join(backup, "update-backup.json"), "utf8")).kind, "before-full-upgrade");
-    }
-    const missing = path.join(root, "missing-user-data");
-    await assert.rejects(backupUserData(missing, "failure"), { code: "ENOENT" });
-    assert.equal(fs.existsSync(path.join(root, "missing-user-data-update-backups/failure/update-backup.json")), false,
-      "a failed backup must reject without a completed backup receipt");
     for (const [relative, content] of Object.entries({ ...kept, ...excluded })) {
       assert.deepEqual(fs.readFileSync(path.join(userData, relative)), content, `source remains unchanged: ${relative}`);
     }
     await checkProcessTreeIgnoresReusedPids();
     await checkWaitStopsOwnWorkersOnly();
-    await checkBackupCapacityAndFailure(userData);
     await checkCopyAccounting();
-    await checkFailedBackupStopsInstaller(userData);
-    for (const mode of ["status-write", "ready-write", "active-write"]) await checkFailedBackupStopsInstaller(userData, mode);
+    for (const mode of ["status-write", "ready-write", "active-write"]) await checkFailureStopsInstaller(userData, mode);
     await checkHelperCopyLifecycle(userData);
     console.log(`update-helper Electron ${process.versions.electron} backup self-check passed`);
   }
