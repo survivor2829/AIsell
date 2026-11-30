@@ -324,14 +324,14 @@ class CostJournal:
             response = _http_post_deepseek(body, key, operation_id)
         except Exception as exc:
             request_error = self._request_error(exc)
-            from provider_balance import balance_message, CREDIT_MESSAGE
+            from provider_balance import balance_message, CREDIT_MESSAGE, MEMBER_QUOTA_MESSAGE
             # Only a 4xx refusal is definite (a 409 or 5xx may still have been delivered).
             definite = isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code != 409
             refusal = balance_message(getattr(exc, "_xiaoxi_body", None)) if definite else ""
             if refusal:
                 self.finish(operation, "failed", not_submitted=True, request_error=request_error)
                 raise ProviderBalanceInsufficient(
-                    refusal, code="AI_REFINE_CREDIT_EXHAUSTED" if refusal == CREDIT_MESSAGE else None) from None
+                    refusal, code="AI_REFINE_CREDIT_EXHAUSTED" if refusal in (CREDIT_MESSAGE, MEMBER_QUOTA_MESSAGE) else None) from None
             self.finish(operation, "outcome_unknown", request_error=request_error)
             raise RequestOutcomeUnknown("策划请求结果不明，已保留费用预留；不会自动重新策划。") from None
         # Retain the response before schema parsing: even invalid JSON was paid.

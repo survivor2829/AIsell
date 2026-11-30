@@ -416,8 +416,11 @@ class Billing:
             allowed = account["unblocked"] or account["balance"] > 0 or running
             if not account["unblocked"] and self._effective_balance(members, account) <= -self.debt_floor_points:
                 allowed = False  # past the floor even a running job stops (its held charges count too)
-            if cap is not None and not running and self._used_locked(subject) >= cap:
-                allowed = False  # this sub-account's cap is used up; a job already running may finish
+            if cap is not None:
+                # Past the cap nothing new starts; a job already running may finish, within the same bounded
+                # overrun as the debt floor (the job id comes from the client and could be reused forever).
+                if self._used_locked(subject) >= cap + (self.debt_floor_points if running else 0):
+                    allowed = False
             if allowed and job_id:
                 if job is None:
                     self.db.execute("""INSERT INTO billing_jobs (subject, job_id, feature, state, created_at, updated_at)
@@ -561,6 +564,10 @@ class Billing:
 
     # -- operator -------------------------------------------------------------------------
     def recharge(self, subject, amount_cny=None, points=None, note="", request_id=""):
+        return self.recharge_once(subject, amount_cny, points, note, request_id)[0]
+
+    def recharge_once(self, subject, amount_cny=None, points=None, note="", request_id=""):
+        """(balance, applied): applied is False when this request_id was already credited."""
         if amount_cny is not None:
             if isinstance(amount_cny, bool) or not isinstance(amount_cny, (int, float)) or not 0 < amount_cny <= 1_000_000:
                 raise ValueError("amount")
@@ -578,12 +585,12 @@ class Billing:
                                                   (request_id, now)).rowcount:
                 # The same recharge click arrived twice (e.g. a retried admin request): apply it once.
                 self.db.commit()
-                return self.db.execute("SELECT balance FROM billing_accounts WHERE subject=?", (subject,)).fetchone()[0]
+                return self.db.execute("SELECT balance FROM billing_accounts WHERE subject=?", (subject,)).fetchone()[0], False
             self.db.execute("UPDATE billing_accounts SET balance=balance+? WHERE subject=?", (points, subject))
             self.db.execute("INSERT INTO billing_ledger (subject, kind, points, amount_cny, note, created_at) VALUES (?,?,?,?,?,?)",
                             (subject, kind, points, amount_cny, str(note or "")[:200], now))
             self.db.commit()
-            return self.db.execute("SELECT balance FROM billing_accounts WHERE subject=?", (subject,)).fetchone()[0]
+            return self.db.execute("SELECT balance FROM billing_accounts WHERE subject=?", (subject,)).fetchone()[0], True
 
     def set_unblocked(self, subject, unblocked):
         with self.lock:

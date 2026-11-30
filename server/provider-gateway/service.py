@@ -1572,7 +1572,7 @@ class Handler(BaseHTTPRequestHandler):
                                           "X-Xiaoxi-Error-Origin": "gateway_rate_limit"})  # the origin existing clients already back off on
             state = self.server.billing.balance(subject)
             balance = state["balance"]
-            if state.get("quotaReached") and balance > 0:
+            if state.get("quotaReached") and (state["unblocked"] or balance > 0):
                 # Same error every client already stops on (a new code would read as a supplier fault); the reason
                 # lets an updated client tell the person to ask their main account instead of customer service.
                 return self._json_result(402, {"error": "credit_exhausted", "reason": "member_quota", "message": QUOTA_MESSAGE, "balance": balance},
@@ -1768,6 +1768,11 @@ class Handler(BaseHTTPRequestHandler):
                         if not row["parentId"] and not row["isAdmin"] and not accounts.is_demo(row["subject"]):
                             row["balance"] = billing.peek_balance(row["subject"])
                         del row["subject"]
+                        if role != "admin":
+                            # The operator's own records about this customer stay with the operator.
+                            del row["limits"], row["converted"]
+                            if row["id"] == me["id"]:
+                                row["note"] = ""
                     return self._reply_json(200, {"ok": True, "role": role, "selfId": me["id"], "accounts": rows})
                 if route == APP_ADMIN_PREFIX + "/events":
                     return self._reply_json(200, {"ok": True, "events": accounts.events(subject, number("accountId"), number("before"))})
@@ -1789,6 +1794,9 @@ class Handler(BaseHTTPRequestHandler):
                         people = ids
                     for charge in found["charges"]:
                         charge["accountId"] = people.get(charge.pop("subject"))
+                    if role != "admin":
+                        for entry in found["ledger"]:
+                            entry.pop("note")
                     return self._reply_json(200, {"ok": True, **found})
                 return self._reply_json(404, {"error": "not_found"})
             if method != "POST":
@@ -1813,10 +1821,13 @@ class Handler(BaseHTTPRequestHandler):
             account_id, action = int(matched.group(1)), matched.group(2)
             target = accounts.managed(subject, account_id)
             if action in ("quota", "recharge"):
-                if target["subject"] == subject:
-                    raise AccountError("cannot_change_self", 400)
-                if target["is_admin"]:
-                    raise AccountError("admin_protected", 403)
+                # A sub-account's top-up lands in its main account, so that account is checked too.
+                pool = accounts.team(target["subject"], usable=False)[0] if action == "recharge" else target
+                for checked in (target, pool):
+                    if checked["subject"] == subject:
+                        raise AccountError("cannot_change_self", 400)
+                    if checked["is_admin"]:
+                        raise AccountError("admin_protected", 403)
             if action == "quota":
                 body = self._read_json()
                 accounts.set_quota(subject, account_id, body.get("quotaPoints"))
@@ -1824,9 +1835,10 @@ class Handler(BaseHTTPRequestHandler):
             if action == "recharge":
                 body = self._read_json()
                 points = body.get("points")
-                balance = billing.recharge(target["subject"], points=points, note=str(body.get("note") or "软件内调整")[:200],
+                balance, applied = billing.recharge_once(target["subject"], points=points, note=str(body.get("note") or "软件内调整")[:200],
                                            request_id=body.get("requestId", ""))
-                accounts.log(subject, account_id, "recharge", {"points": points, "note": str(body.get("note") or "")[:200], "balance": balance})
+                if applied:
+                    accounts.log(subject, account_id, "recharge", {"points": points, "note": str(body.get("note") or "")[:200], "balance": balance})
                 return self._reply_json(200, {"ok": True, "balance": balance})
             return self._accounts_admin_apply("POST", f"{ADMIN_PREFIX}/accounts/{account_id}/{action}", acting_subject=subject)
         except AccountError as error:
@@ -1853,10 +1865,11 @@ class Handler(BaseHTTPRequestHandler):
                 subject = accounts.admin_subject(int(billing_action.group(1)))
                 if billing_action.group(2) == "recharge":
                     amount, points = body.get("amountCny"), body.get("points")
-                    balance = billing.recharge(subject, amount_cny=amount if amount is not None else None,
+                    balance, applied = billing.recharge_once(subject, amount_cny=amount if amount is not None else None,
                                                points=points if amount is None else None, note=body.get("note", ""),
                                                request_id=body.get("requestId", ""))
-                    accounts.log(actor, int(billing_action.group(1)), "recharge",
+                    if applied:
+                        accounts.log(actor, int(billing_action.group(1)), "recharge",
                                  {"amountCny": amount, "points": points if amount is None else None, "note": str(body.get("note") or "")[:200], "balance": balance})
                     return self._reply_json(200, {"ok": True, "balance": balance})
                 if not isinstance(body.get("unblocked"), bool):

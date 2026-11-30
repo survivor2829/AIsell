@@ -100,14 +100,22 @@ function QuotaEditor({ value, busy, onSave }: { value: number | null; busy: bool
   </>;
 }
 
-function RechargeEditor({ busy, onSave }: { busy: boolean; onSave: (points: number, note: string) => void }) {
+function RechargeEditor({ busy, onSave }: { busy: boolean; onSave: (points: number, note: string, requestId: string) => Promise<boolean> }) {
   const [text, setText] = useState("");
   const [note, setNote] = useState("");
   const points = wanToPoints(text);
+  // The same amount and note retried after a lost reply keeps its id, so the server credits it once.
+  const pending = useRef({ key: "", id: "" });
+  const save = async () => {
+    if (!points) return;
+    const key = `${points}|${note.trim()}`;
+    if (pending.current.key !== key) pending.current = { key, id: crypto.randomUUID() };
+    if (await onSave(points, note.trim(), pending.current.id)) { pending.current = { key: "", id: "" }; setText(""); setNote(""); }
+  };
   return <>
     <label>加减算力（万，负数为扣回）<input inputMode="decimal" value={text} onChange={(event) => setText(event.target.value)} /></label>
     <label>备注<input maxLength={60} value={note} onChange={(event) => setNote(event.target.value)} /></label>
-    <button type="button" disabled={busy || !points} onClick={() => { if (points) { onSave(points, note.trim()); setText(""); setNote(""); } }}>
+    <button type="button" disabled={busy || !points} onClick={() => void save()}>
       {points ? `${points > 0 ? "加" : "扣"} ${wan(Math.abs(points))}` : "调整算力"}
     </button>
   </>;
@@ -149,7 +157,7 @@ function QuotaMeter({ item }: { item: ManagedAccount }) {
   </span>;
 }
 
-function Trail({ accounts, filter, onClear }: { accounts: ManagedAccount[]; filter: ManagedAccount | null; onClear: () => void }) {
+function Trail({ accounts, filter, onClear, onLock }: { accounts: ManagedAccount[]; filter: ManagedAccount | null; onClear: () => void; onLock: (message: string) => void }) {
   const [kind, setKind] = useState<"events" | "charges">("events");
   const [rows, setRows] = useState<(TrailEvent | Charge)[]>([]);
   const [more, setMore] = useState(false);
@@ -162,12 +170,13 @@ function Trail({ accounts, filter, onClear }: { accounts: ManagedAccount[]; filt
     const read = kind === "events" ? api()?.adminEvents : api()?.adminCharges;
     const result = await read?.({ accountId: filter?.id, before });
     if (ticket !== latest.current) return;  // switched list or filter meanwhile
+    if (result?.error === RELOCK) { onLock(RELOCK); return; }
     if (!result?.ok) { setState("failed"); return; }
     const next = (kind === "events" ? result.events : result.charges) || [];
     setRows((current) => before ? [...current, ...next] : next);
     setMore(next.length >= 100);
     setState("ready");
-  }, [kind, filter]);
+  }, [kind, filter, onLock]);
   useEffect(() => { setRows([]); void load(); }, [load]);
   return <section className="account-trail">
     <div className="account-trail-tools">
@@ -186,7 +195,7 @@ function Trail({ accounts, filter, onClear }: { accounts: ManagedAccount[]; filt
           : <tr key={`c${row.id}`} className={row.state === "waived" ? "is-waived" : ""}><td>{timeText(row.at)}</td><td>{(row.accountId && names.get(row.accountId)) || "—"}</td><td>{row.name}</td>
             <td>{row.state === "waived" ? "失败未扣" : `${row.state === "pending" ? "进行中 " : ""}-${wan(row.points)}`}</td></tr>)}</tbody>
       </table>}
-    {more && <button type="button" className="account-trail-more" disabled={state === "loading"} onClick={() => void load(rows[rows.length - 1]?.id)}>{state === "loading" ? "正在读取…" : "再看更早的"}</button>}
+    {more && <button type="button" className="account-trail-more" disabled={state === "loading"} onClick={() => void load(rows[rows.length - 1]?.id)}>{state === "loading" ? "正在读取…" : state === "failed" ? "没有读到，点这里重试" : "再看更早的"}</button>}
   </section>;
 }
 
@@ -205,6 +214,9 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
   const [creating, setCreating] = useState<null | { parentId?: number }>(null);
   const [openId, setOpenId] = useState<number | null>(null);
   const [confirming, setConfirming] = useState("");
+  const createForm = useRef<HTMLFormElement>(null);
+  // 开子账号 is pressed far down the list; bring the form into view once it is there.
+  useEffect(() => { if (creating?.parentId) createForm.current?.scrollIntoView({ block: "center" }); }, [creating]);
   const blankForm = () => ({ phone: "", displayName: "", note: "", expires: "", quota: "", password: newPassword() });
   const [form, setForm] = useState(blankForm);
 
@@ -239,16 +251,17 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
   }
 
   async function act(payload: ActionPayload, done: string) {
-    if (busy) return;
+    if (busy) return false;
     setBusy(true); setError(""); setNotice(""); setConfirming("");
     try {
       const result = await api()!.adminAction(payload);
       if (!result.ok) {
         if (result.error === RELOCK) lock(result.error); else setError(result.error || "操作没有完成");
-        return;
+        return false;
       }
       setNotice(done);
       await load();
+      return true;
     } finally { setBusy(false); }
   }
 
@@ -326,9 +339,9 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
     {notice && <p className="account-admin-notice" role="status">{notice}</p>}
     {error && <p className="account-admin-error" role="alert">{error}</p>}
 
-    {tab === "trail" ? <Trail accounts={accounts} filter={trailFilter} onClear={() => setTrailFilter(null)} /> : <>
+    {tab === "trail" ? <Trail accounts={accounts} filter={trailFilter} onClear={() => setTrailFilter(null)} onLock={lock} /> : <>
       {owner && <TeamBoard owner={owner} members={members} />}
-      {creating && <form className="account-admin-create" onSubmit={(event) => void create(event)}>
+      {creating && <form ref={createForm} className="account-admin-create" onSubmit={(event) => void create(event)}>
         {createParent && role === "admin" && <p className="account-admin-muted">给 {createParent.displayName || createParent.phone} 开子账号，共用他的算力。</p>}
         <label>手机号<input required inputMode="numeric" pattern="1[3-9][0-9]{9}" maxLength={11} value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
         <label>初始密码<input required minLength={8} maxLength={64} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /></label>
@@ -380,8 +393,8 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
                   {item.setUp && <button type="button" disabled={busy} onClick={() => confirmFirst(`reset-${item.id}`, () => { const next = newPassword(); void act({ id: item.id, action: "reset-password", password: next }, `密码已重置为 ${next}，请发给对方（只显示这一次）。这个账号的电脑已全部下线。`); })}>{confirming === `reset-${item.id}` ? "再点确认" : "重置密码"}</button>}
                   {item.devices.length > 0 && <button type="button" disabled={busy} onClick={() => confirmFirst(`signout-${item.id}`, () => void act({ id: item.id, action: "sign-out" }, "这个账号的电脑已全部下线。"))}>{confirming === `signout-${item.id}` ? "再点确认" : "全部下线"}</button>}
                 </>}
-                {role === "admin" && (isTop || item.parentId) && <RechargeEditor busy={busy} onSave={(points, note) => void act({ id: item.id, action: "recharge", points, note, requestId: crypto.randomUUID() }, `已${points > 0 ? "加" : "扣"} ${wan(Math.abs(points))}${item.parentId ? "（进主账号的共用算力）" : ""}。`)} />}
-                {role === "admin" && isTop && item.setUp && <button type="button" disabled={busy} onClick={() => { setCreating({ parentId: item.id }); setForm(blankForm()); window.scrollTo({ top: 0 }); }}>开子账号</button>}
+                {role === "admin" && (isTop || item.parentId) && <RechargeEditor busy={busy} onSave={(points, note, requestId) => act({ id: item.id, action: "recharge", points, note, requestId }, `已${points > 0 ? "加" : "扣"} ${wan(Math.abs(points))}${item.parentId ? "（进主账号的共用算力）" : ""}。`)} />}
+                {role === "admin" && isTop && item.setUp && <button type="button" disabled={busy} onClick={() => { setCreating({ parentId: item.id }); setForm(blankForm()); }}>开子账号</button>}
                 <button type="button" onClick={() => { setTrailFilter(item); setTab("trail"); }}>看记录</button>
               </div>
               {locked && <p className="account-admin-muted">{self ? "这是你自己的账号，" : "这是管理员账号，"}需要改动请到网页后台操作。</p>}

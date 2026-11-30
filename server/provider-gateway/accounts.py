@@ -210,12 +210,23 @@ class AccountStore:
                 where.append("account_id=?"); args.append(int(account_id))
             if before:
                 where.append("id<?"); args.append(int(before))
-            rows = self.db.execute("SELECT e.id, e.at, e.actor_label, e.account_id, e.action, e.detail, a.phone, a.display_name "
+            team = None if me["is_admin"] else {row[0] for row in self.db.execute(
+                "SELECT subject FROM accounts WHERE id=? OR parent_id=?", (me["id"], me["id"]))}
+            rows = self.db.execute("SELECT e.id, e.at, e.actor_label, e.account_id, e.action, e.detail, a.phone, a.display_name, e.actor "
                                    "FROM account_events e LEFT JOIN accounts a ON a.id=e.account_id"
                                    + (" WHERE " + " AND ".join("e." + part for part in where) if where else "")
                                    + " ORDER BY e.id DESC LIMIT ?", (*args, EVENT_PAGE)).fetchall()
-        return [{"id": row[0], "at": row[1], "actor": row[2], "accountId": row[3], "action": row[4],
-                 "detail": json.loads(row[5] or "{}"), "account": row[6] or row[7] or ""} for row in rows]
+        events = []
+        for row in rows:
+            actor, detail = row[2], json.loads(row[5] or "{}")
+            if team is not None:
+                # Customers see that an administrator acted, never who or the operator's own remarks.
+                if row[8] not in team:
+                    actor = "管理员"
+                detail.pop("note", None)
+            events.append({"id": row[0], "at": row[1], "actor": actor, "accountId": row[3], "action": row[4],
+                           "detail": detail, "account": row[6] or row[7] or ""})
+        return events
 
     # ---- teams -----------------------------------------------------------------------------
     def role(self, subject: str) -> str:
@@ -254,10 +265,12 @@ class AccountStore:
         with self.lock:
             return self._managed_locked(actor, int(account_id))[1]
 
-    def team(self, subject: str) -> tuple[dict, list[dict]]:
+    def team(self, subject: str, usable: bool = True) -> tuple[dict, list[dict]]:
         """A main account and its sub-accounts (for the main account itself, or for a sub-account's view of its pool)."""
         with self.lock:
-            me = self._usable(self._row("subject=?", (subject,)))
+            me = self._row("subject=?", (subject,))
+            if usable:
+                self._usable(me)  # an expired account can still be looked up to be topped up
             owner = self._row("id=?", (me["parent_id"],)) if me["parent_id"] else me
             self.db.row_factory = sqlite3.Row
             try:

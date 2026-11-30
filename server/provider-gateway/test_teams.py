@@ -185,5 +185,58 @@ class TeamTest(unittest.TestCase):
                          "no sub-account of a sub-account")
 
 
+    def test_a_reused_running_job_cannot_run_far_past_the_cap(self):
+        _, token, ticket = self.owner()
+        member_id = self.member(token, ticket, quotaPoints=1000)
+        self.login("13900000002", INSTALL_MEMBER)
+        billing, subject = self.server.billing, self.server.accounts.admin_subject(member_id)
+        self.assertTrue(billing.admit(subject, "job-aaaaaaaa"))
+
+        def spent(points):
+            billing._used_locked = lambda _subject: points
+        spent(1001)
+        self.assertFalse(billing.admit(subject, "job-bbbbbbbb"), "nothing new starts past the cap")
+        self.assertTrue(billing.admit(subject, "job-aaaaaaaa"), "the running job may finish")
+        spent(1000 + billing.debt_floor_points)
+        self.assertFalse(billing.admit(subject, "job-aaaaaaaa"), "but not without end")
+
+    def test_customers_never_see_the_operators_remarks_and_a_retry_is_logged_once(self):
+        owner_id, token, ticket = self.owner()
+        admin_id = self.owner("13900000009", "77777777-7777-7777-7777-777777777777")[0]
+        self.call(f"/v1/accounts-admin/accounts/{admin_id}/admin", {"enabled": True}, admin=ADMIN)
+        admin_token = self.login("13900000009", "77777777-7777-7777-7777-777777777777")["token"]
+        admin_ticket = self.ticket(admin_token)
+        with self.server.accounts.lock:
+            self.server.accounts.db.execute("UPDATE accounts SET note='谨慎续期' WHERE id=?", (owner_id,))
+            self.server.accounts.db.commit()
+        body = {"points": 300, "note": "内部备注", "requestId": "retry-12345678"}
+        before = self.balance(token)["balance"]
+        for _ in range(2):
+            self.assertEqual(200, self.app(f"/accounts/{owner_id}/recharge", body, admin_token, admin_ticket)[0])
+        self.assertEqual(before + 300, self.balance(token)["balance"])
+        events = self.app("/events", token=token, ticket=ticket)[1]["events"]
+        topups = [item for item in events if item["detail"].get("points") == 300]
+        self.assertEqual(["管理员"], [item["actor"] for item in topups], "credited once, logged once, by 管理员")
+        seen = str((events, self.listed(token, ticket), self.app("/charges", token=token, ticket=ticket)[1]))
+        for secret in ("内部备注", "谨慎续期", "13900000009"):
+            self.assertNotIn(secret, seen)
+        self.assertIn("谨慎续期", str(self.listed(admin_token, admin_ticket)))
+
+    def test_an_administrator_cannot_top_themselves_up_through_a_sub_account(self):
+        owner_id, token, ticket = self.owner()
+        member_id = self.member(token, ticket)
+        self.call(f"/v1/accounts-admin/accounts/{owner_id}/admin", {"enabled": True}, admin=ADMIN)
+        before = self.balance(token)["balance"]
+        self.assertEqual("cannot_change_self", self.app(f"/accounts/{member_id}/recharge", {"points": 300}, token, ticket)[1]["error"])
+        self.assertEqual(before, self.balance(token)["balance"])
+
+    def test_a_cap_on_an_unblocked_team_still_names_the_cap(self):
+        owner_id, token, ticket = self.owner(points=-10)
+        self.call(f"/v1/accounts-admin/accounts/{owner_id}/billing-access", {"unblocked": True}, admin=ADMIN)
+        self.member(token, ticket, quotaPoints=0)
+        member = self.login("13900000002", INSTALL_MEMBER)["token"]
+        self.assertEqual("member_quota", self.chat(member)[1].get("reason"))
+
+
 if __name__ == "__main__":
     unittest.main()
