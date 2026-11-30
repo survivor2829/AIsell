@@ -2007,25 +2007,47 @@
     return div.innerHTML;
   }
 
-  async function saveAiImage(downloadUrl, filename) {
+  // Screens and 1:1 images export as JPG or PNG (user 2026-11-29); the full long image always stays PNG.
+  const SLICE_FORMAT_KEY = 'ai-refine-slice-format';
+  function sliceFormat() { try { return localStorage.getItem(SLICE_FORMAT_KEY) === 'png' ? 'png' : 'jpg'; } catch { return 'jpg'; } }
+  function setSliceFormat(value) { try { localStorage.setItem(SLICE_FORMAT_KEY, value); } catch { /* only a convenience */ } }
+
+  async function reencodeImage(blob, format) {
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width; canvas.height = bitmap.height;
+    const context = canvas.getContext('2d');
+    // JPG has no transparency: put the image on white instead of black.
+    if (format === 'jpg') { context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height); }
+    context.drawImage(bitmap, 0, 0);
+    bitmap.close?.();
+    const out = await new Promise(resolve => canvas.toBlob(resolve, format === 'jpg' ? 'image/jpeg' : 'image/png', 0.92));
+    if (!out) throw new Error('图片格式转换失败');
+    return out;
+  }
+
+  // format: 'jpg' | 'png' converts when the bytes are another format; omitted keeps the bytes as they are.
+  async function saveAiImage(downloadUrl, filename, format) {
     const response = await fetch(downloadUrl, { credentials: 'include' });
     if (!response.ok) throw new Error(`下载失败 (${response.status})`);
-    const blob = await response.blob();
+    let blob = await response.blob();
     // Suppliers may return PNG/WebP bytes under a legacy .jpg storage path.
-    // Match the exported name to the bytes, without recompressing the image.
+    // Match the exported name to the bytes.
     const header = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
-    const extension = header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47 ? 'png' :
+    let extension = header[0] === 0x89 && header[1] === 0x50 && header[2] === 0x4e && header[3] === 0x47 ? 'png' :
       header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff ? 'jpg' :
       String.fromCharCode(...header.slice(0, 4)) === 'RIFF' && String.fromCharCode(...header.slice(8, 12)) === 'WEBP' ? 'webp' : null;
+    // Only bytes the page can name are converted; anything else is saved as it came.
+    if (format && extension && extension !== format) { blob = await reencodeImage(blob, format); extension = format; }
     triggerBlobDownload(blob, extension ? filename.replace(/\.[^.]+$/, '.' + extension) : filename);
   }
 
-  async function downloadAiRefineResult(downloadUrl, button, filename = `${exportBaseName()}_完整长图.png`) {
+  async function downloadAiRefineResult(downloadUrl, button, filename = `${exportBaseName()}_完整长图.png`, format) {
     const originalText = button.textContent;
     button.disabled = true;
     button.textContent = '下载中...';
     try {
-      await saveAiImage(downloadUrl, filename);
+      await saveAiImage(downloadUrl, filename, format);
       button.textContent = '已提交保存';
     } catch (error) {
       showError('下载详情图失败：' + error.message);
@@ -2063,7 +2085,7 @@
     grid.querySelectorAll('[data-ai-square-download]').forEach(button => {
       button.addEventListener('click', () => {
         const image = images[Number(button.dataset.aiSquareDownload)];
-        downloadAiRefineResult(image.url, button, name(image));
+        downloadAiRefineResult(image.url, button, name(image), sliceFormat());
       });
     });
     grid.querySelectorAll('[data-ai-square-redo]').forEach(button => {
@@ -2076,10 +2098,10 @@
     if (all && ready.length) {
       all.disabled = false;
       all.addEventListener('click', async () => {
-        for (const image of ready) await downloadAiRefineResult(image.url, all, name(image));
+        for (const image of ready) await downloadAiRefineResult(image.url, all, name(image), sliceFormat());
       });
     }
-    return { files: ready.map(image => ({ url: image.url, filename: name(image) })), error: '' };
+    return { files: ready.map(image => ({ url: image.url, filename: name(image), slice: true })), error: '' };
   }
 
   function renderAiRefineResult(result, options = {}) {
@@ -2160,6 +2182,10 @@
         .air-index { display:inline-grid; place-items:center; min-width:20px; height:20px; padding:0 5px; margin-right:6px; border-radius:999px; background:#ecfdf3; color:#067647; font-size:12px; vertical-align:1px; }
         .air-missing { aspect-ratio:3/4; display:grid; place-items:center; margin:0; color:#98a2b3; background:#f9fafb; border-radius:8px; }
         .air-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:auto; }
+        .air-format { display:inline-flex; align-items:center; gap:2px; padding:3px 3px 3px 10px; border-radius:999px; background:#f2f4f7; color:#475467; font-size:13px; }
+        .air-format button { margin-left:4px; padding:4px 12px; border:0; border-radius:999px; background:transparent; color:#475467; font:inherit; font-weight:600; cursor:pointer; }
+        .air-format button + button { margin-left:0; }
+        .air-format button[aria-checked="true"] { background:#fff; color:#101828; box-shadow:0 1px 3px rgba(16,24,40,.12); }
         .air-long { position:sticky; top:0; }
         .air-long-frame { max-height:72vh; overflow-y:auto; border-radius:10px; box-shadow:0 4px 18px rgba(0,0,0,0.12); background:#fff; }
         .air-long-frame img { width:100%; display:block; }
@@ -2170,6 +2196,7 @@
         <div class="air-head">
           <span class="air-info">${escapeHtml(info)}</span>
           <span class="air-buttons">
+            ${squaresWanted || detailBlocks.some(block => block?.success && block.image_url) ? `<span class="air-format" role="radiogroup" aria-label="切片格式">切片${['jpg', 'png'].map(value => `<button type="button" role="radio" aria-checked="${sliceFormat() === value}" data-ai-slice-format="${value}">${value.toUpperCase()}</button>`).join('')}</span>` : ''}
             ${(() => {
               const parts = [squaresWanted ? '主图' : '', downloadUrl ? '长图' : '', detailBlocks.some(block => block?.success && block.image_url) ? '分屏' : ''].filter(Boolean);
               return parts.length > 1 ? `<button type="button" class="air-primary" data-ai-download-all>一键下载全部（${parts.join(' + ')}）</button>` : '';
@@ -2199,6 +2226,12 @@
       </div>`;
     const exportName = exportBaseName(result);
     const squaresReady = squaresWanted ? loadAiSquareImages(result.task_id, results, result, exportName) : Promise.resolve({ files: [], error: '' });
+    results.querySelectorAll('[data-ai-slice-format]').forEach(button => {
+      button.addEventListener('click', () => {
+        setSliceFormat(button.dataset.aiSliceFormat);
+        results.querySelectorAll('[data-ai-slice-format]').forEach(other => other.setAttribute('aria-checked', String(other === button)));
+      });
+    });
     results.querySelector('[data-ai-refine-download]')?.addEventListener('click', (event) => {
       downloadAiRefineResult(downloadUrl, event.currentTarget, `${exportName}_完整长图.png`);
     });
@@ -2216,12 +2249,12 @@
         ...(downloadUrl ? [{ url: downloadUrl, filename: `${exportName}_完整长图.png`, label: '完整长图' }] : []),
         ...blocks.map((block, index) => ({ block, index }))
           .filter(({ block }) => block.success && block.image_url && !String(block.block_id || '').includes('_square_'))
-          .map(({ block, index }) => ({ url: block.image_url, filename: `${exportName}_详情图_${index + 1}.jpg`, label: `第 ${index + 1} 屏` })),
+          .map(({ block, index }) => ({ url: block.image_url, filename: `${exportName}_详情图_${index + 1}.jpg`, label: `第 ${index + 1} 屏`, slice: true })),
       ];
       const failed = [];
       for (const [position, file] of files.entries()) {
         button.textContent = `正在保存 ${position + 1}/${files.length}…`;
-        try { await saveAiImage(file.url, file.filename); }
+        try { await saveAiImage(file.url, file.filename, file.slice ? sliceFormat() : undefined); }
         catch (error) { failed.push(`${file.label || file.filename}（${error.message}）`); }
         await new Promise(resolve => setTimeout(resolve, 150));
       }
@@ -2236,7 +2269,7 @@
     results.querySelectorAll('[data-ai-single-download]').forEach(button => {
       button.addEventListener('click', () => {
         const index = Number(button.dataset.aiSingleDownload);
-        downloadAiRefineResult(blocks[index].image_url, button, `${exportName}_详情图_${index + 1}.jpg`);
+        downloadAiRefineResult(blocks[index].image_url, button, `${exportName}_详情图_${index + 1}.jpg`, sliceFormat());
       });
     });
     results.querySelectorAll('[data-ai-single-redo]').forEach(button => {

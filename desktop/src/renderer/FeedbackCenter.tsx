@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 
 import { ChevronDown, ImageIcon, MessageCircle, RefreshCw, Send, X } from "lucide-react";
 import { FeedbackImages, useFeedbackImages } from "./FeedbackImages";
 import { CartoonAvatar } from "./CartoonAvatar";
+import { NicknameDialog, type NicknameState } from "./NicknameDialog";
 import { characterAsset } from "./role-appearance";
 import "./feedback-center.css";
 
@@ -18,7 +19,7 @@ type PublicItem = Pick<FeedbackItem, "id" | "text" | "category" | "createdAt" | 
 type Community = { items: PublicItem[]; total: number; offset: number; lastRefresh: string; error: string };
 type AdminItem = PublicItem & { visibility: string; hidden: boolean; diagnostics: unknown[]; diagnosticsExpired: boolean };
 type AdminPage = { items: AdminItem[]; total: number; offset: number };
-type FeedbackState = { snapshotSequence?: number; community: Community; enabled: boolean; draft: Draft; items: FeedbackItem[]; lastRefresh: string; refreshError: string };
+type FeedbackState = { snapshotSequence?: number; nickname?: NicknameState; community: Community; enabled: boolean; draft: Draft; items: FeedbackItem[]; lastRefresh: string; refreshError: string };
 type Result = { ok: boolean; data?: FeedbackState; error?: string };
 declare global {
   interface Window {
@@ -29,6 +30,7 @@ declare global {
       adminUpdate(value: { id: string; status: string; officialReply: string; hidden: boolean }): Promise<{ ok: boolean; error?: string }>;
       status(): Promise<Result>; submit(draft: Draft): Promise<Result>; saveDraft(draft: Draft): Promise<Result>;
       refresh(): Promise<Result>; retry(id: string): Promise<Result>; onUpdate(callback: (data: FeedbackState) => void): () => void;
+      setNickname(nickname: string): Promise<Result>; dismissNicknamePrompt(): Promise<Result>;
     };
   }
 }
@@ -57,6 +59,7 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
   const [adminPage, setAdminPage] = useState<AdminPage>();
   const [adminStatus, setAdminStatus] = useState("");
   const [listBusy, setListBusy] = useState(false);
+  const [nicknameOpen, setNicknameOpen] = useState(false);
   const publicPending = useRef(false);
   const adminPending = useRef(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -241,7 +244,7 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
           {item.error && <div className="feedback-item-error"><p>{item.error}</p>{item.delivery === "failed" && item.retryable && <button className="secondary-button" disabled={busy || !state.enabled} onClick={() => void retry(item.id)}>重新发送</button>}</div>}
         </li>)}</ol>}
     </div> : tab === "community" ? <div id={id + "-community"} role="tabpanel" aria-labelledby={id + "-community-tab"}>
-      <div className="feedback-list-toolbar"><p>按最新提交排列 · 共 {state?.community?.total || 0} 条{state?.community?.lastRefresh && " · 最近同步：" + date(state.community.lastRefresh)}</p><button className="secondary-button" disabled={listBusy} onClick={() => void loadPublic(state?.community?.offset || 0)}><RefreshCw size={16} />{listBusy ? "正在刷新…" : "刷新反馈"}</button></div>
+      <div className="feedback-list-toolbar"><p>{state?.enabled && <span className="feedback-nickname">{state.nickname?.value ? <>我的昵称 <strong>{state.nickname.value}</strong>{state.nickname.pending && "（联网后保存）"}</> : "还没有昵称"}<button type="button" onClick={() => setNicknameOpen(true)}>{state.nickname?.value ? "修改" : "起个名字"}</button> · </span>}共 {state?.community?.total || 0} 条{state?.community?.lastRefresh && " · 最近同步：" + date(state.community.lastRefresh)}</p><button className="secondary-button" disabled={listBusy} onClick={() => void loadPublic(state?.community?.offset || 0)}><RefreshCw size={16} />{listBusy ? "正在刷新…" : "刷新反馈"}</button></div>
       {state?.community?.error && <p className="feedback-note" role="status">{state.community.error}</p>}
       {!state?.community?.items.length ? <div className="feedback-empty"><MessageCircle size={32} /><h2>{listBusy ? "正在读取公开反馈…" : "还没有公开反馈"}</h2><p>公开分享你的想法，让大家一起看到进展。</p></div> :
         <ol className="feedback-list is-feed">{state.community.items.map((item) => <li key={item.id} className="feedback-post"><FeedbackRecord item={item} /></li>)}</ol>}
@@ -255,6 +258,7 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
       <summary><div><strong>日志诊断</strong><span>需要进一步排查时，查看日志或导出诊断包。</span></div><ChevronDown size={18} /></summary>
       {diagnosticsOpen && <Suspense fallback={<p className="feedback-note">正在读取诊断工具…</p>}><Diagnostics appVersion={appVersion} edition={edition} buildId={buildId} /></Suspense>}
     </details>}
+    {nicknameOpen && !state?.nickname?.prompt && <NicknameDialog current={state?.nickname} onClose={() => setNicknameOpen(false)} />}
   </section>;
 }
 

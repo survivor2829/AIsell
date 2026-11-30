@@ -115,23 +115,35 @@
   .example-banner-step-icon svg { width: 22px; height: 22px; }
 }
 
-/* 成片示例 · 一张图 → 一条视频 (user choice B, 2026-11-18): input and result the same size, one big arrow, one line. */
-.example-banner.is-compare:not(.is-collapsed) { --phone-h: clamp(320px, 50vh, 440px); display: grid; grid-template-columns: auto minmax(110px, 1fr) auto minmax(220px, 1fr); align-items: center; gap: 22px; padding: 22px 26px; border-radius: 22px; border: 1.5px solid color-mix(in srgb, var(--brand-red) 16%, transparent); background: color-mix(in srgb, var(--workspace-role-surface, #fff5f6) 35%, white); box-shadow: 0 6px 24px color-mix(in srgb, var(--brand-red) 8%, transparent); }
-.example-compare-from { position: relative; margin: 0; height: var(--phone-h); aspect-ratio: 3 / 4; border-radius: 22px; overflow: hidden; background: #fff; box-shadow: 0 12px 28px #1720331f; justify-self: end; }
-.example-compare-from img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.example-compare-pile { position: absolute; inset: 0; display: grid; place-content: center; grid-template-columns: repeat(2, 120px); gap: 14px; background: color-mix(in srgb, var(--brand-red) 7%, white); }
-.example-compare-pile i { display: grid; place-items: center; height: 120px; border-radius: 20px; background: #fff; color: var(--brand-red); box-shadow: 0 6px 16px #1720331a; }
-.example-compare-pile i:first-child { grid-column: 1 / -1; width: 120px; justify-self: center; }
-.example-compare-from figcaption, .example-compare-tag { position: absolute; left: 14px; bottom: 14px; padding: 7px 16px; border-radius: 999px; background: #000000b3; color: #fff; font-size: 19px; font-weight: 900; pointer-events: none; }
-.example-compare-arrow { display: grid; justify-items: center; gap: 8px; color: var(--brand-red); }
-.example-compare-arrow b { font-size: 22px; font-weight: 900; }
-.example-banner.is-compare .example-banner-player { justify-self: start; }
-.example-banner.is-compare .example-banner-poster > span svg { width: 76px; height: 76px; padding: 6px; border-radius: 50%; background: #ffffffeb; color: var(--brand-red); box-shadow: 0 10px 24px #0004; }
+/* 成片示例 · 素材 → 成片 (user 2026-11-29, after Apple's product pages): a centred headline and one quiet line,
+   two small actions, then the input and the finished video at the same height with a thin arrow between.
+   Plenty of white, one accent colour, no numbers, pills or overlaid tags. */
+.example-banner.is-compare:not(.is-collapsed) { --phone-h: clamp(300px, 46vh, 420px); position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; justify-items: center; padding: 40px 28px 36px; border: 0; border-radius: 24px; background: #fbfbfd; box-shadow: none; }
+.example-compare-head { display: grid; justify-items: center; gap: 10px; max-width: 760px; text-align: center; }
+.example-compare-head h2 { margin: 0; color: #1d1d1f; font-size: clamp(24px, 2.6vw, 34px); font-weight: 700; line-height: 1.2; letter-spacing: -0.01em; }
+.example-compare-head p { margin: 0; color: #6e6e73; font-size: 16px; line-height: 1.6; }
+.example-compare-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 22px; margin-top: 8px; }
+.example-banner.is-compare .example-compare-play { display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 20px; border: 0; border-radius: 999px; background: var(--brand-red); color: #fff; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; transition: background .15s; }
+.example-banner.is-compare .example-compare-play:hover:not(:disabled) { background: var(--brand-red-dark, #c40000); }
+.example-banner.is-compare .example-compare-play:disabled { opacity: .4; cursor: default; }
+.example-compare-link { display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; background: none; color: var(--brand-red); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
+.example-compare-link:hover { text-decoration: underline; }
+.example-compare-collapse { position: absolute; top: 16px; right: 18px; display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px; border: 0; background: none; color: #86868b; font: inherit; font-size: 13px; cursor: pointer; }
+.example-compare-collapse:hover { color: #1d1d1f; }
+.example-compare-stage { display: flex; align-items: center; justify-content: center; gap: clamp(20px, 4vw, 56px); }
+.example-compare-stage figure { display: grid; justify-items: center; gap: 12px; margin: 0; }
+.example-compare-stage figcaption { color: #6e6e73; font-size: 14px; }
+.example-compare-frame { position: relative; height: var(--phone-h); aspect-ratio: 3 / 4; overflow: hidden; border-radius: 20px; background: #fff; box-shadow: 0 10px 30px #1d1d1f14; }
+.example-compare-frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.example-compare-pile { position: absolute; inset: 0; display: grid; place-content: center; grid-template-columns: repeat(2, 96px); gap: 14px; background: #fff; }
+.example-compare-pile i { display: grid; place-items: center; height: 96px; border-radius: 18px; background: #f5f5f7; color: #1d1d1f; font-style: normal; }
+.example-compare-pile i:first-child { grid-column: 1 / -1; width: 96px; justify-self: center; }
+.example-compare-arrow { flex: none; color: #c7c7cc; }
+.example-banner.is-compare .example-banner-player { border-width: 5px; border-radius: 24px; box-shadow: 0 10px 30px #1d1d1f24; }
 .example-banner.is-compare .example-banner-poster > span { background: transparent; }
-.example-compare-side { display: grid; gap: 12px; align-content: center; }
-.example-compare-side p { margin: 0 0 6px; font-size: 28px; font-weight: 900; line-height: 1.35; color: #1f2937; }
-.example-banner.is-compare .example-compare-side button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 54px; padding: 0 20px; border-radius: 16px; border: 1.5px solid color-mix(in srgb, var(--brand-red) 25%, transparent); background: #fff; color: #1f2937; font: inherit; font-size: 18px; font-weight: 800; cursor: pointer; }
-.example-banner.is-compare .example-compare-side .example-compare-play { border: 0; background: var(--brand-red); color: #fff; font-size: 20px; height: 60px; box-shadow: 0 8px 18px color-mix(in srgb, var(--brand-red) 28%, transparent); }
-.example-banner.is-compare .example-compare-side .example-compare-play:disabled { opacity: .5; cursor: default; }
-@media (max-width: 1150px) { .example-banner.is-compare:not(.is-collapsed) { --phone-h: 300px; grid-template-columns: auto auto auto; } .example-compare-side { grid-column: 1 / -1; grid-template-columns: repeat(3, auto); justify-content: start; } .example-compare-side p { grid-column: 1 / -1; } }
-@media (max-width: 700px) { .example-banner.is-compare:not(.is-collapsed) { grid-template-columns: 1fr; justify-items: center; } .example-compare-from, .example-banner.is-compare .example-banner-player { justify-self: center; } .example-compare-arrow svg { transform: rotate(90deg); } }
+.example-banner.is-compare .example-banner-poster > span svg { width: 68px; height: 68px; padding: 6px; border-radius: 50%; background: #ffffffeb; color: var(--brand-red); box-shadow: 0 8px 20px #0003; }
+@media (max-width: 760px) {
+  .example-banner.is-compare:not(.is-collapsed) { --phone-h: 300px; padding: 32px 16px 28px; }
+  .example-compare-stage { flex-direction: column; }
+  .example-compare-arrow { transform: rotate(90deg); }
+}

@@ -17,7 +17,7 @@ from urllib.parse import urlsplit, parse_qs
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import urllib.request
-from feedback import FeedbackStoreMixin, FeedbackConflict, FeedbackUnauthorized, validate_feedback, STATES, MAX_FEEDBACK_IMAGE_BYTES
+from feedback import FeedbackStoreMixin, FeedbackConflict, FeedbackUnauthorized, NicknameTaken, validate_feedback, STATES, MAX_FEEDBACK_IMAGE_BYTES
 from capsules import CapsuleStoreMixin, validate_capsule, MAX_CAPSULE_BYTES, MAX_EVIDENCE_BYTES, MAX_ATTACHMENT_BYTES
 from materials import MaterialsStore, MAX_FILE
 from tutorials import TutorialsStore, serve_file as serve_tutorial_file
@@ -473,6 +473,9 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path == "/api/feedback/status":
                     updated = self.server.store.update_feedback(self.body())
                     return self.reply(200 if updated else 404, {"ok": updated})
+                if self.path == "/api/nicknames/release":
+                    released = self.server.store.release_nickname(self.body())
+                    return self.reply(200 if released else 404, {"ok": released})
             if self.server.admin and self.path == "/api/issues":
                 # Only same-origin JSON from the loopback admin UI is accepted.
                 if self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
@@ -496,6 +499,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, self.server.store.feedback_statuses(self.body()))
             if not self.server.admin and self.path == "/v1/feedback/visibility":
                 return self.reply(200, self.server.store.withdraw_feedback(self.body()))
+            if not self.server.admin and self.path == "/v1/nickname":
+                return self.reply(200, self.server.store.set_nickname(self.body()))
             if not self.server.admin and self.path == "/v1/capsules":
                 client, capsule, serialized = validate_capsule(self.body(MAX_CAPSULE_BYTES + 16384), validate_report, safe_token)
                 return self.reply(200, self.server.store.insert_capsule(client, capsule, serialized))
@@ -511,6 +516,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"accepted": self.server.store.insert(report)})
         except FeedbackConflict:
             self.reply(409, {"error": "feedback_conflict"})
+        except NicknameTaken:
+            self.reply(409, {"error": "nickname_taken"})
         except FeedbackUnauthorized:
             self.reply(403, {"error": "feedback_access_denied"})
         except (ValueError, TypeError, KeyError):
@@ -576,7 +583,16 @@ class Handler(BaseHTTPRequestHandler):
                 filters = {key: query.get(key, [""])[0] for key in ("module", "code", "install_id")}
                 if not re.fullmatch(r"\d{1,9}", raw_offset) or any(value and not safe_token(value) for value in filters.values()):
                     return self.reply(400, {"error": "invalid_query"})
+                # A custom nickname stands for the computer that holds it (user 2026-11-29).
+                nickname = query.get("nickname", [""])[0]
+                if nickname:
+                    found = self.server.store.install_for_nickname(nickname)
+                    if not found or (filters["install_id"] and filters["install_id"] != found):
+                        return self.reply(200, {"items": [], "total": 0, "groups": []})
+                    filters["install_id"] = found
                 return self.reply(200, self.server.store.capsule_overview(int(raw_offset), **filters))
+            if route == "/api/nicknames":
+                return self.reply(200, self.server.store.nickname_overview())
             screenshot = re.fullmatch(r"/api/feedback/([a-f0-9-]{36})/images/([0-9])\.jpg", route)
             if screenshot:
                 target = self.server.store.feedback_image_file(screenshot[1], screenshot[2])

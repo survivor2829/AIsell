@@ -38,6 +38,7 @@ import { AutoReply, FloatingAutoReplyWindow } from "./AutoReply";
 import { FloatingMomentsCampaignWindow } from "./MomentsCampaignPanel";
 import { FeedbackCenter, type FeedbackContext } from "./FeedbackCenter";
 import { FeedbackQuickDialog } from "./FeedbackQuickDialog";
+import { NicknamePrompt } from "./NicknameDialog";
 import { CustomerTools } from "./CustomerTools";
 import { CustomerPanel } from "./CustomerPanel";
 import { TutorialsPage } from "./TutorialsPage";
@@ -878,6 +879,7 @@ export default function App() {
         {active !== "diagnostics" && <button type="button" className="fbq-launcher" onClick={() => setQuickFeedback(true)}><MessageCircle size={18} />吐槽</button>}
         {quickFeedback && <FeedbackQuickDialog page={active} pageTitle={active === "overview" ? "主页" : activeTitle} onClose={() => setQuickFeedback(false)}
           onOpenCenter={() => { setQuickFeedback(false); openFeedback(); }} />}
+        <NicknamePrompt />
         {(["agent", "workflow", "reply", "expert", "contact-sync", "touch", "moments"].includes(active) || workflow.state.enabled || workflow.state.contactSync?.running || workflow.state.phase === "pausing") && <WorkflowLauncher workflow={workflow} onNavigate={navigateWorkflow} />}
       </section>
     </main></div>

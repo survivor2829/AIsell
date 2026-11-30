@@ -190,10 +190,10 @@ class CapsuleStoreMixin:
                 SELECT module, code, COUNT(*) AS capsules, SUM(occurrences) AS occurrences,
                   COUNT(DISTINCT install_id) AS installations, GROUP_CONCAT(DISTINCT version) AS versions, MAX(updated) AS last_seen
                 FROM capsules GROUP BY module, code ORDER BY last_seen DESC LIMIT 200""")]
-        items = []
+        items, chosen = [], self.nicknames_for([row["install_id"] for row in rows])
         for row in rows:
             body = json.loads(row["body"])
-            items.append({**{key: body.get(key) for key in SUMMARY}, "installId": row["install_id"], "version": row["version"],
+            items.append({**{key: body.get(key) for key in SUMMARY}, "installId": row["install_id"], "nickname": chosen.get(row["install_id"], ""), "version": row["version"],
                           "channel": row["channel"], "receivedAt": row["received"], "updatedAt": row["updated"],
                           "evidence": self.evidence_ids(row["id"]), "attachments": len(self.attachment_names(row["id"]))})
         return {"items": items, "total": total, "groups": groups}
@@ -205,7 +205,8 @@ class CapsuleStoreMixin:
             row = db.execute("SELECT * FROM capsules WHERE id=?", (capsule_id,)).fetchone()
         if not row:
             return None
-        return {"capsule": json.loads(row["body"]), "client": json.loads(row["client"]), "receivedAt": row["received"],
+        return {"capsule": json.loads(row["body"]), "client": json.loads(row["client"]),
+                "nickname": self.nicknames_for([row["install_id"]]).get(row["install_id"], ""), "receivedAt": row["received"],
                 "updatedAt": row["updated"], "evidence": self.evidence_ids(capsule_id), "attachments": self.attachment_names(capsule_id)}
 
     def attachment_file(self, capsule_id, name):

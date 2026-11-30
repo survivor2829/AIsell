@@ -29,3 +29,15 @@
 .fbq-done h3 { margin: 0; font-size: 22px; font-weight: 900; }
 .fbq-done p { margin: 0; color: #6b7280; font-weight: 600; }
 .fbq-done .fbq-actions { justify-content: center; margin-top: 8px; }
+
+/* 给这台电脑起个名字 (2026-11-29): one field, one action. */
+.fbq.nick { width: min(460px, 100%); gap: 14px; }
+.nick-input { height: 52px; padding: 0 16px; border: 2px solid #f1dfe1; border-radius: 14px; font: inherit; font-size: 18px; font-weight: 700; color: #1f2937; }
+.nick-input:focus { outline: none; border-color: #e60000; box-shadow: 0 0 0 4px rgba(230, 0, 0, .08); }
+.nick-input[aria-invalid="true"] { border-color: #dc2626; }
+.nick-hint { margin: 0; color: #9ca3af; font-size: 13px; }
+.nick .fbq-actions .primary-button { padding: 0 32px; }
+.nick .fbq-actions .secondary-button { height: 46px; }
+.feedback-nickname { display: inline-flex; align-items: center; gap: 8px; }
+.feedback-nickname strong { color: #1f2937; }
+.feedback-nickname button { padding: 0; border: 0; background: none; color: var(--brand-red); font: inherit; font-weight: 700; cursor: pointer; }

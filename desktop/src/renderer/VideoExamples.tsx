@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, createElement } from 'react';
-import { ArrowRight, ChevronDown, ChevronUp, Maximize2, PlayCircle, X, Upload, Sparkles, Film, Image as ImageIcon, Video } from 'lucide-react';
+import { ArrowRight, ChevronDown, ChevronRight, ChevronUp, Maximize2, PlayCircle, X, Upload, Sparkles, Film, Image as ImageIcon, Type, Video } from 'lucide-react';
 import type { TutorialTopic } from './tutorials-types';
 import { SpeedVideo } from './SpeedVideo';
 import { isWindowShown, onWindowShownChange } from './window-shown';
@@ -61,11 +61,16 @@ function ExamplePlayer({ example, onClose }: { example: VideoExample; onClose: (
 }
 
 // Three steps laid out across the banner, so the right side carries the flow instead of blank space.
-// 成片示例 as 「一张图 → 一条视频」 (user choice B, 2026-11-18): what goes in on the left, the finished video on
-// the right, one big arrow between them, and one line beside them instead of three described steps.
-const COMPARE: Partial<Record<VideoExample['topic'], { source?: string; from: string; via: string; to: string; hook: [string, string] }>> = {
-  'product-video': { source: 'siben-source.jpg', from: '你只要给几张产品照', via: 'AI 帮你拍', to: '现场效果视频', hook: ['没条件拍？', '几张产品照就够了'] },
-  'ai-editing': { from: '几段视频、图片', via: 'AI 帮你剪', to: '获客短视频', hook: ['素材放进来，', '剪成能获客的视频'] }
+// The one line that says what each video module is for; the home card and the module's banner share it.
+export const MODULE_TAGLINES = {
+  'ai-editing': '把零散素材，做成讲清卖点的获客短视频',
+  'product-video': '一张产品图，配上卖点，让客户看到现场使用效果'
+} as const;
+// 成片示例 as 「素材 → 成片」 (user 2026-11-29, after Apple's product pages): one headline, one quiet line, two
+// small actions, then what goes in beside the finished video with a thin arrow; nothing numbered or tagged.
+const COMPARE: Partial<Record<VideoExample['topic'], { source?: string; from: string; to: string; subline: string }>> = {
+  'product-video': { source: 'siben-source.jpg', from: '几张产品照', to: '现场效果视频', subline: '没条件拍也没关系，AI 帮你拍出产品在现场的样子。' },
+  'ai-editing': { from: '视频、图片和卖点', to: '获客短视频', subline: '一次出多条，挑镜头、写文案、配音、字幕和封面都交给 AI。' }
 };
 const BANNER_TEXT: Record<VideoExample['topic'], { result: string; steps: { title: string; detail: string }[] }> = {
   'ai-editing': {
@@ -157,21 +162,30 @@ export function ExampleBanner({ topic }: { topic: VideoExample['topic'] }) {
   </section>;
   const compare = !wide ? COMPARE[topic] : undefined;
   if (compare) return <section className="example-banner is-compare" aria-label={`${example.module}${label}`}>
-    <figure className="example-compare-from">{compare.source ? <img src={asset(compare.source)} alt="" />
-      : <span className="example-compare-pile" aria-hidden="true"><i><Video size={40} /></i><i><ImageIcon size={40} /></i><i><Video size={40} /></i></span>}
-      <figcaption>① {compare.from}</figcaption></figure>
-    <div className="example-compare-arrow" aria-hidden="true"><ArrowRight size={64} strokeWidth={3} /><b>{compare.via}</b></div>
-    <div className="example-banner-player">
-      {failed ? <div className="example-banner-error" role="alert"><p>示例暂时无法播放</p><button type="button" onClick={() => { setFailed(false); setStarted(false); }}>重试</button></div>
-        : started ? <video ref={video} src={asset(`${example.file}.mp4`)} poster={asset(`${example.file}.jpg`)} controls autoPlay playsInline preload="metadata" onError={() => setFailed(true)} />
-        : <button type="button" className="example-banner-poster" aria-label={`播放${example.module}${label}`} onClick={() => setStarted(true)}><img src={asset(`${example.file}.jpg`)} alt="" /><span aria-hidden="true"><PlayCircle size={60} /></span></button>}
-      {!started && <span className="example-compare-tag">② {compare.to}</span>}
-    </div>
-    <div className="example-compare-side">
-      <p>{compare.hook[0]}<br />{compare.hook[1]}</p>
-      <button type="button" className="example-compare-play" onClick={() => setStarted(true)} disabled={started}><PlayCircle size={22} />播放示例</button>
-      <button type="button" className="example-banner-tutorial" onClick={() => openTutorial(example)}>看操作教程</button>
-      <button type="button" className="example-banner-collapse" onClick={toggle}>收起<ChevronUp size={16} aria-hidden="true" /></button>
+    <header className="example-compare-head">
+      <h2>{MODULE_TAGLINES[topic as keyof typeof MODULE_TAGLINES]}</h2>
+      <p>{compare.subline}</p>
+      <div className="example-compare-actions">
+        <button type="button" className="example-compare-play" onClick={() => setStarted(true)} disabled={started}><PlayCircle size={18} aria-hidden="true" />播放示例</button>
+        <button type="button" className="example-compare-link" onClick={() => openTutorial(example)}>看操作教程<ChevronRight size={16} aria-hidden="true" /></button>
+      </div>
+      <button type="button" className="example-compare-collapse" onClick={toggle}>收起<ChevronUp size={15} aria-hidden="true" /></button>
+    </header>
+    <div className="example-compare-stage">
+      <figure className="example-compare-from">
+        <div className="example-compare-frame">{compare.source ? <img src={asset(compare.source)} alt="" />
+          : <span className="example-compare-pile" aria-hidden="true"><i><Video size={34} /></i><i><ImageIcon size={34} /></i><i><Type size={34} /></i></span>}</div>
+        <figcaption>{compare.from}</figcaption>
+      </figure>
+      <ArrowRight className="example-compare-arrow" size={36} strokeWidth={1.5} aria-hidden="true" />
+      <figure className="example-compare-to">
+        <div className="example-banner-player">
+          {failed ? <div className="example-banner-error" role="alert"><p>示例暂时无法播放</p><button type="button" onClick={() => { setFailed(false); setStarted(false); }}>重试</button></div>
+            : started ? <video ref={video} src={asset(`${example.file}.mp4`)} poster={asset(`${example.file}.jpg`)} controls autoPlay playsInline preload="metadata" onError={() => setFailed(true)} />
+            : <button type="button" className="example-banner-poster" aria-label={`播放${example.module}${label}`} onClick={() => setStarted(true)}><img src={asset(`${example.file}.jpg`)} alt="" /><span aria-hidden="true"><PlayCircle size={60} /></span></button>}
+        </div>
+        <figcaption>{compare.to}</figcaption>
+      </figure>
     </div>
   </section>;
   return <section className={`example-banner${wide ? ' is-wide' : ''}${isBusinessDemo(example) ? ' is-1610' : ''}`} aria-label={`${example.module}${label}`}>

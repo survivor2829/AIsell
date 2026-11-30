@@ -32,10 +32,12 @@
 |---|---|
 | `POST /v1/capsules` | 公网 HTTPS；`{client, capsule}`，现场包 ≤300KB。同一 ID 重复上报（同类错误再次发生）更新内容与次数，只有原安装编号可以更新；返回已收到的截图 ID |
 | `POST /v1/capsules/evidence` | 公网 HTTPS；`{client, capsuleId, evidenceId, png}`，Base64 PNG 原图 ≤5MB，每个现场包最多 6 张，只有上报该现场包的电脑可以补充 |
-| `GET /api/capsules` | 仅回环管理端口；最近 100 条摘要与按模块+错误码分组，可按 `module`、`code`、`install_id` 过滤 |
+| `GET /api/capsules` | 仅回环管理端口；最近 100 条摘要与按模块+错误码分组，可按 `module`、`code`、`install_id`、`nickname`（自定义昵称）过滤，摘要带 `nickname` |
 | `GET /api/capsules/{id}`、`/api/capsules/{id}/evidence/{evidenceId}.png` | 仅回环管理端口；完整现场包与截图 |
 
 1.2.23 起另有 `POST /v1/capsules/attachments`（`{client, capsuleId, name, data}`，文件名限小写字母数字与 `_.-`，扩展名 png/jpg/json，单个 ≤4MB，每包 ≤60 个，只有上报该现场包的电脑可补充），承载逐步飞行记录与任务护照；管理端 `GET /api/capsules/{id}/attachments/{name}` 读取，`GET /api/health` 按电脑、版本、任务类型汇总微信任务成功次数，用于确认修复后同一电脑已跑通。
+
+自定义昵称（2026-11-29）：`POST /v1/nickname`（公网 HTTPS；`{installId, nickname, token}`，2～12 个中英文或数字，不含 7 位以上连续数字和保留词）。一台电脑一个、全局不重名（NFKC 后忽略大小写），重名返回 409 `nickname_taken`；首次认领时的 64 位 `token` 只存哈希，之后改名必须带同一个，否则 403。「大家的声音」有自定义昵称就显示它，否则仍是随机昵称；管理端 `GET /api/nicknames` 列出全部昵称与安装编号，`POST /api/nicknames/release`（`{installId}`）清掉某台电脑的昵称和认领凭据，供本机反馈状态丢失后重新起名，反馈列表和现场包也带上昵称。数据表 `nicknames` 在启动时自动创建。
 
 现场包与截图保留 30 天，另有 2 万条与截图总量 2GB 上限（超出先删最旧截图）。反馈的 `context.capsules` 列出同任务的现场包 ID（最多 5 个）；未带该字段的旧反馈重试哈希不变。
 

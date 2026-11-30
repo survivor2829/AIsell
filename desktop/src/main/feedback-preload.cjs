@@ -13,6 +13,8 @@ function createFeedbackApi(ipcRenderer) {
     saveDraft: (value) => ipcRenderer.invoke("feedback:saveDraft", payload(value)),
     retry: (id) => ipcRenderer.invoke("feedback:retry", String(id || "")),
     refresh: () => ipcRenderer.invoke("feedback:refresh"),
+    setNickname: (nickname) => ipcRenderer.invoke("feedback:setNickname", String(nickname || "")),
+    dismissNicknamePrompt: () => ipcRenderer.invoke("feedback:dismissNicknamePrompt"),
     onUpdate(callback) {
       const handler = (_event, state) => callback(state);
       ipcRenderer.on("feedback:update", handler);
