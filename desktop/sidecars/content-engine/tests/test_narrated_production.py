@@ -2,6 +2,7 @@
 import contextlib
 import copy
 import json
+import os
 import re
 import unittest
 import time
@@ -830,10 +831,14 @@ class NarratedProductionTests(unittest.TestCase):
             modified = target.stat().st_mtime_ns
             export_completed(self.domain, state)
             self.assertEqual(modified, target.stat().st_mtime_ns)
+            # The export is a second name for the finished video (2026-11-30), not a copy: an edit is kept
+            # and nothing is copied again.
+            self.assertTrue(os.path.samefile(source, target))
             target.write_bytes(b'user changed this file')
             export_completed(self.domain, state)
-            self.assertIn('export_error', state)
+            self.assertNotIn('export_error', state)
             self.assertEqual(b'user changed this file', target.read_bytes())
+            self.assertTrue(os.path.samefile(source, target))
 
     def test_prepare_probes_new_import_before_analysis(self):
         asset_id = self.fixture.ids[0]

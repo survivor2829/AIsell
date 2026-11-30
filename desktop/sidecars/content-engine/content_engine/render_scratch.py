@@ -2,7 +2,6 @@
 
 They used to be installed next to the finished video and were never read again: on the development machine 6.3 GB
 of 7.9 GB under generated/, and every full upgrade copied them into its backup too (customer C: drive full, 2026-11-29).
-Keep the names in step with src/main/render-scratch.cjs.
 """
 
 from __future__ import annotations
@@ -110,4 +109,55 @@ def sweep_render_scratch(data_dir: Path, *, stopped=lambda: False, now=time.time
                     discard(video)
             elif video.name.startswith("generated_video_"):
                 freed += discard_render_scratch(video)
+    return freed
+
+def link_batch_exports(data_dir: Path, *, stopped=lambda: False) -> int:
+    """Batch exports were full copies of finished videos (1.2 GB on the development machine, 2026-11-30).
+
+    Each copy whose bytes match its finished video becomes a second name for the same file: the folder and
+    names the customer opens stay as they were, the space is counted once. Returns the bytes given back.
+    """
+    import hashlib
+
+    exports, generated = Path(data_dir) / "batch-exports", Path(data_dir) / "generated"
+    if not _plain_dir(exports) or not _plain_dir(generated):
+        return 0
+    by_size: dict[int, list[Path]] = {}
+    for video in generated.glob("creative_project_*/generated_video_*/video.mp4"):
+        try:
+            by_size.setdefault(video.stat().st_size, []).append(video)
+        except OSError:
+            continue
+
+    def digest(path: Path) -> str:
+        hasher = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                hasher.update(chunk)
+        return hasher.hexdigest()
+
+    freed, known = 0, {}
+    for copy in exports.glob("*/*.mp4"):
+        if stopped():
+            break
+        temporary = copy.with_name(f".{uuid.uuid4().hex}.link")
+        try:
+            info = copy.stat()
+            sources = by_size.get(info.st_size, [])
+            if not sources or any(os.path.samefile(source, copy) for source in sources):
+                continue
+            wanted = digest(copy)
+            for source in sources:
+                if source not in known:
+                    known[source] = digest(source)
+                if known[source] == wanted:
+                    os.link(source, temporary)
+                    os.replace(temporary, copy)
+                    freed += info.st_size
+                    break
+        except OSError:
+            continue
+        finally:
+            # A player holding the export open stops the replace; no stray link is left in the customer's folder.
+            temporary.unlink(missing_ok=True)
     return freed

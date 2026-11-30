@@ -24,7 +24,7 @@ from .media_probe import FFprobeAdapter, ProbeOutcome
 from .mix_domain import MixDomain
 from .production_summary import ProductionSummary, RETIRED_TASK_TYPES
 from .render_mix import FFmpegMixRenderer
-from .render_scratch import sweep_render_scratch
+from .render_scratch import link_batch_exports, sweep_render_scratch
 
 SCRATCH_SWEEP_DELAY_SECONDS = 600
 
@@ -310,6 +310,7 @@ class ContentEngineService:
         def run():
             if not closing.wait(SCRATCH_SWEEP_DELAY_SECONDS):
                 sweep_render_scratch(Path(data_dir), stopped=closing.is_set)
+                link_batch_exports(Path(data_dir), stopped=closing.is_set)
 
         threading.Thread(target=run, name="render-scratch-sweep", daemon=True).start()
 

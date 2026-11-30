@@ -107,6 +107,7 @@ const checks = [
   "src/main/version-history.self_check.cjs",
   "src/main/storage-cleanup-feedback.self_check.cjs",
   "src/main/storage-reclaim.self_check.cjs",
+  "src/main/browser-profile-trim.self_check.cjs",
   "scripts/update-helper.e2e.cjs",
   "scripts/component-update-selftest.cjs",
   "src/main/feedback.self_check.cjs",
