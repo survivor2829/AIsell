@@ -58,6 +58,11 @@ while True:
     offset += len(page["items"])
     if not page["items"] or offset >= page["total"] or offset >= 500:
         break
+try:
+    # Custom nicknames of the computers (user 2026-11-29): the report names computers by them.
+    result["nicknames"] = get("/api/nicknames")["items"]
+except Exception:
+    result["nicknames"] = []
 overview = get("/api/overview")
 result["issues"], result["versions"] = overview["issues"], overview["versions"]
 try:
@@ -157,6 +162,7 @@ function save(out, pulled) {
     delete item.imageData;
   }
   fs.writeFileSync(path.join(out, "feedback.json"), JSON.stringify(pulled.feedback, null, 2));
+  fs.writeFileSync(path.join(out, "nicknames.json"), JSON.stringify(pulled.nicknames || [], null, 2));
   fs.writeFileSync(path.join(out, "issues.json"), JSON.stringify({ issues: pulled.issues, versions: pulled.versions }, null, 2));
   fs.writeFileSync(path.join(out, "state.json"), JSON.stringify(state, null, 2));
   const capsules = fs.readdirSync(capsuleDir).filter(name => UUID.test(name) && present.has(name))
@@ -196,17 +202,19 @@ function closure(capsules, health) {
   return result;
 }
 
-function cluster(capsules, feedback, fresh = new Set(), health = []) {
+function cluster(capsules, feedback, fresh = new Set(), health = [], nicknames = []) {
+  const nicknameOf = new Map(nicknames.map(item => [item.installId, item.nickname]));
   const latest = capsules.map(item => item.client?.version).filter(Boolean).sort(compareVersions).at(-1) || "";
   const groups = new Map();
   for (const item of capsules) {
     const capsule = item.capsule;
     const key = `${capsule.module}:${capsule.code}`;
     const group = groups.get(key) || { key, module: capsule.module, code: capsule.code, capsules: [], occurrences: 0,
-      installs: new Set(), versions: new Set(), firstSeen: capsule.createdAt, lastSeen: capsule.lastSeenAt, origins: new Map(), messages: new Set(), feedback: [], fresh: 0 };
+      installs: new Set(), nicknames: new Set(), versions: new Set(), firstSeen: capsule.createdAt, lastSeen: capsule.lastSeenAt, origins: new Map(), messages: new Set(), feedback: [], fresh: 0 };
     group.capsules.push(capsule.id);
     group.occurrences += capsule.occurrences || 1;
     group.installs.add(item.client?.installId);
+    if (nicknameOf.get(item.client?.installId)) group.nicknames.add(nicknameOf.get(item.client?.installId));
     group.versions.add(item.client?.version);
     // The version at the latest occurrence too: a computer can change version within the day's capsule.
     if (item.capsule?.latest?.appVersion) group.versions.add(item.capsule.latest.appVersion);
@@ -226,7 +234,7 @@ function cluster(capsules, feedback, fresh = new Set(), health = []) {
     }
   }
   const members = id => capsules.filter(item => item.capsule.id === id);
-  return [...groups.values()].map(group => ({ ...group, closure: closure(group.capsules.flatMap(members), health), installs: group.installs.size, versions: [...group.versions].sort(compareVersions),
+  return [...groups.values()].map(group => ({ ...group, closure: closure(group.capsules.flatMap(members), health), installs: group.installs.size, nicknames: [...group.nicknames], versions: [...group.versions].sort(compareVersions),
     inLatest: group.versions.has(latest), origins: [...group.origins].sort((a, b) => b[1] - a[1]), messages: [...group.messages] }))
     .sort((a, b) => b.fresh - a.fresh || b.installs - a.installs || b.occurrences - a.occurrences || (b.lastSeen > a.lastSeen ? 1 : -1));
 }
@@ -336,6 +344,7 @@ function report(groups, feedback, { now = new Date(), latest = "", health = null
     lines.push(`## ${group.fresh ? "🆕 " : ""}${group.module} · ${group.code}`, "",
       `- 现场包 ${group.capsules.length} 个，共发生 ${group.occurrences} 次，影响 ${group.installs} 台电脑；版本 ${group.versions.join("、")}${group.inLatest ? "（最新版本仍出现）" : ""}`,
       `- 首次 ${group.firstSeen}，最近 ${group.lastSeen}`);
+    if (group.nicknames.length) lines.push(`- 电脑昵称：${group.nicknames.slice(0, 8).join("、")}${group.nicknames.length > 8 ? " …" : ""}`);
     for (const [origin, count] of group.origins.slice(0, 3)) lines.push(`- 出错位置 \`${origin}\`（${count} 个）`);
     const mapped = require("./error-code-map.cjs").lookup(group.code);
     if (mapped) lines.push(`- 错误码地图：${mapped.kindLabel}；抛出于 ${mapped.sites.slice(0, 3).map(site => `${site.file}:${site.line}`).join("、")}${mapped.sites.length > 3 ? " …" : ""}`);
@@ -347,7 +356,7 @@ function report(groups, feedback, { now = new Date(), latest = "", health = null
   const unlinked = pending.filter(item => !(item.context?.capsules || []).length);
   if (unlinked.length) {
     lines.push("## 未关联现场包的反馈", "");
-    for (const item of unlinked.slice(0, 30)) lines.push(`- ${new Date(item.receivedAt * 1000).toISOString().slice(0, 16)} ${item.client?.version || ""} ${item.context?.module || ""}：${line(item.text, 120)}`);
+    for (const item of unlinked.slice(0, 30)) lines.push(`- ${new Date(item.receivedAt * 1000).toISOString().slice(0, 16)} ${item.nickname ? item.nickname + " " : ""}${item.client?.version || ""} ${item.context?.module || ""}：${line(item.text, 120)}`);
     lines.push("");
   }
   return lines.join("\n");
@@ -358,7 +367,7 @@ async function pull({ out = DEFAULT_OUT, collect = remoteCollect, now = new Date
   const state = readJson(path.join(out, "state.json"), { known: {} });
   const pulled = await collect({ known: state.known });
   const { capsules, fresh } = save(out, pulled);
-  const groups = cluster(capsules, pulled.feedback, fresh, pulled.health || []);
+  const groups = cluster(capsules, pulled.feedback, fresh, pulled.health || [], pulled.nicknames || []);
   const latest = capsules.map(item => item.client?.version).filter(Boolean).sort(compareVersions).at(-1) || "";
   const health = versionHealth(capsules, pulled.health || []);
   const text = report(groups, pulled.feedback, { now, latest, health, apimartRoute: pulled.apimartRoute ?? null, usageAlerts: pulled.usageAlerts ?? null });

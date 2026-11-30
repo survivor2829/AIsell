@@ -25,6 +25,22 @@ const errorFor = (code) => ({
   feedback_unavailable: "当前版本尚未连接反馈服务，内容已保留在本机。"
 }[code] || "暂时无法连接，内容已保留在本机；自动重试结束后可手动重新发送。");
 
+// Custom nickname (user 2026-11-29): one per computer, shown in 大家的声音 and searchable by the developer.
+// The same rules as server/maintenance/feedback.py normalize_nickname; the server has the final say.
+const NICKNAME = /^[一-鿿A-Za-z0-9]{2,12}$/u;
+const NICKNAME_BLOCKED = ["官方", "管理员", "客服", "小玺", "开发者", "傻逼", "煞笔", "操你", "草泥马", "尼玛", "妈的", "他妈", "fuck", "shit"];
+const PUBLIC_NICKNAME = /^(?:[一-鿿]{2,10}·\d{1,2}|[一-鿿A-Za-z0-9]{2,12})$/u;
+function cleanNickname(value) {
+  const nickname = String(value ?? "").normalize("NFKC").trim();
+  if (!nickname) throw validationError("请填写昵称。");
+  if (Array.from(nickname).length < 2 || Array.from(nickname).length > 12) throw validationError("昵称要 2～12 个字。");
+  if (!NICKNAME.test(nickname)) throw validationError("昵称只能用中文、英文字母和数字。");
+  if (/\d{7}/.test(nickname)) throw validationError("昵称里不要写手机号。");
+  if (NICKNAME_BLOCKED.some((word) => nickname.toLowerCase().includes(word))) throw validationError("这个昵称不能用，换一个吧。");
+  return nickname;
+}
+const takenMessage = (nickname) => `「${nickname}」已经有人用了，换一个吧。`;
+
 function cleanContext(value) {
   if (!value || typeof value !== "object") return null;
   const module = token(value.module), taskId = token(value.taskId), page = token(value.page);
@@ -74,7 +90,7 @@ function publicView(value) {
     officialReply: typeof value.officialReply === "string" ? value.officialReply.slice(0, 4000) : "",
     // Anonymous face and nickname from the server (2026-11-18); nothing else about the person.
     ...(typeof value.avatarSeed === "string" && /^[a-f0-9]{12}$/u.test(value.avatarSeed) ? { avatarSeed: value.avatarSeed } : {}),
-    ...(typeof value.nickname === "string" && /^[一-鿿]{2,10}(?:·\d{1,2})?$/u.test(value.nickname) ? { nickname: value.nickname } : {}) };
+    ...(typeof value.nickname === "string" && PUBLIC_NICKNAME.test(value.nickname) ? { nickname: value.nickname } : {}) };
 }
 function createFeedbackController({ rootDir, config, version, buildId, logger, safeStorage, transport, clock = Date.now,
   identity = () => null, relatedCapsules = () => [] }) {
@@ -99,8 +115,14 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
   commit(state);
   let community = { items: [], total: 0, offset: 0, lastRefresh: "", error: "" };
   let snapshotSequence = 0;
+  function nicknameView() {
+    const nickname = state.nickname || {};
+    // Asked once per version until the computer has a name; 「以后再说」 waits for the next update.
+    return { value: nickname.value || "", pending: nickname.sync === "pending", error: nickname.error || "",
+      prompt: Boolean(network) && !nickname.value && nickname.promptedVersion !== version };
+  }
   function status() {
-    return { snapshotSequence: ++snapshotSequence, enabled: Boolean(network), community: structuredClone(community), draft: structuredClone(state.draft), lastRefresh: state.lastRefresh,
+    return { snapshotSequence: ++snapshotSequence, enabled: Boolean(network), nickname: nicknameView(), community: structuredClone(community), draft: structuredClone(state.draft), lastRefresh: state.lastRefresh,
       refreshError, items: state.items.slice().reverse().map((item) => ({
         id: item.payload.id, text: item.payload.text, category: item.payload.category,
         context: structuredClone(item.payload.context), createdAt: item.payload.createdAt, includeDiagnostics: item.includeDiagnostics,
@@ -128,6 +150,49 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
       return value;
     } catch { throw Object.assign(new Error("feedback_secure_storage"), { code: "feedback_secure_storage" }); }
   }
+  // The maintenance identity lets the server join this feedback (and the nickname) to the
+  // automatic reports and failure capsules of the same computer.
+  function currentInstallId() {
+    let shared = null;
+    try { shared = identity(); } catch {}
+    return UUID.test(shared?.installId || "") ? shared.installId : state.installId;
+  }
+  // Sends the pending nickname. Resolves true when the server took it; a name someone else holds
+  // is reported and the previous name kept; anything else stays pending for the next attempt.
+  async function syncNickname() {
+    const pending = state.nickname;
+    if (!network || stopped || pending?.sync !== "pending") return false;
+    try {
+      const result = await network.request("/v1/nickname", { body: { installId: currentInstallId(), nickname: pending.value, token: decrypt(pending) } });
+      if (state.nickname?.value !== pending.value) return false;
+      commit({ ...state, nickname: { ...state.nickname, value: typeof result?.nickname === "string" ? result.nickname : pending.value, confirmed: pending.value, sync: "sent", error: "" } });
+      return true;
+    } catch (error) {
+      const code = String(error?.code || error?.message || "");
+      if (state.nickname?.value !== pending.value) return false;
+      if (/cloud_http_(?:400|403|409)$/.test(code)) {
+        const message = code.endsWith("409") ? takenMessage(pending.value) : code.endsWith("400") ? "这个昵称不能用，换一个吧。" : "这台电脑的昵称暂时改不了，请把诊断包发给客服。";
+        commit({ ...state, nickname: { ...state.nickname, value: state.nickname.confirmed || "", sync: state.nickname.confirmed ? "sent" : "", error: message } });
+        throw validationError(message);
+      }
+      return false;
+    } finally { notify(); }
+  }
+  async function setNickname(raw) {
+    const value = cleanNickname(raw);
+    const current = state.nickname || {};
+    if (current.value === value && current.sync === "sent") return status();
+    // One secret per computer, chosen at the first claim; only it may rename this computer later.
+    const secret = current.secret || encrypt(crypto.randomBytes(32).toString("hex"));
+    commit({ ...state, nickname: { ...current, value, secret, sync: "pending", error: "", promptedVersion: version } });
+    try { await syncNickname(); }
+    catch (error) { if (error?.code === "feedback_validation") throw error; }
+    return status();
+  }
+  function dismissNicknamePrompt() {
+    commit({ ...state, nickname: { ...(state.nickname || {}), promptedVersion: version } });
+    notify(); return status();
+  }
   function snapshot(input) {
     const evidence = input.includeDiagnostics ? require('./failure-evidence.cjs').readFailureEvidence(rootDir)
       .filter(entry => clock() - Date.parse(entry.ts) >= 0 && clock() - Date.parse(entry.ts) < 86400000) : [];
@@ -149,11 +214,7 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
       || input.context.module === 'wechat_adapter' || relatedTraces.has(entry.trace_id)).slice(0, 8);
     const selected = new Set([...priority, ...recentScans,
       ...related.filter(entry => !recentScans.includes(entry) && !priority.includes(entry)).slice(0, 20 - recentScans.length - priority.length)]);
-    // The maintenance identity lets the server join this feedback to the
-    // automatic reports and failure capsules of the same computer.
-    let shared = null;
-    try { shared = identity(); } catch {}
-    const installId = UUID.test(shared?.installId || "") ? shared.installId : state.installId;
+    const installId = currentInstallId();
     const diagnostics = all.filter(entry => selected.has(entry))
       .map((entry) => reportEntry(entry, { installId })).filter(Boolean).slice(0, 20);
     let capsules = [];
@@ -169,6 +230,8 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
   }
   async function flushQueue() {
     if (!network || stopped) return status();
+    // A nickname chosen while offline (or before the server knew nicknames) goes out with the queue.
+    try { await syncNickname(); } catch { /* reported in the nickname's own error */ }
     for (const queued of state.items) {
       if (stopped) break;
       const item = state.items.find((value) => value.payload.id === queued.payload.id);
@@ -316,7 +379,7 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
     timer = setInterval(() => void flush().catch(() => {}), 15_000); timer.unref?.();
   }
   function stop() { stopped = true; clearInterval(timer); network?.close?.(); }
-  return { status, submit, retry, refresh, publicList, withdraw, saveDraft, start, stop, flush,
+  return { status, submit, retry, refresh, publicList, withdraw, saveDraft, setNickname, dismissNicknamePrompt, start, stop, flush,
     onUpdate(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
 }
 module.exports = { createFeedbackController };

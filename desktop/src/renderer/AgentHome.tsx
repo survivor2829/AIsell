@@ -1,4 +1,4 @@
-import { BusinessDemoReel, VideoExamples, WechatDemoReel } from './VideoExamples';
+import { BusinessDemoReel, MODULE_TAGLINES, VideoExamples, WechatDemoReel } from './VideoExamples';
 import { PhoneMatrixDemo } from './PhoneMatrixDemo';
 import {
   ArrowRight,
@@ -112,9 +112,8 @@ const ROLE_DEFINITIONS: Record<AgentRoleKey, RoleDefinition> = {
     primaryLabel: "制作短视频",
     primaryTarget: "workspace",
     capabilities: [
-      { key: "workspace", label: "线索视频混剪", description: "把零散素材，做成讲清卖点的获客短视频", icon: Clapperboard },
-      { key: "product-video", label: "场景效果视频", description: "一张产品图，配上卖点，让客户看到现场使用效果", icon: Video },
-      { key: "finished", label: "成片中心", description: "查看成片，导出给客户", icon: Folder },
+      { key: "workspace", label: "线索视频混剪", description: MODULE_TAGLINES["ai-editing"], icon: Clapperboard },
+      { key: "product-video", label: "场景效果视频", description: MODULE_TAGLINES["product-video"], icon: Video },
       { key: "ai-video", label: "数字人视频", description: "上传您的出镜视频，让数字分身替您讲产品", icon: UserRound }
     ]
   },

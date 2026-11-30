@@ -258,4 +258,48 @@ async function main() {
     console.log("feedback self-check passed: immutable retries, private receipts, always-on diagnostics, screenshots, restart, status ordering and atomic persistence failures");
   } finally { controller.stop(); fs.rmSync(root, { recursive: true, force: true }); }
 }
-main().catch((error) => { console.error(error); process.exitCode = 1; });
+// Custom nickname (user 2026-11-29): checked locally, claimed once with a per-computer secret, kept
+// pending while the server cannot be reached, and a name someone else holds is refused in place.
+async function nicknameCheck() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-nickname-check-"));
+  const safeStorage = { isEncryptionAvailable: () => true, encryptString: (value) => Buffer.from("enc:" + value), decryptString: (value) => value.toString().slice(4) };
+  const installId = crypto.randomUUID();
+  let requests = [], mode = "offline";
+  const transport = { close() {}, async request(route, { body } = {}) {
+    if (route !== "/v1/nickname") throw new Error("ECONNRESET");
+    requests.push(structuredClone(body));
+    if (mode === "offline") throw new Error("ECONNRESET");
+    if (mode === "taken") throw Object.assign(new Error("cloud_http_409"), { code: "cloud_http_409" });
+    return { nickname: body.nickname, updatedAt: 1 };
+  } };
+  const make = (version = "1.0.0") => createFeedbackController({ rootDir: root, config: { enabled: true }, version, buildId: "t", safeStorage, transport, identity: () => ({ installId }) });
+  let controller = make();
+  try {
+    assert.equal(controller.status().nickname.prompt, true, "a computer without a name is asked");
+    for (const bad of ["王", "一二三四五六七八九十一二三", "王总😀", "王总1380013800", "小玺官方"]) await assert.rejects(controller.setNickname(bad), (error) => error.code === "feedback_validation", bad);
+    await controller.setNickname(" 深圳王总 ");
+    assert.deepEqual(controller.status().nickname, { value: "深圳王总", pending: true, error: "", prompt: false }, "offline: kept and marked pending");
+    assert.equal(requests[0].installId, installId, "the maintenance identity names the computer");
+    assert.match(requests[0].token, /^[a-f0-9]{64}$/);
+    assert(!JSON.stringify(controller.status()).includes(requests[0].token), "the secret never reaches the page");
+    assert(!fs.readFileSync(path.join(root, "feedback", "state.json"), "utf8").includes(requests[0].token), "the secret is encrypted on disk");
+    mode = "online"; await controller.flush();
+    assert.equal(controller.status().nickname.pending, false, "sent with the next flush");
+    assert.equal(requests.at(-1).token, requests[0].token, "the same secret every time");
+    mode = "taken";
+    await assert.rejects(controller.setNickname("广州王总"), /已经有人用了/);
+    assert.equal(controller.status().nickname.value, "深圳王总", "a taken name keeps the previous one");
+    controller.stop();
+    controller = make("1.0.1");
+    assert.equal(controller.status().nickname.prompt, false, "a named computer is not asked again after an update");
+    controller.stop();
+    fs.rmSync(path.join(root, "feedback"), { recursive: true, force: true });
+    controller = make();
+    await controller.dismissNicknamePrompt();
+    assert.equal(controller.status().nickname.prompt, false, "以后再说 waits for the next version");
+    controller.stop();
+    assert.equal(make("1.0.2").status().nickname.prompt, true, "and asks again after an update");
+  } finally { controller.stop(); fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+main().then(nicknameCheck).then(() => console.log("feedback nickname self-check passed")).catch((error) => { console.error(error); process.exitCode = 1; });

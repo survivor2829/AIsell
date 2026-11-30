@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 SECRET = re.compile(r"[a-f0-9]{64}\Z")
@@ -26,6 +27,31 @@ def feedback_persona(source, key):
     number = int(digest[:8], 16)
     name = PERSONA_ADJECTIVES[number % len(PERSONA_ADJECTIVES)] + PERSONA_NOUNS[(number // 97) % len(PERSONA_NOUNS)]
     return {"avatarSeed": digest[:12], "nickname": f"{name}·{number % 97 + 1}"}
+
+# Custom nicknames (user 2026-11-29): each computer may name itself, shown in 大家的声音 instead of the
+# random persona and searchable in the administrator view, so a nickname leads to that computer's
+# feedback, failure capsules and update errors. One nickname belongs to one computer; only the computer
+# holding the secret it chose when claiming one may change it.
+NICKNAME = re.compile(r"[一-鿿A-Za-z0-9]{2,12}\Z")
+NICKNAME_PHONE = re.compile(r"\d{7}")
+NICKNAME_BLOCKED = ("官方", "管理员", "客服", "小玺", "开发者", "傻逼", "煞笔", "操你", "草泥马", "尼玛", "妈的", "他妈", "fuck", "shit")
+
+
+class NicknameTaken(Exception):
+    pass
+
+
+def normalize_nickname(value):
+    """The nickname as stored (NFKC, trimmed) and its uniqueness key; ValueError when not allowed."""
+    if not isinstance(value, str):
+        raise ValueError("nickname")
+    nickname = unicodedata.normalize("NFKC", value).strip()
+    key = nickname.casefold()
+    if not NICKNAME.fullmatch(nickname) or NICKNAME_PHONE.search(nickname) or any(word in key for word in NICKNAME_BLOCKED):
+        raise ValueError("nickname")
+    return nickname, key
+
+
 TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\Z")
 STATES = ("pending", "in_progress", "resolved")
 # Screenshots pasted into 吐槽 (user 2026-11-09): sent one by one after the text, as JPEG.
@@ -136,6 +162,53 @@ class FeedbackStoreMixin:
                                  ("official_reply", "TEXT NOT NULL DEFAULT ''")):
             if name not in columns:
                 db.execute(f"ALTER TABLE feedback ADD COLUMN {name} {definition}")
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS nicknames (
+                install_id TEXT PRIMARY KEY, nickname TEXT NOT NULL, nickname_key TEXT NOT NULL UNIQUE,
+                token_hash TEXT NOT NULL, updated INTEGER NOT NULL);
+        """)
+
+    def set_nickname(self, body):
+        if not isinstance(body, dict) or not UUID.fullmatch(str(body.get("installId", ""))) or not SECRET.fullmatch(str(body.get("token", ""))):
+            raise FeedbackUnauthorized()
+        nickname, key = normalize_nickname(body.get("nickname"))
+        token_hash = hashlib.sha256(body["token"].encode()).hexdigest()
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            mine = db.execute("SELECT * FROM nicknames WHERE install_id=?", (body["installId"],)).fetchone()
+            if mine and not hmac.compare_digest(mine["token_hash"], token_hash):
+                raise FeedbackUnauthorized()
+            other = db.execute("SELECT install_id FROM nicknames WHERE nickname_key=?", (key,)).fetchone()
+            if other and other["install_id"] != body["installId"]:
+                raise NicknameTaken()
+            now = int(time.time())
+            db.execute("""INSERT INTO nicknames (install_id,nickname,nickname_key,token_hash,updated) VALUES (?,?,?,?,?)
+                ON CONFLICT(install_id) DO UPDATE SET nickname=excluded.nickname,nickname_key=excluded.nickname_key,updated=excluded.updated""",
+                       (body["installId"], nickname, key, token_hash, now))
+        return {"nickname": nickname, "updatedAt": now}
+
+    def nicknames_for(self, install_ids):
+        ids = [value for value in dict.fromkeys(install_ids) if value]
+        if not ids:
+            return {}
+        with self.connect() as db:
+            return {row["install_id"]: row["nickname"] for row in db.execute(
+                "SELECT install_id,nickname FROM nicknames WHERE install_id IN (" + ",".join("?" for _ in ids) + ")", ids)}
+
+    def install_for_nickname(self, nickname):
+        """The computer holding this nickname (case and width ignored), or None."""
+        try:
+            _, key = normalize_nickname(nickname)
+        except ValueError:
+            return None
+        with self.connect() as db:
+            row = db.execute("SELECT install_id FROM nicknames WHERE nickname_key=?", (key,)).fetchone()
+        return row["install_id"] if row else None
+
+    def nickname_overview(self):
+        with self.connect() as db:
+            return {"items": [{"installId": row["install_id"], "nickname": row["nickname"], "updatedAt": row["updated"]}
+                              for row in db.execute("SELECT * FROM nicknames ORDER BY updated DESC")]}
 
     @staticmethod
     def feedback_receipt(row):
@@ -222,11 +295,16 @@ class FeedbackStoreMixin:
                               (limit, offset)).fetchall()
             total = db.execute("SELECT COUNT(*) FROM feedback WHERE visibility='public' AND hidden=0").fetchone()[0]
         items, key = [], self.persona_key()
-        for row in rows:
-            body = json.loads(row["body"])
+        bodies = [json.loads(row["body"]) for row in rows]
+        chosen = self.nicknames_for([(body.get("client") or {}).get("installId") for body in bodies])
+        for row, body in zip(rows, bodies):
+            install_id = (body.get("client") or {}).get("installId")
+            persona = feedback_persona(install_id or row["id"], key)
+            if chosen.get(install_id):
+                persona["nickname"] = chosen[install_id]
             items.append({"id": row["id"], "text": body["text"], "category": body["category"], "createdAt": body["createdAt"],
                           "receivedAt": row["received"], "updatedAt": row["updated"], "status": row["status"], "officialReply": row["official_reply"],
-                          **feedback_persona((body.get("client") or {}).get("installId") or row["id"], key)})
+                          **persona})
         return {"items": items, "total": total}
 
     def feedback_statuses(self, body):
@@ -254,7 +332,10 @@ class FeedbackStoreMixin:
             rows = db.execute("SELECT * FROM feedback" + where + " ORDER BY received DESC, id DESC LIMIT 100 OFFSET ?", (*parameters, offset)).fetchall()
             total = db.execute("SELECT COUNT(*) FROM feedback" + where, parameters).fetchone()[0]
         now = int(time.time())
-        return {"items": [{**json.loads(row["body"]), **self.feedback_receipt(row), "imageFiles": self.feedback_image_indexes(row["id"]),
+        bodies = {row["id"]: json.loads(row["body"]) for row in rows}
+        chosen = self.nicknames_for([(body.get("client") or {}).get("installId") for body in bodies.values()])
+        return {"items": [{**bodies[row["id"]], **self.feedback_receipt(row), "imageFiles": self.feedback_image_indexes(row["id"]),
+                           "nickname": chosen.get((bodies[row["id"]].get("client") or {}).get("installId"), ""),
                            "diagnostics": json.loads(row["diagnostics"]) if row["diagnostics"] and row["diagnostics_expires"] > now else [],
                            "diagnosticsExpired": row["diagnostics_expires"] <= now} for row in rows], "total": total}
 

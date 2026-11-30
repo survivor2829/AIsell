@@ -1,7 +1,8 @@
 function registerFeedbackIpc({ ipcMain, controller, admin, getMainWindow }) {
   for (const [name, action] of Object.entries({ status: () => controller.status(), publicList: (value) => controller.publicList(value), withdraw: (value) => controller.withdraw(String(value || "")),
     adminAvailable: () => admin?.available() || { available: false }, adminList: (value) => admin.list(value), adminUpdate: (value) => admin.update(value), submit: (value) => controller.submit(value),
-    refresh: () => controller.refresh(), retry: (value) => controller.retry(String(value || "")), saveDraft: (value) => controller.saveDraft(value) })) {
+    refresh: () => controller.refresh(), retry: (value) => controller.retry(String(value || "")), saveDraft: (value) => controller.saveDraft(value),
+    setNickname: (value) => controller.setNickname(String(value || "")), dismissNicknamePrompt: () => controller.dismissNicknamePrompt() })) {
     ipcMain.handle(`feedback:${name}`, async (event, value) => {
       const window = getMainWindow();
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error("feedback_sender_invalid");
