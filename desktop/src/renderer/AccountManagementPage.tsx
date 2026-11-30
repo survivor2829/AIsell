@@ -75,8 +75,8 @@ function ExpiryEditor({ value, limit, busy, onSave, onInvalid }: { value: number
     const field = input.current;
     if (!field) return;
     if (field.validity.badInput) { onInvalid("到期时间没有填完整。"); return; }
-    // A sub-account cannot outlive its main account: emptying the field means "until the main account ends".
-    const next = fromMinute(field.value) ?? limit;
+    // A sub-account cannot outlive its main account; an empty field means "until the main account ends".
+    const next = fromMinute(field.value);
     if (limit && next && next > limit) { onInvalid(`不能晚于主账号的到期时间 ${timeText(limit)}。`); return; }
     if (minuteValue(next) === minuteValue(value)) return;
     if (next === null && !confirmClear) { setConfirmClear(true); return; }
@@ -85,7 +85,7 @@ function ExpiryEditor({ value, limit, busy, onSave, onInvalid }: { value: number
   };
   return <>
     <label>到期时间<input ref={input} type="datetime-local" defaultValue={minuteValue(value)} max={limit ? minuteValue(limit) : undefined} key={value ?? 0} onChange={() => setConfirmClear(false)} /></label>
-    <button type="button" disabled={busy} onClick={save}>{confirmClear ? "再点确认改为长期有效" : "保存到期时间"}</button>
+    <button type="button" disabled={busy} onClick={save}>{confirmClear ? (limit ? "再点确认改为随主账号" : "再点确认改为长期有效") : "保存到期时间"}</button>
   </>;
 }
 
@@ -155,14 +155,17 @@ function Trail({ accounts, filter, onClear }: { accounts: ManagedAccount[]; filt
   const [more, setMore] = useState(false);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const names = useMemo(() => new Map(accounts.map((item) => [item.id, item.displayName || item.phone])), [accounts]);
+  const latest = useRef(0);
   const load = useCallback(async (before?: number) => {
+    const ticket = ++latest.current;
     setState("loading");
     const read = kind === "events" ? api()?.adminEvents : api()?.adminCharges;
     const result = await read?.({ accountId: filter?.id, before });
+    if (ticket !== latest.current) return;  // switched list or filter meanwhile
     if (!result?.ok) { setState("failed"); return; }
     const next = (kind === "events" ? result.events : result.charges) || [];
     setRows((current) => before ? [...current, ...next] : next);
-    setMore(next.length >= (kind === "events" ? 100 : 100));
+    setMore(next.length >= 100);
     setState("ready");
   }, [kind, filter]);
   useEffect(() => { setRows([]); void load(); }, [load]);
@@ -258,6 +261,8 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
     event.preventDefault();
     if (busy || !creating) return;
     const quota = wanToPoints(form.quota);
+    // A typo must not quietly become "no cap".
+    if (form.quota.trim() && (quota === null || quota < 0)) { setError("额度要填数字（单位：万算力），不限就留空。"); return; }
     const expiresAt = fromMinute(form.expires);
     if (parentLimit && expiresAt && expiresAt > parentLimit) { setError(`不能晚于主账号的到期时间 ${timeText(parentLimit)}。`); return; }
     setBusy(true); setError(""); setNotice("");
@@ -329,7 +334,7 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
         <label>初始密码<input required minLength={8} maxLength={64} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /></label>
         <label>名称<input maxLength={40} value={form.displayName} onChange={(event) => setForm({ ...form, displayName: event.target.value })} /></label>
         <label>备注<input maxLength={200} value={form.note} onChange={(event) => setForm({ ...form, note: event.target.value })} /></label>
-        <label>到期时间{parentLimit ? `（最晚 ${timeText(parentLimit)}）` : "（可空）"}<input type="datetime-local" max={parentLimit ? minuteValue(parentLimit) : undefined} value={form.expires} onChange={(event) => setForm({ ...form, expires: event.target.value })} /></label>
+        <label>到期时间{parentLimit ? `（空 = 随主账号，最晚 ${timeText(parentLimit)}）` : "（可空）"}<input type="datetime-local" max={parentLimit ? minuteValue(parentLimit) : undefined} value={form.expires} onChange={(event) => setForm({ ...form, expires: event.target.value })} /></label>
         {createParent && <label>额度（万算力，空 = 不限）<input inputMode="decimal" value={form.quota} onChange={(event) => setForm({ ...form, quota: event.target.value })} /></label>}
         <button type="submit" className="account-admin-primary" disabled={busy}>建好账号</button>
       </form>}
@@ -340,6 +345,7 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
           const self = item.id === selfId || (Boolean(selfPhone) && item.phone === selfPhone);
           const open = openId === item.id;
           const locked = self || item.isAdmin;
+          const seatsLocked = role !== "admin" || (locked && !self);
           const parent = item.parentId ? byId.get(item.parentId) : undefined;
           const isTop = !item.parentId && !item.isAdmin;
           return <article className={`account-admin-row${item.parentId ? " is-member" : ""}`} key={item.id}>
@@ -355,8 +361,8 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
                 <span>本月用 {wan(item.usage.monthPoints)}</span>
               </div>
               <div className="account-admin-mode" role="group" aria-label="登录方式">
-                <button type="button" aria-pressed={item.multiDevice} disabled={busy || locked} onClick={() => { if (!item.multiDevice) void act({ id: item.id, action: "multi-device", enabled: true }, "已改为通用，可以多台电脑同时登录。"); }}>通用</button>
-                <button type="button" aria-pressed={!item.multiDevice} disabled={busy || locked} onClick={() => { if (item.multiDevice) confirmFirst(`single-${item.id}`, () => void act({ id: item.id, action: "multi-device", enabled: false }, "已改为一台电脑，只保留最近使用的那台，其他电脑已下线。")); }}>{confirming === `single-${item.id}` ? "再点确认" : "一台电脑"}</button>
+                <button type="button" aria-pressed={item.multiDevice} disabled={busy || seatsLocked} onClick={() => { if (!item.multiDevice) void act({ id: item.id, action: "multi-device", enabled: true }, "已改为通用，可以多台电脑同时登录。"); }}>通用</button>
+                <button type="button" aria-pressed={!item.multiDevice} disabled={busy || seatsLocked || locked} onClick={() => { if (item.multiDevice) confirmFirst(`single-${item.id}`, () => void act({ id: item.id, action: "multi-device", enabled: false }, "已改为一台电脑，只保留最近使用的那台，其他电脑已下线。")); }}>{confirming === `single-${item.id}` ? "再点确认" : "一台电脑"}</button>
               </div>
               <button type="button" className="account-admin-more" aria-expanded={open} onClick={() => { setOpenId(open ? null : item.id); setConfirming(""); }}>{open ? "收起" : "管理"}</button>
             </div>
@@ -368,7 +374,7 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
               </li>)}</ul> : <p className="account-admin-muted">目前没有电脑登录。最近登录：{timeText(item.lastLoginAt)}</p>}
               <div className="account-admin-actions">
                 {!locked && <>
-                  <ExpiryEditor value={item.expiresAt} limit={parent?.expiresAt ?? null} busy={busy} onInvalid={(message) => { setNotice(""); setError(message); }} onSave={(next) => void act({ id: item.id, action: "expires", expiresAt: next }, next ? "到期时间已更新。" : "已改为长期有效。")} />
+                  <ExpiryEditor value={item.expiresAt} limit={parent?.expiresAt ?? null} busy={busy} onInvalid={(message) => { setNotice(""); setError(message); }} onSave={(next) => void act({ id: item.id, action: "expires", expiresAt: next }, next ? "到期时间已更新。" : item.parentId ? "已改为随主账号到期。" : "已改为长期有效。")} />
                   {item.parentId && <QuotaEditor value={item.quotaPoints} busy={busy} onSave={(next) => void act({ id: item.id, action: "quota", quotaPoints: next }, next === null ? "已改为不限额度。" : `额度已改为 ${wan(next)}。`)} />}
                   <button type="button" disabled={busy} onClick={() => confirmFirst(`status-${item.id}`, () => void act({ id: item.id, action: "status", status: item.status === "active" ? "disabled" : "active" }, item.status === "active" ? "已停用，这个账号的电脑全部下线。" : "已启用。"))}>{confirming === `status-${item.id}` ? "再点确认" : item.status === "active" ? "停用" : "启用"}</button>
                   {item.setUp && <button type="button" disabled={busy} onClick={() => confirmFirst(`reset-${item.id}`, () => { const next = newPassword(); void act({ id: item.id, action: "reset-password", password: next }, `密码已重置为 ${next}，请发给对方（只显示这一次）。这个账号的电脑已全部下线。`); })}>{confirming === `reset-${item.id}` ? "再点确认" : "重置密码"}</button>}

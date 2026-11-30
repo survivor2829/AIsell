@@ -104,14 +104,19 @@ class TeamTest(unittest.TestCase):
         status, refused = self.app("/accounts", {"phone": "13900000002", "password": "abc12345", "expiresAt": soon + 60}, token, ticket)
         self.assertEqual((400, "expires_after_owner"), (status, refused["error"]))
         member_id = self.member(token, ticket)
-        self.assertEqual(soon, self.listed(token, ticket)[member_id]["expiresAt"], "no date given: it ends with the main account")
-        self.assertEqual("expires_after_owner", self.app(f"/accounts/{member_id}/expires", {"expiresAt": None}, token, ticket)[1]["error"])
+        self.assertIsNone(self.listed(token, ticket)[member_id]["expiresAt"], "no date of its own: it follows the main account")
+        self.assertEqual("expires_after_owner", self.app(f"/accounts/{member_id}/expires", {"expiresAt": soon + 60}, token, ticket)[1]["error"])
         self.assertEqual(200, self.app(f"/accounts/{member_id}/expires", {"expiresAt": soon - 1800}, token, ticket)[0])
         member = self.login("13900000002", INSTALL_MEMBER)["token"]
         self.assertEqual(200, self.call(PREFIX + "/capabilities", token=member)[0])
+        # Renewing the main account carries a sub-account without its own date along.
+        self.assertEqual(200, self.app(f"/accounts/{member_id}/expires", {"expiresAt": None}, token, ticket)[0])
+        self.assertEqual(200, self.call(f"/v1/accounts-admin/accounts/{owner_id}/expires", {"expiresAt": soon + 86400}, admin=ADMIN)[0])
+        self.assertIsNone(self.listed(token, ticket)[member_id]["expiresAt"])
         # The main account stops: its sub-accounts stop with it, sessions included.
         self.assertEqual(200, self.call(f"/v1/accounts-admin/accounts/{owner_id}/status", {"status": "disabled"}, admin=ADMIN)[0])
         self.assertEqual(401, self.call(PREFIX + "/capabilities", token=member)[0])
+        self.assertIsNone(self.server.config.sessions.subject(member), "every route reading the session refuses it, not just some")
         status, refused = self.call(PREFIX + "/session", {"appId": "com.aihuoke.desktop.test", "channel": "test", "version": "1.3.89",
                                                           "installId": INSTALL_MEMBER, "phone": "13900000002", "password": "abc12345"})
         self.assertEqual((403, "account_disabled"), (status, refused["error"]))
@@ -124,6 +129,7 @@ class TeamTest(unittest.TestCase):
                             (f"/accounts/{owner_id}/quota", {"quotaPoints": 5})):
             self.assertEqual(404, self.app(route, body, other_token, other_ticket)[0], route)
         self.assertEqual(404, self.app(f"/accounts/{member_id}/recharge", {"points": 5}, token, ticket)[0], "money stays with administrators")
+        self.assertEqual(404, self.app(f"/accounts/{member_id}/multi-device", {"enabled": True}, token, ticket)[0], "seats stay with administrators")
         self.assertEqual(404, self.app(f"/accounts/{owner_id}/quota", {"quotaPoints": 5}, token, ticket)[0], "a main account cannot cap itself")
         member = self.login("13900000002", INSTALL_MEMBER)["token"]
         self.assertEqual(403, self.app("/ticket", {"password": "abc12345"}, member)[0], "a sub-account manages nothing")
@@ -155,6 +161,11 @@ class TeamTest(unittest.TestCase):
         status, body = self.app(f"/accounts/{member_id}/recharge", {"points": 300, "note": "补算力"}, admin_token, admin_ticket)
         self.assertEqual(200, status, body)
         self.assertEqual(before + 300, self.balance(token)["balance"])
+        self.assertEqual("cannot_change_self", self.app(f"/accounts/{admin_id}/recharge", {"points": 300}, admin_token, admin_ticket)[1]["error"])
+        listed = self.listed(admin_token, admin_ticket)
+        self.assertNotIn("balance", listed[admin_id])
+        charges = self.app("/charges", token=admin_token, ticket=admin_ticket)
+        self.assertEqual(200, charges[0], "an administrator reads everyone's charges without a filter")
         everything = self.app("/events", token=admin_token, ticket=admin_ticket)[1]["events"]
         self.assertIn(other_id, {item["accountId"] for item in everything})
         recharge = next(item for item in everything if item["action"] == "recharge")

@@ -452,10 +452,11 @@ class Billing:
                 SUM(CASE WHEN created_at>=? AND created_at<? THEN points ELSE 0 END)
                 FROM billing_charges WHERE created_at>=? AND state IN ('charged','pending')
                 GROUP BY subject""", (today, week, today, week)).fetchall()
-            floor = [(subject, self._effective_balance(subject, {"balance": balance}))
+            floor = [(subject, self._effective_balance(self._team_locked(subject)[2], {"balance": balance}))
                      for subject, balance in self.db.execute("SELECT subject, balance FROM billing_accounts WHERE unblocked=0").fetchall()]
             floor = [(subject, balance) for subject, balance in floor if balance <= -self.debt_floor_points]
             balances = dict(self.db.execute("SELECT subject, balance FROM billing_accounts").fetchall())
+            pools = {subject: self._team_locked(subject)[0] for subject, _today, _week in spent}
         alerts = {}
         usage = {subject: ((today_points or 0), (week_points or 0) / 7) for subject, today_points, week_points in spent}
         for subject, today_points, week_points in spent:
@@ -463,7 +464,7 @@ class Billing:
             if today_points >= max(SPIKE_MIN_POINTS, SPIKE_FACTOR * average):
                 alerts[subject] = {"subject": subject, "reason": "spike", "todayCny": round(today_points / POINTS_PER_CNY, 2),
                                    "dailyAverageCny": round(average / POINTS_PER_CNY, 2),
-                                   "balanceCny": round(balances.get(subject, 0) / POINTS_PER_CNY, 2)}
+                                   "balanceCny": round(balances.get(pools.get(subject, subject), 0) / POINTS_PER_CNY, 2)}
         for subject, balance in floor:
             today_points, average = usage.get(subject, (0, 0))
             entry = alerts.setdefault(subject, {"subject": subject, "reason": "debt_floor", "todayCny": round(today_points / POINTS_PER_CNY, 2),
@@ -618,18 +619,24 @@ class Billing:
         found = {row[0]: {"monthPoints": row[1], "totalPoints": row[2], "heldPoints": row[3]} for row in rows}
         return {subject: found.get(subject, {"monthPoints": 0, "totalPoints": 0, "heldPoints": 0}) for subject in subjects}
 
-    def charges(self, subjects, before=None, limit=100):
-        """扣费明细 for these people, newest first (settled charges and the ones still held on running jobs)."""
-        subjects = list(subjects)
-        if not subjects:
-            return []
+    def peek_balance(self, subject):
+        """The balance as it stands, without opening an account (no grant for a list that only looks)."""
         with self.lock:
-            rows = self.db.execute("SELECT id, subject, feature, points, state, created_at FROM billing_charges WHERE subject IN ("
-                                   + ",".join("?" for _ in subjects) + ")" + (" AND id<?" if before else "")
-                                   + " AND state IN ('charged','pending','waived') ORDER BY id DESC LIMIT ?",
-                                   (*subjects, *([int(before)] if before else []), int(limit))).fetchall()
-            ledger = self.db.execute("SELECT kind, points, amount_cny, note, created_at FROM billing_ledger WHERE subject IN ("
-                                     + ",".join("?" for _ in subjects) + ") ORDER BY id DESC LIMIT 50", subjects).fetchall()
+            row = self.db.execute("SELECT balance FROM billing_accounts WHERE subject=?", (subject,)).fetchone()
+        return row[0] if row else self.grant_points
+
+    def charges(self, subjects, before=None, limit=100):
+        """扣费明细 for these people (None: everyone), newest first, settled and still held on running jobs."""
+        subjects = None if subjects is None else list(subjects)
+        if subjects == []:
+            return {"charges": [], "ledger": []}
+        who = "" if subjects is None else "subject IN (" + ",".join("?" for _ in subjects) + ") AND "
+        with self.lock:
+            rows = self.db.execute("SELECT id, subject, feature, points, state, created_at FROM billing_charges WHERE " + who
+                                   + ("id<? AND " if before else "") + "state IN ('charged','pending','waived') ORDER BY id DESC LIMIT ?",
+                                   (*(subjects or []), *([int(before)] if before else []), int(limit))).fetchall()
+            ledger = self.db.execute("SELECT kind, points, amount_cny, note, created_at FROM billing_ledger"
+                                     + (" WHERE " + who[:-5] if who else "") + " ORDER BY id DESC LIMIT 50", subjects or []).fetchall()
         return {"charges": [{"id": row[0], "subject": row[1], "feature": row[2], "name": FEATURE_NAMES.get(row[2], row[2]),
                              "points": row[3], "state": row[4], "at": row[5]} for row in rows],
                 "ledger": [{"kind": row[0], "points": row[1], "amountCny": row[2], "note": row[3], "at": row[4]} for row in ledger]}

@@ -243,6 +243,13 @@ class AccountStore:
             raise AccountError("account_not_found", 404)
         return me, target
 
+    def ids_by_subject(self, subjects) -> dict:
+        subjects = list(set(subjects))
+        if not subjects:
+            return {}
+        with self.lock:
+            return dict(self.db.execute("SELECT subject, id FROM accounts WHERE subject IN (" + ",".join("?" for _ in subjects) + ")", subjects).fetchall())
+
     def managed(self, actor: str, account_id: int) -> dict:
         with self.lock:
             return self._managed_locked(actor, int(account_id))[1]
@@ -260,7 +267,8 @@ class AccountStore:
         return owner, members
 
     def _expiry_within_owner(self, owner: dict, expires_at):
-        if owner["expires_at"] and (expires_at is None or expires_at > owner["expires_at"]):
+        # None means "until the main account ends" (_usable stops it then), so a renewed main account carries its team.
+        if owner["expires_at"] and expires_at is not None and expires_at > owner["expires_at"]:
             raise AccountError("expires_after_owner")
 
     def create_member(self, actor: str, owner_id: int, phone, password, display_name="", note="", expires_at=None, quota=None) -> dict:
@@ -281,8 +289,6 @@ class AccountStore:
                 raise AccountError("owner_invalid")
             if not me["is_admin"] and me["id"] != owner["id"]:
                 raise AccountError("manager_required", 403)
-            if expires_at is None and owner["expires_at"]:
-                expires_at = owner["expires_at"]
             self._expiry_within_owner(owner, expires_at)
             if self.db.execute("SELECT COUNT(*) FROM accounts WHERE parent_id=?", (owner["id"],)).fetchone()[0] >= MEMBER_LIMIT:
                 raise AccountError("member_limit")

@@ -67,8 +67,8 @@ ADMIN_BILLING_ROUTE = re.compile(re.escape(ADMIN_PREFIX) + r"/accounts/(\d{1,9})
 APP_ADMIN_PREFIX = PREFIX + "/account/admin"
 APP_ADMIN_ACTIONS = {"reset-password", "status", "sign-out", "multi-device", "device-sign-out", "expires"}
 # Team management (user 2026-11-30): a main account manages its own sub-accounts; recharge stays with administrators.
-APP_TEAM_ACTIONS = APP_ADMIN_ACTIONS | {"quota"}
-APP_ADMIN_ONLY_ACTIONS = {"recharge"}
+APP_TEAM_ACTIONS = (APP_ADMIN_ACTIONS - {"multi-device"}) | {"quota"}
+APP_ADMIN_ONLY_ACTIONS = {"recharge", "multi-device"}
 APP_ADMIN_ACCOUNT_ROUTE = re.compile(re.escape(APP_ADMIN_PREFIX) + r"/accounts/(\d{1,9})/([a-z-]{1,20})")
 # Free supplier routes never need credit: uploads, voice enrollment and avatar asset registration.
 UNMETERED_POST = ("/apimart/uploads/images", "/apimart/seedance2/private-avatar/assets", "/services/audio/tts/customization")
@@ -270,6 +270,9 @@ class SessionStore:
         self._sessions: dict[bytes, tuple[float, str, str]] = {}
         self._lock = threading.Lock()
         self.receipts = None
+        # Set by the server: False once an account (or its main account) is disabled or expired, so every
+        # route that reads a session stops at once, not when the session runs out.
+        self.usable = None
 
     def _digest(self, token: str) -> bytes:
         return hmac.new(self.secret, token.encode("utf-8"), hashlib.sha256).digest()
@@ -301,9 +304,11 @@ class SessionStore:
         with self._lock:
             self._cleanup_locked(now)
             entry = self._sessions.get(digest)
-            if entry and entry[0] > now:
-                return entry[1]
-            return self.receipts.lookup_session(digest, now) if self.receipts is not None else None
+            subject = entry[1] if entry and entry[0] > now else (
+                self.receipts.lookup_session(digest, now) if self.receipts is not None else None)
+        if subject and self.usable is not None and not self.usable(subject):
+            return None
+        return subject
 
     def install(self, token: str) -> str:
         """Which computer a session belongs to; '' for sessions from before computers were recorded."""
@@ -749,6 +754,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.receipts = ReceiptStore(config.receipt_db_path or ":memory:", config.sessions.secret)
         config.sessions.receipts = self.receipts
         self.accounts = AccountStore(self.receipts.db, self.receipts.lock, config.sessions.secret)
+        config.sessions.usable = self.accounts.usable_subject
         self.admin_tickets_lock = threading.Lock()
         self.admin_tickets = {}
         self.billing = Billing(self.receipts.db, self.receipts.lock, markup=config.billing_markup,
@@ -1533,11 +1539,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _session_subject(self):
         match = re.fullmatch(r"Bearer\s+(.+)", self.headers.get("Authorization", ""), re.I)
-        subject = self.config.sessions.subject(match.group(1).strip()) if match else None
-        # An account that expires or is disabled (or whose main account is) stops at once, not when its session ends.
-        if subject and not self.server.accounts.usable_subject(subject):
-            return None
-        return subject
+        return self.config.sessions.subject(match.group(1).strip()) if match else None
 
     # ---- compute credit ---------------------------------------------------------------
     def _billing_tags(self, default_feature="other"):
@@ -1763,8 +1765,8 @@ class Handler(BaseHTTPRequestHandler):
                     usage = billing.team_usage([row["subject"] for row in rows])
                     for row in rows:
                         row["usage"] = usage[row["subject"]]
-                        if not row["parentId"] and not row["isAdmin"]:
-                            row["balance"] = billing.balance(row["subject"])["balance"]
+                        if not row["parentId"] and not row["isAdmin"] and not accounts.is_demo(row["subject"]):
+                            row["balance"] = billing.peek_balance(row["subject"])
                         del row["subject"]
                     return self._reply_json(200, {"ok": True, "role": role, "selfId": me["id"], "accounts": rows})
                 if route == APP_ADMIN_PREFIX + "/events":
@@ -1780,8 +1782,11 @@ class Handler(BaseHTTPRequestHandler):
                         if account_id:
                             people = {subject: me["id"]}
                     else:
-                        return self._reply_json(400, {"error": "invalid_admin_request"})
-                    found = billing.charges(list(people), number("before"))
+                        people = None  # an administrator with no filter: everyone's newest charges
+                    found = billing.charges(None if people is None else list(people), number("before"))
+                    if people is None:
+                        ids = accounts.ids_by_subject([charge["subject"] for charge in found["charges"]])
+                        people = ids
                     for charge in found["charges"]:
                         charge["accountId"] = people.get(charge.pop("subject"))
                     return self._reply_json(200, {"ok": True, **found})
@@ -1807,6 +1812,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._reply_json(404, {"error": "not_found"})
             account_id, action = int(matched.group(1)), matched.group(2)
             target = accounts.managed(subject, account_id)
+            if action in ("quota", "recharge"):
+                if target["subject"] == subject:
+                    raise AccountError("cannot_change_self", 400)
+                if target["is_admin"]:
+                    raise AccountError("admin_protected", 403)
             if action == "quota":
                 body = self._read_json()
                 accounts.set_quota(subject, account_id, body.get("quotaPoints"))
