@@ -359,16 +359,15 @@ function responseOutputMetrics(payload) {
   };
 }
 
-const { API_BALANCE_MESSAGE, supplierBalanceRefused } = require("./provider-balance.cjs");
+const { API_BALANCE_MESSAGE, creditMessage, supplierBalanceRefused } = require("./provider-balance.cjs");
 
 async function responseError(response) {
   if (response.status === 401 || response.status === 403) return new DeepSeekApiError("API_KEY_INVALID", "DeepSeek API Key 无效或已失效，请检查后重新填写。");
   if (response.status === 402) {
     // The company gateway answers 402 credit_exhausted when this customer's 算力 is used up.
-    let reason = "";
-    try { reason = String((await response.json())?.error || ""); } catch {}
-    return new DeepSeekApiError("AI_BALANCE_INSUFFICIENT", reason === "credit_exhausted"
-      ? "算力已用完，请联系客服充值后继续使用。" : API_BALANCE_MESSAGE);
+    let body = null;
+    try { body = await response.json(); } catch {}
+    return new DeepSeekApiError("AI_BALANCE_INSUFFICIENT", body?.error === "credit_exhausted" ? creditMessage(body) : API_BALANCE_MESSAGE);
   }
   if (response.status === 408) return new DeepSeekApiError("AI_REQUEST_TIMEOUT", "DeepSeek 请求超时，请稍后重试。");
   if (response.status === 429) return new DeepSeekApiError("AI_RATE_LIMITED", "DeepSeek 请求过于频繁，请稍后再试。");

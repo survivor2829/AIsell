@@ -227,7 +227,7 @@ function createDigitalHumanProvider({ gatewayClient, download = downloadMedia } 
     if (!response.ok) {
       // The company gateway refuses new paid work once this customer's 算力 is used up.
       if (response.status === 402 && payload?.error === 'credit_exhausted') {
-        throw fail('credit_exhausted', '算力已用完，请联系客服充值后继续使用。', { outcomeUnknown: false, status: 402 });
+        throw fail('credit_exhausted', require('./provider-balance.cjs').creditMessage(payload), { outcomeUnknown: false, status: 402 });
       }
       const detail = cleanMessage(payload?.error?.message || payload?.error || payload?.message);
       const receiptQuery = method === 'GET' && /^\/operations\/[A-Za-z0-9_.:-]+$/u.test(route);

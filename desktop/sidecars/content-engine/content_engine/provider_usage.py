@@ -293,7 +293,8 @@ def observe_http_error(meter, error):
         pass
     # The company gateway refuses new paid work once this customer's 算力 is used up.
     if getattr(error, "code", None) == 402 and isinstance(payload, dict) and payload.get("error") == "credit_exhausted":
-        raise ContentEngineError("credit_exhausted", "算力已用完，请联系客服充值后继续使用。")
+        raise ContentEngineError("credit_exhausted", "子账号的算力额度用完了，请联系主账号调整额度。" if payload.get("reason") == "member_quota"
+                                 else "算力已用完，请联系客服充值后继续使用。")
     # A supplier refusing for lack of balance on our API account (DeepSeek 402
     # "Insufficient Balance" 2026-11-16, 百炼 Arrearage, quota used up): nothing was bought.
     # Only a 4xx refusal is definite; 5xx/409 keep the callers' receipt recovery.

@@ -36,6 +36,13 @@ DEMO_DEVICE_LIMIT = 2000
 DEMO_DEVICE_IDLE_SECONDS = 24 * 3600
 # One address can be a whole office behind one router, so it gets more room than one phone number.
 FAILED_LOGIN_CLIENT_LIMIT = 30
+# Team accounts (user 2026-11-30): a customer's main account opens sub-accounts that spend from its 算力 pool,
+# each with an optional cap; a sub-account never outlives its main account. Everything is logged.
+MEMBER_LIMIT = 50
+MAX_QUOTA_POINTS = 4_000_000_000
+# A computer reopening the app signs in again with its device token; one record per computer per few hours is enough.
+DEVICE_LOGIN_EVENT_SECONDS = 6 * 3600
+EVENT_PAGE = 100
 
 
 class AccountError(Exception):
@@ -95,6 +102,15 @@ class AccountStore:
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(accounts)")}
         if "is_admin" not in columns:
             self.db.execute("ALTER TABLE accounts ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+        if "parent_id" not in columns:
+            self.db.execute("ALTER TABLE accounts ADD COLUMN parent_id INTEGER")
+        if "quota_points" not in columns:
+            self.db.execute("ALTER TABLE accounts ADD COLUMN quota_points INTEGER")
+        self.db.execute("CREATE INDEX IF NOT EXISTS accounts_parent ON accounts(parent_id)")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS account_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, actor TEXT NOT NULL, actor_label TEXT NOT NULL,
+            account_id INTEGER, owner_id INTEGER, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '{}')""")
+        self.db.execute("CREATE INDEX IF NOT EXISTS account_events_owner ON account_events(owner_id, id)")
         if "multi_device" in columns:
             return
         # Runs once, in one transaction: every account that exists now is a company account and
@@ -132,7 +148,173 @@ class AccountStore:
             raise AccountError("account_disabled", 403)
         if account["expires_at"] and account["expires_at"] <= time.time():
             raise AccountError("account_expired", 403)
+        if account.get("parent_id"):
+            # A sub-account stops with its main account: disabled, expired or gone.
+            parent = self._row("id=?", (account["parent_id"],))
+            if parent is None or parent["status"] != "active":
+                raise AccountError("account_disabled", 403)
+            if parent["expires_at"] and parent["expires_at"] <= time.time():
+                raise AccountError("account_expired", 403)
         return account
+
+    def usable_subject(self, subject: str) -> bool:
+        """For sessions already issued: False once the account (or its main account) is disabled or expired.
+        A subject with no account row (an old license session) is left to its own expiry."""
+        with self.lock:
+            account = self._row("subject=?", (subject,))
+            if account is None:
+                return True
+            try:
+                self._usable(account)
+            except AccountError:
+                return False
+            return True
+
+    # ---- audit trail ---------------------------------------------------------------------
+    def _label(self, account: dict | None) -> str:
+        if not account:
+            return "服务器后台"
+        return account["phone"] or account["display_name"] or account["subject"][:12]
+
+    def _log_locked(self, actor: str, account: dict | None, action: str, detail: dict | None = None):
+        actor_row = self._row("subject=?", (actor,)) if actor else None
+        owner = (account.get("parent_id") or account["id"]) if account else None
+        self.db.execute("""INSERT INTO account_events (at, actor, actor_label, account_id, owner_id, action, detail)
+            VALUES (?,?,?,?,?,?,?)""", (time.time(), actor or "", self._label(actor_row) if actor else "服务器后台",
+                                         account["id"] if account else None, owner, action,
+                                         json.dumps(detail or {}, ensure_ascii=False)[:2000]))
+
+    def log(self, actor: str, account_id: int | None, action: str, detail: dict | None = None):
+        with self.lock:
+            account = self._row("id=?", (account_id,)) if account_id else None
+            self._log_locked(actor, account, action, detail)
+            self.db.commit()
+
+    def _log_login(self, account: dict, install_id: str, method: str, device_last_seen: float | None = None):
+        if self.is_demo_account(account):
+            return
+        if method == "device" and device_last_seen and time.time() - device_last_seen < DEVICE_LOGIN_EVENT_SECONDS:
+            return
+        self._log_locked(account["subject"], account, "login", {"method": method, "computer": (install_id or "")[-4:].upper()})
+
+    def events(self, subject: str, account_id: int | None = None, before: int | None = None) -> list[dict]:
+        """The trail this person may see: everything for an administrator, their own team for a main account."""
+        with self.lock:
+            me = self._usable(self._row("subject=?", (subject,)))
+            where, args = [], []
+            if not me["is_admin"]:
+                if me["parent_id"] or self.is_demo_account(me):
+                    raise AccountError("manager_required", 403)
+                where.append("owner_id=?"); args.append(me["id"])
+            if account_id:
+                where.append("account_id=?"); args.append(int(account_id))
+            if before:
+                where.append("id<?"); args.append(int(before))
+            rows = self.db.execute("SELECT e.id, e.at, e.actor_label, e.account_id, e.action, e.detail, a.phone, a.display_name "
+                                   "FROM account_events e LEFT JOIN accounts a ON a.id=e.account_id"
+                                   + (" WHERE " + " AND ".join("e." + part for part in where) if where else "")
+                                   + " ORDER BY e.id DESC LIMIT ?", (*args, EVENT_PAGE)).fetchall()
+        return [{"id": row[0], "at": row[1], "actor": row[2], "accountId": row[3], "action": row[4],
+                 "detail": json.loads(row[5] or "{}"), "account": row[6] or row[7] or ""} for row in rows]
+
+    # ---- teams -----------------------------------------------------------------------------
+    def role(self, subject: str) -> str:
+        with self.lock:
+            account = self._row("subject=?", (subject,))
+        if not account or self.is_demo_account(account):
+            return "none"
+        if account["is_admin"]:
+            return "admin"
+        return "member" if account["parent_id"] else "owner"
+
+    def _managed_locked(self, actor: str, account_id: int) -> tuple[dict, dict]:
+        """The acting manager and the account they may manage, or a refusal. An administrator manages every
+        customer account; a main account manages itself (read-only here) and its own sub-accounts."""
+        me = self._usable(self._row("subject=?", (actor,)))
+        target = self._row("id=?", (account_id,))
+        if target is None:
+            raise AccountError("account_not_found", 404)
+        if me["is_admin"]:
+            return me, target
+        if me["parent_id"] or self.is_demo_account(me):
+            raise AccountError("manager_required", 403)
+        if target["parent_id"] != me["id"]:
+            # Someone else's account looks the same as one that does not exist.
+            raise AccountError("account_not_found", 404)
+        return me, target
+
+    def managed(self, actor: str, account_id: int) -> dict:
+        with self.lock:
+            return self._managed_locked(actor, int(account_id))[1]
+
+    def team(self, subject: str) -> tuple[dict, list[dict]]:
+        """A main account and its sub-accounts (for the main account itself, or for a sub-account's view of its pool)."""
+        with self.lock:
+            me = self._usable(self._row("subject=?", (subject,)))
+            owner = self._row("id=?", (me["parent_id"],)) if me["parent_id"] else me
+            self.db.row_factory = sqlite3.Row
+            try:
+                members = [dict(row) for row in self.db.execute("SELECT * FROM accounts WHERE parent_id=? ORDER BY created_at", (owner["id"],))]
+            finally:
+                self.db.row_factory = None
+        return owner, members
+
+    def _expiry_within_owner(self, owner: dict, expires_at):
+        if owner["expires_at"] and (expires_at is None or expires_at > owner["expires_at"]):
+            raise AccountError("expires_after_owner")
+
+    def create_member(self, actor: str, owner_id: int, phone, password, display_name="", note="", expires_at=None, quota=None) -> dict:
+        """A sub-account under a main account: by that main account, or by an administrator for any main account."""
+        phone = str(phone or "").strip()
+        if not PHONE.fullmatch(phone):
+            raise AccountError("phone_invalid")
+        problem = password_problem(password)
+        if problem:
+            raise AccountError(problem)
+        quota = self._quota_value(quota)
+        if expires_at is not None and (isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)) or expires_at <= 0):
+            raise AccountError("expires_invalid")
+        with self.lock:
+            me = self._usable(self._row("subject=?", (actor,)))
+            owner = self._row("id=?", (owner_id,))
+            if owner is None or owner["parent_id"] or owner["is_admin"] or self.is_demo_account(owner) or not owner["phone"]:
+                raise AccountError("owner_invalid")
+            if not me["is_admin"] and me["id"] != owner["id"]:
+                raise AccountError("manager_required", 403)
+            if expires_at is None and owner["expires_at"]:
+                expires_at = owner["expires_at"]
+            self._expiry_within_owner(owner, expires_at)
+            if self.db.execute("SELECT COUNT(*) FROM accounts WHERE parent_id=?", (owner["id"],)).fetchone()[0] >= MEMBER_LIMIT:
+                raise AccountError("member_limit")
+            if self._row("phone=?", (phone,)):
+                raise AccountError("phone_taken", 409)
+            self.db.execute("""INSERT INTO accounts (phone, password_hash, display_name, note, subject, must_change_password, expires_at,
+                parent_id, quota_points, created_at) VALUES (?,?,?,?,?,1,?,?,?,?)""",
+                (phone, hash_password(password), str(display_name or "")[:40], str(note or "")[:200], "acct_" + uuid.uuid4().hex,
+                 expires_at, owner["id"], quota, time.time()))
+            account = self._row("phone=?", (phone,))
+            self._log_locked(actor, account, "create_member", {"phone": phone, "quota": quota, "expiresAt": expires_at})
+            self.db.commit()
+            return account
+
+    @staticmethod
+    def _quota_value(quota):
+        if quota is None:
+            return None
+        if isinstance(quota, bool) or not isinstance(quota, int) or not 0 <= quota <= MAX_QUOTA_POINTS:
+            raise AccountError("quota_invalid")
+        return quota
+
+    def set_quota(self, actor: str, account_id: int, quota) -> dict:
+        quota = self._quota_value(quota)
+        with self.lock:
+            _, target = self._managed_locked(actor, int(account_id))
+            if not target["parent_id"]:
+                raise AccountError("quota_members_only")
+            self.db.execute("UPDATE accounts SET quota_points=? WHERE id=?", (quota, target["id"]))
+            self._log_locked(actor, target, "quota", {"from": target["quota_points"], "to": quota})
+            self.db.commit()
+            return self._row("id=?", (target["id"],))
 
     def _throttled(self, key: str, limit: int = FAILED_LOGIN_LIMIT) -> bool:
         now = time.time()
@@ -172,6 +354,8 @@ class AccountStore:
                 "setupRequired": not account["phone"] and not demo,
                 "expiresAt": account["expires_at"],
                 "isAdmin": bool(account["is_admin"]),
+                "isOwner": not demo and not account["is_admin"] and not account.get("parent_id") and bool(account["phone"]),
+                "isMember": bool(account.get("parent_id")),
                 "demo": demo}
 
     def is_demo(self, subject) -> bool:
@@ -226,6 +410,7 @@ class AccountStore:
                 raise AccountError("account_invalid", 401)
             self.failures.pop("phone:" + phone, None)
             account = self._usable(account)
+            self._log_login(account, install_id, "password")
             return account, self._bind_device(account, install_id)
 
     def login_device(self, token, install_id: str) -> dict:
@@ -241,6 +426,8 @@ class AccountStore:
                 raise AccountError("device_invalid", 401)
             account = self._usable(self._row("id=?", (device[1],)))
             now = time.time()
+            last_seen = self.db.execute("SELECT last_seen_at FROM account_devices WHERE id=?", (device[0],)).fetchone()[0]
+            self._log_login(account, install_id, "device", last_seen)
             self.db.execute("UPDATE account_devices SET last_seen_at=? WHERE id=?", (now, device[0]))
             self.db.execute("UPDATE accounts SET last_login_at=? WHERE id=?", (now, account["id"]))
             self.db.commit()
@@ -313,7 +500,8 @@ class AccountStore:
         behind the proxy every client address is the same, so a shared bucket would lock out all customers."""
         with self.lock:
             account = self._usable(self._row("subject=?", (subject,)))
-            if not account["is_admin"]:
+            # Administrators and main accounts (for their own team) unlock management with their password.
+            if not account["is_admin"] and (account["parent_id"] or self.is_demo_account(account) or not account["phone"]):
                 raise AccountError("admin_required", 403)
             key = "admin:" + subject
             if self._throttled(key):
@@ -338,11 +526,14 @@ class AccountStore:
             raise AccountError("account_not_found", 404)
         return account["subject"]
 
-    def admin_list(self, usage) -> list[dict]:
+    def admin_list(self, usage, owner_id: int | None = None) -> list[dict]:
+        """Every account, or (owner_id) one main account and its sub-accounts."""
         with self.lock:
             self.db.row_factory = sqlite3.Row
             try:
-                rows = [dict(row) for row in self.db.execute("SELECT * FROM accounts ORDER BY created_at DESC")]
+                rows = [dict(row) for row in (self.db.execute("SELECT * FROM accounts WHERE id=? OR parent_id=? ORDER BY parent_id IS NOT NULL, created_at",
+                                                              (owner_id, owner_id)) if owner_id else
+                                              self.db.execute("SELECT * FROM accounts ORDER BY created_at DESC"))]
             finally:
                 self.db.row_factory = None
             devices: dict[int, list[dict]] = {}
@@ -355,6 +546,7 @@ class AccountStore:
                  "createdAt": row["created_at"], "lastLoginAt": row["last_login_at"],
                  "deviceActive": bool(devices.get(row["id"])), "devices": devices.get(row["id"], []),
                  "multiDevice": bool(row["multi_device"]), "isAdmin": bool(row["is_admin"]),
+                 "parentId": row["parent_id"], "quotaPoints": row["quota_points"], "subject": row["subject"],
                  "limits": json.loads(row["limits_json"] or "{}"),
                  "usage": usage(row["subject"])} for row in rows]
 
@@ -440,8 +632,13 @@ class AccountStore:
         if expires_at is not None and (isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)) or expires_at <= 0):
             raise AccountError("expires_invalid")
         with self.lock:
-            if self._row("id=?", (account_id,)) is None:
+            account = self._row("id=?", (account_id,))
+            if account is None:
                 raise AccountError("account_not_found", 404)
+            if account["parent_id"]:
+                owner = self._row("id=?", (account["parent_id"],))
+                if owner:
+                    self._expiry_within_owner(owner, expires_at)
             self.db.execute("UPDATE accounts SET expires_at=? WHERE id=?", (expires_at, account_id))
             self.db.commit()
             return self._row("id=?", (account_id,))

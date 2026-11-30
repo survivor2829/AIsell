@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import sqlite3
 import re
 import time
 import uuid
@@ -333,6 +334,27 @@ class Billing:
     def points(self, cost_cny):
         return max(0, math.ceil(cost_cny * self.markup * POINTS_PER_CNY - 1e-9))
 
+    # -- team pools (user 2026-11-30) -------------------------------------------------------
+    # A sub-account spends from its main account's balance; its charges stay under its own subject so each
+    # person's use is still counted, and an optional cap stops one sub-account without touching the rest.
+    # Read straight from the accounts table on the shared connection (the lock is already held here).
+    def _team_locked(self, subject):
+        """(pool subject, cap or None, member subjects of the pool)."""
+        try:
+            row = self.db.execute("""SELECT a.id, a.quota_points, p.subject, p.id FROM accounts a
+                LEFT JOIN accounts p ON p.id=a.parent_id WHERE a.subject=?""", (subject,)).fetchone()
+        except sqlite3.OperationalError:
+            return subject, None, [subject]
+        if not row:
+            return subject, None, [subject]
+        pool, owner_id = (row[2], row[3]) if row[2] else (subject, row[0])
+        members = [pool] + [value[0] for value in self.db.execute("SELECT subject FROM accounts WHERE parent_id=?", (owner_id,))]
+        return pool, (row[1] if row[2] else None), members
+
+    def _used_locked(self, subject):
+        return int(self.db.execute("""SELECT COALESCE(SUM(points),0) FROM billing_charges
+            WHERE subject=? AND state IN ('charged','pending')""", (subject,)).fetchone()[0] or 0)
+
     def _account(self, subject):
         row = self.db.execute("SELECT balance, unblocked FROM billing_accounts WHERE subject=?", (subject,)).fetchone()
         if row:
@@ -357,8 +379,9 @@ class Billing:
         if outcome == "succeeded":
             total = self.db.execute("""SELECT COALESCE(SUM(points),0) FROM billing_charges
                 WHERE subject=? AND job_id=? AND state='pending'""", (subject, job_id)).fetchone()[0]
-            self._account(subject)
-            self.db.execute("UPDATE billing_accounts SET balance=balance-? WHERE subject=?", (total, subject))
+            pool = self._team_locked(subject)[0]
+            self._account(pool)
+            self.db.execute("UPDATE billing_accounts SET balance=balance-? WHERE subject=?", (total, pool))
             self.db.execute("""UPDATE billing_charges SET state='charged', settled_at=?
                 WHERE subject=? AND job_id=? AND state='pending'""", (now, subject, job_id))
         else:
@@ -384,13 +407,17 @@ class Billing:
         """True when this request may start paid work. Opens/touches the job when allowed."""
         now = time.time()
         with self.lock:
-            account = self._account(subject)
+            pool, cap, members = self._team_locked(subject)
+            account = self._account(pool)
             self._expire_jobs(now)
             job = self.db.execute("SELECT state FROM billing_jobs WHERE subject=? AND job_id=?",
                                   (subject, job_id)).fetchone() if job_id else None
-            allowed = account["unblocked"] or account["balance"] > 0 or (job is not None and job[0] == "open")
-            if not account["unblocked"] and self._effective_balance(subject, account) <= -self.debt_floor_points:
+            running = job is not None and job[0] == "open"
+            allowed = account["unblocked"] or account["balance"] > 0 or running
+            if not account["unblocked"] and self._effective_balance(members, account) <= -self.debt_floor_points:
                 allowed = False  # past the floor even a running job stops (its held charges count too)
+            if cap is not None and not running and self._used_locked(subject) >= cap:
+                allowed = False  # this sub-account's cap is used up; a job already running may finish
             if allowed and job_id:
                 if job is None:
                     self.db.execute("""INSERT INTO billing_jobs (subject, job_id, feature, state, created_at, updated_at)
@@ -404,11 +431,13 @@ class Billing:
             self.db.commit()
             return bool(allowed)
 
-    def _effective_balance(self, subject, account):
+    def _effective_balance(self, members, account):
         """The balance after the charges held on open jobs: they come off only when the job settles, and a
-        client that keeps one job open and never settles must not stay above the floor (call with lock held)."""
-        held = self.db.execute("SELECT COALESCE(SUM(points), 0) FROM billing_charges WHERE subject=? AND state='pending'",
-                               (subject,)).fetchone()[0]
+        client that keeps one job open and never settles must not stay above the floor (call with lock held).
+        A team pool counts every member's held charges."""
+        members = [members] if isinstance(members, str) else list(members)
+        held = self.db.execute("SELECT COALESCE(SUM(points), 0) FROM billing_charges WHERE subject IN (" + ",".join("?" for _ in members)
+                               + ") AND state='pending'", members).fetchone()[0]
         return account["balance"] - int(held or 0)
 
     def usage_alerts(self, now=None):
@@ -447,10 +476,15 @@ class Billing:
 
     def balance(self, subject):
         with self.lock:
-            account = self._account(subject)
+            pool, cap, _ = self._team_locked(subject)
+            account = self._account(pool)
+            used = self._used_locked(subject) if cap is not None else None
             self.db.commit()
+        quota_reached = cap is not None and used >= cap
         return {"balance": account["balance"], "unblocked": account["unblocked"],
-                "blocked": not account["unblocked"] and account["balance"] <= 0, "pointsPerCny": POINTS_PER_CNY}
+                "blocked": (not account["unblocked"] and account["balance"] <= 0) or quota_reached, "pointsPerCny": POINTS_PER_CNY,
+                **({"quotaPoints": cap, "usedPoints": used, "quotaReached": quota_reached} if cap is not None else {}),
+                **({"shared": True} if pool != subject else {})}
 
     # -- recording ----------------------------------------------------------------------
     def record(self, subject, job_id, feature, provider, item, dedupe=None):
@@ -461,7 +495,8 @@ class Billing:
         points = self.points(cost)
         dedupe = dedupe or "call:" + uuid.uuid4().hex
         with self.lock:
-            self._account(subject)
+            pool = self._team_locked(subject)[0]
+            self._account(pool)
             state = "charged"
             if job_id:
                 job = self.db.execute("SELECT state FROM billing_jobs WHERE subject=? AND job_id=?", (subject, job_id)).fetchone()
@@ -481,7 +516,7 @@ class Billing:
                 (subject, dedupe, job_id or None, feature, provider, item.get("model", ""), item.get("unit", ""),
                  float(item.get("quantity") or 0), cost, points, state, now, None if state == "pending" else now))
             if cursor.rowcount and state == "charged":
-                self.db.execute("UPDATE billing_accounts SET balance=balance-? WHERE subject=?", (points, subject))
+                self.db.execute("UPDATE billing_accounts SET balance=balance-? WHERE subject=?", (points, pool))
             self.db.commit()
 
     def register_async(self, provider, registration, subject, job_id, feature):
@@ -507,7 +542,8 @@ class Billing:
             raise ValueError("outcome")
         now = time.time()
         with self.lock:
-            self._account(subject)
+            pool = self._team_locked(subject)[0]
+            self._account(pool)
             self._expire_jobs(now)
             job = self.db.execute("SELECT state FROM billing_jobs WHERE subject=? AND job_id=?", (subject, job_id)).fetchone()
             if job is None:
@@ -519,7 +555,7 @@ class Billing:
             else:
                 charged = self._settle_locked(subject, job_id, outcome, now)
             self.db.commit()
-            balance = self.db.execute("SELECT balance FROM billing_accounts WHERE subject=?", (subject,)).fetchone()[0]
+            balance = self.db.execute("SELECT balance FROM billing_accounts WHERE subject=?", (pool,)).fetchone()[0]
         return {"jobId": job_id, "outcome": outcome, "charged": charged, "balance": balance}
 
     # -- operator -------------------------------------------------------------------------
@@ -535,6 +571,7 @@ class Billing:
         now = time.time()
         request_id = self.clean_job(request_id)
         with self.lock:
+            subject = self._team_locked(subject)[0]  # a sub-account's top-up goes into the shared pool
             self._account(subject)
             if request_id and not self.db.execute("INSERT OR IGNORE INTO billing_requests (request_id, created_at) VALUES (?,?)",
                                                   (request_id, now)).rowcount:
@@ -549,6 +586,7 @@ class Billing:
 
     def set_unblocked(self, subject, unblocked):
         with self.lock:
+            subject = self._team_locked(subject)[0]
             self._account(subject)
             self.db.execute("UPDATE billing_accounts SET unblocked=? WHERE subject=?", (1 if unblocked else 0, subject))
             self.db.commit()
@@ -556,7 +594,7 @@ class Billing:
     def summary(self, subject):
         month_start = time.mktime(time.localtime()[:2] + (1, 0, 0, 0, 0, 0, -1))
         with self.lock:
-            account = self._account(subject)
+            account = self._account(self._team_locked(subject)[0])
             self._expire_jobs(time.time())
             self.db.commit()
             month, total = self.db.execute("""SELECT
@@ -564,10 +602,42 @@ class Billing:
                 FROM billing_charges WHERE subject=? AND state='charged'""", (month_start, subject)).fetchone()
         return {"balance": account["balance"], "unblocked": account["unblocked"], "monthPoints": month, "totalPoints": total}
 
+    def team_usage(self, subjects):
+        """Per person in a team: points used this month and in total (charged), and points held on running jobs."""
+        month_start = time.mktime(time.localtime()[:2] + (1, 0, 0, 0, 0, 0, -1))
+        subjects = list(subjects)
+        if not subjects:
+            return {}
+        with self.lock:
+            rows = self.db.execute("""SELECT subject,
+                    COALESCE(SUM(CASE WHEN state='charged' AND created_at>=? THEN points END),0),
+                    COALESCE(SUM(CASE WHEN state='charged' THEN points END),0),
+                    COALESCE(SUM(CASE WHEN state='pending' THEN points END),0)
+                FROM billing_charges WHERE subject IN (""" + ",".join("?" for _ in subjects) + ") GROUP BY subject",
+                (month_start, *subjects)).fetchall()
+        found = {row[0]: {"monthPoints": row[1], "totalPoints": row[2], "heldPoints": row[3]} for row in rows}
+        return {subject: found.get(subject, {"monthPoints": 0, "totalPoints": 0, "heldPoints": 0}) for subject in subjects}
+
+    def charges(self, subjects, before=None, limit=100):
+        """扣费明细 for these people, newest first (settled charges and the ones still held on running jobs)."""
+        subjects = list(subjects)
+        if not subjects:
+            return []
+        with self.lock:
+            rows = self.db.execute("SELECT id, subject, feature, points, state, created_at FROM billing_charges WHERE subject IN ("
+                                   + ",".join("?" for _ in subjects) + ")" + (" AND id<?" if before else "")
+                                   + " AND state IN ('charged','pending','waived') ORDER BY id DESC LIMIT ?",
+                                   (*subjects, *([int(before)] if before else []), int(limit))).fetchall()
+            ledger = self.db.execute("SELECT kind, points, amount_cny, note, created_at FROM billing_ledger WHERE subject IN ("
+                                     + ",".join("?" for _ in subjects) + ") ORDER BY id DESC LIMIT 50", subjects).fetchall()
+        return {"charges": [{"id": row[0], "subject": row[1], "feature": row[2], "name": FEATURE_NAMES.get(row[2], row[2]),
+                             "points": row[3], "state": row[4], "at": row[5]} for row in rows],
+                "ledger": [{"kind": row[0], "points": row[1], "amountCny": row[2], "note": row[3], "at": row[4]} for row in ledger]}
+
     def detail(self, subject):
         month_start = time.mktime(time.localtime()[:2] + (1, 0, 0, 0, 0, 0, -1))
         with self.lock:
-            self._account(subject)
+            self._account(self._team_locked(subject)[0])
             self.db.commit()
             features = self.db.execute("""SELECT feature,
                     COALESCE(SUM(CASE WHEN created_at>=? THEN points END),0),

@@ -467,7 +467,9 @@ function createProviderGatewayClient(options = {}) {
     const response = await fetchGateway(endpoint("/billing/balance"), { method: "GET", headers: { Accept: "application/json" } });
     if (!response.ok) throw createError(response.status === 401 ? "GATEWAY_SESSION_REQUIRED" : "BILLING_UNAVAILABLE", "暂时查不到算力余额。");
     const value = await response.json();
-    return { balance: Number(value.balance) || 0, blocked: value.blocked === true, unblocked: value.unblocked === true };
+    return { balance: Number(value.balance) || 0, blocked: value.blocked === true, unblocked: value.unblocked === true,
+      shared: value.shared === true, quotaReached: value.quotaReached === true,
+      ...(Number.isFinite(value.quotaPoints) ? { quotaPoints: value.quotaPoints, usedPoints: Number(value.usedPoints) || 0 } : {}) };
   }
 
   async function close() {
