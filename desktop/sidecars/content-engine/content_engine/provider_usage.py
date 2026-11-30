@@ -101,6 +101,10 @@ def current_usage_context():
     return {key: _safe(scope.get(key)) for key in CONTEXT_KEYS}
 
 
+def current_usage_data_dir():
+    return _context.get().get("data_dir")
+
+
 class ProviderRateLimitRetry(Exception):
     def __init__(self, delay_seconds):
         super().__init__("provider_429_retry")

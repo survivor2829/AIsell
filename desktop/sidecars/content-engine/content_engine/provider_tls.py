@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import os
 import ssl
-import threading
-import time
 import urllib.request
 
 from .errors import ContentEngineError
@@ -26,14 +23,11 @@ def billing_feature(task_type: str) -> str:
     return "mix"
 
 
-def billing_job(task_id: str) -> str:
-    return f"ce:{task_id}" if task_id else ""
-
-
 def tag_billing(operation) -> None:
     """Mark a gateway request with the content task it belongs to. The gateway holds the
     task's charges until the task finishes and drops them if it fails."""
-    from .provider_usage import current_usage_context
+    from . import billing_outbox
+    from .provider_usage import current_usage_context, current_usage_data_dir
 
     origin = os.environ.get(GATEWAY_ORIGIN_ENV, "").strip().rstrip("/")
     url = operation.full_url if isinstance(operation, urllib.request.Request) else ""
@@ -41,38 +35,13 @@ def tag_billing(operation) -> None:
         return
     context = current_usage_context()
     if context.get("task_id"):
-        operation.add_header("X-Xiaoxi-Billing-Job", billing_job(context["task_id"]))
+        job = billing_outbox.open_run(current_usage_data_dir(), context["task_id"])
+        if job:
+            # Protocol 2 promises that the outcome will be reported. Without a saved run there is no such
+            # promise, and the gateway charges the call at once.
+            operation.add_header("X-Xiaoxi-Billing-Job", job)
+            operation.add_header("X-Xiaoxi-Billing-Protocol", "2")
         operation.add_header("X-Xiaoxi-Billing-Feature", billing_feature(context.get("task_type")))
-
-
-def settle_billing_job(task_id: str, outcome: str) -> None:
-    """Tell the gateway a task succeeded (charge it) or failed (free). Runs in the background;
-    an unreported task is treated as failed by the gateway after a day."""
-    origin = os.environ.get(GATEWAY_ORIGIN_ENV, "").strip().rstrip("/")
-    token = (os.environ.get("XIAOXI_PROVIDER_GATEWAY_TOKEN", "") or os.environ.get("DEEPSEEK_API_KEY", "")).strip()
-    if not origin or not token or not task_id or outcome not in {"succeeded", "failed"}:
-        return
-    body = json.dumps({"jobId": billing_job(task_id), "outcome": outcome}).encode("utf-8")
-
-    def send():
-        ca_pem = os.environ.get(GATEWAY_CA_ENV, "").strip()
-        try:
-            handlers = gateway_handlers(ssl.create_default_context(cadata=ca_pem)) if ca_pem else []
-        except (ssl.SSLError, ValueError):
-            return
-        opener = urllib.request.build_opener(*handlers)
-        for attempt in range(3):
-            request = urllib.request.Request(origin + GATEWAY_PREFIX + "billing/settle", data=body, method="POST",
-                                             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-            try:
-                with opener.open(request, timeout=15) as response:
-                    if 200 <= response.status < 300:
-                        return
-            except Exception:
-                pass
-            time.sleep(2 * (attempt + 1))
-
-    threading.Thread(target=send, name="billing-settle", daemon=True).start()
 
 
 def gateway_handlers(context) -> list:

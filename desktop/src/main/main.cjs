@@ -576,6 +576,11 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       trialPromptAt = Date.now();
       mainWindow.webContents.send("account:trial-blocked");
     };
+    // Whose 算力 a call uses, as a short digest: each login settles only its own videos.
+    const billingAccount = () => {
+      const id = String(accountStore.status().licenseId || licenseStore.status().licenseId || "");
+      return id ? require("node:crypto").createHash("sha256").update(id).digest("hex").slice(0, 24) : "";
+    };
     providerGatewayClient = createProviderGatewayClient({
       config: {
         blockPaidCalls: developmentEdition && process.env.XIAOXI_DISABLE_PAID_CALLS === '1',
@@ -589,6 +594,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       channel: maintenanceConfig.channel,
       version: components.businessVersion(app),
       buildId: build.buildId || process.env.XIAOXI_BUILD_ID || "",
+      billingOutboxDir: path.join(app.getPath("userData"), "billing-outbox"),
+      billingAccount,
       installId: (() => {
         try { return fs.readFileSync(path.join(logger.logsDir, "install-id"), "utf8").trim(); }
         catch { return ""; }
@@ -771,6 +778,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       getProviderEnvironment: () => {
         const providerEnvironment = { DEEPSEEK_MODEL };
         const gatewayToken = providerGatewayClient?.token() || "";
+        if (gatewayToken) providerEnvironment.XIAOXI_PROVIDER_ACCOUNT = billingAccount();
         contentProviderConfiguration = providerConfiguration();
         const gatewayStatus = providerGatewayClient?.status();
         if (gatewayStatus?.ready && maintenanceConfig.caPem) {

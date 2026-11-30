@@ -1,4 +1,5 @@
 const https = require("node:https");
+const { createBillingOutbox } = require("./billing-outbox.cjs");
 const { AsyncLocalStorage } = require("node:async_hooks");
 
 const PREFIX = "/v1/provider-gateway";
@@ -431,7 +432,14 @@ function createProviderGatewayClient(options = {}) {
         throw createError("PROMPT_LIBRARY_UNAVAILABLE", "云端智能服务暂未就绪，请求没有发出，不会扣费；请稍后重试。");
       }
       const billing = billingScope.getStore();
-      if (billing?.job) headers["X-Xiaoxi-Billing-Job"] = billing.job;
+      const run = billing?.job ? billingOutbox.openRun(billing.job) : "";
+      if (run) {
+        // Protocol 2 promises that the outcome will be reported; without a saved run the call is charged at once.
+        headers["X-Xiaoxi-Billing-Job"] = run;
+        headers["X-Xiaoxi-Billing-Protocol"] = "2";
+      }
+      // Reports left from an earlier run or sign-in go out with the first request of this session.
+      if (reportedSession !== token) { reportedSession = token; void billingOutbox.send(); }
       if (billing?.feature && !headers["X-Xiaoxi-Billing-Feature"]) headers["X-Xiaoxi-Billing-Feature"] = billing.feature;
     }
     const result = await requestImpl({
@@ -447,19 +455,25 @@ function createProviderGatewayClient(options = {}) {
     return normalizeResponse(result);
   }
 
-  // Settling is best effort: a job nobody settles is treated as failed (free) by the gateway.
-  async function settleBillingJob(job, outcome) {
-    if (!enabled || !BILLING_JOB_PATTERN.test(String(job || "")) || !["succeeded", "failed"].includes(outcome)) return null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+  const billingAccount = () => {
+    if (!sessionReady()) return "";
+    try { return String(options.billingAccount?.() || ""); } catch { return ""; }
+  };
+  let reportedSession = "";
+  const billingOutbox = createBillingOutbox({
+    directory: enabled ? String(options.billingOutboxDir || "") : "", account: billingAccount, retryMs: options.billingRetryMs,
+    post: async (body) => {
       try {
-        const response = await fetchGateway(endpoint("/billing/settle"), { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({ jobId: String(job), outcome }) });
-        if (response.ok) return await response.json();
-        if (response.status >= 400 && response.status < 500) return null;
-      } catch { /* retried below */ }
-      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
+        // Outside any video's scope: the report itself must not open a new run of the video it reports.
+        const response = await billingScope.run(undefined, () => fetchGateway(endpoint("/billing/settle"), { method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body) }));
+        if (response.ok) { const answer = await response.json(); return { result: answer?.ok === true ? "ok" : "later", answer }; }
+        return { result: [400, 422].includes(response.status) ? "refused" : "later" };
+      } catch { return { result: "later" }; }
     }
-    return null;
+  });
+  function settleBillingJob(job, outcome) {
+    if (enabled && BILLING_JOB_PATTERN.test(String(job || ""))) billingOutbox.finish(String(job), outcome);
   }
 
   async function billingBalance() {
@@ -474,6 +488,7 @@ function createProviderGatewayClient(options = {}) {
 
   async function close() {
     closed = true;
+    billingOutbox.close();
     token = "";
     expiresAt = "";
     capabilities = {};
@@ -507,6 +522,7 @@ function createProviderGatewayClient(options = {}) {
     origin: () => origin,
     requestHeaders,
     settleBillingJob,
+    unsettledBillingJobs: () => billingOutbox.openJobs(),
     status,
     token: () => token,
     url: endpoint

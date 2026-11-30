@@ -258,15 +258,64 @@ class BillingTest(unittest.TestCase):
         self.chat(job="ce:video-2")
         self.assertEqual(20_000_000, self.balance())
 
-    def test_an_unsettled_video_counts_as_failed_after_a_day(self):
-        self.chat(job="ce:video-3")
+    def expire_jobs(self):
         billing = self.server.billing
         with billing.lock:
             billing.db.execute("UPDATE billing_jobs SET updated_at=?", (time.time() - JOB_EXPIRY_SECONDS - 1,))
             billing.db.commit()
         billing._last_expiry = 0
-        self.call(PREFIX + "/billing/settle", {"jobId": "ce:video-3", "outcome": "succeeded"}, self.token)
+
+    def charge_states(self):
+        return [row[0] for row in self.server.billing.db.execute("SELECT state FROM billing_charges ORDER BY id")]
+
+    def settle(self, job, outcome, **extra):
+        return self.call(PREFIX + "/billing/settle", {"jobId": job, "outcome": outcome, **extra}, self.token)[1]
+
+    def test_an_unsettled_video_is_free_after_a_day_until_its_success_arrives(self):
+        self.chat(job="ce:video-3")
+        self.expire_jobs()
+        self.chat(job="ce:other")
+        self.assertEqual(["expired", "pending"], self.charge_states())
         self.assertEqual(20_000_000, self.balance())
+        for _ in range(2):
+            self.settle("ce:video-3", "succeeded", durable=True)
+            self.assertEqual(20_000_000 - 104_000, self.balance(), "a late success is charged, once")
+
+    def test_a_failed_video_nobody_reported_does_not_block_later_work(self):
+        account = self.account_id()
+        self.call(f"/v1/accounts-admin/accounts/{account}/recharge", {"points": -19_999_000}, admin=ADMIN)
+        self.server.billing.debt_floor_points = 100_000
+        self.assertEqual(200, self.chat(job="ce:one")[0])
+        self.assertEqual(402, self.chat(job="ce:two")[0], "in progress: it counts")
+        self.expire_jobs()
+        self.assertEqual(200, self.chat(job="ce:two")[0])
+
+    def test_a_report_in_the_trial_opens_no_account(self):
+        token = self.demo_session()[1]["token"]
+        status, body = self.call(PREFIX + "/billing/settle", {"jobId": "ce:left", "outcome": "succeeded", "durable": True}, token)
+        self.assertEqual((200, False), (status, body["known"]))
+        self.assertEqual(0, self.server.billing.db.execute("SELECT COUNT(*) FROM billing_accounts").fetchone()[0])
+
+    def test_a_late_failure_stays_free(self):
+        self.chat(job="ce:video-4")
+        self.expire_jobs()
+        self.settle("ce:video-4", "failed", durable=True)
+        self.settle("ce:video-4", "succeeded", durable=True)
+        self.assertEqual((20_000_000, ["waived"]), (self.balance(), self.charge_states()))
+
+    def test_a_rerun_after_failure_charges_only_the_run_that_succeeded(self):
+        self.chat(job="ce:video-5")
+        self.settle("ce:video-5", "failed", durable=True)
+        self.chat(job="ce:video-5")
+        self.expire_jobs()
+        self.settle("ce:video-5", "succeeded", durable=True)
+        self.assertEqual((20_000_000 - 104_000, ["waived", "charged"]), (self.balance(), self.charge_states()))
+
+    def test_a_durable_report_under_another_login_is_not_taken_as_delivered(self):
+        self.assertFalse(self.settle("ce:someone-else", "succeeded", durable=True)["known"])
+        self.assertEqual(0, self.server.billing.db.execute("SELECT COUNT(*) FROM billing_jobs").fetchone()[0])
+        self.chat(job="ce:mine")
+        self.assertTrue(self.settle("ce:mine", "succeeded", durable=True)["known"])
 
     def test_empty_balance_blocks_new_work_but_lets_running_videos_finish(self):
         account = self.account_id()

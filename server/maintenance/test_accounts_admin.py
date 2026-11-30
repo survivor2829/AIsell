@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -108,6 +109,48 @@ class AccountsAdminTest(unittest.TestCase):
             status, listed = self.call(base, "/v1/provider-gateway/account/admin/accounts", origin=False,
                                        headers={**auth, "X-Xiaoxi-Admin-Ticket": granted["ticket"]})
             self.assertEqual(200, status, listed)
+        finally:
+            public.shutdown()
+            public.server_close()
+
+    def test_a_video_is_charged_through_the_proxy_only_when_it_succeeds(self):
+        class Reply(io.BytesIO):
+            status, headers = 200, {"Content-Type": "application/json"}
+
+        self.gateway.config.keys["deepseek"] = "k"
+        self.gateway.config.upstream_open = lambda _request, timeout: Reply(json.dumps(
+            {"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 0,
+             "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 1_000_000}}).encode())
+        public = Server(("127.0.0.1", 0), Handler, Store(str(Path(self.temp.name) / "public-billing")))
+        threading.Thread(target=public.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{public.server_port}"
+            self.call(self.admin_origin, "/api/accounts", {"phone": "13800000008", "password": "start2026"})
+            auth = {"Authorization": "Bearer " + self.login("13800000008", "start2026")[1]["token"]}
+
+            def chat(job, protocol=True):
+                headers = {**auth, "X-Xiaoxi-Billing-Job": job, "X-Xiaoxi-Billing-Feature": "product_video"}
+                if protocol:
+                    headers["X-Xiaoxi-Billing-Protocol"] = "2"
+                status, body = self.call(base, "/v1/provider-gateway/deepseek/chat/completions",
+                                         {"model": "deepseek-v4-flash", "messages": []}, origin=False, headers=headers)
+                self.assertEqual(200, status, body)
+
+            def settle(job, outcome):
+                return self.call(base, "/v1/provider-gateway/billing/settle", {"jobId": job, "outcome": outcome, "durable": True},
+                                 origin=False, headers=auth)[1]
+
+            def rows():
+                return self.gateway.billing.db.execute("SELECT job_id, feature, state FROM billing_charges ORDER BY id").fetchall()
+
+            chat("ce:good"), chat("ce:bad")
+            self.assertEqual([("ce:good", "product_video", "pending"), ("ce:bad", "product_video", "pending")], rows())
+            self.assertGreater(settle("ce:good", "succeeded")["charged"], 0)
+            self.assertEqual(0, settle("ce:good", "succeeded")["charged"], "a repeated report charges nothing")
+            self.assertEqual(0, settle("ce:bad", "failed")["charged"])
+            self.assertEqual(["charged", "waived"], [row[2] for row in rows()])
+            chat("ce:old", protocol=False)
+            self.assertEqual((None, "product_video", "charged"), rows()[2], "an older client is charged at once, under the right feature")
         finally:
             public.shutdown()
             public.server_close()
