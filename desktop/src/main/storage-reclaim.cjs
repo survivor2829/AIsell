@@ -30,11 +30,14 @@ async function sizeOf(target) {
   return total;
 }
 
-async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "" } = {}) {
+async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "", stopped = () => false } = {}) {
   const cloud = path.join(profile, "data", "cloud-maintenance"), components = path.join(cloud, "components");
   const backups = path.join(path.dirname(profile), path.basename(profile) + "-update-backups");
   const result = { freed_bytes: 0, removed: 0, failed: 0 };
+  // stopped(): an update is starting and needs the lock; what is left goes at the next start.
   const remove = async target => {
+    if (result.stopped) return;
+    if (stopped()) { result.stopped = true; return; }
     try { await fs.promises.lstat(target); } catch { return; }
     const bytes = await sizeOf(target);
     try {
