@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 
-from content_engine.render_scratch import discard_render_scratch, sweep_render_scratch
+from content_engine.render_scratch import discard_render_scratch, link_batch_exports, sweep_render_scratch
 
 SCRATCH = ("visual-track.mp4", "mezzanine-base.mp4", "video-base.mp4",
            "visuals/visual-000.mp4", "visuals/bounded-012.mp4", "visuals/concat.txt")
@@ -80,6 +80,22 @@ class RenderScratchTest(unittest.TestCase):
         self.assertEqual(self.left(outside), ["video.mp4", "visual-000.mp4", "visual-track.mp4"])
         self.assertTrue((second / "visuals").exists())
 
+
+    def test_batch_export_copies_become_links(self):
+        # 2026-11-30: exports were full second copies of finished videos.
+        self.video.mkdir(parents=True)
+        (self.video / "video.mp4").write_bytes(b"finished video bytes")
+        exports = self.root / "batch-exports" / "narrated_batch_1"
+        exports.mkdir(parents=True)
+        same, edited = exports / "01-标题-abc.mp4", exports / "02-改过-def.mp4"
+        same.write_bytes(b"finished video bytes")
+        edited.write_bytes(b"finished video BYTES")
+        self.assertEqual(link_batch_exports(self.root), len(b"finished video bytes"))
+        self.assertTrue(os.path.samefile(same, self.video / "video.mp4"))
+        self.assertEqual(same.read_bytes(), b"finished video bytes")
+        self.assertFalse(os.path.samefile(edited, self.video / "video.mp4"), "a copy that differs stays its own file")
+        self.assertEqual(link_batch_exports(self.root), 0, "nothing left for a second run")
+        self.assertEqual(sorted(p.name for p in exports.iterdir()), ["01-标题-abc.mp4", "02-改过-def.mp4"])
 
 if __name__ == "__main__":
     unittest.main()

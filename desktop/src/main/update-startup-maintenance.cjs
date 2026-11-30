@@ -92,6 +92,9 @@ if (!isMainThread && workerData?.startupMaintenance) {
       result.removed_count = reclaimed.removed;
       if (reclaimed.failed) { result.outcome = "partial"; result.failed_count = reclaimed.failed; }
       if (reclaimed.external_backups) result.external_backups_count = reclaimed.external_backups;
+      // Account browsers not running now: Chrome's own caches, never the sign-in.
+      const trim = require("./browser-profile-trim.cjs");
+      result.browser_cache_mb = Math.round(await trim.trimProfiles(trim.profileRoots(profile)) / 1024 ** 2);
       // Component generations: the current and the previous one stay (update-retention.cjs).
       await require("./update-retention.cjs").retainComponentArtifacts(workerData.root);
     } catch (error) {

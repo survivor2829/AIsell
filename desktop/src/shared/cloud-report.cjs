@@ -23,9 +23,12 @@ function reportEntry(entry, context) {
   }
   Object.assign(result.details, sanitizeWechatWindowDiagnostics(entry.details));
   Object.assign(result.details, sanitizeWechatInputDiagnostics(entry.details));
-  // Disk space after an update (storage_cleanup / storage_usage): MB figures, counts and per-folder sizes.
-  for (const [key, value] of Object.entries(entry.details || {})) {
-    if (!/^(?:[a-z_]+_mb|backups_(?:before|after)|removed_count|failed_count|external_backups_count|s_[a-z0-9_]{1,40})$/.test(key)) continue;
+  // A measurement is a whole number named by its unit, so a new one needs no entry here or on the server
+  // (server/maintenance/service.py MEASUREMENT, same rule). Only text fields are listed one by one.
+  // Maintenance only: other modules (WeChat among them) keep their fields listed one by one.
+  for (const [key, value] of Object.entries(entry.module === "maintenance" ? entry.details || {} : {})) {
+    if (key in result.details) continue;
+    if (!/^(?:[a-z][a-z0-9_]{0,58}_(?:mb|ms|count|bytes|percent)|backups_(?:before|after)|s_[a-z0-9_]{1,40})$/.test(key)) continue;
     if (Number.isFinite(value) && value >= 0 && value <= 100_000_000) result.details[key] = Math.round(value);
   }
   if (typeof entry.details?.complete === "boolean") result.details.complete = entry.details.complete;

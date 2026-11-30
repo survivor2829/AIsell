@@ -1316,7 +1316,11 @@ def export_completed(domain, batch, candidates=None):
             else:
                 temporary = folder / f'.{uuid4().hex}.part'
                 try:
-                    shutil.copyfile(source, temporary)
+                    # A second name for the finished video, not a second copy (2026-11-30: exports doubled the space).
+                    try:
+                        os.link(source, temporary)
+                    except OSError:
+                        shutil.copyfile(source, temporary)
                     require(domain.d._sha256_file(temporary) == digest, 'narrated_export_failed', '导出校验失败，可重新导出，无需重新制作。')
                     os.replace(temporary, target)
                 finally:

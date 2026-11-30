@@ -69,10 +69,12 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
 
     // The numbers reach the field report (2026-11-30: they were filtered out, only "done" arrived).
     const report = reportEntry({ ts: new Date().toISOString(), run_id: "11111111-2222-4333-8444-555555555555", seq: 1, level: "info", module: "maintenance", event: "storage_cleanup",
-      code: "done", details: { outcome: "done", freed_mb: 21000, free_mb: 26000, backups_before: 5, backups_after: 0, removed_count: 9, s_data_generated: 7538, complete: true, drive: "C" } },
+      code: "done", details: { outcome: "done", freed_mb: 21000, free_mb: 26000, backups_before: 5, backups_after: 0, removed_count: 9, s_data_generated: 7538, complete: true, drive: "C",
+        browser_cache_mb: 160, some_new_step_ms: 42, contact_name_mb: "张三", Phone_count: 1, huge_mb: 1e12 } },
     { appId: "a", channel: "test", installId: "00000000-0000-4000-8000-000000000000", version: "1.3.84", platform: "win32", arch: "x64" });
-    assert.ok(report, "a valid storage report"); for (const [key, value] of Object.entries({ freed_mb: 21000, free_mb: 26000, backups_before: 5, backups_after: 0, removed_count: 9, s_data_generated: 7538 }))
+    assert.ok(report, "a valid storage report"); for (const [key, value] of Object.entries({ freed_mb: 21000, free_mb: 26000, backups_before: 5, backups_after: 0, removed_count: 9, s_data_generated: 7538, browser_cache_mb: 160, some_new_step_ms: 42 }))
       assert.equal(report.details[key], value, key);
+    for (const key of ["contact_name_mb", "Phone_count", "huge_mb"]) assert.ok(!(key in report.details), key);
     console.log("storage-reclaim self-check passed");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
