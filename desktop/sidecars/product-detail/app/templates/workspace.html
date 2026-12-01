@@ -668,9 +668,9 @@
         aria-required="true"
         placeholder="粘贴产品资料、参数表、电商文案..."></textarea>
       {% if desktop_mode and desktop_capabilities.get('deepseek_api') %}
-      <p class="text-hint">已配置 DeepSeek：一键生成会调用 DeepSeek 分析；打开页面本身不调用 API</p>
+      <p class="text-hint">一键生成会用 AI 分析文案；只打开页面不扣算力</p>
       {% elif desktop_mode %}
-      <p class="text-hint">未配置 DeepSeek：一键生成使用本地解析；打开页面本身不调用 API</p>
+      <p class="text-hint">一键生成直接按文案排版，不扣算力</p>
       {% else %}
       <p class="text-hint">建议按“字段：内容”填写</p>
       {% endif %}
@@ -708,9 +708,9 @@
       <button class="btn-generate" id="btn_ai_html_v2" type="button" disabled aria-disabled="true" data-desktop-paid-disabled="true" style="margin-top:14px; background:#d1d5db; border:none; box-shadow:none; cursor:not-allowed;">
         🎨 AI精修（尚未配置）
       </button>
-      <p class="text-hint" style="margin-top:8px; color:#92400e;">请先在桌面软件的“API密钥”中配置 DeepSeek 与 APIMart，然后重启本服务。</p>
+      <p class="text-hint" style="margin-top:8px; color:#92400e;">AI 精修暂时不可用，请重启软件后再试。</p>
       <div style="margin-top:8px; padding:8px 10px; background:#fffbeb; border:1px solid #fde68a; border-radius:6px; color:#92400e; font-size:12px; line-height:1.6;">
-        当前仍可正常使用“一键生成详情页”；打开页面不会调用任何付费 API。
+        当前仍可正常使用“一键生成详情页”，只打开页面不扣算力。
       </div>
       {% endif %}
       {% else %}
@@ -769,7 +769,7 @@
       <div id="ai_img_loading" style="display:none; text-align:center; padding:60px 20px;">
         <div style="font-size:48px; margin-bottom:20px;">🎨</div>
         <div style="font-size:18px; font-weight:600; color:#10b981;">AI 正在生成高质量详情图...</div>
-        <div style="font-size:14px; color:#888; margin-top:8px;">DeepSeek 分析内容 + APIMart 生成图片 + Chromium 自动排版，通常需要几分钟</div>
+        <div style="font-size:14px; color:#888; margin-top:8px;">AI 分析内容、生成图片、自动排版，通常需要几分钟</div>
         <div style="margin-top:20px; width:200px; height:4px; background:#e5e7eb; border-radius:2px; margin-left:auto; margin-right:auto; overflow:hidden;">
           <div id="ai_progress_bar" style="width:0%; height:100%; background:linear-gradient(90deg,#6366f1,#8b5cf6); border-radius:2px;"></div>
         </div>
@@ -1151,10 +1151,18 @@
     return resp.json();
   }
 
+  // 客户看不到供应商的名字（用户 2026-12-01）。后台的报错文字有的要拿来判断错误类型，所以只在显示时换掉。
+  function plainWords(text) {
+    return String(text ?? '')
+      .replace(/(?:gpt-image-[\d.]+(?:-ext)?|APIMart|Seedream)/gi, '生图服务')
+      .replace(/(?:DeepSeek(?:[ _-]?API[ _-]?KEY)?|豆包|火山方舟|通义千问|qwen[\w.-]*)/gi, 'AI')
+      .replace(/(生图服务)(?:\s*\1)+/g, '$1').replace(/AI(?:\s*AI)+/g, 'AI');
+  }
+
   function showError(msg) {
     const notice = document.getElementById('workspace_notice');
     if (!notice) return;
-    notice.textContent = String(msg || '\u64cd\u4f5c\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5');
+    notice.textContent = plainWords(msg || '\u64cd\u4f5c\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5');
     notice.hidden = false;
     window.clearTimeout(showError.timer);
     showError.timer = window.setTimeout(() => { notice.hidden = true; }, 6000);
@@ -2192,12 +2200,12 @@
       if (!response.ok || !data.ok) throw new Error(data.error || `(${response.status})`);
       images = data.images || [];
     } catch (error) {
-      grid.querySelectorAll('.air-square-frame').forEach(frame => { frame.textContent = '1:1 主图暂时做不出来：' + error.message; });
+      grid.querySelectorAll('.air-square-frame').forEach(frame => { frame.textContent = '1:1 主图暂时做不出来：' + plainWords(error.message); });
       return { files: [], error: error.message || '主图暂时做不出来' };
     }
     if (!results.contains(grid)) return { files: [], error: '' };
     grid.innerHTML = images.map((image, index) => `<article class="air-square">
-      <div class="air-square-frame">${image.url ? `<img src="${escapeHtml(image.url)}" alt="${escapeHtml(image.label)}" />` : escapeHtml(image.reason || '暂无')}</div>
+      <div class="air-square-frame">${image.url ? `<img src="${escapeHtml(image.url)}" alt="${escapeHtml(image.label)}" />` : escapeHtml(plainWords(image.reason || '暂无'))}</div>
       <div class="air-square-foot"><b>${escapeHtml(image.label)}</b><span class="air-actions">${image.url ? `<button type="button" class="btn btn-ghost" data-ai-square-download="${index}">下载</button>` : ''}${Number.isInteger(image.block_index) ? `<button type="button" class="btn btn-ghost" data-ai-square-redo="${image.block_index}">重做这张 · 扣算力</button>` : ''}</span></div>
     </article>`).join('');
     const name = image => `${exportName}_电商主图_${image.label}.jpg`;
@@ -2443,7 +2451,7 @@
       if (!response.ok) throw new Error(data.error || `(${response.status})`);
       items = Array.isArray(data.items) ? data.items : [];
     } catch (error) {
-      list.innerHTML = `<div style="padding:24px; text-align:center; color:#b42318;">读取失败：${escapeHtml(error.message)}</div>`;
+      list.innerHTML = `<div style="padding:24px; text-align:center; color:#b42318;">读取失败：${escapeHtml(plainWords(error.message))}</div>`;
       return;
     }
     if (!items.length) {
@@ -2637,9 +2645,9 @@
   }
 
   function aiRefineModeBadge(mode) {
-    if (mode === 'real') return '✅ 真实 API (DeepSeek + GPT-image-2)';
-    if (mode === 'partial-mock') return '⚠️ 部分占位 (缺 DEEPSEEK_API_KEY)';
-    if (mode === 'mock') return '⚠️ 全占位 (服务端未配置 key, UI 自检模式)';
+    if (mode === 'real') return 'AI 制作中';
+    if (mode === 'partial-mock') return '⚠️ 示意图（部分内容是占位）';
+    if (mode === 'mock') return '⚠️ 示意图（全部是占位）';
     return '正在接管原任务';
   }
 
@@ -2703,13 +2711,15 @@
       }
 
       if (ui.bar) ui.bar.style.width = `${Number(state.progress_pct || 0)}%`;
-      if (ui.subText) ui.subText.textContent = `${modeBadge} · ${state.progress_msg || state.status}`;
+      if (ui.subText) ui.subText.textContent = plainWords(`${modeBadge} · ${state.progress_msg || state.status}`);
       renderAiRefineProgressBlocks(state, ui);
       // AI 工作台：策划、设计师、拼版各是一个光标，跟着这份真实状态走。下面会自动恢复的结果不明/待恢复
       // 状态先按“恢复中”画，不提前标红（自动恢复用完仍停在这里时，下一轮才按真实状态显示失败）。
       if (window.AgentStage && ui.loading) {
         const recovering = ['outcome_unknown', 'recovery_required'].includes(state.status) && recoveryAttempts < 3;
-        window.AgentStage.render(ui.loading, recovering ? { ...state, status: 'running_recovery', error: '' } : state);
+        const shown = { ...state, error: plainWords(state.error), progress_msg: plainWords(state.progress_msg),
+          ...(Array.isArray(state.blocks) ? { blocks: state.blocks.map(block => block?.error ? { ...block, error: plainWords(block.error) } : block) } : {}) };
+        window.AgentStage.render(ui.loading, recovering ? { ...shown, status: 'running_recovery', error: '' } : shown);
       }
       if (taskRecord.status !== state.status) {
         taskRecord = persistAiRefineTask({ ...taskRecord, status: state.status }) || taskRecord;
@@ -2723,7 +2733,7 @@
           continue;
         } catch (error) {
           if (error.code === 'AI_REFINE_CONFIRM_CONTINUATION_REQUIRED') {
-            state.error = error.message;
+            state.error = plainWords(error.message);
           }
           // A lost recovery response can still have started the original worker.
           // Poll its status again; authorization/admission failures need user action.
@@ -2934,7 +2944,7 @@
     button.disabled = true;
     try {
       const confirmed = await confirmInWorkspace(
-        `请先核对 APIMart 的原任务与账单，确认没有正在生成或待处理的付费请求。\n` +
+        `请先确认原任务和算力记录，确认没有正在生成或待处理的付费请求。\n` +
         `任务编号：${activeError.taskId || '未记录'}\n\n` +
         `归档只解除新任务阻塞，保留旧任务、回执及费用结果不明记录，不代表成功、退款或未扣费。\n` +
         `当前图片和文案保留，不会自动重新生成。`,

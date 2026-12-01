@@ -481,7 +481,7 @@ def _install_desktop_contract(
                 {
                     "ok": False,
                     "code": "DESKTOP_AI_REFINE_NOT_CONFIGURED",
-                    "error": "请先配置 DeepSeek 和 APIMart 后重启产品详情图服务。",
+                    "error": "AI 精修暂时不可用，请重启软件后再试。",
                 }
             ), 503
         if endpoint == "ai_refine_v2_execute":
@@ -617,7 +617,7 @@ def _install_desktop_contract(
                     {
                         "ok": False,
                         "code": "DESKTOP_AI_REFINE_OUTCOME_UNKNOWN",
-                        "error": "原付费任务的本地状态已丢失，必须先人工核对 APIMart，不能自动重提。",
+                        "error": "原付费任务的本地状态已丢失，需要先人工核对，不能自动重提。",
                         "task_id": task_id,
                     }
                 )

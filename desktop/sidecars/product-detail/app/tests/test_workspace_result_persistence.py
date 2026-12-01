@@ -234,7 +234,7 @@ class TestWorkspaceFrontendPersistenceHooks:
         content = WORKSPACE_HTML.read_text(encoding="utf-8")
         assert "{% if desktop_mode %}" in content
         assert 'data-desktop-paid-disabled="true"' in content
-        assert "DeepSeek 与 APIMart" in content
+        assert "AI 精修暂时不可用，请重启软件后再试" in content
         assert "{% else %}" in content
         assert "{% endif %}" in content
 
@@ -309,6 +309,15 @@ class TestWorkspaceFrontendPaidTaskSafety:
         assert "失败或结果不明时不会自动重提" in content
         assert "await confirmInWorkspace(" in content
         assert "开始生成" in content
+
+    def test_customers_never_see_supplier_names(self):
+        """用户 2026-12-01：页面上不出现供应商名字；后台报错在显示时换掉。"""
+        content = WORKSPACE_HTML.read_text(encoding="utf-8")
+        for text in ("DeepSeek 分析", "APIMart 生成", "核对 APIMart", "真实 API", "配置 DeepSeek"):
+            assert text not in content
+        for shown in ("notice.textContent = plainWords(",
+                      "ui.subText.textContent = plainWords("):
+            assert shown in content
 
     def test_customers_see_compute_credit_and_never_money(self):
         """用户 2026-12-01：页面只说算力，不出现人民币；换算与网关一致（2K 图 0.24 元实扣 12480）。"""

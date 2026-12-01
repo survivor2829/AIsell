@@ -1768,7 +1768,7 @@ def _worker_v1(task_id: str, product_text: str, product_image_url: str,
         if existing_planning:
             planning = existing_planning
         elif deepseek_key or saved_response is not None:
-            _set(task_id, progress_msg="DeepSeek 分析产品文案...", progress_pct=10)
+            _set(task_id, progress_msg="AI 分析产品文案...", progress_pct=10)
             from ai_refine_v2 import refine_planner
             quote = read_quote(image_profile=image_profile) if saved_response is None else None
             _preflight_before_paid_planner(task_dir, product_image_url, gpt_image_key,
@@ -1915,7 +1915,7 @@ def _worker_v2(task_id: str, product_text: str, product_image_url: str,
         if existing_planning:
             planning = existing_planning
         elif deepseek_key or saved_response is not None:
-            _set(task_id, progress_msg="DeepSeek (v2) 分析产品文案...", progress_pct=10)
+            _set(task_id, progress_msg="AI 分析产品文案...", progress_pct=10)
             from ai_refine_v2 import refine_planner
             quote = read_quote(image_profile=image_profile) if saved_response is None else None
             _preflight_before_paid_planner(task_dir, product_image_url, gpt_image_key,
