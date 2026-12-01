@@ -179,7 +179,7 @@ with sync_playwright() as pw:
     page.wait_for_function("productImageUrl !== ''")
     image_url = page.evaluate("productImageUrl")
     page.locator("#btn_ai_html_v2").click()
-    page.get_by_role("button", name="开始付费生成", exact=True).click()
+    page.get_by_role("button", name="开始生成", exact=True).click()
     # The customer's click starts the new task straight away, in both phases.
     expect(page.locator("#ai_img_results")).to_contain_text("AI 精修没有完成", timeout=30000)
     assert len(starts) == 1

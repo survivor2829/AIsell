@@ -305,10 +305,21 @@ class TestWorkspaceFrontendPaidTaskSafety:
         content = WORKSPACE_HTML.read_text(encoding="utf-8")
         assert "每个独立卖点一张图" in content
         assert "最多15张" in content
-        assert "实际费用以 APIMart 账单为准" in content
+        assert "实际扣多少以算力记录为准" in content
         assert "失败或结果不明时不会自动重提" in content
         assert "await confirmInWorkspace(" in content
-        assert "开始付费生成" in content
+        assert "开始生成" in content
+
+    def test_customers_see_compute_credit_and_never_money(self):
+        """用户 2026-12-01：页面只说算力，不出现人民币；换算与网关一致（2K 图 0.24 元实扣 12480）。"""
+        content = WORKSPACE_HTML.read_text(encoding="utf-8")
+        for word in ("¥", "人民币", "计费", "costs.estimated_cny.toFixed"):
+            assert word not in content
+        assert "最多约" in content and "万算力" in content
+        from pricing_config import points_of, points_text
+        assert points_of(0.24) == 12480
+        assert points_text(0.24) == "1.2 万算力"
+        assert "1.3 * 40000" in content
 
     def test_product_copy_is_required_and_bounded_before_paid_generation(self):
         content = WORKSPACE_HTML.read_text(encoding="utf-8")

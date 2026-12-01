@@ -217,17 +217,20 @@ class CostJournal:
         operations = list(data["operations"].values())
         in_flight = sum(op["reserved_cny"] for op in operations if op["status"] in {"submitting", "outcome_unknown"})
         pending_bill = sum(op["reserved_cny"] for op in operations if op["status"] in {"completed", "failed"} and not op.get("not_submitted"))
-        return {"version": 1, "estimated_cny": data.get("estimated_cny"),
+        from pricing_config import points_of
+        estimated = data.get("estimated_cny")
+        return {"version": 1, "estimated_cny": estimated,
+                "estimated_points": points_of(estimated) if isinstance(estimated, (int, float)) else None,
                 "reserved_cny": money(in_flight), "pending_bill_cny": money(pending_bill),
                 "actual_cny": None, "bill_status": "pending" if any(not op.get("not_submitted") for op in operations) else "not_submitted",
                 "quote": data.get("quote"), "note": "预留和估算不是实际扣款，账单待核对"}
 
     def _ensure_room(self, data, addition):
-        from pricing_config import MAX_REFINE_COST_PER_RUN
+        from pricing_config import MAX_REFINE_COST_PER_RUN, points_text
         cap = _positive(MAX_REFINE_COST_PER_RUN)
         committed = sum(op["reserved_cny"] for op in data["operations"].values() if not op.get("not_submitted"))
         if money(committed + addition) > cap:
-            raise PricingRequired(f"当前方案保守预留约 ¥{committed + addition:.2f}，超过后台单任务上限 ¥{cap:.2f}；方案已保留，尚未提交后续生图。")
+            raise PricingRequired(f"当前方案最多约消耗 {points_text(committed + addition)}，超过单次上限 {points_text(cap)}；方案已保留，尚未提交后续生图。")
 
     def set_plan(self, quote, count, *, completed_blocks=None):
         if type(count) is not int or not 1 <= count <= 18:  # 15 detail screens + 3 squares
