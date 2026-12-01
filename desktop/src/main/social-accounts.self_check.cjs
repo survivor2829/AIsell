@@ -57,6 +57,47 @@ assert.equal(findBrowser(env, () => false), "");
   assert.ok(!launches[0].headless, "登录用可见的 Chrome 窗口");
   assert.equal(launches[0].profileDir, path.join(dataDir, "profiles", first.id), "每个账号单独的浏览器资料目录");
 
+  // 登录页白屏：先自动刷新一次，还是白的才提示客户并上报；有内容就不打扰；关窗后提示消失。
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "social-blank-")), pages = [], reloads = [];
+    let body = { ready: "complete", text: 0, media: 0 }, shut, noTarget = false;
+    const blankLaunch = () => { let gone = false; const closedOne = new Promise((resolve) => { shut = () => { gone = true; resolve(); }; });
+      return { isClosed: () => gone, closed: closedOne, close: async () => shut(), send: async (method) => {
+        if (method === "Target.getTargets") return { targetInfos: noTarget ? [] : [{ type: "page", url: "https://www.douyin.com/", targetId: "t" }] };
+        if (method === "Target.attachToTarget") return { sessionId: "s" };
+        if (method === "Runtime.evaluate") { if (body === null) throw new Error("stuck"); return { result: { value: JSON.stringify(body) } }; }
+        if (method === "Page.reload") reloads.push(1);
+        return { cookies: [] }; } }; };
+    const one = createSocialAccounts({ dataDir: dir, launch: blankLaunch, executable: "chrome.exe", pollMs: 1000, blankMs: 20, onPage: (item) => pages.push(item) });
+    const { id } = (await one.add({ platform: "douyin" })).accounts[0];
+    const blankNow = () => one.snapshot().accounts[0].loginBlank;
+    for (let i = 0; i < 100 && pages.length < 1; i += 1) await sleep(5);
+    assert.equal(pages[0].outcome, "blank_reloaded"); assert.equal(reloads.length, 1); assert.equal(blankNow(), false, "第一次只自动刷新，不打扰客户");
+    body = null;
+    for (let i = 0; i < 100 && pages.length < 2; i += 1) await sleep(5);
+    assert.equal(pages[1].outcome, "blank"); assert.equal(blankNow(), true, "页面不回话也算白屏"); assert.equal(reloads.length, 1, "只刷新一次");
+    body = { ready: "complete", text: 900, media: 12 };
+    for (let i = 0; i < 100 && pages.length < 3; i += 1) await sleep(5);
+    assert.equal(pages[2].outcome, "shown_after_reload"); assert.equal(blankNow(), false, "后来出来了就不再提示");
+    assert.ok(!JSON.stringify(pages).includes("http"), "不带网址和页面文字");
+    shut(); await sleep(20);
+    // 还在加载（网慢）：第一次不刷新，第二次还白才刷新。
+    pages.length = 0; reloads.length = 0; body = { ready: "loading", text: -1, media: 0 };
+    await one.login(id);
+    for (let i = 0; i < 100 && pages.length < 1; i += 1) await sleep(2);
+    assert.equal(pages[0].outcome, "blank_loading"); assert.equal(reloads.length, 0, "还在加载就不刷新，免得从头下");
+    for (let i = 0; i < 100 && pages.length < 2; i += 1) await sleep(2);
+    assert.equal(pages[1].outcome, "blank_reloaded"); assert.equal(blankNow(), false, "刚刷新就不提示"); assert.equal(reloads.length, 1);
+    for (let i = 0; i < 100 && pages.length < 3; i += 1) await sleep(2);
+    assert.equal(pages[2].outcome, "blank"); assert.equal(blankNow(), true); shut(); await sleep(20);
+    // 窗口里没有页面、浏览器不回话，也要继续看并上报。
+    pages.length = 0; noTarget = true; await one.login(id);
+    for (let i = 0; i < 100 && pages.length < 3; i += 1) await sleep(5);
+    assert.deepEqual(pages.slice(0, 3).map((item) => item.outcome), ["blank_loading", "blank", "blank"]); assert.equal(pages[0].onPlatform, false);
+    shut(); await sleep(20); assert.equal(one.snapshot().accounts.find((item) => item.id === id).loginBlank, false);
+    await one.dispose(); fs.rmSync(dir, { recursive: true, force: true });
+  }
+
   // 扫码完成：出现登录 Cookie 后识别为已登录，窗口自动关闭。
   cookies.set(launches[0].profileDir, [{ name: "sessionid", value: "secret-token", domain: ".douyin.com", expires: Date.now() / 1000 + 3600 }]);
   for (let i = 0; i < 400 && !launches[0].isClosed(); i++) await sleep(10);

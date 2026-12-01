@@ -352,4 +352,32 @@ async function statsCheck() {
   } finally { controller.stop(); fs.rmSync(root, { recursive: true, force: true }); }
 }
 
-main().then(nicknameCheck).then(statsCheck).then(() => console.log("feedback nickname and stats self-check passed")).catch((error) => { console.error(error); process.exitCode = 1; });
+// The whole way from the page: what the customer attached must reach the controller and be announced to the server.
+// Any field the controller reads but the preload drops fails here.
+async function preloadCheck() {
+  const { createFeedbackApi } = require("./feedback-preload.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "feedback-preload-"));
+  const posted = [];
+  const network = { request: async (route, options = {}) => {
+    posted.push({ route, body: options.body });
+    if (route === "/v1/feedback") return { id: options.body.id, status: "pending", receivedAt: 1, updatedAt: 1 };
+    if (route === "/v1/feedback/images") return { ok: true, index: options.body.index };
+    throw Object.assign(new Error("not_found"), { code: "not_found" });
+  } };
+  const controller = createFeedbackController({ rootDir: root, transport: network, version: "1.0.0", buildId: "x",
+    safeStorage: { isEncryptionAvailable: () => true, encryptString: (value) => Buffer.from(value), decryptString: (value) => value.toString() } });
+  try {
+    const api = createFeedbackApi({ invoke: async (channel, value) => JSON.parse(JSON.stringify(await controller[channel.split(":")[1]](value))), on() {}, removeListener() {} });
+    const jpg = "data:image/jpeg;base64," + Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString("base64");
+    const draft = { ...controller.status().draft, text: "这个报错怎么处理", images: [jpg, jpg], context: { module: "social_publish", taskId: "", page: "publish" } };
+    await api.saveDraft({ ...draft, images: [] });
+    await api.submit(draft);
+    for (let i = 0; i < 100 && posted.filter((item) => item.route === "/v1/feedback/images").length < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    const sent = posted.find((item) => item.route === "/v1/feedback").body;
+    assert.equal(sent.images, 2, "客户贴的截图张数要报给服务器");
+    assert.equal(sent.context.page, "publish", "在哪个页面吐槽的要带上");
+    assert.deepEqual(posted.filter((item) => item.route === "/v1/feedback/images").map((item) => item.body.index), [0, 1], "每张截图都真的传了");
+  } finally { controller.stop(); fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+main().then(preloadCheck).then(nicknameCheck).then(statsCheck).then(() => console.log("feedback nickname and stats self-check passed")).catch((error) => { console.error(error); process.exitCode = 1; });

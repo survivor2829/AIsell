@@ -1,7 +1,9 @@
 function createFeedbackApi(ipcRenderer) {
   const payload = (value) => ({ id: String(value?.id || ""), text: String(value?.text || ""), category: String(value?.category || ""),
     visibility: value?.visibility === "private" ? "private" : "public", includeDiagnostics: value?.includeDiagnostics !== false,
-    context: value?.context ? { module: String(value.context.module || ""), taskId: String(value.context.taskId || "") } : null });
+    context: value?.context ? { module: String(value.context.module || ""), taskId: String(value.context.taskId || ""), page: String(value.context.page || "") } : null,
+    // Left out from 2026-11-09 to 2026-11-30: every screenshot customers attached was lost here.
+    images: Array.isArray(value?.images) ? value.images.map(String) : [] });
   return {
     publicList: (offset) => ipcRenderer.invoke("feedback:publicList", offset),
     publicStats: () => ipcRenderer.invoke("feedback:publicStats"),

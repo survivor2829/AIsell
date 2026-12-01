@@ -24,6 +24,13 @@ const PLATFORMS = {
 };
 // Polls in a row the login window has to stay on the creator site before that counts (redirects take a moment).
 const GATE_POLLS = 3;
+// What the login page shows, read once: numbers, host names and the browser version only, never its words or addresses.
+const PAGE_LOOK = `(() => { const body = document.body, slow = {}, failed = {};
+  for (const item of performance.getEntriesByType("resource")) { let host = ""; try { host = new URL(item.name).hostname; } catch { continue; }
+    if (item.responseStatus >= 400) failed[host] = 1; else if (item.duration > 5000) slow[host] = 1; }
+  return JSON.stringify({ ready: document.readyState, text: body ? body.innerText.trim().length : -1, media: document.querySelectorAll("img,canvas,svg,iframe").length,
+    width: innerWidth, height: innerHeight, scale: devicePixelRatio, chrome: (navigator.userAgent.match(/(?:Chrome|Edg)\\/[0-9]+/) || [""])[0],
+    slow: Object.keys(slow).slice(0, 8), failed: Object.keys(failed).slice(0, 8) }); })()`;
 const ACCOUNT_ID = /^[0-9a-f-]{36}$/;
 
 function platformOf(value, table = PLATFORMS) {
@@ -95,7 +102,7 @@ function cleanLabel(value, platformKey, count, table = PLATFORMS) {
   return label || `${platformOf(platformKey, table).name}账号${count + 1}`;
 }
 
-function createSocialAccounts({ dataDir, launch = launchBrowser, executable = findBrowser(), onChange = () => {}, pollMs = 2000, probe = platformSignedOut, platforms = PLATFORMS, onCheck = () => {} }) {
+function createSocialAccounts({ dataDir, launch = launchBrowser, executable = findBrowser(), onChange = () => {}, pollMs = 2000, probe = platformSignedOut, platforms = PLATFORMS, onCheck = () => {}, onPage = () => {}, blankMs = 20_000 }) {
   const stateFile = path.join(dataDir, "state.json");
   let state;
   try {
@@ -107,12 +114,12 @@ function createSocialAccounts({ dataDir, launch = launchBrowser, executable = fi
     fs.mkdirSync(dataDir, { recursive: true });
     writeJsonAtomic(stateFile, state);
   }
-  const open = new Map(), reading = new Map(), leased = new Set(), removing = new Set();
+  const open = new Map(), blank = new Set(), reading = new Map(), leased = new Set(), removing = new Set();
   let disposed = false;
   const save = () => writeJsonAtomic(stateFile, state);
   const profileOf = (account) => path.join(dataDir, "profiles", account.id);
   const snapshot = () => ({ platforms: Object.entries(platforms).map(([key, item]) => ({ key, name: item.name })),
-    browserReady: Boolean(executable), accounts: state.accounts.map((account) => ({ ...account, loggingIn: open.has(account.id), publishing: leased.has(account.id) })) });
+    browserReady: Boolean(executable), accounts: state.accounts.map((account) => ({ ...account, loggingIn: open.has(account.id), loginBlank: blank.has(account.id), publishing: leased.has(account.id) })) });
   const emit = () => { if (!disposed) onChange(snapshot()); };
   // Every login verdict, for the diagnostics log: which check decided and what it said.
   const report = (account, source, verdict) => { try { onCheck({ platform: account.platform, source, verdict, status: account.status }); } catch { /* Diagnostics never change the status. */ } };
@@ -239,8 +246,45 @@ function createSocialAccounts({ dataDir, launch = launchBrowser, executable = fi
       }).catch(() => {}).finally(() => { polling = false; });
     }, pollMs);
     timer.unref?.();
+    // A login window that stays white (customer 2026-12-01): looked at every 20 s, four times at most, and reloaded once:
+    // at once when it finished empty or does not answer, only the second time while still loading (a slow line would start over).
+    // The report tells the causes apart: no page at all, resources that fail or crawl, or a page that has content
+    // and still looks white on the customer's screen (graphics).
+    let looks = 0, reloaded = false;
+    const within = (promise, ms) => Promise.race([promise, new Promise((_resolve, reject) => { setTimeout(() => reject(new Error("no answer")), ms).unref?.(); })]);
+    const look = async () => {
+      if (closing || browser.isClosed()) return;
+      looks += 1;
+      let seen = null, found = null, reload = false;
+      // A window without a page, or one that does not answer, shows nothing either: it goes on to be reported.
+      try {
+        found = (await within(browser.send("Target.getTargets"), 5000)).targetInfos?.find((item) => item.type === "page") || null;
+        if (found) {
+          const { sessionId } = await within(browser.send("Target.attachToTarget", { targetId: found.targetId, flatten: true }), 5000);
+          try { seen = JSON.parse(await within(pageFor(browser, sessionId).evaluate(PAGE_LOOK), 5000)); } catch { seen = null; }
+          const nothing = !seen || (seen.text < 10 && seen.media < 2);
+          reload = nothing && !reloaded && (looks > 1 || seen?.ready !== "loading") && !closing && !browser.isClosed();
+          if (reload) void browser.send("Page.reload", {}, sessionId).catch(() => {});
+          void browser.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+        }
+      } catch { seen = null; }
+      if (closing || browser.isClosed()) return;
+      const empty = !seen || (seen.text < 10 && seen.media < 2);
+      // The customer is told only after a reload had its time, or when there is no page to reload.
+      const told = empty && !reload && looks > 1;
+      const was = blank.has(id);
+      if (told) blank.add(id); else if (!empty) blank.delete(id);
+      if (was !== blank.has(id)) emit();
+      try { onPage({ platform: account.platform, look: looks, outcome: told ? "blank" : reload ? "blank_reloaded" : empty ? "blank_loading" : reloaded ? "shown_after_reload" : "shown",
+        onPlatform: Boolean(found) && hostMatches(found.url, homeHost), seen }); } catch { /* Diagnostics never change the window. */ }
+      if (reload) reloaded = true;
+      if (empty && looks < 4) schedule();
+    };
+    let lookTimer = null;
+    const schedule = () => { lookTimer = setTimeout(() => void look(), blankMs); lookTimer.unref?.(); };
+    schedule();
     void browser.closed.then(async () => {
-      clearInterval(timer);
+      clearInterval(timer); clearTimeout(lookTimer); blank.delete(id);
       if (open.get(id) === browser) open.delete(id);
       if (disposed || !state.accounts.includes(account)) return;
       if (!closing) { try { apply(account, (await cookiesOf(account)).cookies); report(account, "login_window_closed", confirmed ? "still_signed_in" : "cookie_only"); } catch { /* Keep the last known status. */ } }
