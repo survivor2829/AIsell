@@ -251,32 +251,34 @@ function createSocialAccounts({ dataDir, launch = launchBrowser, executable = fi
     // The report tells the causes apart: no page at all, resources that fail or crawl, or a page that has content
     // and still looks white on the customer's screen (graphics).
     let looks = 0, reloaded = false;
+    const within = (promise, ms) => Promise.race([promise, new Promise((_resolve, reject) => { setTimeout(() => reject(new Error("no answer")), ms).unref?.(); })]);
     const look = async () => {
       if (closing || browser.isClosed()) return;
-      let seen = null, found = null;
+      looks += 1;
+      let seen = null, found = null, reload = false;
+      // A window without a page, or one that does not answer, shows nothing either: it goes on to be reported.
       try {
-        const { targetInfos = [] } = await browser.send("Target.getTargets");
-        found = targetInfos.find((item) => item.type === "page");
+        found = (await within(browser.send("Target.getTargets"), 5000)).targetInfos?.find((item) => item.type === "page") || null;
         if (found) {
-          const { sessionId } = await browser.send("Target.attachToTarget", { targetId: found.targetId, flatten: true });
-          const page = pageFor(browser, sessionId);
-          try { seen = JSON.parse(await page.evaluate(PAGE_LOOK)); } catch { seen = null; }
-          looks += 1;
-          // Still white only when nothing is there to see; a page that cannot answer is stuck loading, so white too.
-          const empty = !seen || (seen.text < 10 && seen.media < 2);
-          const reload = empty && !reloaded && (looks > 1 || seen?.ready !== "loading") && !closing && !browser.isClosed();
-          if (reload) { reloaded = true; void browser.send("Page.reload", {}, sessionId).catch(() => {}); }
-          await browser.send("Target.detachFromTarget", { sessionId }).catch(() => {});
-          if (closing || browser.isClosed()) return;
-          const was = blank.has(id);
-          if (empty && looks > 1) blank.add(id); else if (!empty) blank.delete(id);
-          if (was !== blank.has(id)) emit();
-          try { onPage({ platform: account.platform, look: looks, outcome: empty ? (looks > 1 ? "blank" : reload ? "blank_reloaded" : "blank_loading") : reloaded ? "shown_after_reload" : "shown",
-            onPlatform: hostMatches(found.url, homeHost), seen }); } catch { /* Diagnostics never change the window. */ }
-          if (empty && looks < 4) schedule();
-          return;
+          const { sessionId } = await within(browser.send("Target.attachToTarget", { targetId: found.targetId, flatten: true }), 5000);
+          try { seen = JSON.parse(await within(pageFor(browser, sessionId).evaluate(PAGE_LOOK), 5000)); } catch { seen = null; }
+          const nothing = !seen || (seen.text < 10 && seen.media < 2);
+          reload = nothing && !reloaded && (looks > 1 || seen?.ready !== "loading") && !closing && !browser.isClosed();
+          if (reload) void browser.send("Page.reload", {}, sessionId).catch(() => {});
+          void browser.send("Target.detachFromTarget", { sessionId }).catch(() => {});
         }
-      } catch { /* The window is closing or not answering: nothing to say. */ }
+      } catch { seen = null; }
+      if (closing || browser.isClosed()) return;
+      const empty = !seen || (seen.text < 10 && seen.media < 2);
+      // The customer is told only after a reload had its time, or when there is no page to reload.
+      const told = empty && !reload && looks > 1;
+      const was = blank.has(id);
+      if (told) blank.add(id); else if (!empty) blank.delete(id);
+      if (was !== blank.has(id)) emit();
+      try { onPage({ platform: account.platform, look: looks, outcome: told ? "blank" : reload ? "blank_reloaded" : empty ? "blank_loading" : reloaded ? "shown_after_reload" : "shown",
+        onPlatform: Boolean(found) && hostMatches(found.url, homeHost), seen }); } catch { /* Diagnostics never change the window. */ }
+      if (reload) reloaded = true;
+      if (empty && looks < 4) schedule();
     };
     let lookTimer = null;
     const schedule = () => { lookTimer = setTimeout(() => void look(), blankMs); lookTimer.unref?.(); };

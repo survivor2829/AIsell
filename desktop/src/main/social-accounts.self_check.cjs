@@ -60,10 +60,10 @@ assert.equal(findBrowser(env, () => false), "");
   // 登录页白屏：先自动刷新一次，还是白的才提示客户并上报；有内容就不打扰；关窗后提示消失。
   {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "social-blank-")), pages = [], reloads = [];
-    let body = { ready: "complete", text: 0, media: 0 }, shut;
+    let body = { ready: "complete", text: 0, media: 0 }, shut, noTarget = false;
     const blankLaunch = () => { let gone = false; const closedOne = new Promise((resolve) => { shut = () => { gone = true; resolve(); }; });
       return { isClosed: () => gone, closed: closedOne, close: async () => shut(), send: async (method) => {
-        if (method === "Target.getTargets") return { targetInfos: [{ type: "page", url: "https://www.douyin.com/", targetId: "t" }] };
+        if (method === "Target.getTargets") return { targetInfos: noTarget ? [] : [{ type: "page", url: "https://www.douyin.com/", targetId: "t" }] };
         if (method === "Target.attachToTarget") return { sessionId: "s" };
         if (method === "Runtime.evaluate") { if (body === null) throw new Error("stuck"); return { result: { value: JSON.stringify(body) } }; }
         if (method === "Page.reload") reloads.push(1);
@@ -87,7 +87,14 @@ assert.equal(findBrowser(env, () => false), "");
     for (let i = 0; i < 100 && pages.length < 1; i += 1) await sleep(2);
     assert.equal(pages[0].outcome, "blank_loading"); assert.equal(reloads.length, 0, "还在加载就不刷新，免得从头下");
     for (let i = 0; i < 100 && pages.length < 2; i += 1) await sleep(2);
-    assert.equal(reloads.length, 1); shut(); await sleep(20); assert.equal(one.snapshot().accounts.find((item) => item.id === id).loginBlank, false);
+    assert.equal(pages[1].outcome, "blank_reloaded"); assert.equal(blankNow(), false, "刚刷新就不提示"); assert.equal(reloads.length, 1);
+    for (let i = 0; i < 100 && pages.length < 3; i += 1) await sleep(2);
+    assert.equal(pages[2].outcome, "blank"); assert.equal(blankNow(), true); shut(); await sleep(20);
+    // 窗口里没有页面、浏览器不回话，也要继续看并上报。
+    pages.length = 0; noTarget = true; await one.login(id);
+    for (let i = 0; i < 100 && pages.length < 3; i += 1) await sleep(5);
+    assert.deepEqual(pages.slice(0, 3).map((item) => item.outcome), ["blank_loading", "blank", "blank"]); assert.equal(pages[0].onPlatform, false);
+    shut(); await sleep(20); assert.equal(one.snapshot().accounts.find((item) => item.id === id).loginBlank, false);
     await one.dispose(); fs.rmSync(dir, { recursive: true, force: true });
   }
 
