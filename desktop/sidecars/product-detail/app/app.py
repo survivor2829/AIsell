@@ -126,8 +126,7 @@ app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 def _style_schemes():
     """The colour schemes the AI 精修 picker shows, from the same table the prompts use."""
     from ai_refine_v2.style_presets import PRESETS
-    return [{"id": style_id, "label": preset["label"], "line": preset["line"], "swatches": preset["swatches"],
-             "dark": preset["dark"]} for style_id, preset in PRESETS.items()]
+    return [{"id": style_id, "label": preset["label"], "line": preset["line"], "swatches": preset["swatches"]} for style_id, preset in PRESETS.items()]
 
 
 app.jinja_env.globals["style_schemes"] = _style_schemes()
