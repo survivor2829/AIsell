@@ -90,7 +90,7 @@ function planRealShoot(input) {
     platePrompt: platePrompt({ scene, detail, floor, dirt }), shots: planned,
     evidenceStatus: 'user_selected_unverified', goal: '真实现场的设备作业演示',
     sendText: '这是按您这台设备做的现场作业演示。把您的场地情况发来，一起看看怎么用。',
-    estimateNote: '一张场景图按图片单价；视频按 Wan3 480P 有声每秒单价，各镜头同时生成；字幕按勾选的卖点生成，不另收识别费。'
+    estimateNote: '一张场景图按图片单价；视频按 480P 有声每秒单价，各镜头同时生成；字幕按勾选的卖点生成，不另收识别费。'
   };
 }
 

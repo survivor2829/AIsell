@@ -112,6 +112,7 @@ const checks = [
   "scripts/update-helper.e2e.cjs",
   "scripts/component-update-selftest.cjs",
   "src/main/feedback.self_check.cjs",
+  "src/shared/plain-words.self_check.cjs",
   "src/main/failure-capsule.self_check.cjs",
   "src/main/environment-checkup.self_check.cjs",
   "src/main/sprite-activity.self_check.cjs",

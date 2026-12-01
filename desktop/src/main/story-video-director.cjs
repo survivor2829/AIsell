@@ -40,7 +40,7 @@ function planStoryVideo(input) {
     imageCount: 1 + 4 + SHOTS_PER_SEGMENT * segments,
     shots: Array.from({ length: segments }, (_, index) => ({ index, seconds: SEGMENT_SECONDS, title: `第 ${index + 1} 段`, narration: '' })),
     evidenceStatus: 'user_supplied_unverified', goal: '纪实小故事里展示设备替人干活', sendText: '这是依据产品资料制作的现场小故事。把您的现场和需求发来，一起匹配方案。',
-    estimateNote: '定妆照、场景、人物、分镜按图片单价；视频按 Wan3 480P 有声每秒单价；字幕识别另预留。'
+    estimateNote: '定妆照、场景、人物、分镜按图片单价；视频按 480P 有声每秒单价；字幕识别另预留。'
   };
 }
 

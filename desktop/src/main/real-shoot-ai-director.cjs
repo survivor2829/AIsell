@@ -216,7 +216,7 @@ function planDirected(input) {
     ...(sceneText ? { sceneText } : {}), ...(venuePhoto ? { venuePhoto: true } : {}), pointIds, customPoints: custom,
     platePrompt: '', shots, evidenceStatus: 'user_selected_unverified', goal: '真实现场的设备作业演示',
     sendText: '这是按您这台设备做的现场作业演示。把您的场地情况发来，一起看看怎么用。',
-    estimateNote: '定妆照、场景图和每镜一张分镜图按图片单价；视频按 Wan3 480P 有声每秒单价，各镜头同时生成；AI 导演看图写分镜按用量计费（几分钱）。'
+    estimateNote: '定妆照、场景图和每镜一张分镜图按图片单价；视频按 480P 有声每秒单价，各镜头同时生成；AI 导演看图写分镜按用量计费（几分钱）。'
   };
 }
 

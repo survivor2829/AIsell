@@ -271,7 +271,7 @@ function quotePlan(plan, prices, budgetCny) {
     return { ready: true, estimatedCny: round(videoCny + imageEstimateCny + (directorCny ? (2 + (plan.crew ? 3 : 0)) * DIRECTOR_RESERVE_CNY : 0)), maximumCny: round(videoCny + imageReserveCny + retryReserveCny + directorCny), retryReserveCny, directorCny,
       reservedCny: 0, actualCny: 0, pendingCny: 0, budgetCny, videoCny, videoModel: prices.model, videoResolution: prices.resolution, videoAudio: true,
       videoCnyPerSecond: prices.videoCnyPerSecond, source: prices.source, checkedAt: prices.checkedAt, fxCnyPerUsd: prices.fxCnyPerUsd,
-      note: '无人实拍：场景图美元价保守折算，视频按阿里北京区域 480P 有声人民币标价；字幕按卖点生成，不另收识别费。' };
+      note: '无人实拍：场景图美元价保守折算，视频按 480P 有声标价；字幕按卖点生成，不另收识别费。' };
   }
   if (plan.pipelineVersion === 5) {
     if (!validStoryPrices(prices)) return { ready: false, budgetCny, estimatedCny: null, reservedCny: 0, actualCny: 0, pendingCny: 0, message: '报价暂不可用，方案已保留。' };
@@ -284,7 +284,7 @@ function quotePlan(plan, prices, budgetCny) {
     return { ready: true, estimatedCny: round(videoCny + imageEstimateCny + otherCny), maximumCny: round(videoCny + imageReserveCny + otherCny + retryReserveCny), retryReserveCny,
       reservedCny: 0, actualCny: 0, pendingCny: 0, budgetCny, videoCny, videoModel: prices.model, videoResolution: prices.resolution, videoAudio: true,
       videoCnyPerSecond: prices.videoCnyPerSecond, source: prices.source, checkedAt: prices.checkedAt, fxCnyPerUsd: prices.fxCnyPerUsd,
-      note: '剧情版：图片美元价保守折算，视频按阿里北京区域 480P 有声人民币标价；写故事与字幕识别为预留，实际账单另行核对。' };
+      note: '剧情版：图片美元价保守折算，视频按 480P 有声标价；写故事与字幕识别为预留，实际账单另行核对。' };
   }
   const seconds = plan.shots.reduce((sum, s) => sum + s.seconds, 0), count = plan.pipelineVersion >= 2 && plan.pipelineVersion !== 4 ? plan.shots.length : 0;
   if (!validPrices(prices)) return { ready: false, budgetCny, estimatedCny: null, reservedCny: 0, actualCny: 0, pendingCny: 0, message: '报价暂不可用，方案已保留。' };
@@ -300,7 +300,7 @@ function quotePlan(plan, prices, budgetCny) {
       reservedCny: 0, actualCny: 0, pendingCny: 0, budgetCny, videoCny, audioReserveCny: prices.audioReserveCny,
       videoModel: prices.model, videoResolution: prices.resolution, videoAudio: false, videoCnyPerSecond: prices.videoCnyPerSecond,
       source: prices.source, checkedAt: prices.checkedAt, fxCnyPerUsd: prices.fxCnyPerUsd,
-      note: `${plan.pipelineVersion === 4 ? 'Wan3原图直出，不另收场景首帧生成费用。' : '首帧美元费用保守折算。'}视频按阿里官方北京区域人民币标价；声音准备与识别为预留，实际账单另行核对。` };
+      note: `${plan.pipelineVersion === 4 ? '原图直出，不另收场景首帧生成费用。' : '首帧美元费用保守折算。'}视频按官方标价；声音准备与识别为预留，实际账单另行核对。` };
   }
   if (prices.provider === 'bailian') return { ready: false, budgetCny, message: '旧任务须沿用原供应商报价，不能替换为阿里单价。' };
   const estimatedCny = round((seconds * prices.estimatedVideoUsdPerSecond + count * prices.estimatedImageUsd) * prices.fxCnyPerUsd + (count ? prices.asrReserveCny : 0));
