@@ -2149,7 +2149,8 @@
   }
 
   async function downloadAiRefineResult(downloadUrl, button, filename = `${exportBaseName()}_完整长图.png`, format) {
-    const originalText = button.textContent;
+    // The button's own words, kept across 已下载 / 下载失败.
+    const originalText = button.dataset.label || (button.dataset.label = button.textContent);
     button.disabled = true;
     button.textContent = '下载中...';
     try {
