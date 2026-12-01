@@ -98,7 +98,7 @@ const ACTIONS = new Set([
   "product-video:confirm-sheet", "product-video:redo-sheet", "product-video:confirm-scene", "product-video:redo-scene", "product-video:redo-shot", "product-video:update-shot", "product-video:confirm-storyboard",
   "social-accounts:add", "social-accounts:login", "social-accounts:refresh", "social-accounts:remove", "social-accounts:rename",
   "social-acquisition:exportCsv", "social-acquisition:openLead", "social-acquisition:queueActions",
-  "social-acquisition:removeTask", "social-acquisition:resolveAction", "social-acquisition:resume",
+  "social-acquisition:removeTask", "social-acquisition:resume",
   "social-acquisition:saveCaps", "social-acquisition:saveTask", "social-acquisition:setLead", "social-acquisition:start",
   "social-nurture:removePlan", "social-nurture:runNow", "social-nurture:savePlan", "social-nurture:setEnabled",
   "social-publish:remove", "social-publish:removeReference", "social-publish:resolve", "social-publish:retry", "social-publish:saveReference", "social-publish:submit",

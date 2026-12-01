@@ -141,18 +141,18 @@ const BANNER_TEXT: Record<VideoExample['topic'], { result: string; steps: { titl
 // Upload, make, get the video: the three steps every video example shows.
 const STEP_ICONS = [Upload, Sparkles, Film];
 const collapsedKey = (topic: string) => `video-example-banner-collapsed:${topic}`;
-function readCollapsed(topic: string) { try { return localStorage.getItem(collapsedKey(topic)) === '1'; } catch { return false; } }
+function readCollapsed(topic: string): boolean | undefined { try { const value = localStorage.getItem(collapsedKey(topic)); return value === null ? undefined : value === '1'; } catch { return undefined; } }
 function writeCollapsed(topic: string, value: boolean) { try { localStorage.setItem(collapsedKey(topic), value ? '1' : '0'); } catch { /* Only a convenience. */ } }
 
 // 模块页顶部横幅：左边示例成片（点了在原地播放，不自动播放），右边说明做出来是什么样。
-export function ExampleBanner({ topic }: { topic: VideoExample['topic'] }) {
+export function ExampleBanner({ topic, folded = false }: { topic: VideoExample['topic']; folded?: boolean }) {
   const example: VideoExample = [...VIDEO_EXAMPLES, ...WECHAT_DEMOS, ...BUSINESS_DEMOS].find(item => item.topic === topic)!;
   const text = BANNER_TEXT[topic];
   const wide = isScreenRecording(example);
   const label = wide ? '操作演示' : '成片示例';
   const [enlarged, setEnlarged] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
-  const [collapsed, setCollapsed] = useState(() => readCollapsed(topic));
+  const [collapsed, setCollapsed] = useState(() => readCollapsed(topic) ?? folded);
   const [started, setStarted] = useState(false);
   const [failed, setFailed] = useState(false);
   const toggle = () => { const next = !collapsed; setCollapsed(next); writeCollapsed(topic, next); if (next) video.current?.pause(); };

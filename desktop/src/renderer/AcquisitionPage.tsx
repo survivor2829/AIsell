@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, CircleHelp, Download, ExternalLink, Heart, Pencil, Play, Plus, Square, Trash2, UserPlus } from "lucide-react";
+import { Check, Clock, Download, Filter, Heart, ListX, MessageCircle, Minus, PauseCircle, Pencil, Phone, Play, Plus, RotateCcw, Settings2, ShoppingCart, Square, Star, Tag, Trash2, TriangleAlert, UserCheck, UserPlus, Video, X, type LucideIcon } from "lucide-react";
 import type { AcquireAction, AcquireActionKind, AcquireCaps, AcquireLead, AcquireResult, AcquireRun, AcquireState, AcquireTask, AcquireTaskInput } from "./social-acquisition-types";
 import type { SocialAccountsState } from "./social-accounts-types";
 import { PlatformIcon } from "./PlatformIcon";
@@ -9,20 +9,22 @@ import "./AcquisitionPage.css";
 
 const DAYS = [[1, "1 天内"], [7, "7 天内"], [30, "30 天内"], [90, "90 天内"]] as const;
 const RUN_STATUS: Record<string, string> = { running: "运行中", needs_user: "等你验证", done: "已完成", stopped: "已停下", failed: "没完成" };
-const LEAD_STATUS: Record<AcquireLead["status"], string> = { new: "新线索", contacted: "已联系", ignored: "已忽略" };
+const LEAD_STATUS: Record<AcquireLead["status"], string> = { new: "新线索", contacted: "跟进过", ignored: "已忽略" };
 const ACTION_NAME: Record<AcquireActionKind, string> = { like: "点赞", follow: "关注" };
-const ACTION_STATUS: Record<AcquireAction["status"], string> = { queued: "排队中", running: "进行中", done: "已完成", failed: "没成功", unknown: "结果不明", cancelled: "已取消" };
+const ACTION_STATUS: Record<AcquireAction["status"], string> = { queued: "排队中", running: "进行中", done: "已完成", failed: "没成功", unknown: "已点过", cancelled: "已取消" };
+// Pictures before words (user 2026-12-01): a state or an action is an icon, its words are in the tooltip.
+const SIGNAL_ICON: [RegExp, LucideIcon][] = [[/^询价$/, Tag], [/^想买$/, ShoppingCart], [/^要联系$/, Phone], [/^问效果$/, Star], [/^全部评论$/, MessageCircle]];
+const signalIcon = (signal: string) => SIGNAL_ICON.find(([pattern]) => pattern.test(signal))?.[1] || Filter;
+const ACTION_ICON: Record<AcquireActionKind, LucideIcon> = { like: Heart, follow: UserPlus };
 const KINDS = ["like", "follow"] as const;
 const PLATFORMS = [["douyin", "抖音"], ["kuaishou", "快手"]] as const;
 const platformName = (key: string) => PLATFORMS.find(([value]) => value === key)?.[1] || "平台";
 const emptyTask = (accountId = "", platform = "douyin"): AcquireTaskInput => ({ name: "", platform, accountId, keywords: "", intentWords: "", days: 30, maxVideos: 10, allComments: false, skipAuthor: true });
 const when = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? "" : `${date.getMonth() + 1}月${date.getDate()}日`; };
-const clock = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? "" : `${date.getMonth() + 1}月${date.getDate()}日 ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`; };
-const runLine = (run: AcquireRun) => run.kind === "actions" ? `做完 ${run.sent || 0} 个 · 没成功 ${run.failed || 0} 个` : `${run.videos} 个视频 · 找到 ${run.leads} 条线索`;
 const START_NOTE = "已开始：会打开 Chrome 窗口搜视频、读评论，请不要在窗口里操作。";
 
 // 关键词获客：按关键词搜视频、读评论，把有购买意向的人整理成线索；可以给线索的评论点赞、关注线索。
-// 每个动作都有每天上限，平台提示频繁就停到明天，结果不明的不会自动重做。
+// 每个动作都有每天上限，平台提示频繁就停到明天，点过但没等到回应的不会再点，也不让客户确认。
 export function AcquisitionPage() {
   const api = window.xiaoxiSocialAcquisition, accountsApi = window.xiaoxiSocialAccounts;
   const [state, setState] = useState<AcquireState>();
@@ -84,7 +86,6 @@ export function AcquisitionPage() {
   const counts = useMemo(() => ({ all: state?.leads.length || 0, new: state?.leads.filter((lead) => lead.status === "new").length || 0 }), [state]);
   const [moreOpen, setMoreOpen] = useState(false);
   const queued = actions.filter((action) => action.status === "queued").length;
-  const unknown = actions.filter((action) => action.status === "unknown");
   const visibleLeads = leads.slice(0, 300);
   const pickedLeads = visibleLeads.filter((lead) => picked.has(lead.id));
   const pickedCan = (kind: AcquireActionKind) => pickedLeads.filter((lead) => canDo(lead.platform, kind)).map((lead) => lead.id);
@@ -127,7 +128,16 @@ export function AcquisitionPage() {
   const allPicked = visibleLeads.length > 0 && visibleLeads.every((lead) => picked.has(lead.id));
   const todayRows = Object.entries(state?.today || {});
 
-  const actChip = (action?: AcquireAction) => action ? <span className={`acq-act is-${action.status}`} title={action.reason || undefined}>{ACTION_NAME[action.kind]}{action.status === "done" ? "✓" : `·${ACTION_STATUS[action.status]}`}</span> : null;
+  const signalMark = (signal: string) => { if (signalIcon(signal) === Filter) return <span key={signal} className="acq-chip">{signal.replace(/^含「(.*)」$/, "$1")}</span>; const Icon = signalIcon(signal); return <span key={signal} className="acq-sign" role="img" title={signal} aria-label={signal}><Icon size={17} /></span>; };
+  // One icon is both the button and its result. What was already clicked is never clicked again, and nobody is asked to confirm it.
+  const actButton = (lead: AcquireLead, kind: AcquireActionKind, action?: AcquireAction) => {
+    if (!action && !canDo(lead.platform, kind)) return null;
+    const done = action?.status === "done", Icon = done && kind === "follow" ? UserCheck : ACTION_ICON[kind];
+    const free = canDo(lead.platform, kind) && (!action || action.status === "failed");
+    const label = action ? `${ACTION_NAME[kind]}${ACTION_STATUS[action.status]}${action.reason ? `：${action.reason}` : ""}` : ACTION_NAME[kind];
+    return <button type="button" key={kind} className={`acq-icon is-${kind} is-${action?.status || "none"}`} title={label} aria-label={label} disabled={!free || Boolean(pending)} onClick={() => queue([lead.id], [kind])}>
+      <Icon size={22} fill={done && kind === "like" ? "currentColor" : "none"} />{action && ["queued", "running"].includes(action.status) && <Clock className="acq-icon-mark" size={14} />}{action?.status === "failed" && <RotateCcw className="acq-icon-mark" size={14} />}{action?.status === "unknown" && <Minus className="acq-icon-mark" size={14} />}</button>;
+  };
 
   return <div className="acq">
     {(error || notice) && <div className={`social-feedback ${error ? "is-error" : ""}`} role={error ? "alert" : "status"}>{!error && <Check size={16} />}{error || notice}</div>}
@@ -135,9 +145,9 @@ export function AcquisitionPage() {
     <div className="acq-board"><div className="acq-side">
     {runningRun && <div className={`acq-live ${runningRun.status === "needs_user" ? "is-wait" : ""}`} role="status">
       <span className="acq-live-dot" aria-hidden="true" />
-      <div><b>{RUN_STATUS[runningRun.status]}{runningRun.kind === "actions" ? ` · ${runningRun.accountLabel || "账号"}在做点赞关注` : ""}</b><span>{runningRun.detail || "处理中…"}</span></div>
-      {runningRun.kind === "actions" ? <ul><li><b>{runningRun.sent || 0}</b>个做完</li><li><b>{runningRun.failed || 0}</b>个没成功</li><li><b>{queued}</b>个排队</li></ul>
-        : <ul><li><b>{runningRun.videos}</b>个视频</li><li><b>{runningRun.comments}</b>条意向评论</li><li><b>{runningRun.leads}</b>条新线索</li></ul>}
+      <div><b>{runningRun.status === "needs_user" ? "请到 Chrome 里完成验证" : RUN_STATUS[runningRun.status]}{runningRun.accountLabel ? ` · ${runningRun.accountLabel}` : ""}</b><span>{runningRun.detail || "处理中…"}</span></div>
+      {runningRun.kind === "actions" ? <ul><li title="做完"><Check size={22} /><b>{runningRun.sent || 0}</b></li><li title="没做成"><X size={22} /><b>{runningRun.failed || 0}</b></li><li title="排队"><Clock size={22} /><b>{queued}</b></li></ul>
+        : <ul><li title="看过的视频"><Video size={22} /><b>{runningRun.videos}</b></li><li title="有意向的评论"><MessageCircle size={22} /><b>{runningRun.comments}</b></li><li title="新找到的人"><UserPlus size={22} /><b>{runningRun.leads}</b></li></ul>}
       <button type="button" className="acq-stop" disabled={Boolean(pending)} onClick={() => api && void run("stop", () => api.stop())}><Square size={14} />停下</button>
     </div>}
 
@@ -171,9 +181,8 @@ export function AcquisitionPage() {
         </details>
         <div className="acq-actions">
           {(editing || Boolean(state?.running)) && <button type="button" className="secondary-button" disabled={Boolean(pending) || !api || !form.accountId} onClick={() => void saveAndStart(false)}>只保存</button>}
-          <button type="button" className="ns-go acq-go" disabled={Boolean(pending) || !api || Boolean(state?.running) || !form.accountId} onClick={() => void saveAndStart(true)}><Play size={18} />开始找客户</button>
+          <button type="button" className="ns-go acq-go" title="只看不发。平台要验证时 Chrome 会跳到前面，点完自动继续。" disabled={Boolean(pending) || !api || Boolean(state?.running) || !form.accountId} onClick={() => void saveAndStart(true)}><Play size={18} />开始找客户</button>
         </div>
-        <p className="acq-hint is-help"><CircleHelp size={17} />只看不发。平台要验证时 Chrome 会跳到前面，点完自动继续。</p>
       </section>
 
       <section className="acq-card acq-tasks-card" aria-labelledby="acq-tasks">
@@ -182,10 +191,12 @@ export function AcquisitionPage() {
           {state!.tasks.map((task) => { const last = runFor(task); const running = state!.running && last?.id === state!.running;
             return <li key={task.id}>
               <PlatformIcon platform={task.platform} size={30} />
-              <div className="acq-task-copy"><b>{task.name}</b><span>{task.accountLabel} · {task.keywords.length} 个关键词 · 每个看 {task.maxVideos} 个视频</span>
-                {last && <small className={`is-${last.status}`}>{RUN_STATUS[last.status]} · {runLine(last)}{last.reason ? ` · ${last.reason}` : ""}</small>}</div>
+              <div className="acq-task-copy"><b title={`${task.accountLabel} · ${task.keywords.length} 个关键词`}>{task.name}</b>
+                {last && <div className="acq-task-stats"><span title="看过的视频"><Video size={17} />{last.videos}</span><span title="找到的人"><UserPlus size={17} />{last.leads}</span>
+                  <span className={`is-${last.status}`} role="img" title={`${RUN_STATUS[last.status]}${last.reason ? `：${last.reason}` : ""}`} aria-label={RUN_STATUS[last.status]}>{last.status === "done" ? <Check size={18} /> : last.status === "failed" ? <TriangleAlert size={18} /> : last.status === "stopped" ? <PauseCircle size={18} /> : <Clock size={18} />}</span></div>}
+                {last?.reason && last.status !== "running" && <small className={`is-${last.status}`}>{last.reason}</small>}</div>
               <div className="acq-task-actions">
-                {!running && <button type="button" className="acq-mini is-go" disabled={Boolean(pending) || Boolean(state!.running)} onClick={() => api && void run(`start-${task.id}`, () => api.start(task.id), START_NOTE)}><Play size={14} />开始</button>}
+                {!running && <button type="button" className="acq-mini is-go" disabled={Boolean(pending) || Boolean(state!.running)} aria-label="开始" title="开始" onClick={() => api && void run(`start-${task.id}`, () => api.start(task.id), START_NOTE)}><Play size={17} /></button>}
                 <button type="button" className="acq-mini" aria-label="编辑任务" disabled={Boolean(running)} onClick={() => edit(task)}><Pencil size={14} /></button>
                 <button type="button" className="acq-mini" aria-label="删除任务" disabled={Boolean(running) || Boolean(pending)} onClick={() => api && window.confirm(`删除任务「${task.name}」？已找到的线索会保留。`) && void run(`remove-${task.id}`, () => api.removeTask(task.id))}><Trash2 size={14} /></button>
               </div>
@@ -194,13 +205,13 @@ export function AcquisitionPage() {
       </section>
     </div>
 
-    {(anyActionPlatform || todayRows.length > 0 || queued > 0 || unknown.length > 0) && <section className="acq-card acq-today-card" aria-labelledby="acq-today">
-      <div className="acq-sec"><h2 id="acq-today"><em>今天</em>点赞关注与上限</h2>
-        <span>{queued ? `还有 ${queued} 个排队` : "没有排队的动作"}</span>
+    {(anyActionPlatform || todayRows.length > 0 || queued > 0) && <section className="acq-card acq-today-card" aria-labelledby="acq-today">
+      <div className="acq-sec"><h2 id="acq-today">今天</h2>
+        {queued > 0 && <span className="acq-count" title="排队"><Clock size={18} />{queued}</span>}
         <div className="acq-filters">
-          {queued > 0 && !state?.running && <button type="button" className="acq-mini is-go" disabled={Boolean(pending)} onClick={() => api && void run("resume", () => api.resume(), "继续执行排队的动作。")}><Play size={14} />继续执行</button>}
-          {queued > 0 && <button type="button" className="acq-mini" disabled={Boolean(pending)} onClick={() => api && window.confirm(`取消 ${queued} 个还没做的动作？`) && void run("cancel", () => api.cancelQueued())}>取消排队</button>}
-          <button type="button" className="social-text-button" onClick={() => setCapsDraft(capsDraft ? undefined : state?.caps)}>{capsDraft ? "收起" : "调整每天上限"}</button>
+          {queued > 0 && !state?.running && <button type="button" className="acq-mini is-go" disabled={Boolean(pending)} onClick={() => api && void run("resume", () => api.resume(), "继续执行排队的动作。")}><Play size={18} />继续执行</button>}
+          {queued > 0 && <button type="button" className="acq-mini" title="取消排队" aria-label="取消排队" disabled={Boolean(pending)} onClick={() => api && window.confirm(`取消 ${queued} 个还没做的动作？`) && void run("cancel", () => api.cancelQueued())}><ListX size={18} /></button>}
+          <button type="button" className="acq-mini" title="每天上限" aria-label="每天上限" onClick={() => setCapsDraft(capsDraft ? undefined : state?.caps)}><Settings2 size={18} /></button>
         </div>
       </div>
       {capsDraft && <div className="acq-caps">
@@ -208,42 +219,33 @@ export function AcquisitionPage() {
         <button type="button" className="secondary-button" disabled={Boolean(pending)} onClick={() => api && void run("caps", async () => { const result = await api.saveCaps(capsDraft); if (result.ok) setCapsDraft(undefined); return result; }, "上限已保存。")}>保存</button>
         <small>上限设得越高，被平台限制的可能越大。平台一提示频繁，这个账号当天就会停下。</small>
       </div>}
-      {todayRows.length === 0 ? <p className="social-empty">今天还没有点赞或关注。</p> : <ul className="acq-today">
+      {todayRows.length > 0 && <ul className="acq-today">
         {todayRows.map(([accountId, today]) => <li key={accountId}>
-          <PlatformIcon platform={accountOf(accountId)?.platform === "douyin" ? "douyin" : "kuaishou"} size={24} /><b>{accountName(accountId)}</b>
-          {KINDS.map((kind) => <span key={kind}>{ACTION_NAME[kind]} <b>{today[kind]}</b>/{state?.caps[kind]}</span>)}
-          {today.pausedUntil && <em>平台提示频繁，今天已停下</em>}
+          <PlatformIcon platform={accountOf(accountId)?.platform === "douyin" ? "douyin" : "kuaishou"} size={28} /><b>{accountName(accountId)}</b>
+          {today.pausedUntil && <em title="平台提示频繁，今天已停下"><PauseCircle size={18} />今天已停下</em>}
+          {KINDS.map((kind) => { const Icon = ACTION_ICON[kind], cap = state?.caps[kind] || 0; return <span key={kind} className={`acq-meter is-${kind}`} title={`${ACTION_NAME[kind]} ${today[kind]}/${cap}`}><Icon size={20} /><i><i style={{ width: `${cap ? Math.min(100, today[kind] / cap * 100) : 0}%` }} /></i><b>{today[kind]}</b></span>; })}
         </li>)}
       </ul>}
-      {unknown.length > 0 && <div className="acq-unknown" role="alert">
-        <b>{unknown.length} 个动作结果不明</b><span>已经点下，但没等到平台确认。请到平台上看一下，再告诉软件结果；软件不会自己重做。</span>
-        <ul>{unknown.slice(0, 20).map((action) => <li key={action.id}>
-          <span>{ACTION_NAME[action.kind]} · {action.target.userName || action.target.videoTitle || action.target.videoId} · {clock(action.clickedAt)}</span>
-          <button type="button" className="acq-mini" onClick={() => api && void run(`open-${action.id}`, () => api.openLead(action.id))}><ExternalLink size={14} />{action.kind === "follow" ? "看主页" : "去看看"}</button>
-          <button type="button" className="acq-mini is-go" disabled={Boolean(pending)} onClick={() => api && void run(`ok-${action.id}`, () => api.resolveAction(action.id, "done"))}>已成功</button>
-          <button type="button" className="acq-mini" disabled={Boolean(pending)} onClick={() => api && void run(`no-${action.id}`, () => api.resolveAction(action.id, "failed"))}>没成功</button>
-        </li>)}</ul>
-      </div>}
     </section>}
 
     </div>
     <section className="acq-card" aria-labelledby="acq-leads">
-      <div className="acq-sec"><h2 id="acq-leads">找到 {counts.all} 个可能想买的人</h2><span>{counts.new} 个还没联系</span>
+      <div className="acq-sec"><h2 id="acq-leads">找到 {counts.all} 人</h2>
         <div className="acq-filters">
           <select value={taskFilter} onChange={(event) => setTaskFilter(event.target.value)} aria-label="按任务看"><option value="">全部任务</option>{state?.tasks.map((task) => <option key={task.id} value={task.id}>{task.name}</option>)}</select>
           <div className="acq-seg" role="radiogroup" aria-label="按状态看">{(["new", "contacted", "ignored", "all"] as const).map((key) => <button type="button" role="radio" aria-checked={filter === key} key={key} className={filter === key ? "is-on" : ""} onClick={() => setFilter(key)}>{key === "all" ? "全部" : LEAD_STATUS[key]}</button>)}</div>
-          <button type="button" className="secondary-button" disabled={!counts.all || Boolean(pending)} onClick={() => api && void run("export", async () => { const result = await api.exportCsv(taskFilter); if (result.ok && result.state?.exported) setNotice("线索已导出成表格。"); return result; })}><Download size={15} />导出表格</button>
+          <button type="button" className="acq-mini" title="导出表格" aria-label="导出表格" disabled={!counts.all || Boolean(pending)} onClick={() => api && void run("export", async () => { const result = await api.exportCsv(taskFilter); if (result.ok && result.state?.exported) setNotice("线索已导出成表格。"); return result; })}><Download size={18} /></button>
         </div>
       </div>
       {signalCounts.length > 0 && <div className="acq-intents" role="radiogroup" aria-label="按意向看">
         <button type="button" role="radio" aria-checked={!signalFilter} className={!signalFilter ? "is-on" : ""} onClick={() => setSignalFilter("")}>全部 {baseLeads.length}</button>
-        {shownSignals.map(([signal, count], index) => <button type="button" role="radio" key={signal} aria-checked={signalFilter === signal} className={`is-tone-${index % 4}${signalFilter === signal ? " is-on" : ""}`} onClick={() => setSignalFilter(signalFilter === signal ? "" : signal)}>{signal} {count}</button>)}
+        {shownSignals.map(([signal, count], index) => <button type="button" role="radio" key={signal} aria-checked={signalFilter === signal} className={`is-tone-${index % 4}${signalFilter === signal ? " is-on" : ""}`} onClick={() => setSignalFilter(signalFilter === signal ? "" : signal)}>{(() => { const Icon = signalIcon(signal); return <Icon size={18} />; })()}{signal} {count}</button>)}
       </div>}
       {visibleLeads.length > 0 && anyActionPlatform && <div className="acq-bulk">
         <label className="acq-check"><input type="checkbox" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(visibleLeads.map((lead) => lead.id)))} />全选</label>
-        <span>已选 {pickedLeads.length} 人</span>
-        <button type="button" className="acq-mini" disabled={!pickedCan("like").length || Boolean(pending)} onClick={() => queue(pickedCan("like"), ["like"])}><Heart size={14} />点赞评论</button>
-        <button type="button" className="acq-mini" disabled={!pickedCan("follow").length || Boolean(pending)} onClick={() => queue(pickedCan("follow"), ["follow"])}><UserPlus size={14} />关注</button>
+        {pickedLeads.length > 0 && <span>{pickedLeads.length} 人</span>}
+        <button type="button" className="acq-mini" disabled={!pickedCan("like").length || Boolean(pending)} onClick={() => queue(pickedCan("like"), ["like"])}><Heart size={17} />点赞</button>
+        <button type="button" className="acq-mini" disabled={!pickedCan("follow").length || Boolean(pending)} onClick={() => queue(pickedCan("follow"), ["follow"])}><UserPlus size={17} />关注</button>
         <button type="button" className="acq-mini is-go" disabled={!pickedCan("like").length || Boolean(pending)} onClick={() => queue(pickedCan("like"), ["like", "follow"])}>点赞 + 关注</button>
       </div>}
       {visibleLeads.length === 0 ? <p className="social-empty">{counts.all ? "这个筛选下没有线索。" : "还没有。开始找客户后，问价、想买的人会出现在这里。"}</p> : <ul className="acq-leads">
@@ -252,17 +254,15 @@ export function AcquisitionPage() {
             {anyActionPlatform && <input type="checkbox" className="acq-pick" aria-label={`选择 ${lead.userName}`} disabled={!canDo(lead.platform, "like") && !canDo(lead.platform, "follow")} checked={picked.has(lead.id)} onChange={() => togglePick(lead.id)} />}
             <span className="acq-face"><CartoonAvatar seed={lead.userName || lead.id} size={52} /><span className="acq-face-badge"><PlatformIcon platform={lead.platform === "douyin" ? "douyin" : "kuaishou"} size={20} /></span></span>
             <div className="acq-lead-main">
-              <div className="acq-lead-head"><b>{lead.userName || "未知昵称"}</b>{lead.signals.map((signal) => <span key={signal} className="acq-chip">{signal}</span>)}{actChip(acts.like)}{actChip(acts.follow)}<small>{when(lead.commentAt)}{lead.region ? ` · ${lead.region}` : ""}</small></div>
-              <p>「{lead.comment}」</p>
-              <small className="acq-lead-src">搜「{lead.keyword}」找到 · 视频：{lead.videoTitle || lead.videoId}</small>
+              <div className="acq-lead-head"><b>{lead.userName || "未知昵称"}</b>{lead.signals.map(signalMark)}<small>{when(lead.commentAt)}{lead.region ? ` · ${lead.region}` : ""}</small></div>
+              <p title={lead.comment}>{lead.comment}</p>
             </div>
             <div className="acq-lead-actions">
-              <button type="button" className="acq-mini" onClick={() => api && void run(`open-${lead.id}`, () => api.openLead(lead.id))}><ExternalLink size={14} />看视频</button>
-              {canDo(lead.platform, "like") && (!acts.like || acts.like.status === "failed") && <button type="button" className="acq-mini" disabled={Boolean(pending)} onClick={() => queue([lead.id], ["like"])}><Heart size={14} />点赞</button>}
-              {canDo(lead.platform, "follow") && (!acts.follow || acts.follow.status === "failed") && <button type="button" className="acq-mini" disabled={Boolean(pending)} onClick={() => queue([lead.id], ["follow"])}><UserPlus size={14} />关注</button>}
-              {lead.status !== "contacted" && <button type="button" className="acq-mini is-go" onClick={() => api && void run(`c-${lead.id}`, () => api.setLead(lead.id, "contacted"))}><Check size={14} />已联系</button>}
-              {lead.status === "new" && <button type="button" className="acq-mini" onClick={() => api && void run(`i-${lead.id}`, () => api.setLead(lead.id, "ignored"))}>忽略</button>}
-              {lead.status !== "new" && <button type="button" className="acq-mini" onClick={() => api && void run(`n-${lead.id}`, () => api.setLead(lead.id, "new"))}>恢复</button>}
+              <button type="button" className="acq-icon" title={`看视频：${lead.videoTitle || lead.videoId}`} aria-label="看视频" onClick={() => api && void run(`open-${lead.id}`, () => api.openLead(lead.id))}><Play size={22} /></button>
+              {KINDS.map((kind) => actButton(lead, kind, acts[kind]))}
+              <i />
+              {lead.status === "new" && <button type="button" className="acq-icon" title="不要这个人" aria-label="不要这个人" onClick={() => api && void run(`i-${lead.id}`, () => api.setLead(lead.id, "ignored"))}><X size={22} /></button>}
+              {lead.status === "ignored" && <button type="button" className="acq-icon" title="恢复" aria-label="恢复" onClick={() => api && void run(`n-${lead.id}`, () => api.setLead(lead.id, acts.like?.status === "done" || acts.follow?.status === "done" ? "contacted" : "new"))}><RotateCcw size={20} /></button>}
             </div>
           </li>; })}
       </ul>}
