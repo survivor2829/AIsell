@@ -103,7 +103,8 @@ function publicView(value) {
     officialReply: typeof value.officialReply === "string" ? value.officialReply.slice(0, 4000) : "",
     // Anonymous face and nickname from the server (2026-11-18); nothing else about the person.
     ...(typeof value.avatarSeed === "string" && /^[a-f0-9]{12}$/u.test(value.avatarSeed) ? { avatarSeed: value.avatarSeed } : {}),
-    ...(typeof value.nickname === "string" && PUBLIC_NICKNAME.test(value.nickname) ? { nickname: value.nickname } : {}) };
+    ...(typeof value.nickname === "string" && PUBLIC_NICKNAME.test(value.nickname) ? { nickname: value.nickname } : {}),
+    ...(Array.isArray(value.images) && value.images.length ? { images: value.images.filter((index) => Number.isInteger(index) && index >= 0 && index < 4).slice(0, 4) } : {}) };
 }
 function createFeedbackController({ rootDir, config, version, buildId, logger, safeStorage, transport, clock = Date.now,
   identity = () => null, relatedCapsules = () => [] }) {
@@ -394,6 +395,15 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
     } catch { community = { ...community, error: "暂时无法刷新公开反馈，保留最近一次内容；请稍后重试。" }; }
     notify(); return status();
   }
+  // One screenshot of a public post, as a data URL; null when it is gone or the server is older.
+  async function publicImage(value) {
+    const id = String(value?.id || ""), index = value?.index;
+    if (!network || !UUID.test(id) || !Number.isInteger(index) || index < 0 || index > 3) return null;
+    try {
+      const { jpg } = await network.request(`/v1/feedback/public/image?id=${id}&index=${index}`, { maxBytes: 3 * 1024 * 1024 });
+      return typeof jpg === "string" && jpg.startsWith("/9j/") && /^[A-Za-z0-9+/]+={0,2}$/u.test(jpg) ? "data:image/jpeg;base64," + jpg : null;
+    } catch { return null; }
+  }
   let communityStats = null;
   async function publicStats() {
     try {
@@ -420,7 +430,7 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
     timer = setInterval(() => void flush().catch(() => {}), 15_000); timer.unref?.();
   }
   function stop() { stopped = true; clearInterval(timer); network?.close?.(); }
-  return { status, submit, retry, refresh, publicList, publicStats, withdraw, saveDraft, setNickname, dismissNicknamePrompt, start, stop, flush,
+  return { status, submit, retry, refresh, publicList, publicImage, publicStats, withdraw, saveDraft, setNickname, dismissNicknamePrompt, start, stop, flush,
     onUpdate(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
 }
 module.exports = { createFeedbackController };

@@ -362,6 +362,7 @@ async function preloadCheck() {
     posted.push({ route, body: options.body });
     if (route === "/v1/feedback") return { id: options.body.id, status: "pending", receivedAt: 1, updatedAt: 1 };
     if (route === "/v1/feedback/images") return { ok: true, index: options.body.index };
+    if (route.startsWith("/v1/feedback/public/image")) return { jpg: route.endsWith("index=0") ? "/9j/4AAB" : "PHN2Zy8+" };
     throw Object.assign(new Error("not_found"), { code: "not_found" });
   } };
   const controller = createFeedbackController({ rootDir: root, transport: network, version: "1.0.0", buildId: "x",
@@ -377,6 +378,11 @@ async function preloadCheck() {
     assert.equal(sent.images, 2, "客户贴的截图张数要报给服务器");
     assert.equal(sent.context.page, "publish", "在哪个页面吐槽的要带上");
     assert.deepEqual(posted.filter((item) => item.route === "/v1/feedback/images").map((item) => item.body.index), [0, 1], "每张截图都真的传了");
+    // 大家的声音里看截图：只收 JPEG，编号不对不发请求。
+    assert.equal(await api.publicImage(draft.id, 0), "data:image/jpeg;base64,/9j/4AAB");
+    assert.equal(await api.publicImage(draft.id, 1), null);
+    const before = posted.length;
+    assert.equal(await api.publicImage("../x", 0), null); assert.equal(await api.publicImage(draft.id, 9), null); assert.equal(posted.length, before);
   } finally { controller.stop(); fs.rmSync(root, { recursive: true, force: true }); }
 }
 

@@ -286,6 +286,28 @@ class ServiceTest(unittest.TestCase):
                                     "without the server key the persona cannot be recomputed from an install id")
                 again = get(origin, "/v1/feedback/public?offset=0&limit=99")["items"][0]
                 self.assertEqual((again["avatarSeed"], again["nickname"]), (persona["avatarSeed"], persona["nickname"]), "stable per computer")
+                # 2026-12-01: screenshots of a public post are public; private, hidden and withdrawn ones are not.
+                import base64 as b64
+                for feedback_id in (community["id"], private["id"]):
+                    folder = store.feedback_image_root / feedback_id
+                    folder.mkdir(parents=True)
+                    (folder / "0.jpg").write_bytes(bytes([0xFF, 0xD8, 0xFF, 0xE0]))
+                def picture(feedback_id, index=0):
+                    try:
+                        return get(origin, f"/v1/feedback/public/image?id={feedback_id}&index={index}")
+                    except urllib.error.HTTPError as error:
+                        return error.code
+                def hide(hidden):
+                    post(admin_origin, "/api/feedback/status", {"id": community["id"], "status": "pending", "officialReply": "", "hidden": hidden}, True)
+                self.assertEqual(get(origin, "/v1/feedback/public")["items"][0]["images"], [0])
+                self.assertEqual(picture(community["id"])["jpg"], b64.b64encode(bytes([0xFF, 0xD8, 0xFF, 0xE0])).decode())
+                self.assertEqual(picture(community["id"], 1), 404)
+                self.assertEqual(picture(private["id"]), 404)
+                self.assertEqual(picture("../../etc"), 400)
+                hide(True)
+                self.assertEqual(picture(community["id"]), 404)
+                hide(False)
+                self.assertEqual(picture(community["id"])["jpg"][:4], "/9j/")
                 initial_time = visible["items"][0]["updatedAt"]
                 post(admin_origin, "/api/feedback/status", {"id": community["id"], "status": "in_progress", "officialReply": "已复现，下一版修复", "hidden": False}, True)
                 visible = get(origin, "/v1/feedback/public")["items"][0]

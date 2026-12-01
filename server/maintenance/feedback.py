@@ -317,8 +317,15 @@ class FeedbackStoreMixin:
                 persona["nickname"] = chosen[install_id]
             items.append({"id": row["id"], "text": body["text"], "category": body["category"], "createdAt": body["createdAt"],
                           "receivedAt": row["received"], "updatedAt": row["updated"], "status": row["status"], "officialReply": row["official_reply"],
-                          **persona})
+                          **persona, **({"images": shots} if (shots := self.feedback_image_indexes(row["id"])) else {})})
         return {"items": items, "total": total}
+
+    def public_feedback_image(self, feedback_id, index):
+        """A screenshot of a post everyone can read; withdrawn, hidden and private posts keep theirs."""
+        with self.connect() as db:
+            row = db.execute("SELECT 1 FROM feedback WHERE id=? AND visibility='public' AND hidden=0", (feedback_id,)).fetchone()
+        target = self.feedback_image_file(feedback_id, index) if row else None
+        return {"jpg": base64.b64encode(target.read_bytes()).decode()} if target else None
 
     STATS_RANKING = 100
 
