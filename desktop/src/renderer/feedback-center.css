@@ -159,25 +159,28 @@
 .board-tile.is-good i { background: var(--board-good); } .board-tile.is-warn i { background: var(--board-warn); }
 .board-tile strong { display: block; font-size: 26px; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--feedback-ink); }
 .board-tile span { font-size: 12px; color: var(--feedback-muted); }
-.board-panels { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, .9fr) minmax(0, 1.25fr); gap: 12px; align-items: stretch; }
+.board-panels { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 12px; }
 .board-panel { display: flex; flex-direction: column; margin: 0; padding: 14px 16px; border: 1px solid var(--feedback-line); border-radius: 14px; background: #fff; min-width: 0; }
 .board-panel figcaption { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; font-size: 14px; font-weight: 700; color: var(--feedback-ink); }
 .board-panel figcaption span { font-size: 12px; font-weight: 700; color: var(--board-brand); }
-.board-days { display: block; width: 100%; height: auto; margin-top: auto; }
+.board-days { display: block; width: 100%; height: auto; margin: auto 0; }
+.board-days .board-tick { font-size: 12px; }
 .board-axis { stroke: var(--feedback-line); }
 .board-tick { font-size: 9px; fill: var(--feedback-muted); }
 .board-day { fill: #f5a3a3; } .board-today { fill: var(--board-brand); }
 .board-days g:hover .board-day { fill: var(--board-brand); }
-.board-progress { display: flex; align-items: center; justify-content: center; gap: 14px; flex: 1; }
-.board-progress svg { width: 120px; flex: none; }
+.board-progress { display: flex; align-items: center; justify-content: center; gap: 22px; flex: 1; }
+.board-progress svg { width: 160px; min-width: 100px; flex: 0 1 auto; }
 .board-ring { fill: none; stroke: #f1eeec; stroke-width: 16; }
 .board-percent { font-size: 22px; font-weight: 800; fill: var(--feedback-ink); }
 .board-progress ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 13px; color: var(--feedback-ink); }
 .board-progress li { display: flex; align-items: center; gap: 6px; }
 .board-progress li i { width: 10px; height: 10px; border-radius: 3px; }
 .board-progress li strong { margin-left: 6px; font-variant-numeric: tabular-nums; }
-.board-ranking ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.board-ranking li { display: grid; grid-template-columns: 18px 28px minmax(0, 7.5em) minmax(0, 1fr) 24px; align-items: center; gap: 8px; font-size: 12px; color: var(--feedback-ink); border-radius: 8px; }
+/* Full row in columns: opening everyone makes this panel longer and leaves the charts alone. */
+.board-ranking { grid-column: 1 / -1; }
+.board-ranking ol { list-style: none; margin: 0; padding: 0; columns: 3 240px; column-gap: 28px; }
+.board-ranking li { display: grid; grid-template-columns: 18px 28px minmax(0, 7.5em) minmax(0, 1fr) 24px; align-items: center; gap: 8px; font-size: 12px; color: var(--feedback-ink); border-radius: 8px; padding: 3px 0; break-inside: avoid; }
 .board-ranking li.is-me { background: var(--brand-soft, #fff0f0); font-weight: 700; }
 .board-rank { color: var(--feedback-muted); font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
 .board-ranking li:nth-child(-n+3) .board-rank { color: var(--board-brand); }
@@ -186,5 +189,5 @@
 .board-bar span { display: block; height: 100%; border-radius: 4px; background: var(--board-brand); }
 .board-ranking strong { text-align: right; font-variant-numeric: tabular-nums; }
 .board-more { align-self: flex-start; font-size: 13px; min-height: 0; height: auto; margin-top: 8px; border: 0; background: none; padding: 4px 0; color: var(--brand-red-dark); font-weight: 700; cursor: pointer; }
-@media (max-width: 980px) { .board-panels { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .board-ranking { grid-column: 1 / -1; } }
+@media (max-width: 980px) { .board-panels { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); } .board-progress { flex-direction: column; gap: 12px; } .board-progress svg { width: 120px; } }
 @media (max-width: 640px) { .board-tiles, .board-panels { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .board-panels > * { grid-column: 1 / -1; } }

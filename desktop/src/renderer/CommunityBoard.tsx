@@ -7,7 +7,7 @@ export type CommunityStats = {
   days: { date: string; count: number }[]; ranking: { nickname: string; count: number; avatarSeed?: string }[];
 };
 
-const SHOWN = 8;
+const SHOWN = 9; // Three columns of three.
 const STATUS = [
   { key: "resolved", label: "已解决", color: "var(--board-good)" },
   { key: "in_progress", label: "处理中", color: "var(--board-info)" },
@@ -51,22 +51,22 @@ function Tile({ icon, tone, value, label }: { icon: ReactNode; tone: string; val
 }
 
 function DayBars({ days }: { days: CommunityStats["days"] }) {
-  const width = 300, height = 250, base = 226, left = 22;
+  const width = 640, height = 190, base = 166, left = 24;
   const peak = Math.max(1, ...days.map(day => day.count));
   const step = (width - left) / Math.max(1, days.length);
   const short = (date: string) => date.slice(5).replace("-", "/");
   return <svg className="board-days" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`最近 30 天共 ${days.reduce((sum, day) => sum + day.count, 0)} 条，单日最多 ${peak} 条`}>
     <line x1={left} x2={width} y1={base} y2={base} className="board-axis" />
-    <text x={left - 4} y={14} textAnchor="end" className="board-tick">{peak}</text>
+    <text x={left - 4} y={18} textAnchor="end" className="board-tick">{peak}</text>
     <text x={left - 4} y={base} textAnchor="end" className="board-tick">0</text>
     {days.map((day, index) => {
       const barHeight = day.count / peak * (base - 10);
       const x = left + index * step + 1;
       return <g key={day.date}>
         <rect x={x - 1} y={0} width={step} height={base} fill="transparent"><title>{`${short(day.date)}：${day.count} 条`}</title></rect>
-        {day.count > 0 && <rect x={x} y={base - barHeight} width={Math.max(2, step - 2)} height={barHeight} rx={Math.min(3, step / 3)}
+        {day.count > 0 && <rect x={x} y={base - barHeight} width={Math.max(2, step - 5)} height={barHeight} rx={Math.min(3, step / 3)}
           className={index === days.length - 1 ? "board-today" : "board-day"}><title>{`${short(day.date)}：${day.count} 条`}</title></rect>}
-        {(index === 0 || index === days.length - 1 || index === Math.floor(days.length / 2)) && <text x={index === days.length - 1 ? width : index === 0 ? x : x + step / 2} y={base + 16} textAnchor={index === days.length - 1 ? "end" : index === 0 ? "start" : "middle"} className="board-tick">{index === days.length - 1 ? "今天" : short(day.date)}</text>}
+        {(index === 0 || index === days.length - 1 || index === Math.floor(days.length / 2)) && <text x={index === days.length - 1 ? width : index === 0 ? x : x + step / 2} y={base + 19} textAnchor={index === days.length - 1 ? "end" : index === 0 ? "start" : "middle"} className="board-tick">{index === days.length - 1 ? "今天" : short(day.date)}</text>}
       </g>;
     })}
   </svg>;
