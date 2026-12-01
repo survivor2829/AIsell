@@ -252,7 +252,7 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
       <div className="feedback-list-toolbar"><p>{state?.enabled && <span className="feedback-nickname">{state.nickname?.value ? <>我的昵称 <strong>{state.nickname.value}</strong>{state.nickname.pending && "（联网后保存）"}</> : "还没有昵称"}<button type="button" onClick={() => setNicknameOpen(true)}>{state.nickname?.value ? "修改" : "起个名字"}</button> · </span>}共 {state?.community?.total || 0} 条{state?.community?.lastRefresh && " · 最近同步：" + date(state.community.lastRefresh)}</p><button className="secondary-button" disabled={listBusy} onClick={() => void loadPublic(state?.community?.offset || 0)}><RefreshCw size={16} />{listBusy ? "正在刷新…" : "刷新反馈"}</button></div>
       {state?.community?.error && <p className="feedback-note" role="status">{state.community.error}</p>}
       {!state?.community?.items.length ? <div className="feedback-empty"><MessageCircle size={32} /><h2>{listBusy ? "正在读取公开反馈…" : "还没有公开反馈"}</h2><p>公开分享你的想法，让大家一起看到进展。</p></div> :
-        <ol className="feedback-list is-feed">{state.community.items.map((item) => <li key={item.id} className="feedback-post"><FeedbackRecord item={item} /></li>)}</ol>}
+        <ol className="feedback-list is-feed">{state.community.items.map((item) => <li key={item.id} className={"feedback-post" + (item.images?.length ? " has-shots" : "")}><FeedbackRecord item={item} /></li>)}</ol>}
       <div className="feedback-pagination"><button className="secondary-button" disabled={listBusy || !state?.community?.offset} onClick={() => void loadPublic(Math.max(0, (state?.community?.offset || 0) - 30))}>上一页</button><span>第 {Math.floor((state?.community?.offset || 0) / 30) + 1} 页</span><button className="secondary-button" disabled={listBusy || (state?.community?.offset || 0) + 30 >= (state?.community?.total || 0)} onClick={() => void loadPublic((state?.community?.offset || 0) + 30)}>下一页</button></div>
     </div> : <div id={id + "-admin"} role="tabpanel" aria-labelledby={id + "-admin-tab"}>
       <div className="feedback-list-toolbar"><label>处理状态 <select disabled={listBusy} value={adminStatus} onChange={(event) => { setAdminPage(undefined); setAdminStatus(event.target.value); }}><option value="">全部</option><option value="pending">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option></select></label><button className="secondary-button" disabled={listBusy} onClick={() => void loadAdmin(adminPage?.offset || 0)}><RefreshCw size={16} />{listBusy ? "正在读取…" : "刷新管理列表"}</button></div>
@@ -280,7 +280,7 @@ function FeedbackRecord({ item }: { item: PublicItem }) {
       <span className={"feedback-status is-" + item.status}>{({ pending: "待处理", in_progress: "处理中", resolved: "已解决" })[item.status || "pending"]}</span></div>
     <span className={"feedback-kind is-" + item.category}>{categoryLabels[item.category] || "用户反馈"}</span>
     <p className="feedback-item-text">{item.text}</p>
-    {Boolean(item.images?.length) && <div className="feedback-shots">{item.images!.map((index) => <FeedbackShot key={index} id={item.id} index={index} />)}</div>}
+    {Boolean(item.images?.length) && <div className={"feedback-shots is-" + item.images!.length}>{item.images!.map((index) => <FeedbackShot key={index} id={item.id} index={index} />)}</div>}
     {item.officialReply && <XiaoxiReply text={item.officialReply} />}</>;
 }
 // Screenshots people attached (user 2026-12-01): read when they scroll into view, a click shows them large.
