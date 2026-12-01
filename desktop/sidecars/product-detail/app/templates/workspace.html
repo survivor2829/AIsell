@@ -355,10 +355,10 @@
        避免硬写两列在右栏变宽时变得过宽且丑。 */
     .style-picker { margin-top: 14px; }
     .style-picker-title { font-size: 13px; font-weight: 700; color: var(--color-text); margin-bottom: 8px; }
-    .style-picker-title span { margin-left: 6px; font-weight: 500; color: var(--color-text-muted); }
+    .style-picker-title span { margin-left: 6px; font-weight: 500; color: var(--color-text); }
     /* A palette, nothing else (user 2026-12-01): one dot per scheme, its three colours by their share. */
-    .style-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; justify-items: center; }
-    .style-card { width: 40px; height: 40px; padding: 0; border: 1px solid rgba(15, 23, 42, .16); border-radius: 50%; cursor: pointer; outline: 2px solid transparent; outline-offset: 3px; background: conic-gradient(var(--c1) 0 50%, var(--c2) 0 75%, var(--c3) 0); }
+    .style-grid { display: grid; grid-template-columns: repeat(auto-fill, 40px); gap: 14px 18px; padding: 4px; }
+    .style-card { width: 40px; height: 40px; padding: 0; border: 1px solid rgba(15, 23, 42, .16); border-radius: 50%; cursor: pointer; outline: 2px solid transparent; outline-offset: 3px; background: conic-gradient(var(--c1) 0 60%, var(--c2) 0 88%, var(--c3) 0); }
     .style-card.is-random { background: conic-gradient(#e5484d, #f5a524, #46a758, #3e83dd, #8e4ec6, #e5484d); }
     .style-card:hover { border-color: rgba(15, 23, 42, .45); }
     .style-card:focus-visible, .style-card[aria-pressed="true"] { outline-color: var(--color-primary); }
@@ -695,7 +695,7 @@
         <div class="style-grid" role="group" aria-label="配色">
         <button type="button" class="style-card is-random" data-style="random" data-name="随机" title="随机" aria-label="随机配色" aria-pressed="true" onclick="selectRefineStyle('random')"></button>
         {% for scheme in style_schemes %}{% set base, mid, accent = scheme.swatches %}
-        <button type="button" class="style-card" data-style="{{ scheme.id }}" data-name="{{ scheme.label }}" title="{{ scheme.label }}" aria-label="{{ scheme.label }}：{{ scheme.line }}" aria-pressed="false" style="--c1:{{ base }};--c2:{{ mid }};--c3:{{ accent }}" onclick="selectRefineStyle('{{ scheme.id }}')"></button>
+        <button type="button" class="style-card" data-style="{{ scheme.id }}" data-name="{{ scheme.label }}" title="{{ scheme.label }}：{{ scheme.line }}" aria-label="{{ scheme.label }}：{{ scheme.line }}" aria-pressed="false" style="--c1:{{ base }};--c2:{{ mid }};--c3:{{ accent }}" onclick="selectRefineStyle('{{ scheme.id }}')"></button>
         {% endfor %}
         </div>
         <p class="style-result" id="style_result" role="status" hidden></p>
@@ -703,7 +703,7 @@
       <button class="btn-generate" id="btn_ai_html_v2" type="button" onclick="generateAiHtmlV2()" data-desktop-paid-ready="true" style="margin-top:14px; background:linear-gradient(135deg,#10b981,#059669); border:none; box-shadow:0 2px 6px rgba(15,23,42,0.18);">
         🎨 AI精修（专业版）
       </button>
-      <p class="text-hint" style="margin-top:8px; color:#047857;">详情图 8–15 张，主图 3 张，按张扣算力</p>
+      <p class="text-hint" style="margin-top:8px; color:#047857;">详情图 8–15 张、主图 3 张，按张扣算力；白底图免费。产品颜色不变</p>
       {% else %}
       <button class="btn-generate" id="btn_ai_html_v2" type="button" disabled aria-disabled="true" data-desktop-paid-disabled="true" style="margin-top:14px; background:#d1d5db; border:none; box-shadow:none; cursor:not-allowed;">
         🎨 AI精修（尚未配置）
@@ -923,10 +923,20 @@
   function selectedRefineStyleName() {
     return document.querySelector(`.style-card[data-style="${selectedRefineStyle}"]`)?.dataset.name || '';
   }
+  // The name follows the dot under the pointer or focus, and goes back to the chosen one.
+  function peekStyle(event) {
+    const name = document.getElementById('style_name');
+    if (name) name.textContent = event?.target.closest?.('.style-card')?.dataset.name || selectedRefineStyleName();
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    const grid = document.querySelector('.style-grid');
+    for (const type of ['focusin', 'mouseover']) grid?.addEventListener(type, peekStyle);
+    for (const type of ['focusout', 'mouseout']) grid?.addEventListener(type, () => peekStyle());
+  });
   function showRefineStyleResult(label, drawn = false) {
     const result = document.getElementById('style_result');
     if (!result || !label) return;
-    result.textContent = `配色：${label}`;
+    result.textContent = `${drawn ? '这一套随机到' : '这一套用'}：${label}`;
     result.hidden = false;
   }
   let currentThemeId = 'classic-red';
