@@ -272,7 +272,7 @@ export function CreativeStudioPage({
     if (!content?.productions) {
       setTasksError("读取创作任务失败：当前页面没有连接到内容引擎，请重启应用后重试。");
       setEngineError("内容引擎接口不可用");
-      setBailianError("火山方舟配置状态读取失败");
+      setBailianError("云端服务状态读取失败");
       setLoading(false);
       setRefreshing(false);
       return;
@@ -317,7 +317,7 @@ export function CreativeStudioPage({
       const message = bailianRequest.status === "rejected"
         ? bailianRequest.reason instanceof Error ? bailianRequest.reason.message : "未知错误"
         : resultMessage(bailianRequest.value, "未知错误");
-      setBailianError(`火山方舟配置状态读取失败：${message}`);
+      setBailianError(`云端服务状态读取失败：${message}`);
     }
 
     setLastUpdatedAt(new Date());

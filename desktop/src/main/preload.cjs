@@ -1,4 +1,7 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer: electronRenderer } = require("electron");
+const { plainRenderer } = require("../shared/plain-words.cjs");
+// Everything the page receives passes here: errors lose the names of our AI suppliers.
+const ipcRenderer = plainRenderer(electronRenderer);
 const {
   createMomentsCampaignApi,
   createMomentsPublishApi,
