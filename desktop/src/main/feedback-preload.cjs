@@ -6,6 +6,7 @@ function createFeedbackApi(ipcRenderer) {
     images: Array.isArray(value?.images) ? value.images.map(String) : [] });
   return {
     publicList: (offset) => ipcRenderer.invoke("feedback:publicList", offset),
+    publicImage: (id, index) => ipcRenderer.invoke("feedback:publicImage", { id: String(id || ""), index: Number(index) }),
     publicStats: () => ipcRenderer.invoke("feedback:publicStats"),
     withdraw: (id) => ipcRenderer.invoke("feedback:withdraw", String(id || "")),
     adminAvailable: () => ipcRenderer.invoke("feedback:adminAvailable"),

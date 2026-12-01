@@ -16,7 +16,7 @@ type FeedbackItem = {
   status: "pending" | "in_progress" | "resolved" | null; receivedAt: number | null; updatedAt: number | null;
   error: string; retryable: boolean; visibility: "public" | "private"; hidden: boolean; officialReply: string;
 };
-type PublicItem = Pick<FeedbackItem, "id" | "text" | "category" | "createdAt" | "receivedAt" | "updatedAt" | "status" | "officialReply"> & { avatarSeed?: string; nickname?: string };
+type PublicItem = Pick<FeedbackItem, "id" | "text" | "category" | "createdAt" | "receivedAt" | "updatedAt" | "status" | "officialReply"> & { avatarSeed?: string; nickname?: string; images?: number[] };
 type Community = { items: PublicItem[]; total: number; offset: number; lastRefresh: string; error: string };
 type AdminItem = PublicItem & { visibility: string; hidden: boolean; diagnostics: unknown[]; diagnosticsExpired: boolean };
 type AdminPage = { items: AdminItem[]; total: number; offset: number };
@@ -25,7 +25,7 @@ type Result = { ok: boolean; data?: FeedbackState; error?: string };
 declare global {
   interface Window {
     xiaoxiFeedback?: {
-      publicList(offset: number): Promise<Result>; publicStats(): Promise<{ ok: boolean; data?: CommunityStats | null }>; withdraw(id: string): Promise<Result>;
+      publicList(offset: number): Promise<Result>; publicImage?(id: string, index: number): Promise<{ ok: boolean; data?: string | null }>; publicStats(): Promise<{ ok: boolean; data?: CommunityStats | null }>; withdraw(id: string): Promise<Result>;
       adminAvailable(): Promise<{ ok: boolean; data?: { available: boolean } }>;
       adminList(value: { offset: number; status: string }): Promise<{ ok: boolean; data?: AdminPage; error?: string }>;
       adminUpdate(value: { id: string; status: string; officialReply: string; hidden: boolean }): Promise<{ ok: boolean; error?: string }>;
@@ -55,6 +55,10 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
 }) {
   const [state, setState] = useState<FeedbackState>();
   const [draft, setDraft] = useState<Draft>();
+  // Kept outside the list: a refresh that replaces the posts must not close the picture someone is looking at.
+  const [zoom, setZoom] = useState("");
+  const zoomRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (zoom && !zoomRef.current?.open) zoomRef.current?.showModal(); }, [zoom]);
   const [stats, setStats] = useState<CommunityStats | null>(null);
   const [tab, setTab] = useState<"compose" | "mine" | "community" | "admin">("compose");
   const [adminAvailable, setAdminAvailable] = useState(false);
@@ -200,7 +204,7 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
     } catch (reason) { setError(String((reason as Error)?.message || reason)); }
     finally { setBusy(false); }
   }
-  return <section className="page feedback-center">
+  return <section className={"page feedback-center" + (tab === "community" ? " is-community" : "")}>
     <div className="page-head feedback-heading"><div><h1>吐槽中心</h1><p>哪里不好用，哪里还可以更好，都可以在这里告诉我们。</p></div></div>
     <div className="feedback-tabs" role="tablist" aria-label="反馈功能" onKeyDown={(event) => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -230,7 +234,7 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
         <fieldset className="feedback-categories feedback-visibility" disabled={busy || !draft}><legend>谁可以看到这条反馈？</legend>
           <label className={draft?.visibility === "public" ? "is-selected" : ""}><input type="radio" name={id + "-visibility"} checked={draft?.visibility === "public"} onChange={() => edit({ visibility: "public" })} />公开到大家的声音</label>
           <label className={draft?.visibility === "private" ? "is-selected" : ""}><input type="radio" name={id + "-visibility"} checked={draft?.visibility === "private"} onChange={() => edit({ visibility: "private" })} />仅开发者可见</label>
-          <p className="feedback-note">{draft?.visibility === "private" ? "文字和回复仅你与开发者可见。" : "文字、类型、时间、处理进度和官方回复会公开。请勿填写个人隐私；提交后可撤回公开。"}</p>
+          <p className="feedback-note">{draft?.visibility === "private" ? "文字和回复仅你与开发者可见。" : "文字、截图、类型、时间、处理进度和官方回复会公开。截图里有手机号、聊天等隐私请选“仅开发者可见”；提交后可撤回公开。"}</p>
         </fieldset>
         <div className="feedback-submit-row"><p>提交后可在「我的反馈」查看处理进度。</p><button className="primary-button" type="submit" disabled={busy || !draft?.text.trim()}><Send size={16} />{busy ? "正在保存…" : "提交反馈"}</button></div>
       </form>
@@ -252,7 +256,7 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
       <div className="feedback-list-toolbar"><p>{state?.enabled && <span className="feedback-nickname">{state.nickname?.value ? <>我的昵称 <strong>{state.nickname.value}</strong>{state.nickname.pending && "（联网后保存）"}</> : "还没有昵称"}<button type="button" onClick={() => setNicknameOpen(true)}>{state.nickname?.value ? "修改" : "起个名字"}</button> · </span>}共 {state?.community?.total || 0} 条{state?.community?.lastRefresh && " · 最近同步：" + date(state.community.lastRefresh)}</p><button className="secondary-button" disabled={listBusy} onClick={() => void loadPublic(state?.community?.offset || 0)}><RefreshCw size={16} />{listBusy ? "正在刷新…" : "刷新反馈"}</button></div>
       {state?.community?.error && <p className="feedback-note" role="status">{state.community.error}</p>}
       {!state?.community?.items.length ? <div className="feedback-empty"><MessageCircle size={32} /><h2>{listBusy ? "正在读取公开反馈…" : "还没有公开反馈"}</h2><p>公开分享你的想法，让大家一起看到进展。</p></div> :
-        <ol className="feedback-list is-feed">{state.community.items.map((item) => <li key={item.id} className="feedback-post"><FeedbackRecord item={item} /></li>)}</ol>}
+        <ol className="feedback-list is-feed">{state.community.items.map((item) => <li key={item.id} className={"feedback-post" + (item.images?.length ? " has-shots" : "")}><FeedbackRecord item={item} onZoom={setZoom} /></li>)}</ol>}
       <div className="feedback-pagination"><button className="secondary-button" disabled={listBusy || !state?.community?.offset} onClick={() => void loadPublic(Math.max(0, (state?.community?.offset || 0) - 30))}>上一页</button><span>第 {Math.floor((state?.community?.offset || 0) / 30) + 1} 页</span><button className="secondary-button" disabled={listBusy || (state?.community?.offset || 0) + 30 >= (state?.community?.total || 0)} onClick={() => void loadPublic((state?.community?.offset || 0) + 30)}>下一页</button></div>
     </div> : <div id={id + "-admin"} role="tabpanel" aria-labelledby={id + "-admin-tab"}>
       <div className="feedback-list-toolbar"><label>处理状态 <select disabled={listBusy} value={adminStatus} onChange={(event) => { setAdminPage(undefined); setAdminStatus(event.target.value); }}><option value="">全部</option><option value="pending">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option></select></label><button className="secondary-button" disabled={listBusy} onClick={() => void loadAdmin(adminPage?.offset || 0)}><RefreshCw size={16} />{listBusy ? "正在读取…" : "刷新管理列表"}</button></div>
@@ -264,6 +268,7 @@ export function FeedbackCenter({ appVersion, edition, buildId, context }: {
       {diagnosticsOpen && <Suspense fallback={<p className="feedback-note">正在读取诊断工具…</p>}><Diagnostics appVersion={appVersion} edition={edition} buildId={buildId} /></Suspense>}
     </details>}
     {nicknameOpen && !state?.nickname?.prompt && <NicknameDialog current={state?.nickname} onClose={() => setNicknameOpen(false)} />}
+    <dialog ref={zoomRef} className="feedback-shot-view" onClick={() => zoomRef.current?.close()} onClose={() => setZoom("")}>{zoom && <img src={zoom} alt="截图大图" />}</dialog>
   </section>;
 }
 
@@ -274,13 +279,55 @@ export function XiaoxiReply({ text }: { text: string }) {
 }
 // One public post as a card (design A, 2026-11-18, after the user's mini program 信息广场): an anonymous
 // cartoon face and nickname, the kind and the progress as coloured labels, the words large.
-function FeedbackRecord({ item }: { item: PublicItem }) {
+function FeedbackRecord({ item, onZoom }: { item: PublicItem; onZoom?: (src: string) => void }) {
   const name = item.nickname || "热心的用户";
   return <><div className="feedback-post-head"><CartoonAvatar seed={item.avatarSeed || item.id} size={52} /><div className="feedback-post-who"><strong>{name}</strong><span>{date(item.createdAt)}</span></div>
       <span className={"feedback-status is-" + item.status}>{({ pending: "待处理", in_progress: "处理中", resolved: "已解决" })[item.status || "pending"]}</span></div>
     <span className={"feedback-kind is-" + item.category}>{categoryLabels[item.category] || "用户反馈"}</span>
     <p className="feedback-item-text">{item.text}</p>
+    {onZoom && Boolean(item.images?.length) && <div className={"feedback-shots is-" + item.images!.length}>{item.images!.map((index) => <FeedbackShot key={index} id={item.id} index={index} onZoom={onZoom} />)}</div>}
     {item.officialReply && <XiaoxiReply text={item.officialReply} />}</>;
+}
+// Screenshots people attached (user 2026-12-01): read when they scroll into view, a click shows them large.
+// The last used ones stay in memory, up to about a page of them.
+const shotCache = new Map<string, string>();
+const SHOT_CACHE_CHARS = 64 * 1024 * 1024;
+function readShot(key: string) {
+  const src = shotCache.get(key) || "";
+  if (src) { shotCache.delete(key); shotCache.set(key, src); }
+  return src;
+}
+function keepShot(key: string, src: string) {
+  shotCache.delete(key); shotCache.set(key, src);
+  let total = 0;
+  for (const value of shotCache.values()) total += value.length;
+  for (const [old, value] of shotCache) { if (total <= SHOT_CACHE_CHARS || old === key) break; shotCache.delete(old); total -= value.length; }
+}
+function FeedbackShot({ id, index, onZoom }: { id: string; index: number; onZoom: (src: string) => void }) {
+  const key = id + "/" + index;
+  const [src, setSrc] = useState(() => readShot(key));
+  const [failed, setFailed] = useState(false);
+  const [gone, setGone] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (src || failed || gone || !button.current) return;
+    let active = true;
+    const seen = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      seen.disconnect();
+      void Promise.resolve(window.xiaoxiFeedback?.publicImage?.(id, index)).then((result) => {
+        if (!active) return;
+        if (result?.ok && result.data === "") { setGone(true); return; }
+        if (!result?.ok || !result.data) { setFailed(true); return; }
+        keepShot(key, result.data); setSrc(result.data);
+      }, () => { if (active) setFailed(true); });
+    }, { rootMargin: "200px" });
+    seen.observe(button.current);
+    return () => { active = false; seen.disconnect(); };
+  }, [id, index, key, src, failed, gone]);
+  if (gone) return null;
+  if (failed) return <button type="button" className="feedback-shot is-gone" onClick={() => setFailed(false)}>重新加载</button>;
+  return <button ref={button} type="button" className={"feedback-shot" + (src ? "" : " is-loading")} aria-label={`看大图 ${index + 1}`} disabled={!src} onClick={() => onZoom(src)}>{src ? <img src={src} alt={`截图 ${index + 1}`} /> : "加载中…"}</button>;
 }
 function AdminRecord({ item, onSaved }: { item: AdminItem; onSaved(): void }) {
   const [status, setStatus] = useState(item.status || "pending");

@@ -64,6 +64,7 @@ export function FeedbackQuickDialog({ page, pageTitle, onClose, onOpenCenter }: 
           <FeedbackImages images={images} onChange={(next) => edit({ images: next })} disabled={!draft || busy} add={shots.add} note={shots.note} />
           <div className="fbq-options">
             <label><input type="checkbox" checked={draft?.visibility === "private"} disabled={!draft || busy} onChange={(event) => edit({ visibility: event.target.checked ? "private" : "public" })} />仅开发者可见</label>
+            {images.length > 0 && draft?.visibility !== "private" && <span className="fbq-public-note">截图会公开，大家都能看到</span>}
           </div>
           {error && <p className="fbq-error" role="alert">{error}</p>}
           <div className="fbq-actions"><span>{Array.from(draft?.text || "").length} / 2000</span>

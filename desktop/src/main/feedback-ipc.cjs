@@ -1,5 +1,5 @@
 function registerFeedbackIpc({ ipcMain, controller, admin, getMainWindow }) {
-  for (const [name, action] of Object.entries({ status: () => controller.status(), publicList: (value) => controller.publicList(value), publicStats: () => controller.publicStats(), withdraw: (value) => controller.withdraw(String(value || "")),
+  for (const [name, action] of Object.entries({ status: () => controller.status(), publicList: (value) => controller.publicList(value), publicImage: (value) => controller.publicImage(value), publicStats: () => controller.publicStats(), withdraw: (value) => controller.withdraw(String(value || "")),
     adminAvailable: () => admin?.available() || { available: false }, adminList: (value) => admin.list(value), adminUpdate: (value) => admin.update(value), submit: (value) => controller.submit(value),
     refresh: () => controller.refresh(), retry: (value) => controller.retry(String(value || "")), saveDraft: (value) => controller.saveDraft(value),
     setNickname: (value) => controller.setNickname(String(value || "")), dismissNicknamePrompt: () => controller.dismissNicknamePrompt() })) {

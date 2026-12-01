@@ -245,6 +245,7 @@ GATEWAY_RATE_LIMITS = (1200, 240)
 DEFAULT_RATE_LIMITS = (1500, 300)
 # Reading the public feedback list has its own allowance, so uploads never crowd it out.
 PUBLIC_FEEDBACK_RATE_LIMITS = (600, 120)
+PUBLIC_IMAGE_RATE_LIMITS = (1800, 600)
 
 
 class Server(ThreadingHTTPServer):
@@ -706,6 +707,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, self.server.store.public_feedback(int(offset), int(limit)))
             except Exception:
                 return self.reply(503, {"error": "unavailable"})
+        if route == "/v1/feedback/public/image":
+            # Its own allowance: scrolling past pictures must not shut anyone out of the list.
+            limit = self.server.rate_limit(self.client_address[0], PUBLIC_IMAGE_RATE_LIMITS, ":public-image")
+            if not limit["allowed"]:
+                return self.reply(
+                    429,
+                    {"error": "rate_limit", "scope": limit["scope"]},
+                    {"X-Xiaoxi-Error-Origin": "maintenance_rate_limit", "Retry-After": str(limit["retry_after"])},
+                )
+            query = parse_qs(urlsplit(self.path).query)
+            feedback_id, index = query.get("id", [""])[0], query.get("index", [""])[0]
+            if not re.fullmatch(r"[a-f0-9-]{36}", feedback_id) or not re.fullmatch(r"[0-9]", index):
+                return self.reply(400, {"error": "invalid_query"})
+            try:
+                picture = self.server.store.public_feedback_image(feedback_id, index)
+            except Exception:
+                return self.reply(503, {"error": "unavailable"})
+            return self.reply(200, picture) if picture else self.reply(404, {"error": "not_found"})
         if route == "/v1/feedback/stats":
             limit = self.server.rate_limit(self.client_address[0], PUBLIC_FEEDBACK_RATE_LIMITS, ":public")
             if not limit["allowed"]:
