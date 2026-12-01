@@ -18,6 +18,7 @@ assert.ok(!allowed('http://www.douyin.com/', 'douyin'));
 assert.equal(routeFor('douyin', 'https://www.douyin.com/aweme/v1/web/search/item/?keyword=a').kind, 'search');
 assert.equal(routeFor('douyin', 'https://www.douyin.com/aweme/v1/web/comment/list/?aweme_id=1').kind, 'comments');
 assert.equal(routeFor('xiaohongshu', 'https://edith.xiaohongshu.com/api/sns/web/v1/search/notes').kind, 'search');
+assert.equal(routeFor('xiaohongshu', 'https://so.xiaohongshu.com/api/sns/web/v2/search/notes').kind, 'search');
 assert.equal(routeFor('douyin', 'https://www.douyin.com/aweme/v1/web/user/profile/self/'), null);
 
 const now = Date.now();
@@ -58,13 +59,13 @@ const responses = {
   'douyin:search': ['https://www.douyin.com/aweme/v1/web/search/item/', douyinSearch],
   'douyin:video': ['https://www.douyin.com/aweme/v1/web/comment/list/', { comments: [{ text: '多少钱' }, { text: '能租吗' }, { text: '在哪买' }, { text: '拍得好' }] }]
 };
-const visited = [];
+const visited = [], paused = new Set(), continued = new Set();
 class FakeWindow extends EventEmitter {
   constructor(options) {
     super(); this.destroyed = false; this.shown = false; this.title = options.title;
     const dbg = new EventEmitter(); dbg.attach = () => {}; this.bodies = new Map();
-    dbg.sendCommand = async (method, params) => method === 'Network.getResponseBody' ? { body: JSON.stringify(this.bodies.get(params.requestId)), base64Encoded: false } : {};
-    this.webContents = Object.assign(new EventEmitter(), { debugger: dbg, setWindowOpenHandler() {}, stop() {},
+    dbg.sendCommand = async (method, params) => method === 'Fetch.enable' ? void (this.enabled = params.patterns) : method === 'Fetch.continueRequest' ? void continued.add(params.requestId) : method === 'Fetch.getResponseBody' ? { body: JSON.stringify(this.bodies.get(params.requestId)), base64Encoded: false } : {};
+    this.webContents = Object.assign(new EventEmitter(), { debugger: dbg, setWindowOpenHandler() {}, stop() {}, isDestroyed: () => this.destroyed,
       executeJavaScript: async (code) => code.includes('inspectBlock') || code.includes('verification') ? { verification: false, login: this.title.startsWith('小红书') } : undefined });
   }
   isDestroyed() { return this.destroyed; } destroy() { this.destroyed = true; } show() { this.shown = true; } focus() {}
@@ -75,8 +76,8 @@ class FakeWindow extends EventEmitter {
     const [apiUrl, body] = responses[key]; const id = String(Math.random());
     this.bodies.set(id, body);
     const dbg = this.webContents.debugger;
-    dbg.emit('message', {}, 'Network.responseReceived', { requestId: id, response: { url: apiUrl, status: 200 } });
-    dbg.emit('message', {}, 'Network.loadingFinished', { requestId: id, encodedDataLength: 1000 });
+    assert.ok(this.enabled.every((x) => x.requestStage === 'Response'), '只在响应到达时读，不改请求');
+    for (const [requestId, method] of [[`${id}-pre`, 'OPTIONS'], [id, 'GET']]) { paused.add(requestId); dbg.emit('message', {}, 'Fetch.requestPaused', { requestId, responseStatusCode: 200, request: { url: apiUrl, method } }); }
   }
 }
 const fakeSession = { fromPartition: (name) => { assert.match(name, /^persist:narration-source-(douyin|xiaohongshu)$/); return Object.assign(new EventEmitter(), { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} }); } };
@@ -90,7 +91,9 @@ const events = [];
   const result = await instance.scan({ industryIds: ['cleaning', 'property'], platforms: ['douyin', 'xiaohongshu'], days: 30 });
   global.setTimeout = realTimeout;
 
-  assert.ok(visited.every((url) => /^https:\/\/www\.(douyin|xiaohongshu)\.com\//.test(url)), '只打开官方页面');
+  assert.equal(visited[0], 'about:blank', '先有渲染进程，调试命令才有回应');
+  assert.deepEqual([...continued].sort(), [...paused].sort(), '每个停下的响应都原样放行');
+  assert.ok(visited.filter((url) => url !== 'about:blank').every((url) => /^https:\/\/www\.(douyin|xiaohongshu)\.com\//.test(url)), '只打开官方页面');
   const dyStatus = result.platforms.find((p) => p.platform === 'douyin');
   const xhsStatus = result.platforms.find((p) => p.platform === 'xiaohongshu');
   assert.equal(dyStatus.status, 'ok');

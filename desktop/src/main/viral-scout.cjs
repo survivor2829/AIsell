@@ -13,7 +13,7 @@ const problem = (code, message) => Object.assign(new Error(message), { code });
 const PLATFORMS = {
   douyin: { name: '抖音', hosts: ['www.douyin.com', 'douyin.com'], search: (q) => `https://www.douyin.com/search/${encodeURIComponent(q)}?type=video`,
     detail: (item) => `https://www.douyin.com/video/${item.id}` },
-  xiaohongshu: { name: '小红书', hosts: ['www.xiaohongshu.com', 'edith.xiaohongshu.com'], search: (q) => `https://www.xiaohongshu.com/search_result?keyword=${encodeURIComponent(q)}&source=web_search_result_notes`,
+  xiaohongshu: { name: '小红书', hosts: ['www.xiaohongshu.com', 'edith.xiaohongshu.com'], search: (q) => `https://www.xiaohongshu.com/search_result/?keyword=${encodeURIComponent(q)}&source=web_search_result_notes`,
     detail: (item) => `https://www.xiaohongshu.com/explore/${item.id}?xsec_token=${encodeURIComponent(item.xsecToken || '')}&xsec_source=pc_search`,
     profile: (item) => `https://www.xiaohongshu.com/user/profile/${item.authorId}` }
 };
@@ -94,11 +94,13 @@ function parseXhsFans(body) {
 const ROUTES = [
   { platform: 'douyin', test: /\/aweme\/v1\/web\/(search\/item|general\/search\/single)\/?$/, kind: 'search', parse: parseDouyinSearch },
   { platform: 'douyin', test: /\/aweme\/v1\/web\/comment\/list\/?$/, kind: 'comments', parse: parseDouyinComments },
-  { platform: 'xiaohongshu', test: /\/api\/sns\/web\/v1\/search\/notes\/?$/, kind: 'search', parse: parseXhsSearch },
+  { platform: 'xiaohongshu', test: /\/api\/sns\/web\/v[12]\/search\/notes\/?$/, kind: 'search', parse: parseXhsSearch },
   { platform: 'xiaohongshu', test: /\/api\/sns\/web\/v1\/feed\/?$/, kind: 'feed', parse: parseXhsFeed },
   { platform: 'xiaohongshu', test: /\/api\/sns\/web\/v2\/comment\/page\/?$/, kind: 'comments', parse: parseXhsComments },
   { platform: 'xiaohongshu', test: /\/api\/sns\/web\/v1\/user\/otherinfo\/?$/, kind: 'fans', parse: parseXhsFans }
 ];
+const PATHS = { douyin: ['*/aweme/v1/web/search/item*', '*/aweme/v1/web/general/search/single*', '*/aweme/v1/web/comment/list*'],
+  xiaohongshu: ['*/api/sns/web/*/search/notes*', '*/api/sns/web/*/feed*', '*/api/sns/web/*/comment/page*', '*/api/sns/web/*/user/otherinfo*'] };
 function routeFor(platform, url) {
   try { const { pathname } = new URL(url); return ROUTES.find((r) => r.platform === platform && r.test.test(pathname)) || null; } catch { return null; }
 }
@@ -140,26 +142,26 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     for (const name of ['will-navigate', 'will-redirect']) wc.on(name, (event, url) => { if (!allowed(url, platform)) event.preventDefault(); });
     ses.on('will-download', (event) => event.preventDefault());
-    const entry = { win, pending: new Map(), captured: [] };
+    const entry = { win, captured: [] };
+    // 没有渲染进程的窗口不会回应调试命令，先打开空白页。
+    await win.loadURL('about:blank');
     wc.debugger.attach('1.3');
-    await wc.debugger.sendCommand('Network.enable', { maxResourceBufferSize: 4 * 1024 * 1024, maxTotalBufferSize: 16 * 1024 * 1024 });
+    // 响应到达时读取：等加载完再取，抖音和小红书的搜索结果会报「No resource with given identifier」（2026-11-30）。只读，原样放行。
     wc.debugger.on('message', async (_e, method, params) => {
-      if (method === 'Network.responseReceived') {
-        const url = params.response?.url || '';
-        const route = allowed(url, platform) && params.response?.status === 200 ? routeFor(platform, url) : null;
-        if (route) entry.pending.set(params.requestId, route);
-      } else if (method === 'Network.loadingFailed') entry.pending.delete(params.requestId);
-      else if (method === 'Network.loadingFinished' && entry.pending.has(params.requestId)) {
-        const route = entry.pending.get(params.requestId); entry.pending.delete(params.requestId);
-        if (params.encodedDataLength > 4 * 1024 * 1024) return;
-        try {
-          const result = await wc.debugger.sendCommand('Network.getResponseBody', { requestId: params.requestId });
+      if (method !== 'Fetch.requestPaused') return;
+      try {
+        const url = params.request?.url || '';
+        const route = params.responseStatusCode === 200 && params.request?.method !== 'OPTIONS' && allowed(url, platform) ? routeFor(platform, url) : null;
+        if (route) {
+          const result = await wc.debugger.sendCommand('Fetch.getResponseBody', { requestId: params.requestId });
           const raw = result.base64Encoded ? Buffer.from(result.body, 'base64').toString('utf8') : result.body;
           entry.captured.push({ kind: route.kind, data: route.parse(JSON.parse(raw)) });
           if (entry.captured.length > 400) entry.captured.shift();
-        } catch { /* 单个响应读不到时忽略，结果里只会少这一条 */ }
-      }
+        }
+      } catch { /* 单个响应读不到时忽略，结果里只会少这一条 */ }
+      finally { wc.debugger.sendCommand('Fetch.continueRequest', { requestId: params.requestId }).catch(() => {}); }
     });
+    await wc.debugger.sendCommand('Fetch.enable', { patterns: PATHS[platform].map((urlPattern) => ({ urlPattern, requestStage: 'Response' })) });
     win.on('closed', () => windows.delete(platform));
     windows.set(platform, entry);
     return entry;
@@ -168,10 +170,13 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
   async function load(entry, platform, url) {
     if (!allowed(url, platform)) throw problem('VIRAL_URL_INVALID', '只打开平台官方页面。');
     entry.captured.length = 0;
-    let timer;
+    // 页面一可读就继续：抖音、小红书的「加载完成」常常要等二三十秒，而数据早就到了；小红书还会在中途自己换一次地址。
+    let timer, ready, wc = entry.win.webContents;
+    const dom = new Promise((resolve) => { ready = resolve; wc.once('dom-ready', ready); });
     try {
-      await Promise.race([entry.win.loadURL(url), new Promise((_r, reject) => { timer = setTimeout(() => { entry.win.webContents.stop(); reject(problem('VIRAL_PAGE_TIMEOUT', `${PLATFORMS[platform].name}页面加载超时。`)); }, 25000); })]);
-    } finally { clearTimeout(timer); }
+      await Promise.race([dom, entry.win.loadURL(url).catch((error) => { if (error?.code !== 'ERR_ABORTED') throw error; return dom; }),
+        new Promise((_r, reject) => { timer = setTimeout(() => { wc.stop(); reject(problem('VIRAL_PAGE_TIMEOUT', `${PLATFORMS[platform].name}页面加载超时。`)); }, 25000); })]);
+    } finally { clearTimeout(timer); if (!wc.isDestroyed()) wc.removeListener('dom-ready', ready); }
   }
   async function waitFor(entry, kind, ms) {
     const until = Date.now() + ms;
@@ -193,7 +198,7 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
       if (stopped) break;
       emit({ stage: 'collect', platform, message: `正在搜索${PLATFORMS[platform].name}：${keyword}` });
       await load(entry, platform, PLATFORMS[platform].search(keyword));
-      if (!(await waitFor(entry, 'search', 8000))) {
+      if (!(await waitFor(entry, 'search', 15000))) {
         const reason = await blocked(entry, platform);
         if (reason) { entry.win.show(); entry.win.focus(); throw problem('VIRAL_PLATFORM_BLOCKED', reason); }
       }
