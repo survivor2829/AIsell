@@ -41,7 +41,7 @@ export function SocialAccountsPanel() {
 
   return <div className="social-accounts">
     <div className="social-accounts-head">
-      <p>每个账号用 Chrome 单独登录、互不影响。软件不保存密码、验证码或登录凭据，登录状态只留在这台电脑上。</p>
+      <span />
       <button type="button" className="secondary-button" disabled={!api || Boolean(pending)} onClick={() => api && void run("refresh", () => api.refresh(), "已刷新登录状态。")}><RefreshCw size={15} />刷新状态</button>
     </div>
     {state && !state.browserReady && <div className="social-feedback is-error" role="alert">没有找到 Chrome 或 Edge 浏览器。请先安装 Chrome，再回来登录平台账号。</div>}

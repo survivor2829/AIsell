@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, Clapperboard, Download, Hourglass, ImagePlus, LoaderCircle, Play, Plus, RefreshCw } from "lucide-react";
 import "./ProductVideoPage.css";
-import { ExampleBanner } from './VideoExamples';
+import { UsedExample } from "./used-before";
 import { AgentStage } from "./AgentStage";
 import { sceneStageModel } from "./scene-stage";
 import { SceneIcon } from "./SceneIcons";
@@ -162,7 +162,7 @@ export function ProductVideoPage() {
   const shotState = (index: number) => ready[index] ? "done" : selected && index === selected.currentShot && running && !finishing(selected) && selected.status !== "transcribing" ? "now" : selected && STUCK.has(selected.status) && index === selected.currentShot ? "stuck" : "wait";
   const history = items.filter(task => task.id !== selected?.id);
   return <div className="product-video-page pv2">
-    <ExampleBanner topic="product-video" />
+    <UsedExample topic="product-video" check={async () => Boolean((await api?.list())?.data?.items.length)} />
     <div className={`pv2-grid${selected && (selected.status === "completed" || (selected.realPipeline && selected.status !== "draft")) ? " is-wide" : ""}`}>
       <section className="pv2-card pv2-form" aria-label="产品资料">
         <div className="pv2-top">
@@ -172,7 +172,6 @@ export function ProductVideoPage() {
           </div>
           <div className="pv2-fields">
             <label><h2>产品叫什么？</h2><input maxLength={80} value={draft.productName} onChange={event => setDraft({ ...draft, productName: event.target.value })} placeholder="例如：CC1 Pro 洗地机器人" /></label>
-            <p className="pv2-note">不用写提示词：AI 导演看你的产品图安排每个镜头，先给你看拍摄现场和分镜，可以改动作和机位，确认了才拍视频。</p>
           </div>
         </div>
         {capability?.catalog ? <RealShootFields catalog={capability.catalog} draft={realDraft} durationSeconds={draft.durationSeconds} disabled={!!busy || running}
@@ -256,7 +255,6 @@ export function ProductVideoPage() {
         </> : <div className="pv2-empty">
           <div className="pv2-canvas">{image ? <img src={image.previewDataUrl} alt="已选择的产品图" /> : <ImagePlus size={70} strokeWidth={1.2} />}</div>
           <ol className="pv2-journey"><li><span><ImagePlus size={26} /></span>放产品图</li><li><span><SceneIcon id="market" size={34} /></span>点选场景卖点</li><li><span><Play size={26} /></span>看分镜再拍</li></ol>
-          <p className="pv2-note">不用拉设备、不用布置现场：放产品图，填名称，选场所和卖点。AI 先画四个角度给你确认，再给你看拍摄现场（也可以传你自己拍的现场照），然后把机器放进现场、给每个卖点画一张分镜，你看过、可以改动作和机位，确认后才拍视频，每个卖点一个镜头，配一行字幕。</p>
         </div>}
         {history.length > 0 && <div className="pv2-history"><h3>做过的</h3><div>{history.slice(0, 9).map(task => <button type="button" key={task.id} onClick={() => selectTask(task)} className={`is-${task.status === "completed" ? "done" : STUCK.has(task.status) ? "stuck" : "other"}`}>
           <span className="pv2-history-icon">{task.status === "completed" ? <Play size={18} /> : STUCK.has(task.status) ? <AlertTriangle size={18} /> : <LoaderCircle size={18} />}</span>

@@ -96,3 +96,13 @@
 .auto-reply-page.is-full .auto-reply-held p, .auto-reply-page.is-full .auto-reply-held li { font-size: clamp(14px, 1vw, 19px); }
 /* 朋友圈运营有两种任务：发朋友圈用品牌红，朋友圈互动用白底红字。 */
 .touch-add.is-light { border: 1px solid color-mix(in srgb, var(--brand-red) 30%, white); background: #fff; color: var(--brand-red); box-shadow: 0 8px 18px color-mix(in srgb, var(--brand-red) 8%, transparent); }
+/* For someone already at work: one row with the buttons, the numbers and the demo behind a play icon. */
+.touch-hero.is-compact { display: flex; flex-wrap: wrap; align-items: center; gap: 18px 28px; padding: 18px 24px; }
+.touch-hero.is-compact .touch-hero-copy { flex: 0 1 auto; align-self: center; }
+.touch-hero.is-compact .touch-actions { margin: 0; }
+.touch-hero.is-compact .touch-kpis { flex: 1 1 460px; align-self: center; padding: 4px 0; border: 0; background: none; box-shadow: none; }
+.touch-hero.is-compact .touch-kpis dd b { font-size: 32px; }
+.touch-hero.is-compact .touch-kpis dt { font-size: 14px; }
+.touch-hero.is-compact .touch-demo { overflow: visible; aspect-ratio: auto; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.touch-demo-open { display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 50%; background: #fff; color: var(--brand-red); box-shadow: 0 4px 12px #1720331f; cursor: pointer; }
+.touch-demo-open:focus-visible { outline: 3px solid color-mix(in srgb, var(--brand-red) 30%, white); outline-offset: 3px; }

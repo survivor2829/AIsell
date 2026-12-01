@@ -16,7 +16,7 @@ import { LayoutTemplate, Clapperboard, ArrowLeft, ArrowRight, Plus } from "lucid
 import { MixCount, MixPlayer, MixProgress, MixSteps, type MixRow } from "./MixWidgets";
 import { AgentStage } from "./AgentStage";
 import { mixStageModel } from "./mix-stage";
-import { ExampleBanner } from './VideoExamples';
+import { UsedExample } from "./used-before";
 
 type VoiceItem = RecoveryVoice & { displayName: string; provider?: string; digitalHumanDefault?: boolean; productApproved?: boolean; autoSelectPriority?: number };
 
@@ -518,7 +518,7 @@ export function BatchCreativePage({ initial, onInitialConsumed, onOpenHistory, o
       if (paused) draftQueue.cancelPending(); else await draftQueue.flush();
       clearToNewBatch();
     })}><Plus size={15} />新建视频</button></div></header>
-    <ExampleBanner topic="ai-editing" />
+    <UsedExample topic="ai-editing" check={async () => Boolean((await callBatch<{ batches: Batch[] }>("list")).batches.length)} />
     {restoring && <p className="batch-hint" role="status">正在恢复上次编辑；可以继续切换页面。</p>}
     {slowResources && <p className="batch-hint" role="status">资料还在读取，不影响继续操作。</p>}
     {resourceFailures.length > 0 && <div className="batch-hint" role="status">{resourceFailures.map(([name, message]) => <p key={name}>{name}：{message}</p>)}</div>}
