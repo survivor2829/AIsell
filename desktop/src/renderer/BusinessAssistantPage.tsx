@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { ArrowRight, Globe2, MapPin, Search, Settings2 } from "lucide-react";
 import { appearanceStyle, type RoleAppearance } from "./role-appearance";
 import { MapAcquisitionPanel } from './MapAcquisitionPanel';
@@ -45,9 +46,22 @@ export function BusinessAssistantPage({ module, appearance, onPersonalize, onOpe
       return <button type="button" key={key} aria-label={`打开${item.label}`} onClick={() => onOpenModule(key as BusinessModule)}><Icon size={27} /><span><strong>{item.label}{!item.available && <small className="business-stage">待开放</small>}</strong><span>{item.description}</span></span><ArrowRight size={18} /></button>;
     })}</nav>}
     {/* Each module opens with its recorded example under the title, like the other modules (user 2026-11-09). */}
-    {module && <ExampleBanner key={module} topic={module} />}
+    {module && module !== "business-keyword" && <ExampleBanner key={module} topic={module} />}
+    {module === "business-keyword" && <KeywordExample />}
     {module === "business-map" && <MapAcquisitionPanel />}
     {module === "business-keyword" && <AcquisitionPage />}
     {module === "business-geo" && <GeoPanel />}
   </section>;
+}
+
+// Someone who has already searched knows the feature: the demo opens folded for them (user 2026-12-01).
+function KeywordExample() {
+  const [used, setUsed] = useState<boolean>();
+  useEffect(() => {
+    let active = true;
+    const api = window.xiaoxiSocialAcquisition;
+    void (api ? api.status() : Promise.resolve(undefined)).then((result) => { if (active) setUsed(Boolean(result?.state?.tasks.length || result?.state?.leads.length)); }, () => { if (active) setUsed(false); });
+    return () => { active = false; };
+  }, []);
+  return used === undefined ? null : <ExampleBanner topic="business-keyword" folded={used} />;
 }

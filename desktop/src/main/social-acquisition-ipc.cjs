@@ -28,7 +28,6 @@ function registerSocialAcquisitionIpc({ ipcMain, dialog, shell, dataDir, account
     queueActions: (payload) => acquisition.queueActions({ leadIds: (Array.isArray(payload?.leadIds) ? payload.leadIds : []).slice(0, 500).map(String), kinds: (Array.isArray(payload?.kinds) ? payload.kinds : []).slice(0, 2).map(String) }),
     resume: () => acquisition.resume(),
     cancelQueued: () => acquisition.cancelQueued(),
-    resolveAction: (payload) => acquisition.resolveAction(id(payload), String(payload?.outcome || "")),
     saveCaps: (payload) => acquisition.saveCaps({ like: Number(payload?.like), follow: Number(payload?.follow) }),
     // The file goes where the user picks; nothing is written without the save dialog.
     async exportCsv(payload) {
@@ -38,12 +37,12 @@ function registerSocialAcquisitionIpc({ ipcMain, dialog, shell, dataDir, account
       fs.writeFileSync(chosen.filePath, acquisition.csv(String(payload?.taskId || "")), "utf8");
       return { ...acquisition.snapshot(), exported: true };
     },
-    // Only a lead's or a comment record's own video link on the platform is opened, in the user's default browser.
+    // Only a lead's own video link on the platform is opened, in the user's default browser.
     async openLead(payload) {
       const state = acquisition.snapshot();
-      const lead = state.leads.find((item) => item.id === id(payload)), action = state.actions.find((item) => item.id === id(payload));
-      const driver = DRIVERS[lead?.platform || action?.platform];
-      const url = lead?.videoUrl || (!driver ? "" : action?.kind === "follow" ? driver.profileUrl(action.target.userId) : action ? driver.videoUrl(action.target.videoId) : "");
+      const lead = state.leads.find((item) => item.id === id(payload));
+      const driver = DRIVERS[lead?.platform];
+      const url = lead?.videoUrl || "";
       if (!driver?.link?.test(url)) throw Object.assign(new Error("这条记录的视频链接不可用。"), { code: "ACQUIRE_LINK_INVALID" });
       await shell.openExternal(url);
       return acquisition.snapshot();

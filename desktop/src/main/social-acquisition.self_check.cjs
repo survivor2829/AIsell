@@ -221,7 +221,7 @@ function world({ captchaPolls = 0, loggedOut = false, hang = false, act = {}, si
     // 导出的表格：带 BOM、加引号、公式开头的内容被中和。
     acq.setLead(state.leads[0].id, "contacted");
     const csv = acq.csv();
-    assert.ok(csv.startsWith("﻿")); assert.match(csv, /"买家A","这个多少钱","询价"/); assert.match(csv, /已联系/);
+    assert.ok(csv.startsWith("﻿")); assert.match(csv, /"买家A","这个多少钱","询价"/); assert.match(csv, /跟进过/);
     assert.throws(() => acq.setLead(state.leads[0].id, "bogus"), { code: "ACQUIRE_LEAD_STATUS" });
     await acq.dispose();
   }
@@ -343,7 +343,21 @@ function world({ captchaPolls = 0, loggedOut = false, hang = false, act = {}, si
     acq.queueActions({ leadIds: ["lead0"], kinds: ["follow"] });
     const state = await w.until(acq);
     assert.equal(state.actions[0].status, "done", state.actions[0].reason); assert.deepEqual(w.log.clicks, ["follow"]);
+    assert.equal(state.leads[0].status, "contacted", "做成了就自动归到跟进过");
     await acq.dispose();
+  }
+  {
+    // 旧记录：做成的归到跟进过一次；还有没做成的留在新线索里好重试；用户改过的不再动；旧的「再标记结果」提示换掉。
+    const w = world(); w.seed(["买家A", "买家B"]);
+    const file = path.join(w.root, "data", "state.json"), saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    const act = (id, leadId, kind, status, reason = "") => ({ id, leadId, kind, status, reason, platform: "kuaishou", accountId: "ks1", target: {}, clickedAt: "" });
+    saved.actions = [act("1", "lead0", "like", "done"), act("2", "lead0", "follow", "unknown", "已经点下，但没等到平台确认。请到平台上看一下，再标记结果。"), act("3", "lead1", "like", "done"), act("4", "lead1", "follow", "failed")];
+    fs.writeFileSync(file, JSON.stringify(saved));
+    let acq = w.make(); const status = (id) => acq.snapshot().leads.find((lead) => lead.id === id).status;
+    assert.deepEqual([status("lead0"), status("lead1")], ["contacted", "new"]);
+    assert.equal(acq.snapshot().actions.find((action) => action.id === "2").reason, "已经点下，但没等到平台确认。不会再点第二次。");
+    acq.setLead("lead0", "new"); await acq.dispose();
+    acq = w.make(); assert.equal(status("lead0"), "new", "只补一次"); await acq.dispose();
   }
   {
     // 提交前的检查；重启后运行中的记录变成已停下，线索保留。
@@ -399,17 +413,14 @@ function world({ captchaPolls = 0, loggedOut = false, hang = false, act = {}, si
     await acq.dispose();
   }
   {
-    // 点了但平台没回应：标「结果不明」，不自动重做；用户看过之后再标结果。
+    // 点了但平台没回应：标「结果不明」，不再点第二次，也不让客户确认。
     const w = world({ act: { like: "silent" } }); w.seed(["买家A"]); const acq = w.make();
     acq.queueActions({ leadIds: ["lead0"], kinds: ["like"] });
     let state = await w.until(acq);
     const action = state.actions[0];
     assert.equal(action.status, "unknown"); assert.equal(w.log.clicks.length, 1);
     assert.equal(acq.queueActions({ leadIds: ["lead0"], kinds: ["like"] }).added, 0, "结果不明的不会再排进去");
-    assert.throws(() => acq.resolveAction(action.id, "maybe"), { code: "ACQUIRE_ACTION_OUTCOME" });
-    state = acq.resolveAction(action.id, "failed");
-    assert.equal(state.actions[0].status, "failed");
-    assert.throws(() => acq.resolveAction(action.id, "done"), { code: "ACQUIRE_ACTION_SETTLED" });
+    assert.equal(acq.snapshot().leads.find((lead) => lead.id === "lead0").status, "new", "没确认成功的不算跟进过");
     await acq.dispose();
   }
   {

@@ -29,7 +29,6 @@ type AcquireApi = {
   queueActions: (leadIds: string[], kinds: AcquireActionKind[]) => Promise<AcquireResult>;
   resume: () => Promise<AcquireResult>;
   cancelQueued: () => Promise<AcquireResult>;
-  resolveAction: (id: string, outcome: "done" | "failed") => Promise<AcquireResult>;
   saveCaps: (caps: AcquireCaps) => Promise<AcquireResult>;
   exportCsv: (taskId?: string) => Promise<AcquireResult>;
   openLead: (id: string) => Promise<AcquireResult>;

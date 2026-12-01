@@ -14,7 +14,6 @@ function createSocialAcquisitionApi(ipcRenderer) {
     queueActions: (leadIds, kinds) => invoke("queueActions", { leadIds: Array.isArray(leadIds) ? leadIds.map(String) : [], kinds: Array.isArray(kinds) ? kinds.map(String) : [] }),
     resume: () => invoke("resume"),
     cancelQueued: () => invoke("cancelQueued"),
-    resolveAction: (id, outcome) => invoke("resolveAction", { id: String(id || ""), outcome: String(outcome || "") }),
     saveCaps: (caps) => invoke("saveCaps", { like: Number(caps?.like), follow: Number(caps?.follow) }),
     exportCsv: (taskId) => invoke("exportCsv", { taskId: String(taskId || "") }),
     openLead: (id) => invoke("openLead", { id: String(id || "") }),

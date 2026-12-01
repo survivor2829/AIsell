@@ -55,9 +55,19 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
   for (const run of state.runs) if (["running", "needs_user"].includes(run.status)) Object.assign(run, { status: "stopped", reason: `软件中断，${KEEP[run.kind || "collect"]}。`, finishedAt: stamp() });
   // An action cut off after its click may have happened; one cut off before it did not.
   for (const action of state.actions) if (action.status === "running") {
-    if (action.clickedAt) Object.assign(action, { status: "unknown", reason: "软件中断时已经点下，请到平台上看一下是否成功。" });
+    if (action.clickedAt) Object.assign(action, { status: "unknown", reason: "软件中断时已经点下，不会再点第二次。" });
     else Object.assign(action, action.kind === "comment" ? { status: "cancelled", reason: "软件中断，没有发出。" } : { status: "queued", reason: "" });
   }
+  // A like or follow that went through, with nothing left to do or retry, is a follow-up: the software files the person,
+  // nobody has to tick a box (user 2026-12-01).
+  const fileLead = (lead) => {
+    if (lead?.status !== "new") return;
+    const last = ["like", "follow"].map((kind) => state.actions.find((item) => item.leadId === lead.id && item.kind === kind && item.status !== "cancelled")?.status);
+    if (last.includes("done") && !last.some((status) => ["queued", "running", "failed"].includes(status))) lead.status = "contacted";
+  };
+  for (const action of state.actions) if (action.status === "unknown") action.reason = String(action.reason || "").replace(/请到平台上看一下.*$/, "不会再点第二次。");
+  // Records from before this, once only.
+  if (!state.leadsFiled) { state.leads.forEach(fileLead); state.leadsFiled = true; }
   writeJsonAtomic(stateFile, state);
   let active = null, closed = false;
   const save = () => writeJsonAtomic(stateFile, state);
@@ -300,7 +310,9 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
   // ---- Outward actions ----
   const newAction = (fields) => ({ id: crypto.randomUUID(), status: "queued", reason: "", createdAt: stamp(), clickedAt: "", finishedAt: "", already: false, ...fields });
   const settleAction = (session, action, patch, code = "") => {
-    Object.assign(action, patch, { finishedAt: stamp() }); session.update({});
+    Object.assign(action, patch, { finishedAt: stamp() });
+    fileLead(state.leads.find((item) => item.id === action.leadId));
+    session.update({});
     if (["failed", "unknown"].includes(patch.status)) report({ platform: action.platform || "", step: action.kind, clicked: Boolean(action.clickedAt),
       code: code || (patch.status === "unknown" ? "ACQUIRE_ACTION_OUTCOME_UNKNOWN" : "ACQUIRE_ACTION_FAILED") });
   };
@@ -317,11 +329,11 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
     if (response) {
       const outcome = control.driver.actions.outcome(response.json);
       if (outcome.ok) return settleAction(session, action, { status: "done" });
-      if (outcome.ok === null) return settleAction(session, action, { status: "unknown", reason: "平台的回应看不出成功与否。请到平台上看一下，再标记结果。" });
+      if (outcome.ok === null) return settleAction(session, action, { status: "unknown", reason: "平台的回应看不出成功与否。不会再点第二次。" });
       return refused(session, control, action, outcome.message);
     }
     if (await stillThere()) return settleAction(session, action, { status: "done" });
-    settleAction(session, action, { status: "unknown", reason: "已经点下，但没等到平台确认。请到平台上看一下，再标记结果。" });
+    settleAction(session, action, { status: "unknown", reason: "已经点下，但没等到平台确认。不会再点第二次。" });
   }
   const clicked = (session, action) => { action.clickedAt = stamp(); session.update({}); };
 
@@ -377,7 +389,7 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
       else await follow(session, control, action);
       if (action.status === "running") settleAction(session, action, { status: "queued", reason: "" });
     } catch (error) {
-      if (action.clickedAt) settleAction(session, action, { status: "unknown", reason: "已经点下，但之后出了问题。请到平台上看一下，再标记结果。" });
+      if (action.clickedAt) settleAction(session, action, { status: "unknown", reason: "已经点下，但之后出了问题。不会再点第二次。" });
       else if (control.stop || closed) settleAction(session, action, { status: "queued", reason: "" });
       else if (/^SOCIAL_BROWSER_/.test(String(error?.code))) { settleAction(session, action, { status: "queued", reason: "" }); throw error; }
       else { settleAction(session, action, { status: "failed", reason: userMessage(error, "这一步没做成。") }, /^[A-Z_]+$/.test(String(error?.code || "")) ? error.code : "ACQUIRE_ACTION_ERROR"); if (/LOGIN|VERIFY/.test(String(error?.code))) throw error; }
@@ -441,15 +453,7 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
   }
   function cancelQueued() {
     for (const action of state.actions) if (action.status === "queued") Object.assign(action, { status: "cancelled", reason: "已取消。", finishedAt: stamp() });
-    save(); emit(); return snapshot();
-  }
-  // Only the user settles an unknown result, after looking on the platform.
-  function resolveAction(id, outcome) {
-    const action = state.actions.find((item) => item.id === id);
-    if (!action) throw fail("ACQUIRE_ACTION_NOT_FOUND", "没有找到这条记录。");
-    if (action.status !== "unknown") throw fail("ACQUIRE_ACTION_SETTLED", "这条记录已经有结果了。");
-    if (!["done", "failed"].includes(outcome)) throw fail("ACQUIRE_ACTION_OUTCOME", "结果不对。");
-    Object.assign(action, { status: outcome, reason: outcome === "done" ? "你确认已成功。" : "你确认没有成功。", finishedAt: stamp() });
+    state.leads.forEach(fileLead);
     save(); emit(); return snapshot();
   }
 
@@ -465,8 +469,8 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
   function csv(taskId = "") {
     const cell = (value) => { let text = String(value ?? ""); if (/^[=+\-@]/.test(text)) text = `'${text}`; return `"${text.replace(/"/g, '""')}"`; };
     const allHeader = ["平台", "昵称", "评论", "意向", "评论时间", "地区", "关键词", "视频", "视频链接", "状态", "点赞", "关注"];
-    const names = { kuaishou: "快手", douyin: "抖音" }, statuses = { new: "新线索", contacted: "已联系", ignored: "已忽略" };
-    const done = (lead, kind) => { const action = state.actions.find((item) => item.leadId === lead.id && item.kind === kind && item.status !== "cancelled"); return action ? { queued: "排队中", running: "进行中", done: "已完成", failed: "没成功", unknown: "结果不明" }[action.status] : ""; };
+    const names = { kuaishou: "快手", douyin: "抖音" }, statuses = { new: "新线索", contacted: "跟进过", ignored: "已忽略" };
+    const done = (lead, kind) => { const action = state.actions.find((item) => item.leadId === lead.id && item.kind === kind && item.status !== "cancelled"); return action ? { queued: "排队中", running: "进行中", done: "已完成", failed: "没成功", unknown: "已点过" }[action.status] : ""; };
     const allRows = state.leads.filter((lead) => !taskId || lead.taskId === taskId).map((lead) => [names[lead.platform] || lead.platform, lead.userName, lead.comment, lead.signals.join(" "), lead.commentAt, lead.region, lead.keyword, lead.videoTitle, lead.videoUrl, statuses[lead.status], done(lead, "like"), done(lead, "follow")]);
     // Kuaishou's web data has no region: an always empty column only confuses people.
     const regionAt = allHeader.indexOf("地区"), keep = allRows.some((row) => row[regionAt]);
@@ -475,7 +479,7 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
     return "﻿" + [header, ...rows].map((row) => row.map(cell).join(",")).join("\r\n");
   }
   async function dispose() { closed = true; if (active) { active.stop = true; await active.browser?.close().catch(() => {}); await active.done; } }
-  return { snapshot, saveTask, removeTask, saveCaps, start, queueActions, resume: pump, cancelQueued, resolveAction, stop, setLead, csv, dispose, isBusy: () => Boolean(active) };
+  return { snapshot, saveTask, removeTask, saveCaps, start, queueActions, resume: pump, cancelQueued, stop, setLead, csv, dispose, isBusy: () => Boolean(active) };
 }
 
 module.exports = { createSocialAcquisition };
