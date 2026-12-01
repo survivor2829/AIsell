@@ -177,6 +177,8 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
       finally { wc.debugger.sendCommand('Fetch.continueRequest', { requestId: params.requestId }).catch(() => {}); }
     });
     await wc.debugger.sendCommand('Fetch.enable', { patterns: PATHS[platform].map((urlPattern) => ({ urlPattern, requestStage: 'Response' })) });
+    // 换到新页面的那一刻清空：上一页迟到的结果不会算到这一页头上。
+    wc.on('did-navigate', () => { entry.page += 1; entry.captured.length = 0; });
     win.on('closed', () => windows.delete(platform));
     windows.set(platform, entry);
     return entry;
@@ -184,17 +186,14 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
 
   async function load(entry, platform, url) {
     if (!allowed(url, platform)) throw problem('VIRAL_URL_INVALID', '只打开平台官方页面。');
-    // 先回到空白页：上一页还没回来的请求就此作废，不会算到这一页头上。
-    entry.page += 1;
-    await entry.win.loadURL('about:blank');
     entry.captured.length = 0;
     // 页面一可读就继续：抖音、小红书的「加载完成」常常要等二三十秒，而数据早就到了；小红书还会在中途自己换一次地址。
-    let timer, ready, wc = entry.win.webContents;
-    const dom = new Promise((resolve) => { ready = resolve; wc.once('dom-ready', ready); });
+    let timer, ready, moved, wc = entry.win.webContents;
+    const dom = new Promise((resolve) => { ready = resolve; moved = () => wc.once('dom-ready', ready); wc.once('did-navigate', moved); });
     try {
       await Promise.race([dom, entry.win.loadURL(url).catch((error) => { if (error?.code !== 'ERR_ABORTED') throw error; return dom; }),
         new Promise((_r, reject) => { timer = setTimeout(() => { wc.stop(); reject(problem('VIRAL_PAGE_TIMEOUT', `${PLATFORMS[platform].name}页面加载超时。`)); }, 25000); })]);
-    } finally { clearTimeout(timer); if (!wc.isDestroyed()) wc.removeListener('dom-ready', ready); }
+    } finally { clearTimeout(timer); if (!wc.isDestroyed()) { wc.removeListener('did-navigate', moved); wc.removeListener('dom-ready', ready); } }
   }
   async function waitFor(entry, kind, ms) {
     const until = Date.now() + ms;
