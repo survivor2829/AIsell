@@ -21,7 +21,7 @@ def test_actual_screen_count_and_missing_quote_stop_before_image_post(tmp_path, 
     monkeypatch.setattr(pricing, "read_quote", lambda **kw: quote())
     monkeypatch.setattr("pricing_config.MAX_REFINE_COST_PER_RUN", 5)
     planning = {"screens": [{}, {}, {}]}
-    with pytest.raises(pricing.PricingRequired, match="后台单任务上限"):
+    with pytest.raises(pricing.PricingRequired, match="超过单次上限"):
         runner._run_real_generator_v2(planning, "unused", "key", tmp_path, lambda *a: None)
     calls.assert_not_called()
     costs = pricing.CostJournal(tmp_path).summary()

@@ -2087,7 +2087,7 @@ def batch_ai_refine_start(batch_id):
     # ── 物理余额保护 (2026-04-20 事故后加) ─────────────────────────
     # 绝不让单次请求超过 MAX_REFINE_COST_PER_RUN. 这是最后一道防线,
     # 前端即使被绕过、按钮锁失效、用户手工 POST, 这里都能兜住.
-    from pricing_config import compute_estimate, MAX_REFINE_COST_PER_RUN
+    from pricing_config import compute_estimate, MAX_REFINE_COST_PER_RUN, points_text
     est = compute_estimate(len(candidates))
     if not est.get("ready"):
         return jsonify({"error": est.get("error", "暂时无法开始，请稍后重试。"),
@@ -2095,8 +2095,8 @@ def batch_ai_refine_start(batch_id):
     if est["est_cost_yuan"] > MAX_REFINE_COST_PER_RUN:
         return jsonify({
             "error": (
-                f"策划前保守预留 ¥{est['est_cost_yuan']:.2f} 超过单次保护上限 "
-                f"¥{MAX_REFINE_COST_PER_RUN:.2f}；未提交付费请求。请减少勾选，或联系管理员核实可用额度。"
+                f"这次最多约消耗 {points_text(est['est_cost_yuan'])}，超过单次上限 "
+                f"{points_text(MAX_REFINE_COST_PER_RUN)}；未提交付费请求。请减少勾选，或联系管理员核实可用额度。"
             ),
             "action": "cost_exceeds_cap",
             "estimated_cost_yuan": est["est_cost_yuan"],

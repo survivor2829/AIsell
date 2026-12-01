@@ -703,7 +703,7 @@
       <button class="btn-generate" id="btn_ai_html_v2" type="button" onclick="generateAiHtmlV2()" data-desktop-paid-ready="true" style="margin-top:14px; background:linear-gradient(135deg,#10b981,#059669); border:none; box-shadow:0 2px 6px rgba(15,23,42,0.18);">
         🎨 AI精修（专业版）
       </button>
-      <p class="text-hint" style="margin-top:8px; color:#047857;">按上面选的配色统一出图，产品外观和配色保持原样；先精选客户买点，一买点一张图，另含封面与资料支持的参数图。详情图合计8至15张，另生成3张1:1电商主图（主图、场景图、参数图，按张计费），白底图免费排版；可下载单张和长图。</p>
+      <p class="text-hint" style="margin-top:8px; color:#047857;">按上面选的配色统一出图，产品外观和配色保持原样；先精选客户买点，一买点一张图，另含封面与资料支持的参数图。详情图合计8至15张，另生成3张1:1电商主图（主图、场景图、参数图，按张扣算力），白底图免费排版；可下载单张和长图。</p>
       {% else %}
       <button class="btn-generate" id="btn_ai_html_v2" type="button" disabled aria-disabled="true" data-desktop-paid-disabled="true" style="margin-top:14px; background:#d1d5db; border:none; box-shadow:none; cursor:not-allowed;">
         🎨 AI精修（尚未配置）
@@ -718,7 +718,7 @@
       <button class="btn-generate" id="btn_ai_html_v2" onclick="generateAiHtmlV2()" style="margin-top:14px; background:linear-gradient(135deg,#10b981,#059669); border:none; box-shadow:0 2px 6px rgba(15,23,42,0.18);">
         🎨 AI精修（专业版）
       </button>
-      <p class="text-hint" style="margin-top:8px;">根据产品资料与图片配色确定风格，先精选客户买点，一买点一张图，另含封面与资料支持的参数图。详情图合计8至15张，另生成3张1:1电商主图（主图、场景图、参数图，按张计费），白底图免费排版；可下载单张和长图。</p>
+      <p class="text-hint" style="margin-top:8px;">根据产品资料与图片配色确定风格，先精选客户买点，一买点一张图，另含封面与资料支持的参数图。详情图合计8至15张，另生成3张1:1电商主图（主图、场景图、参数图，按张扣算力），白底图免费排版；可下载单张和长图。</p>
       <div id="ark_key_status" style="margin-top:8px; padding:8px 10px; background:#f9fafb; border:1px solid #e5e7eb; border-radius:6px; font-size:12px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
         <span id="ark_key_label" style="color:#6b7280;">⚙️ 豆包 Key: 未配置</span>
         <a href="#" onclick="setupArkKey(); return false;" style="color:#10b981; text-decoration:underline; font-size:12px;">设置</a>
@@ -2198,7 +2198,7 @@
     if (!results.contains(grid)) return { files: [], error: '' };
     grid.innerHTML = images.map((image, index) => `<article class="air-square">
       <div class="air-square-frame">${image.url ? `<img src="${escapeHtml(image.url)}" alt="${escapeHtml(image.label)}" />` : escapeHtml(image.reason || '暂无')}</div>
-      <div class="air-square-foot"><b>${escapeHtml(image.label)}</b><span class="air-actions">${image.url ? `<button type="button" class="btn btn-ghost" data-ai-square-download="${index}">下载</button>` : ''}${Number.isInteger(image.block_index) ? `<button type="button" class="btn btn-ghost" data-ai-square-redo="${image.block_index}">重做这张 · 计费</button>` : ''}</span></div>
+      <div class="air-square-foot"><b>${escapeHtml(image.label)}</b><span class="air-actions">${image.url ? `<button type="button" class="btn btn-ghost" data-ai-square-download="${index}">下载</button>` : ''}${Number.isInteger(image.block_index) ? `<button type="button" class="btn btn-ghost" data-ai-square-redo="${image.block_index}">重做这张 · 扣算力</button>` : ''}</span></div>
     </article>`).join('');
     const name = image => `${exportName}_电商主图_${image.label}.jpg`;
     grid.querySelectorAll('[data-ai-square-download]').forEach(button => {
@@ -2247,21 +2247,20 @@
       result.planned_count ?? result.blocks_count ?? blocks.length
     ));
     const elapsed = Number(result.elapsed_s || 0);
-    const cost = Number(result.cost_rmb || 0);
     const restored = options.historyItem ? '以前做的 · ' : options.restored ? '上次生成 · ' : '';
     const costs = result.costs;
-    const billedInfo = costs?.version === 1
-      ? `${Number.isFinite(costs.estimated_cny) ? `预计 ¥${costs.estimated_cny.toFixed(2)} · ` : ''}实际账单待核对`
-      : `历史估算 ¥${cost.toFixed(2)} · 非实际扣款`;
+    // 只说算力（用户 2026-12-01）。很早以前的任务没有可换算的记录，就不写。旧记录没有算力数，按网关的算法换算。
+    const points = costs?.version !== 1 ? null : costs.estimated_points ?? (Number.isFinite(costs.estimated_cny) ? Math.ceil(costs.estimated_cny * 1.3 * 40000 - 1e-9) : null);
+    const billedInfo = Number.isFinite(points) ? ` · 最多约 ${(points / 10000).toFixed(1).replace(/\.0$/, '')} 万算力` : '';
     // A failed 1:1 image shows in its own card with redo; only missing detail screens count here.
     const isPartial = hasSquares ? successCount < totalCount
       : result.status === 'partial_success' || Number(result.failed_count || 0) > 0;
     const screenInfo = isPartial
       ? `成功 ${successCount}/${totalCount} 屏`
       : `${successCount || totalCount} 屏`;
-    const info = `${restored}AI 精修版 · ${screenInfo} · ${elapsed}s · ${billedInfo}`;
+    const info = `${restored}AI 精修版 · ${screenInfo} · ${elapsed}s${billedInfo}`;
     const partialHint = isPartial
-      ? `<div style="margin:8px 0 0; color:#92400e; font-size:13px;">有 ${Math.max(totalCount - successCount, 1)} 屏没有生成出来，已自动重试过。可以点那一屏的「重做这张」单独补，只收这一张的费用。</div>`
+      ? `<div style="margin:8px 0 0; color:#92400e; font-size:13px;">有 ${Math.max(totalCount - successCount, 1)} 屏没有生成出来，已自动重试过。可以点那一屏的「重做这张」单独补，只扣这一张的算力。</div>`
       : '';
     const screens = result.planning?.screens || [];
     const tiles = blocks.map((block, index) => {
@@ -2274,7 +2273,7 @@
         <h4><span class="air-index">${index + 1}</span>${escapeHtml(title)}</h4>
         <div class="air-actions">
           ${ready ? `<button type="button" data-ai-single-download="${index}" class="btn btn-ghost">下载这张</button>` : ''}
-          ${result.task_id && !options.recovery ? `<button type="button" data-ai-single-redo="${index}" class="btn btn-ghost">重做这张 · 计费</button>` : ''}
+          ${result.task_id && !options.recovery ? `<button type="button" data-ai-single-redo="${index}" class="btn btn-ghost">重做这张 · 扣算力</button>` : ''}
         </div></article>`;
     }).join('');
 
@@ -2823,7 +2822,7 @@
     const reroll = options.reroll;
     if (reroll && !taskRecord?.task_id) {
       const confirmed = await confirmInWorkspace(
-        `只重新生成${reroll.label ? `「${escapeHtml(reroll.label)}」` : `第 ${reroll.block_index + 1} 张`}，会产生一次生图计费。其余图片沿用，原版本保留。\n历史任务如缺原图，将使用当前上传的同一产品图片。\n实际费用以 APIMart 账单为准；结果不明时不重提。`,
+        `只重新生成${reroll.label ? `「${escapeHtml(reroll.label)}」` : `第 ${reroll.block_index + 1} 张`}，会扣一张图的算力。其余图片沿用，原版本保留。\n历史任务如缺原图，将使用当前上传的同一产品图片。\n实际扣多少以算力记录为准；结果不明时不重提。`,
         { title: '重做指定图片', confirmLabel: '重做这张' },
       );
       if (!confirmed) return;
@@ -2840,10 +2839,10 @@
       }
       inputMeta = buildAiRefineTaskMeta(productText, productTitle);
       const confirmed = await confirmInWorkspace(
-        `根据产品图片和资料自动策划并生成详情图，详情图合计最多15张，另加3张1:1电商主图，按实际生成的张数计费。\n\n` +
+        `根据产品图片和资料自动策划并生成详情图，详情图合计最多15张，另加3张1:1电商主图，按实际生成的张数扣算力。\n\n` +
         `产品：${productTitle || '未填写标题'}\n品类：${currentProductType}\n文案：${productText.length} 字` +
         (document.getElementById('style_picker') ? `\n配色：${selectedRefineStyleName()}` : ''),
-        { title: '确认 AI 精修任务', confirmLabel: '开始付费生成' },
+        { title: '确认 AI 精修任务', confirmLabel: '开始生成' },
       );
       if (!confirmed) return;
     }

@@ -12,6 +12,21 @@ except (TypeError, ValueError):
     MAX_REFINE_COST_PER_RUN = 7.0
 
 
+# What the customer pays in (user 2026-12-01: 算力, never 人民币). The gateway charges supplier cost x 1.3 x 40,000
+# (server/provider-gateway/billing.py DEFAULT_MARKUP, POINTS_PER_CNY). The reserve here is an upper bound: a 2K image
+# reserved at 15,600 was really charged 12,480 (2026-11, 1,670 images), so every place says 最多约.
+POINTS_PER_CNY = 40_000
+MARKUP = 1.3
+
+
+def points_of(cny):
+    return math.ceil(cny * MARKUP * POINTS_PER_CNY - 1e-9)
+
+
+def points_text(cny):
+    return f"{points_of(cny) / 10_000:.1f}".removesuffix(".0") + " 万算力"
+
+
 def compute_estimate(product_count: int) -> dict:
     from ai_refine_v2.pricing import PricingRequired, money, read_quote
     from ai_refine_v2 import refine_planner
