@@ -2106,12 +2106,18 @@
   // 桌面版：保存结果由外面的软件告诉这一页（成功、失败都以真正写到电脑上为准）。
   const inDesktop = window.parent !== window;
   const waitingSaves = [];
+  // Products with images saved in this run: their 打开文件夹 stays through a redo, and opens only their folder.
+  const savedProducts = new Set();
+  const productOf = name => String(name).split('_')[0].trim();
   const saveKey = name => String(name).replace(/\.[^.]+$/, '').replace(/[<>:"/\\|?*]/g, '_').replace(/ \(\d+\)$/, '').trim();
   window.addEventListener('message', event => {
     if (event.source !== window.parent || event.data?.type !== 'xiaoxi-download' || event.data.state === 'started') return;
     const at = waitingSaves.findIndex(item => item.key === saveKey(event.data.filename));
     if (at >= 0) waitingSaves.splice(at, 1)[0].done(event.data.state);
-    if (event.data.state === 'completed') document.querySelectorAll('[data-ai-open-folder]').forEach(button => { button.hidden = false; });
+    if (event.data.state === 'completed') {
+      savedProducts.add(productOf(event.data.filename));
+      document.querySelectorAll('[data-ai-open-folder]').forEach(button => { button.hidden = !savedProducts.has(productOf(button.dataset.aiOpenFolder)); });
+    }
   });
   // Resolves to 'completed' | 'failed' | 'unknown' (no answer within a minute).
   function waitForSave(filename) {
@@ -2122,9 +2128,15 @@
       setTimeout(() => { const at = waitingSaves.indexOf(item); if (at >= 0) { waitingSaves.splice(at, 1); resolve('unknown'); } }, 60_000);
     });
   }
+  // One line of state per button, so a late timer never rewrites a newer one.
+  function setButton(button, text, { saved = false, revertTo = '' } = {}) {
+    clearTimeout(button.revertTimer);
+    button.classList.toggle('air-saved', saved);
+    button.textContent = text;
+    if (revertTo) button.revertTimer = setTimeout(() => { button.textContent = revertTo; }, 3000);
+  }
   function markDownloaded(button) {
-    button.classList.add('air-saved');
-    button.textContent = '已下载 · 重新下载';
+    setButton(button, '已下载 · 重新下载', { saved: true });
   }
 
   // format: 'jpg' | 'png' converts when the bytes are another format; omitted keeps the bytes as they are.
@@ -2152,20 +2164,18 @@
     // The button's own words, kept across 已下载 / 下载失败.
     const originalText = button.dataset.label || (button.dataset.label = button.textContent);
     button.disabled = true;
-    button.textContent = '下载中...';
+    setButton(button, '下载中...');
     try {
       const state = await saveAiImage(downloadUrl, filename, format);
       button.disabled = false;
-      if (state === 'completed') { markDownloaded(button); return true; }
-      button.textContent = '已提交保存';
-      setTimeout(() => { button.textContent = originalText; }, 2000);
-      return true;
+      if (state === 'completed') markDownloaded(button);
+      else setButton(button, '已提交保存', { revertTo: originalText });
+      return state;
     } catch (error) {
       showError('下载详情图失败：' + error.message);
       button.disabled = false;
-      button.classList.remove('air-saved');
-      button.textContent = '下载失败，点此重试';
-      return false;
+      setButton(button, '下载失败，点此重试');
+      return 'failed';
     }
   }
 
@@ -2207,9 +2217,11 @@
     if (all && ready.length) {
       all.disabled = false;
       all.addEventListener('click', async () => {
-        let ok = true;
-        for (const image of ready) ok = await downloadAiRefineResult(image.url, all, name(image), sliceFormat()) && ok;
-        if (!ok) { all.classList.remove('air-saved'); all.textContent = '有图没保存成功，点此重试'; }
+        const states = [];
+        for (const image of ready) states.push(await downloadAiRefineResult(image.url, all, name(image), sliceFormat()));
+        if (states.includes('failed')) setButton(all, '有图没保存成功，点此重试');
+        else if (states.every(state => state === 'completed')) markDownloaded(all);
+        else setButton(all, '已提交保存', { revertTo: all.dataset.label });
       });
     }
     return { files: ready.map(image => ({ url: image.url, filename: name(image), slice: true })), error: '' };
@@ -2267,6 +2279,7 @@
     }).join('');
 
     const squaresWanted = Boolean(result.task_id && !options.recovery && (result.status === 'success' || result.status === 'partial_success' || options.restored));
+    const exportName = exportBaseName(result);
     results.innerHTML = `
       <style>
         .air-wrap { width:100%; max-width:1320px; margin:0 auto; display:flex; flex-direction:column; gap:20px; }
@@ -2317,7 +2330,7 @@
             })()}
             ${squaresWanted ? '<button type="button" class="air-primary" data-ai-square-all disabled>下载全部 1:1 主图</button>' : ''}
             ${downloadUrl ? '<button type="button" class="air-primary" data-ai-refine-download>下载完整长图</button>' : ''}
-            <button type="button" class="air-folder" data-ai-open-folder hidden>打开文件夹</button>
+            <button type="button" class="air-folder" data-ai-open-folder="${escapeHtml(`${exportName}_`)}"${savedProducts.has(exportName) ? '' : ' hidden'}>打开文件夹</button>
           </span>
           ${partialHint}
         </div>
@@ -2339,7 +2352,6 @@
           </aside>` : ''}
         </div>
       </div>`;
-    const exportName = exportBaseName(result);
     const squaresReady = squaresWanted ? loadAiSquareImages(result.task_id, results, result, exportName) : Promise.resolve({ files: [], error: '' });
     results.querySelectorAll('[data-ai-slice-format]').forEach(button => {
       button.addEventListener('click', () => {
@@ -2347,7 +2359,7 @@
         results.querySelectorAll('[data-ai-slice-format]').forEach(other => other.setAttribute('aria-checked', String(other === button)));
       });
     });
-    results.querySelector('[data-ai-open-folder]')?.addEventListener('click', () => window.parent.postMessage({ type: 'xiaoxi-open-folder' }, '*'));
+    results.querySelector('[data-ai-open-folder]')?.addEventListener('click', event => window.parent.postMessage({ type: 'xiaoxi-open-folder', filename: event.currentTarget.dataset.aiOpenFolder + 'x.png' }, '*'));
     results.querySelector('[data-ai-refine-download]')?.addEventListener('click', (event) => {
       downloadAiRefineResult(downloadUrl, event.currentTarget, `${exportName}_完整长图.png`);
     });
@@ -2355,8 +2367,9 @@
     // into this product's folder.
     results.querySelector('[data-ai-download-all]')?.addEventListener('click', async (event) => {
       const button = event.currentTarget;
-      const originalText = button.textContent;
+      const originalText = button.dataset.label || (button.dataset.label = button.textContent);
       button.disabled = true;
+      setButton(button, '正在保存…');
       // The 1:1 images of this result are waited for, so one click saves everything once.
       if (squaresWanted) button.textContent = '等主图做好…';
       const squares = await squaresReady;
@@ -2381,9 +2394,9 @@
       ];
       if (notes.length) showError(notes.join('；'));
       button.disabled = false;
-      if (failed.length) { button.classList.remove('air-saved'); button.textContent = `${failed.length} 张没保存成功，点此重试`; }
+      if (failed.length) setButton(button, `${failed.length} 张没保存成功，点此重试`);
       else if (confirmed === files.length) markDownloaded(button);
-      else { button.textContent = `已提交保存 ${files.length} 张`; setTimeout(() => { button.textContent = originalText; }, 3000); }
+      else setButton(button, `已提交保存 ${files.length} 张`, { revertTo: originalText });
     });
     results.querySelectorAll('[data-ai-single-download]').forEach(button => {
       button.addEventListener('click', () => {

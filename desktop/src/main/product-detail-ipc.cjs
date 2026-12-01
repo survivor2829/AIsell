@@ -103,8 +103,8 @@ function registerProductDetailIpc(options = {}) {
   ipcMain.handle(PRODUCT_DETAIL_CHANNELS.history, async () => ({ ok: true, data: { completed: options.readHistory ? options.readHistory() : [] } }));
 
   // Opens the folder of the last image saved here; the page never names a path.
-  ipcMain.handle(PRODUCT_DETAIL_CHANNELS.openFolder, async () => {
-    const error = options.openFolder ? await options.openFolder() : "unavailable";
+  ipcMain.handle(PRODUCT_DETAIL_CHANNELS.openFolder, async (_event, filename) => {
+    const error = options.openFolder ? await options.openFolder(String(filename || "").slice(0, 200)) : "unavailable";
     return error ? { ok: false, error: "文件夹打不开，可能已被移动或删除。" } : { ok: true };
   });
 

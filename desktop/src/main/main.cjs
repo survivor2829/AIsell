@@ -719,8 +719,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     productDetailIpcRegistration = registerProductDetailIpc({
       controller: productDetailController,
       getMainWindow: () => mainWindow,
-      openFolder: async () => {
-        const folder = productDetailDownloadRegistration?.savedFolder();
+      openFolder: async (filename) => {
+        const folder = productDetailDownloadRegistration?.savedFolder(filename);
         return folder ? shell.openPath(folder) : "nothing saved yet";
       },
       readHistory: () => readProductDetailHistory(path.join(productDetailDataDir, "made-history.json"))

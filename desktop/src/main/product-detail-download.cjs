@@ -127,7 +127,8 @@ function registerProductDetailDownloads({
   now = () => new Date()
 }) {
   const reservedPaths = new Set();
-  let savedFolder = "";
+  // Where each product of this run was saved, by the folder name its files carry.
+  const savedFolders = new Map();
 
   const notify = (payload) => {
     const window = getMainWindow();
@@ -147,8 +148,9 @@ function registerProductDetailDownloads({
     }
   };
 
-  const block = (event, code) => {
+  const block = (event, filename, code) => {
     event.preventDefault?.();
+    notify({ state: "failed", filename, code });
     record("blocked", { code });
   };
 
@@ -156,13 +158,13 @@ function registerProductDetailDownloads({
     const window = getMainWindow();
     if (!window || window.isDestroyed?.() || webContents !== window.webContents) return;
     if (!isAllowedProductDetailUrl(item.getURL(), getProductDetailOrigin())) {
-      block(event, "PRODUCT_DETAIL_DOWNLOAD_ORIGIN_BLOCKED");
+      block(event, String(item.getFilename() || ""), "PRODUCT_DETAIL_DOWNLOAD_ORIGIN_BLOCKED");
       return;
     }
 
     const filename = sanitizeDownloadFilename(item.getFilename());
     if (!filename) {
-      block(event, "PRODUCT_DETAIL_DOWNLOAD_TYPE_BLOCKED");
+      block(event, String(item.getFilename() || ""), "PRODUCT_DETAIL_DOWNLOAD_TYPE_BLOCKED");
       return;
     }
 
@@ -204,7 +206,7 @@ function registerProductDetailDownloads({
           try { extracted = await extractZip(target.candidate, directory, { existsSync, reservedPaths }); }
           catch { record("unzip_failed", { code: "PRODUCT_DETAIL_UNZIP_FAILED" }, { level: "warn", code: "PRODUCT_DETAIL_UNZIP_FAILED" }); }
         }
-        savedFolder = directory;
+        savedFolders.set(folder, directory);
         notify({ state: "completed", filename: target.candidateName, ...where, ...(extracted.length ? { extracted: extracted.length } : {}) });
         record("completed", { ...diagnosticPayload, ...(extracted.length ? { extracted: extracted.length } : {}) });
         if (historyFile) rememberProductDetailDownload(historyFile, now().toISOString());
@@ -220,7 +222,7 @@ function registerProductDetailDownloads({
 
   session.on("will-download", onWillDownload);
   return {
-    savedFolder: () => savedFolder,
+    savedFolder: (filename) => savedFolders.get(productFolderName(filename)) || "",
     dispose() {
       session.removeListener("will-download", onWillDownload);
       reservedPaths.clear();

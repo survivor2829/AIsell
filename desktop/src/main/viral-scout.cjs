@@ -153,9 +153,15 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
       webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     const wc = win.webContents;
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
-    for (const name of ['will-navigate', 'will-redirect']) wc.on(name, (event, url) => { if (!allowed(url, platform)) event.preventDefault(); });
+    for (const name of ['will-navigate', 'will-redirect']) wc.on(name, (event, url) => {
+      if (allowed(url, platform)) return;
+      event.preventDefault();
+      // 跳去平台以外（登录、验证）马上算失败；同站的 http 跳转小红书会自己换回 https，不算。
+      let host = ''; try { host = new URL(url).hostname; } catch { /* 读不出就按站外 */ }
+      if (!PLATFORMS[platform].hosts.includes(host)) entry.fail?.(problem('VIRAL_PAGE_REDIRECTED', `${PLATFORMS[platform].name}页面跳到了站外，可能需要登录或验证。`));
+    });
     ses.on('will-download', (event) => event.preventDefault());
-    const entry = { win, captured: [], page: 0 };
+    const entry = { win, captured: [], page: 0, fail: null };
     // 没有渲染进程的窗口不会回应调试命令，先打开空白页。
     await win.loadURL('about:blank');
     wc.debugger.attach('1.3');
@@ -179,7 +185,7 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
     await wc.debugger.sendCommand('Fetch.enable', { patterns: PATHS[platform].map((urlPattern) => ({ urlPattern, requestStage: 'Response' })) });
     // 换到新页面的那一刻清空：上一页迟到的结果不会算到这一页头上。
     wc.on('did-navigate', () => { entry.page += 1; entry.captured.length = 0; });
-    win.on('closed', () => windows.delete(platform));
+    win.on('closed', () => { windows.delete(platform); entry.fail?.(problem('VIRAL_WINDOW_CLOSED', `${PLATFORMS[platform].name}窗口被关闭了，请重新开始。`)); });
     windows.set(platform, entry);
     return entry;
   }
@@ -192,8 +198,9 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
     const dom = new Promise((resolve) => { ready = resolve; moved = () => wc.once('dom-ready', ready); wc.once('did-navigate', moved); });
     try {
       await Promise.race([dom, entry.win.loadURL(url).catch((error) => { if (error?.code !== 'ERR_ABORTED') throw error; return dom; }),
-        new Promise((_r, reject) => { timer = setTimeout(() => { wc.stop(); reject(problem('VIRAL_PAGE_TIMEOUT', `${PLATFORMS[platform].name}页面加载超时。`)); }, 25000); })]);
-    } finally { clearTimeout(timer); if (!wc.isDestroyed()) { wc.removeListener('did-navigate', moved); wc.removeListener('dom-ready', ready); } }
+        new Promise((_r, reject) => { entry.fail = reject;
+          timer = setTimeout(() => { reject(problem('VIRAL_PAGE_TIMEOUT', `${PLATFORMS[platform].name}页面加载超时。`)); if (!wc.isDestroyed()) wc.stop(); }, 25000); })]);
+    } finally { entry.fail = null; clearTimeout(timer); if (!wc.isDestroyed()) { wc.removeListener('did-navigate', moved); wc.removeListener('dom-ready', ready); } }
   }
   async function waitFor(entry, kind, ms) {
     const until = Date.now() + ms;
@@ -217,7 +224,16 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
     }
   }
   // 一条详情打不开，只少这一条，不丢掉整个平台。
-  const tryLoad = async (entry, platform, url) => { try { await load(entry, platform, url); return true; } catch { return false; } };
+  // 窗口没了就停；连续 4 条打不开（断网、被拦）也不再往下点，已读到的照常用。
+  const tryLoad = async (entry, platform, url) => {
+    try { await load(entry, platform, url); entry.failures = 0; return true; }
+    catch (error) { if (entry.win.isDestroyed()) throw error; entry.failures = (entry.failures || 0) + 1; await pause(jitter(1500, 3000)); return false; }
+  };
+  const givenUp = (entry, platform, emit) => {
+    if ((entry.failures || 0) < 4) return false;
+    emit({ stage: 'comments', platform, message: `${PLATFORMS[platform].name}连续几条打不开，评论和粉丝数没读全` });
+    return true;
+  };
   async function blocked(entry, platform) {
     const state = (await evaluate(entry, `(${inspectBlock.toString()})()`)) || {};
     if (state.verification) return `${PLATFORMS[platform].name}需要安全验证，请在弹出的窗口里完成后重新开始。`;
@@ -229,6 +245,7 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
   async function scanPlatform(platform, keywords, emit, filter) {
     const entry = await windowFor(platform);
     const found = new Map();
+    entry.failures = 0;
     for (const keyword of keywords) {
       if (stopped) break;
       emit({ stage: 'collect', platform, message: `正在搜索${PLATFORMS[platform].name}：${keyword}` });
@@ -254,7 +271,7 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
       if (stopped) break;
       index += 1;
       emit({ stage: 'comments', platform, message: `正在读评论 ${index}/${top.length}：${item.title.slice(0, 16)}` });
-      if (!(await tryLoad(entry, platform, PLATFORMS[platform].detail(item)))) continue;
+      if (!(await tryLoad(entry, platform, PLATFORMS[platform].detail(item)))) { if (givenUp(entry, platform, emit)) break; continue; }
       const card = platform === 'xiaohongshu' ? (await readPage(entry, item.id, 6000)).card : null;
       await waitFor(entry, 'comments', 12000);
       for (let pass = 1; pass < LIMITS.commentPasses && !stopped; pass += 1) { await scroll(entry); await pause(jitter(900, 1600)); }
@@ -266,12 +283,12 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
       found.set(item.id, merged);
       await pause(jitter(1500, 3000));
     }
-    if (platform === 'xiaohongshu') {
+    if (platform === 'xiaohongshu' && (entry.failures || 0) < 4) {
       const needFans = top.filter((item) => item.authorId).slice(0, LIMITS.profileVisits);
       for (const item of needFans) {
         if (stopped) break;
         emit({ stage: 'comments', platform, message: `正在核对作者粉丝数：${item.author.name}` });
-        if (!(await tryLoad(entry, platform, PLATFORMS.xiaohongshu.profile(item)))) continue;
+        if (!(await tryLoad(entry, platform, PLATFORMS.xiaohongshu.profile(item)))) { if (givenUp(entry, platform, emit)) break; continue; }
         const page = (await readPage(entry, '', 5000)).fans;
         const fans = entry.captured.find((c) => c.kind === 'fans')?.data ?? (page ? parseXhsFans({ data: { interactions: page } }) : null);
         if (fans !== null) {
