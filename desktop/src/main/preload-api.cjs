@@ -907,6 +907,7 @@ function createPreloadApis(ipcRenderer) {
       restart: () => ipcRenderer.invoke(PRODUCT_DETAIL_CHANNELS.restart),
       stop: () => ipcRenderer.invoke(PRODUCT_DETAIL_CHANNELS.stop),
       history: () => ipcRenderer.invoke(PRODUCT_DETAIL_CHANNELS.history),
+      openFolder: () => ipcRenderer.invoke(PRODUCT_DETAIL_CHANNELS.openFolder),
       onUpdate: (callback) => {
         const handler = (_event, payload) => callback(payload);
         ipcRenderer.on(PRODUCT_DETAIL_CHANNELS.update, handler);

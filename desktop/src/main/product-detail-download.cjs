@@ -127,6 +127,7 @@ function registerProductDetailDownloads({
   now = () => new Date()
 }) {
   const reservedPaths = new Set();
+  let savedFolder = "";
 
   const notify = (payload) => {
     const window = getMainWindow();
@@ -203,6 +204,7 @@ function registerProductDetailDownloads({
           try { extracted = await extractZip(target.candidate, directory, { existsSync, reservedPaths }); }
           catch { record("unzip_failed", { code: "PRODUCT_DETAIL_UNZIP_FAILED" }, { level: "warn", code: "PRODUCT_DETAIL_UNZIP_FAILED" }); }
         }
+        savedFolder = directory;
         notify({ state: "completed", filename: target.candidateName, ...where, ...(extracted.length ? { extracted: extracted.length } : {}) });
         record("completed", { ...diagnosticPayload, ...(extracted.length ? { extracted: extracted.length } : {}) });
         if (historyFile) rememberProductDetailDownload(historyFile, now().toISOString());
@@ -218,6 +220,7 @@ function registerProductDetailDownloads({
 
   session.on("will-download", onWillDownload);
   return {
+    savedFolder: () => savedFolder,
     dispose() {
       session.removeListener("will-download", onWillDownload);
       reservedPaths.clear();

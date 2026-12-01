@@ -2103,6 +2103,30 @@
     return out;
   }
 
+  // 桌面版：保存结果由外面的软件告诉这一页（成功、失败都以真正写到电脑上为准）。
+  const inDesktop = window.parent !== window;
+  const waitingSaves = [];
+  const saveKey = name => String(name).replace(/\.[^.]+$/, '').replace(/[<>:"/\\|?*]/g, '_').replace(/ \(\d+\)$/, '').trim();
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.data?.type !== 'xiaoxi-download' || event.data.state === 'started') return;
+    const at = waitingSaves.findIndex(item => item.key === saveKey(event.data.filename));
+    if (at >= 0) waitingSaves.splice(at, 1)[0].done(event.data.state);
+    if (event.data.state === 'completed') document.querySelectorAll('[data-ai-open-folder]').forEach(button => { button.hidden = false; });
+  });
+  // Resolves to 'completed' | 'failed' | 'unknown' (no answer within a minute).
+  function waitForSave(filename) {
+    if (!inDesktop) return Promise.resolve('unknown');
+    return new Promise(resolve => {
+      const item = { key: saveKey(filename), done: resolve };
+      waitingSaves.push(item);
+      setTimeout(() => { const at = waitingSaves.indexOf(item); if (at >= 0) { waitingSaves.splice(at, 1); resolve('unknown'); } }, 60_000);
+    });
+  }
+  function markDownloaded(button) {
+    button.classList.add('air-saved');
+    button.textContent = '已下载 · 重新下载';
+  }
+
   // format: 'jpg' | 'png' converts when the bytes are another format; omitted keeps the bytes as they are.
   async function saveAiImage(downloadUrl, filename, format) {
     const response = await fetch(downloadUrl, { credentials: 'include' });
@@ -2116,7 +2140,12 @@
       String.fromCharCode(...header.slice(0, 4)) === 'RIFF' && String.fromCharCode(...header.slice(8, 12)) === 'WEBP' ? 'webp' : null;
     // Only bytes the page can name are converted; anything else is saved as it came.
     if (format && extension && extension !== format) { blob = await reencodeImage(blob, format); extension = format; }
-    triggerBlobDownload(blob, extension ? filename.replace(/\.[^.]+$/, '.' + extension) : filename);
+    const name = extension ? filename.replace(/\.[^.]+$/, '.' + extension) : filename;
+    const saving = waitForSave(name);
+    triggerBlobDownload(blob, name);
+    const state = await saving;
+    if (state === 'failed') throw new Error('没有保存到电脑');
+    return state;
   }
 
   async function downloadAiRefineResult(downloadUrl, button, filename = `${exportBaseName()}_完整长图.png`, format) {
@@ -2124,16 +2153,18 @@
     button.disabled = true;
     button.textContent = '下载中...';
     try {
-      await saveAiImage(downloadUrl, filename, format);
+      const state = await saveAiImage(downloadUrl, filename, format);
+      button.disabled = false;
+      if (state === 'completed') { markDownloaded(button); return true; }
       button.textContent = '已提交保存';
+      setTimeout(() => { button.textContent = originalText; }, 2000);
+      return true;
     } catch (error) {
       showError('下载详情图失败：' + error.message);
-      button.textContent = '下载失败，请重试';
-    } finally {
-      setTimeout(() => {
-        button.disabled = false;
-        button.textContent = originalText;
-      }, 2000);
+      button.disabled = false;
+      button.classList.remove('air-saved');
+      button.textContent = '下载失败，点此重试';
+      return false;
     }
   }
 
@@ -2175,7 +2206,9 @@
     if (all && ready.length) {
       all.disabled = false;
       all.addEventListener('click', async () => {
-        for (const image of ready) await downloadAiRefineResult(image.url, all, name(image), sliceFormat());
+        let ok = true;
+        for (const image of ready) ok = await downloadAiRefineResult(image.url, all, name(image), sliceFormat()) && ok;
+        if (!ok) { all.classList.remove('air-saved'); all.textContent = '有图没保存成功，点此重试'; }
       });
     }
     return { files: ready.map(image => ({ url: image.url, filename: name(image), slice: true })), error: '' };
@@ -2241,6 +2274,9 @@
         .air-head .air-buttons { display:flex; gap:8px; flex-wrap:wrap; }
         .air-primary { padding:8px 16px; background:#10b981; color:#fff; border:none; border-radius:8px; font-size:13px; cursor:pointer; }
         .air-primary:disabled { opacity:.6; cursor:default; }
+        button.air-saved { background:#ecfdf3; color:#067647; border:1px solid #a6e9c5; }
+        .air-folder { padding:8px 16px; background:#fff; color:#101828; border:1px solid #d0d5dd; border-radius:8px; font-size:13px; cursor:pointer; }
+        .air-folder[hidden] { display:none; }
         .air-section { display:flex; flex-direction:column; gap:12px; }
         .air-section-title { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin:0; font-size:17px; color:#101828; }
         .air-section-title small { font-size:13px; font-weight:400; color:#667085; }
@@ -2280,6 +2316,7 @@
             })()}
             ${squaresWanted ? '<button type="button" class="air-primary" data-ai-square-all disabled>下载全部 1:1 主图</button>' : ''}
             ${downloadUrl ? '<button type="button" class="air-primary" data-ai-refine-download>下载完整长图</button>' : ''}
+            <button type="button" class="air-folder" data-ai-open-folder hidden>打开文件夹</button>
           </span>
           ${partialHint}
         </div>
@@ -2309,6 +2346,7 @@
         results.querySelectorAll('[data-ai-slice-format]').forEach(other => other.setAttribute('aria-checked', String(other === button)));
       });
     });
+    results.querySelector('[data-ai-open-folder]')?.addEventListener('click', () => window.parent.postMessage({ type: 'xiaoxi-open-folder' }, '*'));
     results.querySelector('[data-ai-refine-download]')?.addEventListener('click', (event) => {
       downloadAiRefineResult(downloadUrl, event.currentTarget, `${exportName}_完整长图.png`);
     });
@@ -2329,9 +2367,10 @@
           .map(({ block, index }) => ({ url: block.image_url, filename: `${exportName}_详情图_${index + 1}.jpg`, label: `第 ${index + 1} 屏`, slice: true })),
       ];
       const failed = [];
+      let confirmed = 0;
       for (const [position, file] of files.entries()) {
         button.textContent = `正在保存 ${position + 1}/${files.length}…`;
-        try { await saveAiImage(file.url, file.filename, file.slice ? sliceFormat() : undefined); }
+        try { if (await saveAiImage(file.url, file.filename, file.slice ? sliceFormat() : undefined) === 'completed') confirmed += 1; }
         catch (error) { failed.push(`${file.label || file.filename}（${error.message}）`); }
         await new Promise(resolve => setTimeout(resolve, 150));
       }
@@ -2339,9 +2378,11 @@
         ...(squares.error ? [`1:1 主图暂时做不出来（${squares.error}），这次没有包含主图`] : []),
         ...(failed.length ? [`没有保存成功：${failed.join('、')}`] : []),
       ];
-      button.textContent = `已提交保存 ${files.length - failed.length} 张`;
       if (notes.length) showError(notes.join('；'));
-      setTimeout(() => { button.disabled = false; button.textContent = originalText; }, 3000);
+      button.disabled = false;
+      if (failed.length) { button.classList.remove('air-saved'); button.textContent = `${failed.length} 张没保存成功，点此重试`; }
+      else if (confirmed === files.length) markDownloaded(button);
+      else { button.textContent = `已提交保存 ${files.length} 张`; setTimeout(() => { button.textContent = originalText; }, 3000); }
     });
     results.querySelectorAll('[data-ai-single-download]').forEach(button => {
       button.addEventListener('click', () => {

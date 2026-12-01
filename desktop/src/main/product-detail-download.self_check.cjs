@@ -121,7 +121,9 @@ assert.deepEqual(sent[0], {
   channel: PRODUCT_DETAIL_DOWNLOAD_CHANNEL,
   payload: { state: "started", filename: "设备类_详情图 (1).png" }
 });
+assert.equal(registration.savedFolder(), "", "没保存成功前没有文件夹可打开");
 item.emit("done", {}, "completed");
+assert.equal(registration.savedFolder(), desktopDir);
 assert.deepEqual(sent[1], {
   channel: PRODUCT_DETAIL_DOWNLOAD_CHANNEL,
   payload: { state: "completed", filename: "设备类_详情图 (1).png" }

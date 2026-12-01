@@ -719,6 +719,10 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     productDetailIpcRegistration = registerProductDetailIpc({
       controller: productDetailController,
       getMainWindow: () => mainWindow,
+      openFolder: async () => {
+        const folder = productDetailDownloadRegistration?.savedFolder();
+        return folder ? shell.openPath(folder) : "nothing saved yet";
+      },
       readHistory: () => readProductDetailHistory(path.join(productDetailDataDir, "made-history.json"))
     });
     if (productDetailReleaseSmokeMode) {

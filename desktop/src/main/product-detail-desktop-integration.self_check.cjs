@@ -28,6 +28,7 @@ function assertPreloadApiContract() {
     "history",
     "onDownloadUpdate",
     "onUpdate",
+    "openFolder",
     "restart",
     "start",
     "status",
@@ -44,6 +45,8 @@ function assertPreloadApiContract() {
     "product-detail:stop"
   ]);
 
+  api.openFolder();
+  assert.equal(calls.at(-1), "product-detail:open-folder");
   const updates = [];
   const unsubscribe = api.onUpdate((payload) => updates.push(payload));
   listeners.get("product-detail:update")({}, { state: "ready" });

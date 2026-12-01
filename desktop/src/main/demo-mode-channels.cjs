@@ -35,7 +35,7 @@ const READS = new Set([
   "digital-human:reference-viral-stop", "digital-human:reference-voice-status", "digital-human:reference-workspace",
   "keyword-acquisition:status", "keyword-acquisition:stop", "moments-campaign:pause", "moments-campaign:show-main",
   "moments-campaign:status", "moments-campaign:stop", "phone-matrix:batchStatus", "phone-matrix:batchStop",
-  "phone-matrix:openFolder", "phone-matrix:status", "product-detail-ai-settings:status", "product-detail:history",
+  "phone-matrix:openFolder", "phone-matrix:status", "product-detail-ai-settings:status", "product-detail:history", "product-detail:open-folder",
   "product-detail:restart", "product-detail:start", "product-detail:status", "product-detail:stop",
   "product-video:capabilities", "product-video:get", "product-video:list", "product-video:media", "product-video:shot-media", "product-video:image-media", "social-accounts:status",
   "social-acquisition:cancelQueued", "social-acquisition:status", "social-acquisition:stop", "social-nurture:status",
