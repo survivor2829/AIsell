@@ -355,12 +355,12 @@
        避免硬写两列在右栏变宽时变得过宽且丑。 */
     .style-picker { margin-top: 14px; }
     .style-picker-title { font-size: 13px; font-weight: 700; color: var(--color-text); margin-bottom: 8px; }
-    .style-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-    .style-card { display: block; padding: 0; border: 0; border-radius: 12px; overflow: hidden; background: #e5e7eb; cursor: pointer; line-height: 0; outline: 2px solid transparent; outline-offset: 2px; transition: transform .15s, outline-color .15s, box-shadow .15s; }
-    .style-card.is-wide { grid-column: span 2; }
-    .style-card svg { display: block; width: 100%; height: auto; }
-    .style-card svg text { font-family: "Microsoft YaHei", "Noto Sans SC", sans-serif; }
-    .style-card:hover { transform: translateY(-2px); box-shadow: 0 8px 18px rgba(15, 23, 42, .18); }
+    .style-picker-title span { margin-left: 6px; font-weight: 500; color: var(--color-text-muted); }
+    /* A palette, nothing else (user 2026-12-01): one dot per scheme, its three colours by their share. */
+    .style-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; justify-items: center; }
+    .style-card { width: 40px; height: 40px; padding: 0; border: 1px solid rgba(15, 23, 42, .16); border-radius: 50%; cursor: pointer; outline: 2px solid transparent; outline-offset: 3px; background: conic-gradient(var(--c1) 0 50%, var(--c2) 0 75%, var(--c3) 0); }
+    .style-card.is-random { background: conic-gradient(#e5484d, #f5a524, #46a758, #3e83dd, #8e4ec6, #e5484d); }
+    .style-card:hover { border-color: rgba(15, 23, 42, .45); }
     .style-card:focus-visible, .style-card[aria-pressed="true"] { outline-color: var(--color-primary); }
     .style-result { margin: 8px 0 0; padding: 6px 10px; border-radius: 8px; background: #fff7ed; color: #9a3412; font-size: 13px; font-weight: 600; }
     .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 10px; padding: 14px 16px 16px; }
@@ -691,11 +691,11 @@
       {% if desktop_mode %}
       {% if desktop_capabilities.get('paid_ai_ready') %}
       <div class="style-picker" id="style_picker">
-        <div class="style-picker-title">这次用哪套配色？</div>
-        <div class="style-grid">
-        <button type="button" class="style-card is-wide" data-style="random" data-name="随机抽卡" aria-label="随机抽卡" aria-pressed="true" onclick="selectRefineStyle('random')"><svg viewBox="0 0 248 160" aria-hidden="true"><defs><linearGradient id="sc-r" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff7a59"/><stop offset=".55" stop-color="#f0418a"/><stop offset="1" stop-color="#6a5cff"/></linearGradient></defs><rect width="248" height="160" fill="url(#sc-r)"/><g transform="translate(62 72)"><rect x="-74" y="-46" width="58" height="82" rx="8" fill="#fff6e3" transform="rotate(-16 -45 -5)"/><rect x="-44" y="-52" width="58" height="82" rx="8" fill="#1b1b20" transform="rotate(-5 -15 -11)"/><rect x="-12" y="-50" width="58" height="82" rx="8" fill="#dcefd2" transform="rotate(6 17 -9)"/><rect x="18" y="-44" width="58" height="82" rx="8" fill="#0b2a5a" transform="rotate(16 47 -3)"/></g><text x="205" y="94" text-anchor="middle" font-size="56" font-weight="900" fill="#fff">?</text><rect y="124" width="248" height="36" fill="#000" opacity=".22"/><text x="12" y="141" font-size="13" font-weight="800" fill="#fff">随机抽卡</text><text x="12" y="153" font-size="8" fill="#fff" opacity=".9">交给运气，整套抽中一种配色</text></svg></button>
-        {% for scheme in style_schemes %}{% set base, mid, accent = scheme.swatches %}{% set ink = '#FFFFFF' if scheme.dark else '#1B1B1B' %}
-        <button type="button" class="style-card" data-style="{{ scheme.id }}" data-name="{{ scheme.label }}" aria-label="{{ scheme.label }}：{{ scheme.line }}" aria-pressed="false" onclick="selectRefineStyle('{{ scheme.id }}')"><svg viewBox="0 0 120 160" aria-hidden="true"><rect width="120" height="160" fill="{{ base }}"/><rect x="12" y="16" width="22" height="5" rx="2.5" fill="{{ accent }}"/><text x="12" y="38" font-size="13" font-weight="900" fill="{{ ink }}">核心卖点</text><text x="12" y="51" font-size="7.5" fill="{{ ink }}" opacity=".7">一句话讲清优势</text><rect x="12" y="60" width="96" height="52" rx="8" fill="{{ mid }}"/><rect x="20" y="70" width="40" height="5" rx="2.5" fill="{{ base }}" opacity=".85"/><rect x="20" y="81" width="58" height="4" rx="2" fill="{{ base }}" opacity=".6"/><text x="20" y="104" font-size="15" font-weight="900" fill="{{ accent }}">98%</text><circle cx="84" cy="98" r="6" fill="{{ base }}" stroke="{{ ink }}" stroke-opacity=".25"/><circle cx="96" cy="98" r="6" fill="{{ mid }}" stroke="{{ ink }}" stroke-opacity=".25"/><circle cx="90" cy="87" r="6" fill="{{ accent }}"/><rect y="124" width="120" height="36" fill="{{ '#000000' if scheme.dark else '#FFFFFF' }}" opacity="{{ '.45' if scheme.dark else '.82' }}"/><text x="9" y="141" font-size="13" font-weight="800" fill="{{ ink }}">{{ scheme.label }}</text><text x="9" y="153" font-size="7.5" fill="{{ ink }}" opacity=".85">{{ scheme.line }}</text></svg></button>
+        <div class="style-picker-title">配色 <span id="style_name">随机</span></div>
+        <div class="style-grid" role="group" aria-label="配色">
+        <button type="button" class="style-card is-random" data-style="random" data-name="随机" title="随机" aria-label="随机配色" aria-pressed="true" onclick="selectRefineStyle('random')"></button>
+        {% for scheme in style_schemes %}{% set base, mid, accent = scheme.swatches %}
+        <button type="button" class="style-card" data-style="{{ scheme.id }}" data-name="{{ scheme.label }}" title="{{ scheme.label }}" aria-label="{{ scheme.label }}：{{ scheme.line }}" aria-pressed="false" style="--c1:{{ base }};--c2:{{ mid }};--c3:{{ accent }}" onclick="selectRefineStyle('{{ scheme.id }}')"></button>
         {% endfor %}
         </div>
         <p class="style-result" id="style_result" role="status" hidden></p>
@@ -703,7 +703,7 @@
       <button class="btn-generate" id="btn_ai_html_v2" type="button" onclick="generateAiHtmlV2()" data-desktop-paid-ready="true" style="margin-top:14px; background:linear-gradient(135deg,#10b981,#059669); border:none; box-shadow:0 2px 6px rgba(15,23,42,0.18);">
         🎨 AI精修（专业版）
       </button>
-      <p class="text-hint" style="margin-top:8px; color:#047857;">按上面选的配色统一出图，产品外观和配色保持原样；先精选客户买点，一买点一张图，另含封面与资料支持的参数图。详情图合计8至15张，另生成3张1:1电商主图（主图、场景图、参数图，按张扣算力），白底图免费排版；可下载单张和长图。</p>
+      <p class="text-hint" style="margin-top:8px; color:#047857;">详情图 8–15 张，主图 3 张，按张扣算力</p>
       {% else %}
       <button class="btn-generate" id="btn_ai_html_v2" type="button" disabled aria-disabled="true" data-desktop-paid-disabled="true" style="margin-top:14px; background:#d1d5db; border:none; box-shadow:none; cursor:not-allowed;">
         🎨 AI精修（尚未配置）
@@ -915,6 +915,8 @@
   function selectRefineStyle(id) {
     selectedRefineStyle = id;
     document.querySelectorAll('.style-card').forEach(card => card.setAttribute('aria-pressed', String(card.dataset.style === id)));
+    const name = document.getElementById('style_name');
+    if (name) name.textContent = selectedRefineStyleName();
     const result = document.getElementById('style_result');
     if (result) result.hidden = true;
   }
@@ -924,7 +926,7 @@
   function showRefineStyleResult(label, drawn = false) {
     const result = document.getElementById('style_result');
     if (!result || !label) return;
-    result.textContent = drawn ? `🎁 这次抽到了：${label}，整套都是这套配色` : `这一套用：${label}`;
+    result.textContent = `配色：${label}`;
     result.hidden = false;
   }
   let currentThemeId = 'classic-red';
