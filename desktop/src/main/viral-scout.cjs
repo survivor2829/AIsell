@@ -200,10 +200,17 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
     while (Date.now() < until && !stopped) { if (entry.captured.some((c) => c.kind === kind)) return true; await pause(250); }
     return entry.captured.some((c) => c.kind === kind);
   }
+  // webContents.executeJavaScript 会一直等到页面加载完，页面卡住就永远不返回（2026-11-30 现场卡死）：改由主框架直接执行，最多等 5 秒。
+  async function evaluate(entry, code) {
+    let timer;
+    const wc = entry.win.webContents;
+    try { return await Promise.race([(wc.mainFrame || wc).executeJavaScript(code), new Promise((resolve) => { timer = setTimeout(() => resolve(null), 5000); })]); }
+    catch { return null; } finally { clearTimeout(timer); }
+  }
   async function readPage(entry, noteId, ms) {
     const until = Date.now() + ms;
     for (;;) {
-      const raw = await entry.win.webContents.executeJavaScript(`(${readXhsPage.toString()})(${JSON.stringify(noteId || '')})`).catch(() => null);
+      const raw = await evaluate(entry, `(${readXhsPage.toString()})(${JSON.stringify(noteId || '')})`);
       let data = null; try { data = JSON.parse(raw); } catch { /* 页面还没准备好 */ }
       if (data?.card || data?.fans || stopped || Date.now() >= until) return data || {};
       await pause(250);
@@ -212,14 +219,14 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
   // 一条详情打不开，只少这一条，不丢掉整个平台。
   const tryLoad = async (entry, platform, url) => { try { await load(entry, platform, url); return true; } catch { return false; } };
   async function blocked(entry, platform) {
-    const state = await entry.win.webContents.executeJavaScript(`(${inspectBlock.toString()})()`).catch(() => ({}));
+    const state = (await evaluate(entry, `(${inspectBlock.toString()})()`)) || {};
     if (state.verification) return `${PLATFORMS[platform].name}需要安全验证，请在弹出的窗口里完成后重新开始。`;
     if (state.login) return `${PLATFORMS[platform].name}需要先登录，请点「打开平台登录」登录后再扒。`;
     return '';
   }
-  const scroll = (entry) => entry.win.webContents.executeJavaScript('window.scrollBy(0, Math.max(800, innerHeight * 0.9))').catch(() => {});
+  const scroll = (entry) => evaluate(entry, 'window.scrollBy(0, Math.max(800, innerHeight * 0.9))');
 
-  async function scanPlatform(platform, keywords, emit) {
+  async function scanPlatform(platform, keywords, emit, filter) {
     const entry = await windowFor(platform);
     const found = new Map();
     for (const keyword of keywords) {
@@ -239,7 +246,9 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
       await pause(jitter(1500, 3500));
     }
     // 只对点赞靠前的少量内容打开详情读评论（小红书顺便补发布时间和正文），控制访问量。
-    const top = [...found.values()].sort((a, b) => (b.metrics.likes ?? -1) - (a.metrics.likes ?? -1)).slice(0, LIMITS.detailVisits);
+    // 名额先给标题就和清洁行业有关的；剩下的才看其他高赞（小红书有的正文里才提到）。
+    const off = new Set(rankCandidates([...found.values()], filter).removed.filter((item) => item.reason !== 'not_viral').map((item) => item.id));
+    const top = [...found.values()].sort((a, b) => Number(off.has(a.id)) - Number(off.has(b.id)) || (b.metrics.likes ?? -1) - (a.metrics.likes ?? -1)).slice(0, LIMITS.detailVisits);
     let index = 0;
     for (const item of top) {
       if (stopped) break;
@@ -286,7 +295,7 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
     try {
       const platformResults = [];
       for (const platform of chosen) { // 依次扒，避免两个平台同时开窗口
-        try { platformResults.push({ platform, name: PLATFORMS[platform].name, status: 'ok', items: await scanPlatform(platform, keywords, emit) }); }
+        try { platformResults.push({ platform, name: PLATFORMS[platform].name, status: 'ok', items: await scanPlatform(platform, keywords, emit, { industryIds, days }) }); }
         catch (error) { platformResults.push({ platform, name: PLATFORMS[platform].name, status: 'blocked', message: error.message, items: [] }); emit({ stage: 'blocked', platform, message: error.message }); }
       }
       const ranked = rankCandidates(platformResults.flatMap((r) => r.items), { industryIds, days });

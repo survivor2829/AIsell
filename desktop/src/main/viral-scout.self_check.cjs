@@ -63,6 +63,9 @@ assert.deepEqual([pageFeed.body, pageFeed.metrics.likes, pageFeed.media.url, pag
 assert.equal(onPage(noteState, 'other').card, null, '别的笔记不算这一条');
 assert.equal(parseXhsFans({ data: { interactions: onPage({ user: { userPageData: { interactions: [{ type: 'fans', count: '1181' }] } } }, '').fans } }), 1181);
 
+// 页面卡住、读取一直不返回时，不能跟着卡死
+assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('./viral-scout.cjs'), 'utf8').replace(/async function evaluate[\s\S]*?\n  \}/, ''), /executeJavaScript\(/, '读页面都走有时限的 evaluate');
+
 // ---- 用假窗口跑完整流程：只在官方页面返回数据时记录，遇到登录提示时该平台停下、另一个平台照常 ----
 const responses = {
   'douyin:search': ['https://www.douyin.com/aweme/v1/web/search/item/', douyinSearch],
