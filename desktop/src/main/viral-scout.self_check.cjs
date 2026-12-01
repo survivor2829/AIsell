@@ -54,6 +54,15 @@ assert.deepEqual(parseXhsComments({ data: { comments: [{ content: '在哪买' }]
 assert.equal(parseXhsFans({ data: { interactions: [{ type: 'follows', count: '10' }, { type: 'fans', count: '850' }] } }), 850);
 assert.equal(parseXhsFans({ data: { interactions: [] } }), null);
 
+// 小红书页面里的详情和粉丝数：改写成接口字段后走同一套解析
+const onPage = (state, id) => JSON.parse(new Function('window', `return (${scout.readXhsPage.toString()})(${JSON.stringify(id)})`)({ __INITIAL_STATE__: state }));
+const noteState = { note: { noteDetailMap: { _value: { abc: { note: { title: 't', desc: '正文', time: 1793784053000, type: 'video', interactInfo: { likedCount: '1.2万', commentCount: '3' },
+  video: { capa: { duration: 48 }, media: { stream: { h264: [{ masterUrl: 'http://sns-video-bd.xhscdn.com/x.mp4', backupUrls: [] }] } } } } } } } } };
+const pageFeed = parseXhsFeed({ data: { items: [{ note_card: onPage(noteState, 'abc').card }] } });
+assert.deepEqual([pageFeed.body, pageFeed.metrics.likes, pageFeed.media.url, pageFeed.media.durationSeconds], ['正文', 12000, 'https://sns-video-bd.xhscdn.com/x.mp4', 48]);
+assert.equal(onPage(noteState, 'other').card, null, '别的笔记不算这一条');
+assert.equal(parseXhsFans({ data: { interactions: onPage({ user: { userPageData: { interactions: [{ type: 'fans', count: '1181' }] } } }, '').fans } }), 1181);
+
 // ---- 用假窗口跑完整流程：只在官方页面返回数据时记录，遇到登录提示时该平台停下、另一个平台照常 ----
 const responses = {
   'douyin:search': ['https://www.douyin.com/aweme/v1/web/search/item/', douyinSearch],

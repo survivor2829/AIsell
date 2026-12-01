@@ -106,6 +106,19 @@ function routeFor(platform, url) {
 }
 
 // 页面上的验证码 / 登录提示（只读文字，不点击）
+// 小红书把笔记详情和作者主页直接写在页面里，不再单独请求（2026-11-30）。只读页面自己的数据，改写成接口的字段名，交给同一套解析。
+function readXhsPage(noteId) {
+  const state = window.__INITIAL_STATE__ || {}, open = (value) => value?._value ?? value;
+  const n = noteId ? open(state.note?.noteDetailMap)?.[noteId]?.note : null;
+  const i = n?.interactInfo || {}, https = (url) => String(url || '').replace(/^http:/, 'https:');
+  const streams = (list) => (Array.isArray(list) ? list : []).map((s) => ({ master_url: https(s?.masterUrl), backup_urls: (s?.backupUrls || []).map(https) }));
+  const stream = n?.video?.media?.stream || {};
+  const card = n?.time ? { title: n.title, desc: n.desc, time: n.time, type: n.type,
+    interact_info: { liked_count: i.likedCount, comment_count: i.commentCount, collected_count: i.collectedCount, share_count: i.shareCount },
+    ...(n.video ? { video: { capa: { duration: n.video.capa?.duration }, media: { stream: { h264: streams(stream.h264), h265: streams(stream.h265) } } } } : {}) } : null;
+  const fans = noteId ? null : (open(state.user?.userPageData)?.interactions || []).map((x) => ({ type: x?.type, count: x?.count }));
+  return JSON.stringify({ card, fans: fans?.length ? fans : null });
+}
 function inspectBlock() {
   const t = String(document.body?.innerText || '');
   return { verification: /安全验证|完成验证|拖动滑块|请完成验证/.test(t), login: /扫码登录|登录后查看|登录后即可|手机号登录/.test(t) };
@@ -142,19 +155,21 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     for (const name of ['will-navigate', 'will-redirect']) wc.on(name, (event, url) => { if (!allowed(url, platform)) event.preventDefault(); });
     ses.on('will-download', (event) => event.preventDefault());
-    const entry = { win, captured: [] };
+    const entry = { win, captured: [], page: 0 };
     // 没有渲染进程的窗口不会回应调试命令，先打开空白页。
     await win.loadURL('about:blank');
     wc.debugger.attach('1.3');
     // 响应到达时读取：等加载完再取，抖音和小红书的搜索结果会报「No resource with given identifier」（2026-11-30）。只读，原样放行。
     wc.debugger.on('message', async (_e, method, params) => {
       if (method !== 'Fetch.requestPaused') return;
+      const page = entry.page;
       try {
         const url = params.request?.url || '';
         const route = params.responseStatusCode === 200 && params.request?.method !== 'OPTIONS' && allowed(url, platform) ? routeFor(platform, url) : null;
         if (route) {
           const result = await wc.debugger.sendCommand('Fetch.getResponseBody', { requestId: params.requestId });
           const raw = result.base64Encoded ? Buffer.from(result.body, 'base64').toString('utf8') : result.body;
+          if (page !== entry.page) return; // 换页后才读完的，属于上一页
           entry.captured.push({ kind: route.kind, data: route.parse(JSON.parse(raw)) });
           if (entry.captured.length > 400) entry.captured.shift();
         }
@@ -169,6 +184,9 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
 
   async function load(entry, platform, url) {
     if (!allowed(url, platform)) throw problem('VIRAL_URL_INVALID', '只打开平台官方页面。');
+    // 先回到空白页：上一页还没回来的请求就此作废，不会算到这一页头上。
+    entry.page += 1;
+    await entry.win.loadURL('about:blank');
     entry.captured.length = 0;
     // 页面一可读就继续：抖音、小红书的「加载完成」常常要等二三十秒，而数据早就到了；小红书还会在中途自己换一次地址。
     let timer, ready, wc = entry.win.webContents;
@@ -183,6 +201,17 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
     while (Date.now() < until && !stopped) { if (entry.captured.some((c) => c.kind === kind)) return true; await pause(250); }
     return entry.captured.some((c) => c.kind === kind);
   }
+  async function readPage(entry, noteId, ms) {
+    const until = Date.now() + ms;
+    for (;;) {
+      const raw = await entry.win.webContents.executeJavaScript(`(${readXhsPage.toString()})(${JSON.stringify(noteId || '')})`).catch(() => null);
+      let data = null; try { data = JSON.parse(raw); } catch { /* 页面还没准备好 */ }
+      if (data?.card || data?.fans || stopped || Date.now() >= until) return data || {};
+      await pause(250);
+    }
+  }
+  // 一条详情打不开，只少这一条，不丢掉整个平台。
+  const tryLoad = async (entry, platform, url) => { try { await load(entry, platform, url); return true; } catch { return false; } };
   async function blocked(entry, platform) {
     const state = await entry.win.webContents.executeJavaScript(`(${inspectBlock.toString()})()`).catch(() => ({}));
     if (state.verification) return `${PLATFORMS[platform].name}需要安全验证，请在弹出的窗口里完成后重新开始。`;
@@ -217,11 +246,12 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
       if (stopped) break;
       index += 1;
       emit({ stage: 'comments', platform, message: `正在读评论 ${index}/${top.length}：${item.title.slice(0, 16)}` });
-      await load(entry, platform, PLATFORMS[platform].detail(item));
-      await waitFor(entry, 'comments', 6000);
+      if (!(await tryLoad(entry, platform, PLATFORMS[platform].detail(item)))) continue;
+      const card = platform === 'xiaohongshu' ? (await readPage(entry, item.id, 6000)).card : null;
+      await waitFor(entry, 'comments', 12000);
       for (let pass = 1; pass < LIMITS.commentPasses && !stopped; pass += 1) { await scroll(entry); await pause(jitter(900, 1600)); }
       const comments = entry.captured.filter((c) => c.kind === 'comments').flatMap((c) => c.data).slice(0, 50);
-      const feed = entry.captured.find((c) => c.kind === 'feed')?.data;
+      const feed = entry.captured.find((c) => c.kind === 'feed')?.data || (card ? parseXhsFeed({ data: { items: [{ note_card: card }] } }) : null);
       const merged = { ...item, comments: comments.length ? comments : null };
       if (feed) Object.assign(merged, { body: feed.body || merged.body, title: merged.title || feed.title, publishedAt: feed.publishedAt || merged.publishedAt, media: feed.media || merged.media || null,
         metrics: { ...merged.metrics, ...Object.fromEntries(Object.entries(feed.metrics).filter(([, v]) => v !== null)) } });
@@ -233,9 +263,10 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
       for (const item of needFans) {
         if (stopped) break;
         emit({ stage: 'comments', platform, message: `正在核对作者粉丝数：${item.author.name}` });
-        await load(entry, platform, PLATFORMS.xiaohongshu.profile(item));
-        if (await waitFor(entry, 'fans', 5000)) {
-          const fans = entry.captured.find((c) => c.kind === 'fans')?.data ?? null;
+        if (!(await tryLoad(entry, platform, PLATFORMS.xiaohongshu.profile(item)))) continue;
+        const page = (await readPage(entry, '', 5000)).fans;
+        const fans = entry.captured.find((c) => c.kind === 'fans')?.data ?? (page ? parseXhsFans({ data: { interactions: page } }) : null);
+        if (fans !== null) {
           const current = found.get(item.id); found.set(item.id, { ...current, author: { ...current.author, followers: fans } });
         }
         await pause(jitter(1500, 3000));
@@ -309,4 +340,4 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
     close: () => { for (const { win } of windows.values()) if (!win.isDestroyed()) win.destroy(); windows.clear(); } };
 }
 
-module.exports = { createViralScout, mediaAllowed, parseDouyinSearch, parseDouyinComments, parseXhsSearch, parseXhsFeed, parseXhsComments, parseXhsFans, routeFor, count, allowed, LIMITS };
+module.exports = { createViralScout, mediaAllowed, parseDouyinSearch, parseDouyinComments, parseXhsSearch, parseXhsFeed, parseXhsComments, parseXhsFans, readXhsPage, routeFor, count, allowed, LIMITS };
