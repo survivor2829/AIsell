@@ -194,13 +194,14 @@
 .feedback-shots { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; }
 .feedback-shot { width: 180px; height: 120px; padding: 0; overflow: hidden; border: 1px solid #e4e7ec; border-radius: 10px; background: #f3f4f6; color: #697184; font: inherit; font-size: 13px; cursor: zoom-in; }
 .feedback-shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.feedback-shot.is-gone, .feedback-shot:disabled { cursor: pointer; }
+.feedback-shot.is-gone { cursor: pointer; }
+.feedback-center .feedback-shot.is-loading { opacity: 1; cursor: progress; }
 .feedback-shot-view { max-width: 92vw; max-height: 92vh; padding: 0; border: 0; border-radius: 12px; background: transparent; cursor: zoom-out; }
 .feedback-shot-view::backdrop { background: rgba(17, 24, 39, .72); }
 .feedback-shot-view img { display: block; max-width: 92vw; max-height: 92vh; border-radius: 12px; }
 /* Screenshots stand on the right of the words (user 2026-12-01). */
 .feedback-list.is-feed { max-width: none; }
-.feedback-center:has(.is-feed) { max-width: 1560px; }
+.feedback-center.is-community { max-width: 1560px; }
 .feedback-post.has-shots { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(46%, 640px)); grid-auto-rows: auto; column-gap: 28px; align-items: start; grid-template-rows: auto auto auto 1fr; }
 .feedback-post.has-shots > * { grid-column: 1; }
 .feedback-post.has-shots > .feedback-kind { justify-self: start; }

@@ -56,6 +56,8 @@ TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\Z")
 STATES = ("pending", "in_progress", "resolved")
 # Screenshots pasted into 吐槽 (user 2026-11-09): sent one by one after the text, as JPEG.
 JPEG = b"\xff\xd8\xff"
+# Builds from this one on tell people that screenshots of a public post are public; earlier ones said only the words are.
+PUBLIC_IMAGES_SINCE = (1, 3, 93)
 MAX_FEEDBACK_IMAGES = 4
 MAX_FEEDBACK_IMAGE_BYTES = 2 * 1024 * 1024
 
@@ -317,14 +319,20 @@ class FeedbackStoreMixin:
                 persona["nickname"] = chosen[install_id]
             items.append({"id": row["id"], "text": body["text"], "category": body["category"], "createdAt": body["createdAt"],
                           "receivedAt": row["received"], "updatedAt": row["updated"], "status": row["status"], "officialReply": row["official_reply"],
-                          **persona, **({"images": shots} if (shots := self.feedback_image_indexes(row["id"])) else {})})
+                          **persona, **({"images": shots} if (shots := self.public_image_indexes(row["id"], body)) else {})})
         return {"items": items, "total": total}
 
+    def public_image_indexes(self, feedback_id, body):
+        version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str((body.get("client") or {}).get("version", "")))
+        told = version and tuple(map(int, version.groups())) >= PUBLIC_IMAGES_SINCE
+        return self.feedback_image_indexes(feedback_id) if told else []
+
     def public_feedback_image(self, feedback_id, index):
-        """A screenshot of a post everyone can read; withdrawn, hidden and private posts keep theirs."""
+        """A screenshot of a post everyone can read; withdrawn, hidden and private posts keep theirs, as do older builds'."""
         with self.connect() as db:
-            row = db.execute("SELECT 1 FROM feedback WHERE id=? AND visibility='public' AND hidden=0", (feedback_id,)).fetchone()
-        target = self.feedback_image_file(feedback_id, index) if row else None
+            row = db.execute("SELECT body FROM feedback WHERE id=? AND visibility='public' AND hidden=0", (feedback_id,)).fetchone()
+        shown = row and int(index) in self.public_image_indexes(feedback_id, json.loads(row["body"]))
+        target = self.feedback_image_file(feedback_id, index) if shown else None
         return {"jpg": base64.b64encode(target.read_bytes()).decode()} if target else None
 
     STATS_RANKING = 100

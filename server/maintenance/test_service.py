@@ -268,7 +268,8 @@ class ServiceTest(unittest.TestCase):
                     with urllib.request.urlopen(base + route) as response:
                         return json.load(response)
                 self.assertEqual(get(origin, "/v1/feedback/public")["total"], 0, "Legacy feedback stays private")
-                community = {**feedback, "schema": 2, "visibility": "public", "id": "12345678-1234-1234-1234-123456789099"}
+                community = {**feedback, "schema": 2, "visibility": "public", "id": "12345678-1234-1234-1234-123456789099",
+                             "client": {**feedback["client"], "version": "1.3.93"}}
                 post(origin, "/v1/feedback", community)
                 private = {**community, "visibility": "private", "id": "12345678-1234-1234-1234-123456789098"}
                 post(origin, "/v1/feedback", private)
@@ -304,6 +305,8 @@ class ServiceTest(unittest.TestCase):
                 self.assertEqual(picture(community["id"], 1), 404)
                 self.assertEqual(picture(private["id"]), 404)
                 self.assertEqual(picture("../../etc"), 400)
+                for version, shown in (("1.3.92", []), ("", []), ("1.3.93", [0]), ("1.10.0", [0]), ("2.0.0", [0])):
+                    self.assertEqual(store.public_image_indexes(community["id"], {"client": {"version": version}}), shown, version)
                 hide(True)
                 self.assertEqual(picture(community["id"]), 404)
                 hide(False)

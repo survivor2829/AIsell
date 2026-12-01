@@ -117,6 +117,9 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
   const imageFile = (id, index) => path.join(rootDir, "feedback", "images", id, index + ".jpg");
   if (state.schema === 1) state = { ...state, schema: 2, draft: { ...state.draft, visibility: "private" } };
   const network = transport || (config?.enabled ? createTransport(config) : null);
+  // Pictures have their own connection, one at a time: they never hold up the list, a withdrawal or a submission.
+  const pictures = transport || (config?.enabled ? createTransport(config) : null);
+  let pictureTurn = Promise.resolve();
   let timer, stopped = false, flushing, refreshing, refreshError = "";
   const listeners = new Set();
   const commit = (next) => { writeJsonAtomic(filename, next, { mode: 0o600 }); state = next; };
@@ -395,14 +398,20 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
     } catch { community = { ...community, error: "暂时无法刷新公开反馈，保留最近一次内容；请稍后重试。" }; }
     notify(); return status();
   }
-  // One screenshot of a public post, as a data URL; null when it is gone or the server is older.
+  // One screenshot of a public post, as a data URL; "" when it is gone for good, null when it can be tried again.
   async function publicImage(value) {
     const id = String(value?.id || ""), index = value?.index;
-    if (!network || !UUID.test(id) || !Number.isInteger(index) || index < 0 || index > 3) return null;
+    if (!pictures || stopped || !UUID.test(id) || !Number.isInteger(index) || index < 0 || index > 3) return null;
+    const turn = pictureTurn;
+    let done;
+    pictureTurn = new Promise((resolve) => { done = resolve; });
+    await turn;
     try {
-      const { jpg } = await network.request(`/v1/feedback/public/image?id=${id}&index=${index}`, { maxBytes: 3 * 1024 * 1024 });
+      if (stopped) return null;
+      const { jpg } = await pictures.request(`/v1/feedback/public/image?id=${id}&index=${index}`, { maxBytes: 3 * 1024 * 1024, timeoutMs: 120_000 });
       return typeof jpg === "string" && jpg.startsWith("/9j/") && /^[A-Za-z0-9+/]+={0,2}$/u.test(jpg) ? "data:image/jpeg;base64," + jpg : null;
-    } catch { return null; }
+    } catch (error) { return /cloud_http_404$/u.test(String(error?.code || error?.message || "")) ? "" : null; }
+    finally { done(); }
   }
   let communityStats = null;
   async function publicStats() {
@@ -429,7 +438,7 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
     void flush().catch(() => {});
     timer = setInterval(() => void flush().catch(() => {}), 15_000); timer.unref?.();
   }
-  function stop() { stopped = true; clearInterval(timer); network?.close?.(); }
+  function stop() { stopped = true; clearInterval(timer); network?.close?.(); if (pictures !== network) pictures?.close?.(); }
   return { status, submit, retry, refresh, publicList, publicImage, publicStats, withdraw, saveDraft, setNickname, dismissNicknamePrompt, start, stop, flush,
     onUpdate(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
 }
