@@ -99,6 +99,7 @@ const disallowedType = createItem({
 });
 const disallowedTypeEvent = createDownloadEvent();
 session.emit("will-download", disallowedTypeEvent, disallowedType, mainWebContents);
+assert.deepEqual(sent.splice(0).map(({ payload }) => payload.state), ["failed", "failed"], "被拦下的保存要告诉页面");
 assert.equal(disallowedType.savePath, undefined);
 assert.equal(disallowedTypeEvent.defaultPrevented, true);
 
@@ -121,7 +122,10 @@ assert.deepEqual(sent[0], {
   channel: PRODUCT_DETAIL_DOWNLOAD_CHANNEL,
   payload: { state: "started", filename: "设备类_详情图 (1).png" }
 });
+assert.equal(registration.savedFolder("设备类_详情图.png"), "", "没保存成功前没有文件夹可打开");
 item.emit("done", {}, "completed");
+assert.equal(registration.savedFolder("设备类_完整长图.png"), desktopDir);
+assert.equal(registration.savedFolder("别的产品_完整长图.png"), "", "不打开别的产品的文件夹");
 assert.deepEqual(sent[1], {
   channel: PRODUCT_DETAIL_DOWNLOAD_CHANNEL,
   payload: { state: "completed", filename: "设备类_详情图 (1).png" }

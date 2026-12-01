@@ -38,6 +38,7 @@ type ProductDetailApi = {
   restart: () => Promise<ProductDetailResult>;
   stop: () => Promise<ProductDetailResult>;
   onUpdate: (callback: (status: ProductDetailStatus) => void) => () => void;
+  openFolder: (filename: string) => Promise<{ ok: boolean; error?: string }>;
   onDownloadUpdate: (callback: (update: ProductDetailDownloadUpdate) => void) => () => void;
 };
 
@@ -95,6 +96,19 @@ export function ProductDetailPage({ preference, onPersonalize }: { preference: R
   const [notice, setNotice] = useState("");
   const [showExample, setShowExample] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
+  // The folder button belongs to the notice of the image it saved; any other notice has none.
+  const [saved, setSaved] = useState<{ notice: string; filename: string } | null>(null);
+  const openFolder = async (filename: string) => {
+    const result = await window.xiaoxiProductDetail?.openFolder(filename);
+    if (result && !result.ok) { setNotice(result.error || "文件夹打不开，请重试。"); }
+  };
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.source === frame.current?.contentWindow && event.data?.type === "xiaoxi-open-folder" && typeof event.data.filename === "string") void openFolder(event.data.filename);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
   useEffect(() => {
     if (!status.origin) return;
     const receive = (event: MessageEvent) => {
@@ -179,11 +193,15 @@ export function ProductDetailPage({ preference, onPersonalize }: { preference: R
     });
     const unsubscribeDownload = api.onDownloadUpdate((update) => {
       if (!active) return;
+      // The workbench turns its own button into 已下载 or 下载失败 from what really happened on disk.
+      if (frame.current) frame.current.contentWindow?.postMessage({ type: "xiaoxi-download", state: update.state, filename: update.filename }, new URL(frame.current.src).origin);
       const place = update.location || "桌面";
       if (update.state === "started") {
         setNotice(`正在保存到 ${place}：${update.filename}`);
       } else if (update.state === "completed") {
-        setNotice(update.extracted ? `已解压 ${update.extracted} 张图片到 ${place}` : `已保存到 ${place}：${update.filename}`);
+        const text = update.extracted ? `已解压 ${update.extracted} 张图片到 ${place}` : `已保存到 ${place}：${update.filename}`;
+        setNotice(text);
+        setSaved({ notice: text, filename: update.filename });
       } else {
         setNotice(`下载失败，请重试：${update.filename}`);
       }
@@ -258,7 +276,7 @@ export function ProductDetailPage({ preference, onPersonalize }: { preference: R
         </div>
       </div>}
 
-      {notice && <div className="touch-notice" role="alert">{notice}</div>}
+      {notice && <div className="touch-notice" role="alert">{notice}{saved && saved.notice === notice && <button type="button" className="text-button" onClick={() => void openFolder(saved.filename)}>打开文件夹</button>}</div>}
 
       {canShowWorkspace && (
         <div className="product-detail-workspace">

@@ -18,6 +18,7 @@ assert.ok(!allowed('http://www.douyin.com/', 'douyin'));
 assert.equal(routeFor('douyin', 'https://www.douyin.com/aweme/v1/web/search/item/?keyword=a').kind, 'search');
 assert.equal(routeFor('douyin', 'https://www.douyin.com/aweme/v1/web/comment/list/?aweme_id=1').kind, 'comments');
 assert.equal(routeFor('xiaohongshu', 'https://edith.xiaohongshu.com/api/sns/web/v1/search/notes').kind, 'search');
+assert.equal(routeFor('xiaohongshu', 'https://so.xiaohongshu.com/api/sns/web/v2/search/notes').kind, 'search');
 assert.equal(routeFor('douyin', 'https://www.douyin.com/aweme/v1/web/user/profile/self/'), null);
 
 const now = Date.now();
@@ -53,18 +54,30 @@ assert.deepEqual(parseXhsComments({ data: { comments: [{ content: '在哪买' }]
 assert.equal(parseXhsFans({ data: { interactions: [{ type: 'follows', count: '10' }, { type: 'fans', count: '850' }] } }), 850);
 assert.equal(parseXhsFans({ data: { interactions: [] } }), null);
 
+// 小红书页面里的详情和粉丝数：改写成接口字段后走同一套解析
+const onPage = (state, id) => JSON.parse(new Function('window', `return (${scout.readXhsPage.toString()})(${JSON.stringify(id)})`)({ __INITIAL_STATE__: state }));
+const noteState = { note: { noteDetailMap: { _value: { abc: { note: { title: 't', desc: '正文', time: 1793784053000, type: 'video', interactInfo: { likedCount: '1.2万', commentCount: '3' },
+  video: { capa: { duration: 48 }, media: { stream: { h264: [{ masterUrl: 'http://sns-video-bd.xhscdn.com/x.mp4', backupUrls: [] }] } } } } } } } } };
+const pageFeed = parseXhsFeed({ data: { items: [{ note_card: onPage(noteState, 'abc').card }] } });
+assert.deepEqual([pageFeed.body, pageFeed.metrics.likes, pageFeed.media.url, pageFeed.media.durationSeconds], ['正文', 12000, 'https://sns-video-bd.xhscdn.com/x.mp4', 48]);
+assert.equal(onPage(noteState, 'other').card, null, '别的笔记不算这一条');
+assert.equal(parseXhsFans({ data: { interactions: onPage({ user: { userPageData: { interactions: [{ type: 'fans', count: '1181' }] } } }, '').fans } }), 1181);
+
+// 页面卡住、读取一直不返回时，不能跟着卡死
+assert.doesNotMatch(require('node:fs').readFileSync(require.resolve('./viral-scout.cjs'), 'utf8').replace(/async function evaluate[\s\S]*?\n  \}/, ''), /executeJavaScript\(/, '读页面都走有时限的 evaluate');
+
 // ---- 用假窗口跑完整流程：只在官方页面返回数据时记录，遇到登录提示时该平台停下、另一个平台照常 ----
 const responses = {
   'douyin:search': ['https://www.douyin.com/aweme/v1/web/search/item/', douyinSearch],
   'douyin:video': ['https://www.douyin.com/aweme/v1/web/comment/list/', { comments: [{ text: '多少钱' }, { text: '能租吗' }, { text: '在哪买' }, { text: '拍得好' }] }]
 };
-const visited = [];
+const visited = [], paused = new Set(), continued = new Set();
 class FakeWindow extends EventEmitter {
   constructor(options) {
     super(); this.destroyed = false; this.shown = false; this.title = options.title;
     const dbg = new EventEmitter(); dbg.attach = () => {}; this.bodies = new Map();
-    dbg.sendCommand = async (method, params) => method === 'Network.getResponseBody' ? { body: JSON.stringify(this.bodies.get(params.requestId)), base64Encoded: false } : {};
-    this.webContents = Object.assign(new EventEmitter(), { debugger: dbg, setWindowOpenHandler() {}, stop() {},
+    dbg.sendCommand = async (method, params) => method === 'Fetch.enable' ? void (this.enabled = params.patterns) : method === 'Fetch.continueRequest' ? void continued.add(params.requestId) : method === 'Fetch.getResponseBody' ? { body: JSON.stringify(this.bodies.get(params.requestId)), base64Encoded: false } : {};
+    this.webContents = Object.assign(new EventEmitter(), { debugger: dbg, setWindowOpenHandler() {}, stop() {}, isDestroyed: () => this.destroyed,
       executeJavaScript: async (code) => code.includes('inspectBlock') || code.includes('verification') ? { verification: false, login: this.title.startsWith('小红书') } : undefined });
   }
   isDestroyed() { return this.destroyed; } destroy() { this.destroyed = true; } show() { this.shown = true; } focus() {}
@@ -75,8 +88,8 @@ class FakeWindow extends EventEmitter {
     const [apiUrl, body] = responses[key]; const id = String(Math.random());
     this.bodies.set(id, body);
     const dbg = this.webContents.debugger;
-    dbg.emit('message', {}, 'Network.responseReceived', { requestId: id, response: { url: apiUrl, status: 200 } });
-    dbg.emit('message', {}, 'Network.loadingFinished', { requestId: id, encodedDataLength: 1000 });
+    assert.ok(this.enabled.every((x) => x.requestStage === 'Response'), '只在响应到达时读，不改请求');
+    for (const [requestId, method] of [[`${id}-pre`, 'OPTIONS'], [id, 'GET']]) { paused.add(requestId); dbg.emit('message', {}, 'Fetch.requestPaused', { requestId, responseStatusCode: 200, request: { url: apiUrl, method } }); }
   }
 }
 const fakeSession = { fromPartition: (name) => { assert.match(name, /^persist:narration-source-(douyin|xiaohongshu)$/); return Object.assign(new EventEmitter(), { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} }); } };
@@ -90,7 +103,9 @@ const events = [];
   const result = await instance.scan({ industryIds: ['cleaning', 'property'], platforms: ['douyin', 'xiaohongshu'], days: 30 });
   global.setTimeout = realTimeout;
 
-  assert.ok(visited.every((url) => /^https:\/\/www\.(douyin|xiaohongshu)\.com\//.test(url)), '只打开官方页面');
+  assert.equal(visited[0], 'about:blank', '先有渲染进程，调试命令才有回应');
+  assert.deepEqual([...continued].sort(), [...paused].sort(), '每个停下的响应都原样放行');
+  assert.ok(visited.filter((url) => url !== 'about:blank').every((url) => /^https:\/\/www\.(douyin|xiaohongshu)\.com\//.test(url)), '只打开官方页面');
   const dyStatus = result.platforms.find((p) => p.platform === 'douyin');
   const xhsStatus = result.platforms.find((p) => p.platform === 'xiaohongshu');
   assert.equal(dyStatus.status, 'ok');
