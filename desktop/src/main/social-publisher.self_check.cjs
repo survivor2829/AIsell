@@ -106,11 +106,11 @@ const finished = (state) => state.jobs.length && state.jobs.every((job) => !["qu
   }
   {
     // 平台要求验证：状态变成「等你验证」，验证后继续并核对。
-    const w = world({ verifyPolls: 4 }), p = w.make();
+    // Every change is recorded: sampling once a millisecond missed the few milliseconds it lasts on a busy machine (CI 2026-12-01).
     const seen = new Set();
-    const stop = setInterval(() => { for (const job of p.snapshot().jobs) seen.add(job.status); }, 1);
+    const w = world({ verifyPolls: 4 }), p = w.make({ onChange: (state) => { for (const job of state.jobs) seen.add(job.status); } });
     p.submit({ videos: [{ path: w.video }], accountIds: ["a-douyin"], title: "测试" });
-    const job = (await w.until(p, finished)).jobs[0]; clearInterval(stop);
+    const job = (await w.until(p, finished)).jobs[0];
     assert.ok(seen.has("needs_user"), "验证期间显示等你验证");
     assert.equal(job.status, "published");
     await p.dispose();
