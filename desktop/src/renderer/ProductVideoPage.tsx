@@ -212,7 +212,7 @@ export function ProductVideoPage() {
                 workbench stay on top the whole time; only the step below changes. */}
             <div className="pv2-progress"><Ring value={progressOf(selected)} lines={[waiting ? "等你确认" : selected.statusLabel, `${selected.durationSeconds} 秒 · ${shots.length} 个镜头`]} />
               <div className="rs-side-info">{waiting ? <p className="rs-turn"><b>轮到你了</b>{WAIT_TEXT[selected.status]}</p>
-                : <><Countdown finishAt={selected.estimatedFinishAt} /><p className="pv2-note">几个镜头同时在拍，拍好一个就显示一个。可以先去做别的，做好了桌宠会告诉你。</p></>}</div></div>
+                : <><Countdown finishAt={selected.estimatedFinishAt} /><p className="pv2-note">拍好一个显示一个，可以先去忙别的</p></>}</div></div>
             <AgentStage model={sceneStageModel(selected)} label="AI 导演组工作台" />
             {selected.status === "awaiting_sheet" ? <><CrewCard crew={selected.crew} atSheet />
               <SheetConfirm taskId={selected.id} redos={selected.sheetRedos || 0} busy={!!busy} imageMedia={(id, key) => api ? api.imageMedia(id, key) : Promise.resolve({ ok: false })}

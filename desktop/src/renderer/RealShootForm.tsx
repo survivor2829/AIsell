@@ -64,7 +64,7 @@ export function RealShootFields({ catalog, draft, durationSeconds, disabled, onC
     onChange({ ...draft, customPoints: [...draft.customPoints, value] }); setText("");
   };
   return <>
-    <h2 className="pv2-label">在哪里用？<small>选一个或自己写，AI 会按这个场所布置地面和脏污</small></h2>
+    <h2 className="pv2-label">在哪里用？</h2>
     <div className="pv2-scenes">{catalog.scenes.map((scene) => { const on = draft.sceneId === scene.id; return <button key={scene.id} type="button" disabled={disabled} aria-pressed={on} className={on ? "is-on" : ""} onClick={() => onChange({ ...draft, sceneId: scene.id, sceneText: "" })}>
       <span className="pv2-scene-icon"><SceneIcon id={scene.id} /></span>{scene.name}{on && <Check className="pv2-check" size={16} strokeWidth={3} />}</button>; })}</div>
     <div className="rs-custom">
@@ -90,7 +90,7 @@ export function RealShootFields({ catalog, draft, durationSeconds, disabled, onC
       {draft.customPoints.length > 0 && <div className="rs-chips">{draft.customPoints.map((point) => <button key={point} type="button" className="is-on" disabled={disabled} aria-label={`去掉卖点 ${point}`}
         onClick={() => onChange({ ...draft, customPoints: draft.customPoints.filter((x) => x !== point) })}>{point}<X size={14} /></button>)}</div>}
     </div>
-    {used === 0 && <p className="pv2-note">不选也可以：会拍它在现场把地面清洁干净的过程。</p>}
+    {used === 0 && <p className="pv2-note">不选就拍清洁全过程</p>}
   </>;
 }
 
@@ -146,7 +146,7 @@ export function ShotReviewPanel({ review, titles, canRedo, busy, finished = true
     <b>{redoing ? "正在重拍 AI 检查发现的镜头" : open.length ? `AI 检查：有 ${open.length} 个镜头可能要重拍` : flagged.length ? "AI 检查发现的镜头已经重拍好了" : "AI 检查：每个镜头都没发现明显问题"}</b>
     {flagged.map((shot) => <div key={shot.index} className="rs-review-row"><AlertTriangle size={16} /><span>第 {shot.index + 1} 镜「{titles[shot.index] || ""}」：{shot.redone ? `原来${before(shot.issue)}` : shot.issue}</span>
       {shot.redone ? <em>{redoing ? "重拍中" : "已重拍"}</em> : canRedo && <button type="button" className="pv2-btn" data-product-video-action="redo-shot" disabled={busy} onClick={() => onRedo(shot.index)}><RefreshCw size={16} />重拍这一镜</button>}</div>)}
-    {canRedo && open.length > 0 && <small>每条视频可以重拍一个镜头，只扣这一个镜头的算力；不重拍也能直接用。</small>}
+    {canRedo && open.length > 0 && <small>可重拍 1 个镜头，只扣这一镜的算力</small>}
   </div></div>;
 }
 // real-3 分镜确认 (客户：选的卖点一个也没拍出来、想自己改动作和角度): one keyframe per shot, drawn before any video.
@@ -195,7 +195,7 @@ function KeyframeCard({ taskId, shot, ready, pair, drawing, locked, version, cam
 function SheetCard({ picture, redos, busy, onConfirm, onRedo }: { picture?: string; redos: number; busy: boolean; onConfirm: () => void; onRedo: () => void }) {
   return <div className="sv-sheet">
     <h3>这是你的产品吗？</h3>
-    <p>AI 先照着产品图画了四个角度。像的话就继续，后面整条视频都按这台机器来拍。</p>
+    <p>像就继续，整条视频都按它拍</p>
     <div className="sv-sheet-image">{picture ? <img src={picture} alt="定妆照" /> : <LoaderCircle size={40} className="spin" />}</div>
     <div className="sv-sheet-actions">
       <button type="button" className="pv2-btn is-main" data-product-video-action="confirm-sheet" disabled={busy || !picture} onClick={onConfirm}><Check size={20} />就是这台，继续</button>
@@ -226,7 +226,7 @@ export function SceneConfirm({ taskId, redosLeft, busy, imageMedia, onConfirm, o
   }, [taskId, redosLeft]);
   return <div className="sv-sheet">
     <h3>在这里拍，可以吗？</h3>
-    <p>每个镜头都在这个现场拍，机器会放进这张照片里。</p>
+    
     <div className="sv-sheet-image">{picture ? <img src={picture} alt="拍摄现场" /> : <LoaderCircle size={40} className="spin" />}</div>
     <div className="sv-sheet-actions">
       <button type="button" className="pv2-btn is-main" data-product-video-action="confirm-scene" disabled={busy || !picture} onClick={onConfirm}><Check size={20} />就在这里拍</button>
