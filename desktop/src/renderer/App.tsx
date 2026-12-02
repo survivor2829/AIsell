@@ -37,6 +37,7 @@ import { AiExpert } from "./AiExpert";
 import { AutoReply, FloatingAutoReplyWindow } from "./AutoReply";
 import { FloatingMomentsCampaignWindow } from "./MomentsCampaignPanel";
 import { FeedbackCenter, type FeedbackContext } from "./FeedbackCenter";
+import { PageMate } from "./PageMate";
 import { FeedbackQuickDialog } from "./FeedbackQuickDialog";
 import { NicknamePrompt } from "./NicknameDialog";
 import { CustomerTools } from "./CustomerTools";
@@ -768,7 +769,8 @@ export default function App() {
 
       <section className={`workspace${roleThemeClass}`} style={themedRole ? appearanceStyle(appearanceFor(themedRole, visiblePreference(themedRole).appearanceId), isSupportRole(themedRole) || themedRole === "business") : undefined}>
         <header className="topbar">
-          <div className="topbar-current-module" aria-label="当前模块">{active === "overview" ? productDisplayName : activeGroup?.key === active ? activeGroup.label : navItems.find((item) => item.key === active)?.label || ""}</div>
+          <div className="topbar-start">{themedRole && active !== "overview" && <PageMate role={themedRole} page={active} name={visiblePreference(themedRole).name} />}
+            <div className="topbar-current-module" aria-label="当前模块">{active === "overview" ? productDisplayName : activeGroup?.key === active ? activeGroup.label : navItems.find((item) => item.key === active)?.label || ""}</div></div>
           <div className="top-actions account-menu-wrap">
             <BillingBadge enabled={license.mode === "account" && Boolean(license.authorized) && !license.demo} />
             <button className="account-trigger" aria-haspopup="menu" aria-expanded={accountMenuOpen} onClick={() => setAccountMenuOpen((open) => !open)}>

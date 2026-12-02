@@ -2956,3 +2956,19 @@ html[data-beat="1"] .floating-pulse:not(.paused):not(.stopped):not(.completed):n
 .secondary-button, .primary-button, .danger-button { height: auto; min-height: 40px; padding: 0 20px; font-size: var(--t-body); font-weight: 800; }
 .text-button { font-size: var(--t-body); }
 .brand-copy small { white-space: nowrap; font-size: clamp(12px, .78vw, 14px); }
+
+/* The page's employee in the top bar (PageMate.tsx): her face, alive for a moment; pointing at her shows her at work. */
+.topbar-start { min-width: 0; display: flex; align-items: center; gap: 10px; }
+.page-mate { position: relative; flex: none; display: inline-flex; }
+.page-mate-face { position: relative; display: block; width: 40px; height: 40px; overflow: hidden; border-radius: 50%; border: 2px solid #fff;
+  background: var(--workspace-role-surface, #fff5f6); box-shadow: 0 2px 8px #0f172a26; cursor: default; }
+.page-mate-face img, .page-mate-face video { position: absolute; left: 50%; top: -6%; width: 240%; height: auto; transform: translateX(-50%); }
+.page-mate-card { position: absolute; z-index: 60; left: 0; top: calc(100% + 10px); display: grid; justify-items: center; gap: 2px; width: 200px; padding: 10px 12px 12px;
+  border-radius: 18px; background: #fff; box-shadow: 0 18px 40px -12px #0f172a59; animation: page-mate-pop .22s ease-out both; }
+.page-mate-stage { display: block; width: 100%; aspect-ratio: 720 / 840; overflow: hidden; border-radius: 12px;
+  background: linear-gradient(170deg, var(--workspace-role-surface, #fff5f6), #fff); }
+.page-mate-stage video { display: block; width: 100%; height: 100%; object-fit: contain; object-position: bottom; }
+.page-mate-card b { margin-top: 6px; color: #0f172a; font-size: var(--t-main); font-weight: 900; }
+.page-mate-card small { color: #4b5563; font-size: var(--t-small); font-weight: 700; }
+@keyframes page-mate-pop { from { opacity: 0; transform: translateY(-6px) scale(.96); } }
+@media (prefers-reduced-motion: reduce) { .page-mate-card { animation: none; } }
