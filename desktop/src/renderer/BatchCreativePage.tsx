@@ -519,8 +519,8 @@ export function BatchCreativePage({ initial, onInitialConsumed, onOpenHistory, o
       clearToNewBatch();
     })}><Plus size={15} />新建视频</button></div></header>
     <UsedExample topic="ai-editing" check={async () => Boolean((await callBatch<{ batches: Batch[] }>("list")).batches.length)} />
-    {restoring && <p className="batch-hint" role="status">正在恢复上次编辑；可以继续切换页面。</p>}
-    {slowResources && <p className="batch-hint" role="status">资料还在读取，不影响继续操作。</p>}
+    {restoring && <p className="batch-hint" role="status">正在恢复上次编辑…</p>}
+    {slowResources && <p className="batch-hint" role="status">资料读取中…</p>}
     {resourceFailures.length > 0 && <div className="batch-hint" role="status">{resourceFailures.map(([name, message]) => <p key={name}>{name}：{message}</p>)}</div>}
     {visualFlow && <MixSteps labels={["放素材", "挑文案", "等成片", "看成片"]} current={mixStep} enabled={[flowSteps[0].enabled, flowSteps[1].enabled, flowSteps[2].enabled, flowSteps[2].enabled].map(value => value && !submitting)} onChange={index => setFlowView([0, 2, 3, 3][index])} />}
     <details className="batch-workspace-tools"><summary>当前任务</summary><div className="batch-toolbar"><label>选择任务<select aria-label="当前批次" value={batch?.batch_id || ""} disabled={busy || saving || restoring} onChange={(e) => { const id = e.target.value; if (id) void run(async () => { await draftQueue.flush(); const owner = ++draftOwner.current; const next = await callBatch<Batch>("get", { batch_id: id }); if (mounted.current && owner === draftOwner.current) load(next); }); }}><option value="">新任务</option>{batch?.archived && <option value={batch.batch_id}>{batchLabel(batch)} · 已归档</option>}{batches.map((b) => <option value={b.batch_id} key={b.batch_id}>{batchLabel(b)} · {batchStatus[b.status] || b.status} · {b.completed_count || 0}/{b.target_count || "—"}</option>)}</select></label>{moreBatches && <button disabled={busy || saving} onClick={() => void run(() => refreshBatches(batches.length))}>加载更早记录</button>}
@@ -547,10 +547,10 @@ export function BatchCreativePage({ initial, onInitialConsumed, onOpenHistory, o
       {/* AI 工作台（用户 2026-11-24）：素材理解、编剧、配音、配乐、封面、剪辑各是一个光标，取代原来的阶段条和每条进度行。 */}
       <AgentStage model={mixStageModel({ batch, candidates: shownCandidates, running, submitting, ended, scriptCount: options.length })} label="AI 剪辑组工作台" />
       <div className="batch-progress-content">
-        {ended && <p className="batch-progress-message" role="status">{completed ? "已完成的作品可以查看和导出。" : "本次没有产出成片。"}请先查看下方原因，再决定是否调整素材和文案；软件不会自动重试。</p>}
+        {ended && <p className="batch-progress-message" role="status">{completed ? "已完成的作品可以查看和导出。" : "本次没有产出成片。"}原因在下方，软件不会自动重试。</p>}
         {!ended && (submitting || activity) && <div className="batch-live-progress">
           <p className="batch-progress-message" role="status" aria-live="polite" aria-atomic="true">{submitting ? "正在保存素材并启动任务…" : activity?.message}</p>
-          {providerWaiting && <p className="batch-provider-wait" role="status">云端{activity?.provider_purpose || "审核"}正在返回结果；百分比依据真实完成量暂不变化{providerElapsed !== null ? `，已等待 ${Math.floor(providerElapsed / 60)} 分 ${providerElapsed % 60} 秒` : ""}。</p>}
+          {providerWaiting && <p className="batch-provider-wait" role="status">云端{activity?.provider_purpose || "审核"}正在返回结果{providerElapsed !== null ? `，已等待 ${Math.floor(providerElapsed / 60)} 分 ${providerElapsed % 60} 秒` : ""}。</p>}
           <div className="batch-progress-track">{progressPercent !== null ? <progress aria-label={activity?.message || "任务进度"} value={progressPercent} max={100} /> : <progress aria-label="正在等待服务返回结果" />}</div>
           <div className="batch-progress-meta">
             {activity?.item_total ? <span>正在处理第 {activity.item_index || 1}/{activity.item_total} {makingPhase ? "条作品" : "个素材"}{activity.item_name ? ` · ${activity.item_name}` : ""}</span> : activity?.total ? <span>{activity.completed || 0}/{activity.total}</span> : <span>当前阶段会保留已完成结果</span>}
@@ -591,7 +591,7 @@ export function BatchCreativePage({ initial, onInitialConsumed, onOpenHistory, o
         <div className="batch-brief-rail"><BatchCreativeBrief value={brief} onChange={(value) => { setBrief(value); setDirty(true); }} cta={cta} onCtaChange={(value) => { setCta(value); setDirty(true); }} suggestions={batch?.brief_suggestions} />
           <label className="batch-display-title">视频标题（选填）<input value={settings.display_title || ""} maxLength={30} disabled={!!batch?.script_confirmation} placeholder="不填则每条用文案自己的标题" onChange={(e) => { setSettings({ ...settings, display_title: e.target.value || undefined }); setDirty(true); }} /></label>
           {suppliedScript ? null : <label className="batch-minimum-duration">最短时长（秒）<input aria-label="每条最短时长" type="number" min={30} step={1} value={settings.minimum_duration_seconds || 30} onChange={(e) => { setSettings({ ...settings, minimum_duration_seconds: Number(e.target.value) }); setDirty(true); }} /></label>}
-          <p className="batch-hint" role="status">{saving ? "正在保存…" : dirty ? "修改待保存" : batch ? "草稿已保存" : "填写后自动保存"}</p>
+          <p className="batch-hint" role="status">{saving ? "正在保存…" : dirty ? "修改待保存" : batch ? "草稿已保存" : ""}</p>
         </div>
       </div>
       <footer className="batch-step-action"><span>{!total ? "先选素材，再填写目标客户" : !brief.target_audience.trim() ? "再填写一下，这条视频给谁看" : "已选 " + total + " 个素材 · 先准备一份文案"}</span><button type="button" data-batch-action="scripts" className="batch-primary" disabled={saving || !total || !brief.target_audience.trim()} onClick={() => void start("scripts")}>{suppliedScript ? "使用这份文案" : options.length && !dirty ? "换个方向" : !brief.expression.trim() ? "生成文案" : brief.script_action === "expand" ? "扩写文案" : "改写文案"}<ArrowRight size={17} /></button></footer>
@@ -611,7 +611,7 @@ export function BatchCreativePage({ initial, onInitialConsumed, onOpenHistory, o
             <button type="button" aria-label={`移除 ${asset.displayName}`} onClick={() => changeGroups(Object.fromEntries(Object.entries(groups).map(([group, ids]) => [group, ids.filter((value) => value !== id)])) as Groups)}>移除</button>
           </article>;
         })}</div>
-        {!total && <p className="batch-empty-materials">添加产品、案例或现场画面，结合原声准备一份讲给客户听的文案。</p>}
+        {!total && <p className="batch-empty-materials">放产品、案例或现场画面</p>}
         <label className="batch-material-context">这些素材拍的是什么？（选填）<input value={materialContext} maxLength={100} placeholder="例如：往期清洁机器人培训现场" onChange={(e) => { setMaterialContext(e.target.value); setDirty(true); }} /></label>
       </section></FileDropZone> : <div className="batch-groups">{(Object.keys(groupNames) as Group[]).map((group) => <section className="batch-group" key={group} onDragOver={(e) => { if (!locked) e.preventDefault(); }} onDrop={(e) => { e.preventDefault(); if (locked) return; if (hasDraggedFiles(e)) { void importDropped(group, Array.from(e.dataTransfer.files || [])); return; } const id = e.dataTransfer.getData("application/x-xiaoxi-asset"); if (!assets.some((a) => a.assetId === id)) return; changeGroups(Object.fromEntries((Object.keys(groupNames) as Group[]).map((g) => [g, g === group ? [...new Set([...groups[g], id])] : groups[g].filter((v) => v !== id)])) as Groups); }}>
         <header><h2>{groupNames[group]}</h2><span>{groups[group].length} 个素材</span></header>
@@ -623,7 +623,7 @@ export function BatchCreativePage({ initial, onInitialConsumed, onOpenHistory, o
             <div><select aria-label={`移动 ${a.displayName}`} value={group} onChange={(e) => { const target = e.target.value as Group; changeGroups({ ...groups, [group]: groups[group].filter((v) => v !== id), [target]: [...new Set([...groups[target], id])] }); }}>{(Object.keys(groupNames) as Group[]).map((g) => <option value={g} key={g}>{groupNames[g]}</option>)}</select><button type="button" aria-label={`移除 ${a.displayName}`} onClick={() => changeGroups({ ...groups, [group]: groups[group].filter((v) => v !== id) })}>移除</button></div>
           </article>;
         })}</div>
-        {!groups[group].length && <div className="batch-group-empty">可留空，AI 会从其他素材中寻找合适镜头</div>}
+        {!groups[group].length && <div className="batch-group-empty">可留空</div>}
         <footer><button onClick={() => void importTo(group)}>添加文件</button><button onClick={() => setPicker(group)}>从仓库选择</button></footer>
       </section>)}</div>}
       {modern && <BatchCreativeBrief value={brief} onChange={(value) => { setBrief(value); setDirty(true); }} cta={cta} onCtaChange={(value) => { setCta(value); setDirty(true); }} suggestions={batch?.brief_suggestions} />}
