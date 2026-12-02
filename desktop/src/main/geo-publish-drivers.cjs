@@ -112,24 +112,23 @@ const ZHIHU = {
   // The creator centre's article list (read on the real account 2026-12-02): a row is the title, then 发布于 MM-DD.
   listUrl: "https://www.zhihu.com/creator/manage/creation/article",
   listReady: /共\s*\d+\s*条内容/,
+  rows(text, clickedAtMs) {
+    const lines = String(text).split(/\n/).map((line) => line.trim()).filter(Boolean), rows = [];
+    for (let at = 1; at < lines.length; at++) {
+      const day = lines[at].match(/^发布于\s*(?:(\d{4})-)?(\d{1,2})-(\d{1,2})$/);
+      if (day) rows.push({ title: lines[at - 1], when: day[1] ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])).getTime() : nearYear(clickedAtMs, Number(day[2]), Number(day[3])), status: "public" });
+    }
+    return rows;
+  },
   listed(text, job) {
     const lines = String(text).split(/\n/).map((line) => line.trim()).filter(Boolean);
-    const clicked = new Date(job.clickedAtMs), clickedDay = new Date(clicked.getFullYear(), clicked.getMonth(), clicked.getDate()).getTime();
-    for (let at = 0; at < lines.length; at++) {
-      if (lines[at] !== job.title) continue;
-      const near = lines.slice(at + 1, at + 4).join(" ");
-      if (/审核中/.test(near)) return { status: "reviewing", reason: "已提交，知乎审核通过后公开。" };
-      const day = near.match(/发布于\s*(?:(\d{4})-)?(\d{1,2})-(\d{1,2})/);
-      if (!day) continue;
-      let when = new Date(Number(day[1]) || clicked.getFullYear(), Number(day[2]) - 1, Number(day[3])).getTime();
-      // Clicked on 31 December, listed as 01-01: that is next year.
-      if (!day[1] && when < clickedDay - 300 * 86_400_000) when = new Date(clicked.getFullYear() + 1, Number(day[2]) - 1, Number(day[3])).getTime();
-      // An older article of the same title does not count.
-      if (when < clickedDay) continue;
-      return { status: "public" };
-    }
-    return null;
+    const at = lines.indexOf(job.title);
+    if (at >= 0 && /审核中/.test(lines.slice(at + 1, at + 4).join(" "))) return { status: "reviewing", reason: "已提交，知乎审核通过后公开。" };
+    // 知乎 shows only the day: the same day as the click or the next.
+    const row = rowFor(ZHIHU.rows(text, job.clickedAtMs), text, { ...job, window: "day" }, ZHIHU_WINDOW);
+    return !row || row.unclear ? row : { status: "public" };
   },
+  covers: (text, job) => listCovers(ZHIHU.rows(text, job.clickedAtMs), text, new Date(new Date(job.clickedAtMs).setHours(0, 0, 0, 0)).getTime()),
   // The row's link has the title and then its date as its text.
   linkOf: (job) => `[...document.querySelectorAll("a[href]")].find((a) => (a.innerText || "").trim().split("\\n")[0].trim() === ${JSON.stringify(job.title)} && /zhuanlan\\.zhihu\\.com\\/p\\/\\d+/.test(a.href))?.href.split("?")[0] || ""`
 };
@@ -137,19 +136,28 @@ const ZHIHU = {
 // The centre of an element, only where it is itself on top: a tip or dialog over it would take the click.
 const pointOf = (page, expression) => page.evaluate(`(() => { const el = ${expression}; if (!el || el.disabled) return null; el.scrollIntoView({ block: "center" }); const r = el.getBoundingClientRect(); if (!r.width || !r.height) return null; const x = r.x + r.width / 2, y = r.y + r.height / 2, top = document.elementFromPoint(x, y); return top && (top === el || el.contains(top)) ? { x, y } : null; })()`);
 
-// A row of 头条's article list (confirmed 2026-11-02): the title, then its own time, then its status.
-// An older article of the same title does not count.
-function toutiaoRow(text, job) {
-  const lines = String(text).split(/\n/).map((line) => line.trim()).filter(Boolean);
-  for (let at = 0; at < lines.length; at++) {
-    if (lines[at] !== job.title) continue;
-    const stamp = lines[at + 1]?.match(/^(\d{2})-(\d{2}) (\d{2}):(\d{2})$/);
-    if (!stamp) continue;
-    const when = new Date(new Date(job.clickedAtMs).getFullYear(), Number(stamp[1]) - 1, Number(stamp[2]), Number(stamp[3]), Number(stamp[4])).getTime();
-    if (when < job.clickedAtMs - 60_000) continue;
-    return lines[at + 2] || "";
-  }
-  return null;
+// Reading a platform's own article list (头条 confirmed 2026-11-02, 知乎 2026-12-02). Lists show MM-DD without a
+// year: the year is the one that puts the date nearest the click (31 December clicked, 01-01 listed: next year).
+function nearYear(clickedAtMs, month, day, hour = 0, minute = 0) {
+  const year = new Date(clickedAtMs).getFullYear();
+  return [year - 1, year, year + 1].map((y) => new Date(y, month - 1, day, hour, minute).getTime())
+    .sort((a, b) => Math.abs(a - clickedAtMs) - Math.abs(b - clickedAtMs))[0];
+}
+const listTotal = (text) => Number(String(text).match(/共\s*(\d+)\s*条内容/)?.[1] || Number.NaN);
+// The list reaches back to the click (a row from before it shows, or every article is on the page): only then can
+// "not on the list" mean anything. An article clicked weeks ago is past the first page.
+const listCovers = (rows, text, clickedAtMs) => rows.some((row) => row.when <= clickedAtMs) || rows.length >= listTotal(text);
+// 头条 lists an article at the time it was submitted: within half an hour of the click.
+const TOUTIAO_WINDOW = [-60_000, 30 * 60_000], ZHIHU_WINDOW = [0, 2 * 86_400_000];
+// This publication's row: same title, inside the window after the click, the nearest one. A republish of the same
+// title later is another record's. The title on the page with no readable time is "unclear".
+function rowFor(rows, text, job, [before, after]) {
+  const clickedDay = job.window === "day" ? new Date(new Date(job.clickedAtMs).setHours(0, 0, 0, 0)).getTime() : job.clickedAtMs;
+  const mine = rows.filter((row) => row.title === job.title && row.when >= clickedDay + before && row.when <= clickedDay + after)
+    .sort((a, b) => a.when - b.when);
+  if (mine.length) return mine[0];
+  const shownTitles = String(text).split(/\n/).filter((line) => line.trim() === job.title).length;
+  return shownTitles > rows.filter((row) => row.title === job.title).length ? { status: "unclear", unclear: true } : null;
 }
 
 const TOUTIAO = {
@@ -203,19 +211,30 @@ const TOUTIAO = {
   // Confirmed 2026-11-02: the list shows the title, then its time and 已发布.
   published(url, text, job) {
     if (!/\/profile_v4\/graphic\/articles/.test(url)) return null;
-    const status = toutiaoRow(text, job);
-    if (status === null) return null;
-    if (/已发布/.test(status)) return { status: "public" };
-    // 审核未通过 also says 审核: it is not "being reviewed".
-    return /审核/.test(status) && !/未通过|不通过/.test(status) ? { status: "reviewing", reason: "已提交，头条审核通过后公开。" } : null;
+    const found = TOUTIAO.listed(text, job);
+    return found && (found.status === "public" || found.status === "reviewing") ? found : null;
   },
   listReady: /共\s*\d+\s*条内容/,
-  // Read again later on the list: a row the platform turned down is a result as well.
-  listed(text, job) {
-    const status = toutiaoRow(text, job);
-    if (status !== null && /未通过|不通过/.test(status)) return { status: "failed", reason: "头条审核没通过，这篇没有公开。" };
-    return TOUTIAO.published(TOUTIAO.listUrl, text, job);
+  // A row is its title, then its own time, then its status. Read again later, a row the platform turned down is a
+  // result as well; a row whose time or status cannot be read is "unclear", never taken as missing.
+  rows(text, clickedAtMs) {
+    const lines = String(text).split(/\n/).map((line) => line.trim()).filter(Boolean), rows = [];
+    for (let at = 1; at < lines.length; at++) {
+      const stamp = lines[at].match(/^(\d{2})-(\d{2}) (\d{2}):(\d{2})$/);
+      if (stamp) rows.push({ title: lines[at - 1], when: nearYear(clickedAtMs, Number(stamp[1]), Number(stamp[2]), Number(stamp[3]), Number(stamp[4])), status: lines[at + 1] || "" });
+    }
+    return rows;
   },
+  listed(text, job) {
+    const row = rowFor(TOUTIAO.rows(text, job.clickedAtMs), text, job, TOUTIAO_WINDOW);
+    if (!row || row.unclear) return row;
+    if (/已发布/.test(row.status)) return { status: "public" };
+    // 审核未通过 also says 审核: it is not "being reviewed".
+    if (/未通过|不通过/.test(row.status)) return { status: "failed", confirmed: true, reason: "头条审核没通过，这篇没有公开。" };
+    if (/审核/.test(row.status)) return { status: "reviewing", reason: "已提交，头条审核通过后公开。" };
+    return { status: "unclear" };
+  },
+  covers: (text, job) => listCovers(TOUTIAO.rows(text, job.clickedAtMs), text, job.clickedAtMs),
   linkOf: (job) => `[...document.querySelectorAll("a[href]")].find((a) => (a.innerText || "").trim() === ${JSON.stringify(job.title)} && /toutiao\\.com\\/(item|article)\\//.test(a.href))?.href.split("?")[0] || ""`,
   // After 预览并发布 the editor does not always move on to the list (2026-11-09: published, never confirmed).
   // The list is then opened in a tab of its own, so the editor tab is left as it is.
@@ -492,13 +511,14 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
   // showed and the article was not on it; anything unclear is "unchecked" and is looked at again later.
   async function check({ platform, profileDir, title, clickedAtMs }) {
     const driver = DRIVERS[platform];
-    if (!driver?.listUrl || !driver.listed) return { status: "unchecked" };
+    // A platform whose list the software cannot read yet (搜狐号, 百家号): the person settles it.
+    if (!driver?.listUrl || !driver.listed) return { status: "unsupported" };
     const browser = launch({ executable, profileDir, headless: true });
     open.add(browser);
     try {
       const page = await attach(browser, "", { open: driver.listUrl, hideHeadless: true, timeoutMs: 40_000 });
       const job = { title, clickedAtMs };
-      let shown = false;
+      let shown = false, covered = false;
       for (let attempt = 0; attempt < 2; attempt++) {
         // The list can take well over 6 seconds to fill in (头条 2026-12-02): looked at every 2 seconds until it shows.
         for (let waited = 0; waited < 20_000; waited += 2000) {
@@ -508,12 +528,15 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
           // A check only a person can pass cannot be passed in a hidden window.
           if (VERIFY.test(text)) return { status: "unchecked" };
           const found = driver.listed(text, job);
+          // The title is there but its time or status cannot be read: not missing, looked at again later.
+          if (found?.unclear) return { status: "unchecked" };
           if (found) return driver.linkOf ? { ...found, url: String(await page.evaluate(driver.linkOf(job)).catch(() => "") || "") } : found;
-          if (driver.listReady.test(text)) { shown = true; break; }
+          if (driver.listReady.test(text)) { shown = true; covered = covered || driver.covers(text, job); break; }
         }
         if (!attempt) await page.reload();
       }
-      return { status: shown ? "missing" : "unchecked" };
+      // Missing only when the list showed and reached back to the click.
+      return { status: shown && covered ? "missing" : "unchecked" };
     } catch { return { status: "unchecked" }; }
     finally { open.delete(browser); await browser.close().catch(() => {}); }
   }
@@ -598,7 +621,7 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
       const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
       await browser.send("DOM.enable", {}, sessionId);
       const list = makePage(browser, sessionId);
-      const look = async () => (driver.listed ? driver.listed(await shownText(list), job) : driver.published(String(await list.url()), await shownText(list), job));
+      const look = async () => { const found = driver.listed ? driver.listed(await shownText(list), job) : driver.published(String(await list.url()), await shownText(list), job); return found?.unclear ? null : found; };
       await sleep(5000);
       let result = await waitThroughVerify(list, look, { ms: 15_000, shouldStop, onDetail });
       // A list read straight after publishing can still miss the newest article.

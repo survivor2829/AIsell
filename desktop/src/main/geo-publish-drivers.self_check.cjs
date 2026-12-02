@@ -25,6 +25,9 @@ assert.equal(DRIVERS.zhihu.published("https://zhuanlan.zhihu.com/p/2100538030733
   assert.equal(zh.listed("共 2 条内容\n别的文章\n发布于 11-26", clicked), null);
   assert.equal(zh.listed("洗地机怎么选\n发布于 01-02", { ...clicked, clickedAtMs: new Date(2026, 11, 31, 22).getTime() }).status, "public", "12-31 点的、列表写 01-02 是第二年");
   assert.ok(zh.listReady.test("共 3 条内容") && !zh.listReady.test("加载中"));
+  assert.equal(zh.listed("洗地机怎么选\n发布于 12-20", clicked), null, "隔了几周的同名文章是另一次发的");
+  assert.equal(zh.listed("洗地机怎么选\n发布于 14:30", clicked).status, "unclear", "读不懂的日期不算没有");
+  assert.ok(zh.covers("共 9 条内容\n别的\n发布于 11-20", clicked) && !zh.covers("共 9 条内容\n别的\n发布于 11-27", clicked), "列表翻没翻到点发布那天");
 }
 // 头条：过后再查，审核没通过也是结果；「审核未通过」不能当成审核中。
 {
@@ -34,6 +37,12 @@ assert.equal(DRIVERS.zhihu.published("https://zhuanlan.zhihu.com/p/2100538030733
   assert.equal(tt.listed("洗地机怎么选\n11-01 21:52\n已发布", clicked).status, "public");
   assert.equal(tt.listed("洗地机怎么选\n11-01 21:52\n审核中", clicked).status, "reviewing");
   assert.equal(tt.listed("洗地机怎么选\n10-30 09:00\n审核未通过", clicked), null, "同名旧文章没通过不算这篇");
+  assert.equal(tt.listed("洗地机怎么选\n11-01 21:52\n审核未通过", clicked).confirmed, true, "列表上的没通过是确定的结果");
+  assert.equal(tt.listed("洗地机怎么选\n11-01 23:30\n已发布", clicked), null, "点发布一个多小时后才出现的同名文章是别的记录");
+  assert.equal(tt.listed("洗地机怎么选\n11-01 21:59\n已发布\n洗地机怎么选\n11-01 21:52\n审核中", clicked).status, "reviewing", "两篇同名，取离点击最近的那篇");
+  assert.equal(tt.listed("洗地机怎么选\n11-01 21:52\n定时发布", clicked).status, "unclear", "看不懂的状态不当成结果");
+  assert.equal(tt.listed("洗地机怎么选\n01-01 00:02\n已发布", { title: "洗地机怎么选", clickedAtMs: new Date(2026, 11, 31, 23, 58).getTime() }).status, "public", "12-31 点的、列表写 01-01 是第二年");
+  assert.ok(tt.covers("共 9 条内容\n别的\n11-01 20:00\n已发布", clicked) && !tt.covers("共 9 条内容\n别的\n11-01 22:30\n已发布", clicked), "列表翻没翻到点发布那时候");
 }
 // 头条：到了作品列表还不够，要看到这篇文章和它的状态。
 {
@@ -250,7 +259,7 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
       const page = { url: async () => where, reload: async () => { log.reloads++; shownAt++; },
         evaluate: async (expression) => expression.includes("document.body") ? texts[Math.min(shownAt, texts.length - 1)] : expression.includes("a[href]") ? "https://www.toutiao.com/item/1/" : "" };
       const adapter = createGeoBrowserAdapter({ launch: (options) => { log.launched.push(options); return { close: async () => { log.closed++; } }; }, executable: "chrome.exe", attach: async () => page });
-      return { log, run: (job) => adapter.check({ platform: "toutiao", profileDir: "p", title: "标题", clickedAtMs: new Date(2026, 10, 1, 21, 0).getTime(), ...job }) };
+      return { log, run: (job) => adapter.check({ platform: "toutiao", profileDir: "p", title: "标题", clickedAtMs: new Date(2026, 10, 1, 21, 50).getTime(), ...job }) };
     };
     const found = probe(["共 2 条内容\n标题\n11-01 21:52\n已发布"]);
     assert.deepEqual(await found.run(), { status: "public", url: "https://www.toutiao.com/item/1/" });
@@ -264,8 +273,12 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     assert.equal((await probe(["加载中"]).run()).status, "unchecked", "列表没出来不算没有");
     assert.equal((await probe(["请完成安全验证"]).run()).status, "unchecked", "要验证的看不了");
     assert.equal((await probe(["共 1 条内容"], "https://mp.toutiao.com/auth/page/login").run()).status, "signed_out");
+    // 列表没翻到点发布那时候：不能算没有（审查 2026-12-02：一个月前发的早就不在第一页了）。
+    assert.equal((await probe(["共 30 条内容\n别的\n11-01 22:10\n已发布"]).run()).status, "unchecked", "列表没翻到那时候");
+    // 标题在，但时间读不出来：不能算没有。
+    assert.equal((await probe(["共 1 条内容\n标题\n定时发布\n已发布"]).run()).status, "unchecked", "读不懂的行不算没有");
     const sohu = probe(["x"]);
-    assert.equal((await sohu.run({ platform: "sohu" })).status, "unchecked", "搜狐后台还查不了");
+    assert.equal((await sohu.run({ platform: "sohu" })).status, "unsupported", "搜狐后台还查不了，交给人定");
     assert.equal(sohu.log.launched.length, 0, "查不了就不开浏览器");
   }
   Date.now = realNow;

@@ -165,7 +165,35 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     await w.idle(geo);
     now += 20 * 86_400_000;
     geo.tick(); await looked(); geo.tick(); let item = await looked(); geo.tick(); item = await looked();
-    assert.deepEqual([seen.length, item.status], [2, "failed"], "过期的旧记录补查两次，都没有就是没发出");
+    // 审查 2026-12-02：一个月前的文章早不在列表第一页，没找到不能说没发出；查一次，交给人定，不报失败。
+    assert.deepEqual([seen.length, item.status, item.lookupEnded], [1, "reviewing", true], "过期的旧记录查一次，没找到就交给人定");
+    assert.equal(w.log.failures.length, 0, "不误报");
+    await geo.dispatch("resolve-publication", { id: item.id, outcome: "public" });
+    assert.equal(geo.snapshot().publications[0].status, "public", "人可以定");
+    geo.dispose();
+  }
+  {
+    // 查不到东西（验证码、页面慢）不消耗查的次数，半小时后再试；一个账号忙着，先查别的账号；
+    // 同一个链接已经是别的记录的，不算这篇；搜狐这种查不了的，直接交给人定。
+    let now = local(3, 10);
+    const answers = [];
+    const w = world({ publish: async (job) => { job.beforeClick(); return { status: "unknown" }; }, check: async (job) => answers.shift()?.(job) || { status: "unchecked" }, options: { clock: () => now, scheduleEveryMs: 0 } });
+    const geo = w.make();
+    const looked = async () => { for (let i = 0; i < 200; i++) { await sleep(2); if (!geo.isBusy()) break; } await sleep(10); return geo.snapshot().publications[0]; };
+    await geo.dispatch("save-brand", brand); await geo.dispatch("add-questions", { text: "问题一\n问题二" });
+    for (const question of geo.snapshot().questions) await geo.dispatch("write-article", { questionId: question.id });
+    for (const article of geo.snapshot().articles) await geo.dispatch("confirm-publish", { articleId: article.id, targets: [{ platform: "toutiao", accountId: "tt1" }] });
+    await w.idle(geo);
+    assert.equal(geo.snapshot().publications.length, 2);
+    now += 10 * 60_000; geo.tick();
+    let item = await looked();
+    assert.deepEqual([item.checks || 0, Boolean(item.retryAt)], [0, true], "没读到东西不算一次");
+    geo.tick(); await looked();
+    now += 31 * 60_000;
+    answers.push(() => ({ status: "public", url: "https://www.toutiao.com/item/1/" }), () => ({ status: "public", url: "https://www.toutiao.com/item/1/" }));
+    geo.tick(); await looked(); geo.tick(); await looked();
+    const [first, second] = geo.snapshot().publications;
+    assert.deepEqual([first.status, second.status], ["public", "unknown"], "同一个链接只算一篇");
     geo.dispose();
   }
   {

@@ -194,7 +194,7 @@ export function SocialNurturePanel({ onManageAccounts }: { onManageAccounts: () 
       </div>
 
       <footer>
-        <p>Chrome 会弹出来刷抖音，别在那个窗口里点</p>
+        <p>Chrome 会弹出来刷抖音，别在里面点；要验证时它会跳到前面，请你完成</p>
         <button type="button" className="ns-go" disabled={!ready || Boolean(pending) || !api} onClick={() => void submit()}><Play size={22} />{editingId ? "保存" : "开始养号"}</button>
       </footer>
     </section>}

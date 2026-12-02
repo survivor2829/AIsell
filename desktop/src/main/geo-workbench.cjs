@@ -435,7 +435,8 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
         onDetail: (detail) => { item.detail = str(detail, 200); commit(); },
         beforeClick: () => { item.clickedAt = stamp(); commit(); } });
       const reported = REPORT_STATUSES.includes(result?.status) ? result.status : "unknown";
-      const status = reported === "failed" && item.clickedAt ? "unknown" : reported;
+      // A failure after the click stays unknown, unless the platform's own list said it was turned down.
+      const status = reported === "failed" && item.clickedAt && !result?.confirmed ? "unknown" : reported;
       // Sohu and Baijiahao always answer "submitted, please check" after a normal submit: that is not a fault.
       // Only a publish the platform never confirmed carries the page with it, and only that one is reported.
       if (status === "unknown" && result?.evidence) report(item, "GEO_RESULT_UNCONFIRMED", result.evidence);
@@ -464,13 +465,12 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
   function recheck() {
     if (closed || busy || checking || typeof adapter?.check !== "function") return;
     const now = clock(), active = new Set(accountList().filter((account) => account.status === "active").map((account) => account.id));
-    const item = state.publications.find((row) => (row.status === "unknown" || row.status === "reviewing") && row.clickedAt && active.has(row.accountId)
-      // Older than a week: still looked up until it has been looked at twice (records from before 2026-12-02).
-      && (now - Date.parse(row.clickedAt) < CHECK_FOR || (row.checks || 0) < GONE_MISSES) && checkDueAt(row) <= now);
+    const due = state.publications.filter((row) => (row.status === "unknown" || row.status === "reviewing") && row.clickedAt && active.has(row.accountId)
+      && !row.lookupEnded && (!row.retryAt || Date.parse(row.retryAt) <= now) && checkDueAt(row) <= now);
+    // An account whose window is in use (signing in, publishing) waits; the others are looked up meanwhile.
+    let item = null, release;
+    for (const row of due) { try { release = accounts.lease(row.accountId); item = row; break; } catch { /* the next one */ } }
     if (!item) return;
-    let release;
-    // The account's window is in use (signing in, publishing): the next minute.
-    try { release = accounts.lease(item.accountId); } catch { return; }
     checking = (async () => {
       let result;
       try { result = await adapter.check({ platform: item.platform, profileDir: accounts.profileDir(item.accountId), title: item.approved?.title || item.title, clickedAtMs: Date.parse(item.clickedAt) }); }
@@ -485,20 +485,36 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     const now = stamp(), url = /^https?:\/\//.test(result?.url || "") ? str(result.url, 3000) : item.url;
     // Signed out: looked up again as soon as the account is signed in, not a step later in the schedule.
     if (result?.status === "signed_out") { accounts.markSignedOut?.(item.accountId); return Object.assign(item, { reason: "账号要重新扫码登录，登录后软件接着查。" }); }
-    Object.assign(item, { checks: (item.checks || 0) + 1, checkedAt: now });
-    if (result?.status === "public") return Object.assign(item, { status: "public", url, reason: "软件在平台后台找到了这篇，已公开。", finishedAt: now });
-    if (result?.status === "failed") return Object.assign(item, { status: "failed", reason: str(result.reason, 500) || "平台没有通过这篇。", finishedAt: now });
-    if (result?.status === "reviewing") return Object.assign(item, { status: "reviewing", url, reason: str(result.reason, 500) || "平台还在审核，软件会再查。" });
-    if (result?.status === "missing") {
+    const age = clock() - Date.parse(item.clickedAt);
+    // The software cannot read this platform's list: the person settles it on the record.
+    if (result?.status === "unsupported") return Object.assign(item, { lookupEnded: true, reason: str(item.reason, 500) });
+    // A link another record already has is that record's article (two publications of the same title).
+    const taken = url && url !== item.url && state.publications.some((row) => row.id !== item.id && row.url === url);
+    const status = taken ? "unchecked" : result?.status;
+    // Nothing could be read (a check, a slow page, the same title twice): it does not use up the schedule, it is
+    // tried again in half an hour, and after a week the person settles it.
+    if (!["public", "failed", "reviewing", "missing"].includes(status)) {
+      return Object.assign(item, { retryAt: new Date(clock() + 30 * 60_000).toISOString(), ...(age >= CHECK_FOR ? { lookupEnded: true } : {}) });
+    }
+    Object.assign(item, { checks: (item.checks || 0) + 1, checkedAt: now, retryAt: "" });
+    if (status === "public") return Object.assign(item, { status: "public", url, reason: "软件在平台后台找到了这篇，已公开。", finishedAt: now });
+    if (status === "failed") return Object.assign(item, { status: "failed", reason: str(result.reason, 500) || "平台没有通过这篇。", finishedAt: now });
+    if (status === "reviewing") Object.assign(item, { status: "reviewing", url, reason: str(result.reason, 500) || "平台还在审核，软件会再查。" });
+    if (status === "missing") {
       item.misses = (item.misses || 0) + 1;
-      if (item.misses >= GONE_MISSES && clock() - Date.parse(item.clickedAt) >= GONE_AFTER) {
+      item.firstMissAt ||= now;
+      // Missing from a list that reached back to the click, twice, an hour apart, and six hours on.
+      if (item.misses >= GONE_MISSES && clock() - Date.parse(item.firstMissAt) >= 60 * 60_000 && age >= GONE_AFTER) {
         Object.assign(item, { status: "failed", reason: "平台后台没有这篇，没发出去。可以重新发。", finishedAt: now });
         // Clicked and never listed: the publishing steps may have gone wrong, so it is reported like any failed publish.
-        report(item, "GEO_NOT_LISTED", { step: "check" });
+        return report(item, "GEO_NOT_LISTED", { step: "check" });
       }
     }
+    // A week of look-ups without a result: the person settles it on the record.
+    if (age >= CHECK_FOR) item.lookupEnded = true;
   }
-  // Kept for records settled by hand before 2026-12-02; the page no longer asks the user.
+  // The person settles a record only where the software cannot: a platform whose list it cannot read, or a week of
+  // look-ups without a result (review 2026-12-02); and records settled by hand before 2026-12-02.
   function resolvePublication(p) {
     const item = need(state.publications, p.id, "没有找到这条发布记录。");
     if (item.status !== "unknown" && item.status !== "reviewing") throw fail("GEO_PUBLICATION_SETTLED", "这条记录已经有结果了。");

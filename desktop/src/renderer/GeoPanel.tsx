@@ -501,6 +501,11 @@ function RecordsSheet({ state, run, busy, open, close }: { state: GeoState; run:
       <Mark look={PLATFORM_LOOK[item.platform] || GREY} />
       <div className="ga-record-main"><b>《{item.title}》</b><small>{channelName(state, item.platform)} · {item.accountLabel} · {item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.clickedAt || item.confirmedAt)}</small>
         {(item.detail || item.reason) && <small>{item.detail || item.reason}</small>}
+        {/* Only where the software cannot settle it: a platform it cannot look up, or a week without a result. */}
+        {item.lookupEnded && (item.status === "unknown" || item.status === "reviewing") && <div className="ga-settle">
+          <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`ok-${item.id}`, "resolve-publication", { id: item.id, outcome: "public" }, "记下了。")}>已发出</button>
+          <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "记下了。")}>没发出</button>
+        </div>}
       </div>
       <span className={`ga-pill is-${item.status}`}>{STATUS_TEXT[item.status]}</span>
       {item.url ? <button type="button" className="ga-icon" aria-label="打开文章" onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}><ExternalLink size={15} /></button>

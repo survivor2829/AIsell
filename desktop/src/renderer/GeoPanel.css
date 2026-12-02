@@ -258,3 +258,4 @@ html[data-beat="1"] .ga-live-dot { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .ga-plan-where, .ga-plan-end, .ga-publist li, .ga-inqlist li, .ga-refs, .ga-chips em { font-size: var(--t-small); }
 .ga-answer blockquote { font-size: var(--t-body); }
 .ga-stat { align-content: center; }
+.ga-settle { display: flex; gap: 14px; margin-top: 4px; }

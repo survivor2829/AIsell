@@ -462,7 +462,7 @@ function AgentPortrait({ definition, clip }: { definition: RoleDefinition; clip?
       <div className="agent-portrait-canvas">
         {clip && !clipFailed ? (
           <div className="agent-portrait-visual is-clip">
-            <video ref={clipRef} className="agent-portrait-image is-clip" src={assetUrl(clip)} autoPlay={clipLive} muted playsInline
+            <video ref={clipRef} className="agent-portrait-image is-clip" src={assetUrl(clip)} poster={assetUrl(portraitFrameFile(definition, "idle") || "")} autoPlay={clipLive} muted playsInline
               aria-label={`${definition.name}数字员工形象`} onError={() => setClipFailed(true)} />
           </div>
         ) : displayedFrame && (
@@ -724,7 +724,7 @@ export function AgentHome({
       <AgentAtmosphere />
       <div className="agent-home-top">
       <section className="agent-hero">
-        <AgentPortrait key={definition.portraitKey} definition={definition} clip={appearance.id === "original" && isAgentRole(role) ? `home/${role}-work.webm` : undefined} />
+        <AgentPortrait key={definition.portraitKey} definition={definition} clip={appearance.id === "original" && isAgentRole(role) && !lowPowerDevice ? `home/${role}-work.webm` : undefined} />
 
         <div className="agent-introduction">
           <div className="agent-status-row">
