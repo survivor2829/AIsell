@@ -27,13 +27,16 @@ const PROMPTS = {
   tutorials: "画面中的女生用手指轻点一下平板上的播放按钮，然后看向镜头，亲切耐心地微笑，轻轻点一下头，像在说「跟我一步步来」。" + STAGE
 };
 // Home page: what each one does for you, ending looking at you with a smile (the page then holds that frame).
+// A work clip plays without sound, so the lips must not move (user 2026-12-01: lips that move must be heard); "像在说「…」"
+// made the model talk, so no line is put in their mouths.
+const SILENT = "全程闭着嘴微笑，嘴唇不动，不说话，不张嘴。";
 const WORK = {
   production: "画面中的男生抬起两只手，用拇指和食指在胸前比出一个取景框，像在给产品构图拍视频，然后放下手，看着镜头自信地笑着竖起大拇指，再自然放下手。" + STAGE,
-  agent: "画面中的女生低头用手里的笔在平板上快速连点几下，像在一条条回复客户的消息，然后抬头看向镜头，开心地笑着轻轻点头，像在说「都回好了」。" + STAGE,
+  agent: "画面中的女生低头用手里的笔在平板上快速连点几下，像在一条条回复客户的消息，然后抬头看向镜头，闭着嘴温柔地微笑，轻轻点一下头。" + SILENT + STAGE,
   operations: "画面中戴眼镜的女生低头用空着的那只手在平板上轻轻画了几笔，像在给一张产品图排版，然后满意地抬头看向镜头，温柔地笑着点一下头。" + STAGE,
-  business: "画面中的男生低头用手指在平板上向上滑了一下，像发现了一条好线索，眼睛一亮，抬头看向镜头，惊喜又自信地笑了，轻轻点一下头。" + STAGE,
+  business: "画面中的男生低头用手指在平板上向上滑了一下，像发现了一条好线索，眼睛一亮，抬头看向镜头，闭着嘴自信地微笑，轻轻点一下头。" + SILENT + STAGE,
   materials: "画面中的女生低头用手指在平板上轻轻滑动、点选，像在整理一张张现场照片，然后抬头看向镜头，满意地微笑，轻轻点一下头。" + STAGE,
-  tutorials: "画面中的女生用手指在平板上从左往右轻滑两下，像在切换几个平台账号，然后看向镜头，亲切地笑着轻轻点一下头，像在说「都发出去了」。" + STAGE
+  tutorials: "画面中的女生用手指在平板上从左往右轻滑两下，像在切换几个平台账号，然后看向镜头，闭着嘴亲切地微笑，轻轻点一下头。" + SILENT + STAGE
 };
 // A good week: glad, not acted; the hands keep hold of whatever they hold.
 // 小影 holds nothing: naming a tablet made the model put one in his hands (2026-12-01), so his stage leaves it out.
@@ -65,6 +68,9 @@ if (!args.output) throw new Error("--output is required.");
 const receiptFile = `${output}.receipt.json`;
 const userData = path.join(app.getPath("appData"), "xiaoxi-active-touch-test");
 app.setPath("userData", userData);
+// The app keeps this profile's sign-in fresh; a script talking to the gateway at the same time makes the two trade the
+// device token and the loser wipes the saved sign-in (2026-12-01, twice). Electron's lock is per profile: refuse while it is open.
+if (!app.requestSingleInstanceLock()) { console.error("AI获客 is open on this profile: close it first, then run this again. Nothing was sent."); app.exit(2); }
 
 app.whenReady().then(async () => {
   const config = cloudConfig({ developmentEdition: true });
