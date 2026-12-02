@@ -37,7 +37,7 @@ import { AiExpert } from "./AiExpert";
 import { AutoReply, FloatingAutoReplyWindow } from "./AutoReply";
 import { FloatingMomentsCampaignWindow } from "./MomentsCampaignPanel";
 import { FeedbackCenter, type FeedbackContext } from "./FeedbackCenter";
-import { PageMate } from "./PageMate";
+import { NavRoleAvatar } from "./PageMate";
 import { FeedbackQuickDialog } from "./FeedbackQuickDialog";
 import { NicknamePrompt } from "./NicknameDialog";
 import { CustomerTools } from "./CustomerTools";
@@ -689,6 +689,8 @@ export default function App() {
   );
   const activeRole = activeGroup?.key === active ? activeGroup.key : undefined;
   const themedRole = isSupportRole(active) ? active : activeGroup?.key;
+  // The open page's own menu icon stands before its title (user 2026-12-02: an icon, not a face).
+  const PageIcon = active === "overview" ? null : navItems.find((item) => item.key === active)?.icon || activeGroup?.children.find((item) => item.key === active)?.icon || null;
   const roleThemeClass = themedRole ? ` role-theme-${themedRole}` : "";
   const parentGroup = activeGroup && activeGroup.key !== active && activeGroup.key !== "operations" ? activeGroup : null;
   const creativeSubview = active === "workspace" && creativeView !== "studio";
@@ -725,7 +727,7 @@ export default function App() {
             return (
               <div className="nav-group" key={group.key}>
                 <button className={`nav-item ${groupActive ? "active" : ""}`} onClick={() => selectGroup(group.key)} aria-expanded={group.key === "operations" ? undefined : expanded}>
-                  <span className={`nav-role-avatar is-${group.key}`} style={{ background: appearance.surface }} aria-hidden="true"><img src={portraitAsset(appearance)} alt="" /></span>
+                  <NavRoleAvatar role={group.key} portrait={portraitAsset(appearance)} surface={appearance.surface} alive={groupActive} page={active} />
                   <span className="nav-role-copy"><strong>{group.label}</strong><small title={visiblePreference(group.key).name}>{visiblePreference(group.key).name}</small></span>
                   {group.key !== "operations" && <span className="nav-chevron">{expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</span>}
                 </button>
@@ -752,7 +754,7 @@ export default function App() {
           {supportRoles.map(role => {
             const appearance = appearanceFor(role, visiblePreference(role).appearanceId);
             return <div className="nav-group" key={role}><button className={`nav-item ${active === role ? "active" : ""}`} onClick={() => setActive(role)}>
-              <span className={`nav-role-avatar is-${role}`} style={{ background: appearance.surface }} aria-hidden="true"><img src={portraitAsset(appearance)} alt="" /></span>
+              <NavRoleAvatar role={role} portrait={portraitAsset(appearance)} surface={appearance.surface} alive={active === role} page={active} />
               <span className="nav-role-copy"><strong>{AGENT_ROLE_IDENTITIES[role].responsibility}</strong><small>{visiblePreference(role).name}</small></span>
             </button></div>;
           })}
@@ -769,7 +771,7 @@ export default function App() {
 
       <section className={`workspace${roleThemeClass}`} style={themedRole ? appearanceStyle(appearanceFor(themedRole, visiblePreference(themedRole).appearanceId), isSupportRole(themedRole) || themedRole === "business") : undefined}>
         <header className="topbar">
-          <div className="topbar-start">{themedRole && active !== "overview" && <PageMate role={themedRole} page={active} name={visiblePreference(themedRole).name} portrait={portraitAsset(appearanceFor(themedRole, visiblePreference(themedRole).appearanceId))} />}
+          <div className="topbar-start">{PageIcon && <span className="topbar-page-icon" aria-hidden="true"><PageIcon size={18} strokeWidth={2.5} /></span>}
             <div className="topbar-current-module" aria-label="当前模块">{active === "overview" ? productDisplayName : activeGroup?.key === active ? activeGroup.label : navItems.find((item) => item.key === active)?.label || ""}</div></div>
           <div className="top-actions account-menu-wrap">
             <BillingBadge enabled={license.mode === "account" && Boolean(license.authorized) && !license.demo} />

@@ -1,30 +1,27 @@
 import { useEffect, useRef, useState } from "react";
-import { AGENT_ROLE_IDENTITIES, characterAsset, type AgentRoleKey } from "./role-appearance";
+import { characterAsset, type AgentRoleKey } from "./role-appearance";
 import { lowPowerDevice, useWindowActive } from "./power-saving";
 
-// The employee who does this page's work, in the top bar (user 2026-12-01: 活人感 on every page). The circle shows
-// her face framed like the side menu's, on her own colour (user 2026-12-02: a moving clip cut into a small circle
-// showed half a head). When the page opens her ring lights up once; pointing at her shows her at work, silent and
-// lips closed. Nothing moves on a low-power computer or while the window is not in use.
-export function PageMate({ role, name, page, portrait }: { role: AgentRoleKey; name: string; page: string; portrait: string }) {
+// The face of a role in the side menu. The role whose module is open comes alive (user 2026-12-02: the module's own
+// employee should move, not a head in the top bar): she does her work once when her module opens, and again when
+// pointed at. The work clips are silent with lips closed. Still on a low-power computer or while the window is not in use.
+export function NavRoleAvatar({ role, portrait, surface, alive, page }: { role: AgentRoleKey; portrait: string; surface: string; alive: boolean; page: string }) {
   const active = useWindowActive();
-  const live = active && !lowPowerDevice;
-  const [hello, setHello] = useState(0);
-  const [open, setOpen] = useState(false);
+  const live = alive && active && !lowPowerDevice;
+  const [playing, setPlaying] = useState(false);
   const opened = useRef("");
-  // Once per page visit, after the page has drawn. Counted when it starts (React's checks mount twice).
+  // Once each time her module is opened. Counted when it starts (React's checks mount twice).
   useEffect(() => {
-    if (!live || opened.current === page) return;
-    const timer = window.setTimeout(() => { opened.current = page; setHello((n) => n + 1); }, 400);
+    if (!alive) { opened.current = ""; setPlaying(false); return; }
+    if (!live || opened.current) return;
+    const timer = window.setTimeout(() => { opened.current = page; setPlaying(true); }, 300);
     return () => window.clearTimeout(timer);
-  }, [page, live]);
-  useEffect(() => { if (!live) setOpen(false); }, [live]);
-  const clip = characterAsset(`home/${role}-work.webm`), still = characterAsset(`login/${role}.webp`);
-  return <span className="page-mate" onMouseEnter={() => live && setOpen(true)} onMouseLeave={() => setOpen(false)}>
-    <span key={hello} className={`page-mate-face${hello ? " is-hello" : ""}`} aria-hidden="true"><img src={portrait} alt="" /></span>
-    {open && <span className="page-mate-card" role="status">
-      <span className="page-mate-stage"><video src={clip} poster={still} autoPlay muted playsInline /></span>
-      <b>{name}</b><small>{AGENT_ROLE_IDENTITIES[role].responsibility} · 正在帮你干活</small>
-    </span>}
+  }, [alive, live, page]);
+  useEffect(() => { if (!live) setPlaying(false); }, [live]);
+  return <span className={`nav-role-avatar is-${role}${alive ? " is-alive" : ""}`} style={{ background: surface }} aria-hidden="true"
+    onMouseEnter={() => { if (live) setPlaying(true); }}>
+    {playing ? <video className="nav-role-clip" src={characterAsset(`home/${role}-work.webm`)} poster={portrait} autoPlay muted playsInline
+      onEnded={() => setPlaying(false)} onError={() => setPlaying(false)} />
+      : <img src={portrait} alt="" />}
   </span>;
 }
