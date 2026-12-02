@@ -145,7 +145,7 @@
 .product-detail-guide .product-detail-promise { font-size:16px; color:#283047; }
 .product-detail-guide-copy { flex:1; min-width:0; padding:25px 0 16px; }
 .product-detail-persona { width:240px; height:228px; border:0; padding:0; background:transparent; cursor:pointer; flex-shrink:0; }
-.product-detail-persona img {
+.product-detail-persona img, .product-detail-persona video {
   display: block;
   width: auto;
   max-width: 100%;

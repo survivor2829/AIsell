@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import "./ProductDetailPage.css";
 import { appearanceFor, portraitAsset, type RolePreference } from "./role-appearance";
 import { ProductDetailExamples } from "./ProductDetailExamples";
+import { WorkClip } from "./WorkClip";
 
 type ProductDetailState = "unavailable" | "stopped" | "starting" | "failed" | "ready";
 
@@ -237,7 +238,7 @@ export function ProductDetailPage({ preference, onPersonalize }: { preference: R
     <section className={`page product-detail-page${canShowWorkspace ? " has-workspace" : ""}`}>
       <div className="product-detail-intro">
       <header className="product-detail-guide">
-        <button type="button" className="product-detail-persona" onClick={onPersonalize} aria-label="设置产品详情图伙伴的形象与名字"><img src={portraitAsset(appearance)} alt="" /></button>
+        <button type="button" className="product-detail-persona" onClick={onPersonalize} aria-label="设置产品详情图伙伴的形象与名字"><WorkClip role="operations" appearanceId={appearance.id} still={portraitAsset(appearance)} /></button>
         <div className="product-detail-guide-copy">
           <h1>产品详情图</h1>
           <p className="product-detail-promise">把产品卖点讲清楚，详情图、参数图一起准备。</p>

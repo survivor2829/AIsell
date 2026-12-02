@@ -416,7 +416,8 @@ function AgentPortrait({ definition, clip }: { definition: RoleDefinition; clip?
   const clipLive = Boolean(clip) && windowActive && !lowPowerDevice;
   const [clipFailed, setClipFailed] = useState(false);
   const clipRef = useRef<HTMLVideoElement>(null);
-  const replay = () => { const video = clipRef.current; if (!video || !clipLive) return; video.currentTime = 0; void video.play().catch(() => {}); };
+  // Again only once she has finished: sweeping the mouse back and forth must not restart her (user 2026-12-02: it stuttered).
+  const replay = () => { const video = clipRef.current; if (!video || !clipLive || (!video.paused && !video.ended)) return; video.currentTime = 0; void video.play().catch(() => {}); };
   const [availableFrames, setAvailableFrames] = useState<FrameAvailability>({});
   const framesResolved = PORTRAIT_FRAMES.every((candidate) => Object.prototype.hasOwnProperty.call(availableFrames, candidate));
   const { frame, breathing } = usePortraitMotion(
