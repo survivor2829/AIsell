@@ -769,7 +769,7 @@ export default function App() {
 
       <section className={`workspace${roleThemeClass}`} style={themedRole ? appearanceStyle(appearanceFor(themedRole, visiblePreference(themedRole).appearanceId), isSupportRole(themedRole) || themedRole === "business") : undefined}>
         <header className="topbar">
-          <div className="topbar-start">{themedRole && active !== "overview" && <PageMate role={themedRole} page={active} name={visiblePreference(themedRole).name} />}
+          <div className="topbar-start">{themedRole && active !== "overview" && <PageMate role={themedRole} page={active} name={visiblePreference(themedRole).name} portrait={portraitAsset(appearanceFor(themedRole, visiblePreference(themedRole).appearanceId))} />}
             <div className="topbar-current-module" aria-label="当前模块">{active === "overview" ? productDisplayName : activeGroup?.key === active ? activeGroup.label : navItems.find((item) => item.key === active)?.label || ""}</div></div>
           <div className="top-actions account-menu-wrap">
             <BillingBadge enabled={license.mode === "account" && Boolean(license.authorized) && !license.demo} />
