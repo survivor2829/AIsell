@@ -51,6 +51,8 @@ html:has(.xiaoxi-shell), body:has(.xiaoxi-shell), body:has(.xiaoxi-shell) #root 
 .xiaoxi-pet svg:not([data-mouth=smile]) [data-m=smile], .xiaoxi-pet svg:not([data-mouth=open]) [data-m=open], .xiaoxi-pet svg:not([data-mouth=big]) [data-m=big], .xiaoxi-pet svg:not([data-mouth=o]) [data-m=o], .xiaoxi-pet svg:not([data-mouth=wave]) [data-m=wave], .xiaoxi-pet svg:not([data-mouth=pout]) [data-m=pout], .xiaoxi-pet svg:not([data-mouth=smirk]) [data-m=smirk],
 .xiaoxi-pet svg:not([data-eye=normal]) [data-e=normal], .xiaoxi-pet svg:not([data-eye=star]) [data-e=star], .xiaoxi-pet svg:not([data-eye=happy]) [data-e=happy], .xiaoxi-pet svg:not([data-eye=squeeze]) [data-e=squeeze], .xiaoxi-pet svg:not([data-eye=closed]) [data-e=closed], .xiaoxi-pet svg:not([data-eye=worry]) [data-e=worry], .xiaoxi-pet svg:not([data-eye=dizzy]) [data-e=dizzy], .xiaoxi-pet svg:not([data-eye=wide]) [data-e=wide] { display: none; }
 .xiaoxi-pet .spin { transform-box: fill-box; transform-origin: center; animation: xiaoxi-spin .8s linear infinite; }
+/* Hidden spiral eyes must not keep turning: an endless animation keeps the window redrawing (beat.ts). */
+.xiaoxi-pet svg:not([data-eye=dizzy]) .spin { animation: none; }
 .xiaoxi-pet .fx { animation: xiaoxi-fx 1.2s ease-out forwards; transform-box: fill-box; transform-origin: center; }
 .xiaoxi-pet .cf { animation: xiaoxi-cf 1.5s cubic-bezier(.2, .7, .5, 1) forwards; transform-box: fill-box; transform-origin: center; }
 @keyframes xiaoxi-spin { to { transform: rotate(360deg) } }

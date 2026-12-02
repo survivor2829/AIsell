@@ -2,7 +2,7 @@
 // Every input is what an existing renderer API already returns; anything unreadable counts as nothing.
 export type WeekCount = { now: number; before: number };
 export type OverviewStats = {
-  finished: WeekCount; leads: WeekCount; reached: WeekCount; details: WeekCount;
+  finished: WeekCount; leads: WeekCount; reached: WeekCount; details: WeekCount; published: WeekCount;
   publishedToday: number; platformsToday: number; materials: number | null; tutorials: number | null;
 };
 type Dated = Record<string, unknown>;
@@ -60,6 +60,7 @@ export function overviewStats(input: {
     finished, leads: { now: keyword.now + map.now, before: keyword.before + map.before }, reached,
     // Detail images saved from 产品详情图 (one entry per saved image).
     details: weekCount(input.detailSaves || [], ["at"], now),
+    published: weekCount((input.publishJobs || []).filter((job) => job.status === "published"), ["finishedAt", "updatedAt"], now),
     publishedToday: today.length, platformsToday: new Set(today.map((job) => job.platform)).size,
     materials: input.materials ?? null, tutorials: input.tutorials ?? null
   };
@@ -67,3 +68,17 @@ export function overviewStats(input: {
 
 // "比上周多 N" only when this week is ahead; nothing to show otherwise.
 export function gain(count: WeekCount): number { return Math.max(0, count.now - count.before); }
+
+// What the AI employees did today, and on each of the last 7 days (home page 2026-12-01): videos made,
+// people reached and leads found, counted the same way as the weekly numbers above.
+export type DayCounts = { finished: number; reached: number; leads: number };
+export function dailyActivity(input: Parameters<typeof overviewStats>[0], now = Date.now()): DayCounts[] {
+  const start = new Date(now); start.setHours(0, 0, 0, 0);
+  const days: DayCounts[] = Array.from({ length: 7 }, () => ({ finished: 0, reached: 0, leads: 0 }));
+  const slot = (ms: number) => { if (!Number.isFinite(ms) || ms > now) return -1; const back = Math.floor((start.getTime() - ms) / DAY) + 1; return ms >= start.getTime() ? 6 : 6 - back; };
+  const add = (key: keyof DayCounts, ms: number, amount = 1) => { const index = slot(ms); if (index >= 0 && index < 7) days[index][key] += amount; };
+  for (const item of input.finished || []) if (item.available !== false) add("finished", time(item.createdAt));
+  for (const run of taskRuns(input.workflowTasks || [], "touch")) add("reached", time(run.completedAt), runDone(run));
+  for (const item of [...(input.acquisitionLeads || []), ...(input.mapLeads || [])]) add("leads", time(item.collectedAt ?? item.createdAt));
+  return days;
+}
