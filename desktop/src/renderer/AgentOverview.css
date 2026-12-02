@@ -142,3 +142,8 @@ button.home-phone:focus-visible { outline: 3px solid #ff6a3d; outline-offset: 3p
 @media (max-width: 1000px) { .home-mascot { display: none; } }
 /* The presenters' sound switch, in the corner of the headline card. */
 .home-sound { position: absolute; z-index: 2; right: clamp(14px, 1.4vw, 28px); top: clamp(14px, 1.4vw, 28px); }
+/* The number stands on the card itself, no plate over her (user 2026-12-01: the plate hid the employee). A white halo
+   keeps it readable over any outfit; only as wide as the words, at the left. */
+.home-mate-stat { right: auto; padding: 0; border-radius: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+.home-mate-number b, .home-mate-number small, .home-mate-label { text-shadow: 0 0 2px #fff, 0 0 6px #fff, 0 0 12px #ffffffd9, 0 0 22px #ffffffa6; }
+.home-mate-label { color: var(--ink); }

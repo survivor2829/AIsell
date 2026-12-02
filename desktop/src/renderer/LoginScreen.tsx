@@ -201,6 +201,19 @@ export function LoginScreen({ license, onLogin, onStatus }: { license: LicenseSt
   const line = useTyping(LINES[role]);
   const accent = ROLE_CATALOG[role].appearances[0].accent;
   const scene = useRef<HTMLElement>(null);
+  // The bar under the presenter's avatar follows her clip as it plays (user 2026-12-01: it should start and end with her
+  // words): one paint per frame while the clip plays, nothing once it ends. Without a clip it counts down to the next one.
+  const stage = useRef<HTMLElement>(null), progressFrame = useRef(0);
+  const setProgress = (value: number) => stage.current?.style.setProperty("--signin-progress", value.toFixed(4));
+  function followClip(video: HTMLVideoElement) {
+    cancelAnimationFrame(progressFrame.current);
+    const step = () => {
+      if (video.duration > 0) setProgress(Math.min(1, video.currentTime / video.duration));
+      if (!video.paused && !video.ended) progressFrame.current = requestAnimationFrame(step);
+    };
+    step();
+  }
+  useEffect(() => { setProgress(0); return () => cancelAnimationFrame(progressFrame.current); }, [role, speaker]); // eslint-disable-line react-hooks/exhaustive-deps
   const frame = useRef(0);
   useEffect(() => { window.xiaoxiStartup?.mark('login_visible'); }, []);
   useEffect(() => { if (license) window.xiaoxiStartup?.mark('login_interactive'); }, [license]);
@@ -260,7 +273,7 @@ export function LoginScreen({ license, onLogin, onStatus }: { license: LicenseSt
       <b>玺联惠</b><span>AI短视频获客</span>
       <OnDuty />
     </header>
-    <section className={`signin-stage${rotating ? " is-rotating" : ""}`} aria-label={`${identity.name}：${identity.responsibility}`}
+    <section ref={stage} className={`signin-stage${rotating ? " is-rotating" : ""}${playsClip ? " is-clip" : ""}`} aria-label={`${identity.name}：${identity.responsibility}`}
       style={{ "--signin-rotate": `${playsClip ? clipMs : ROTATE_MS}ms`,
         // One notch a second, whatever the clip length.
         "--signin-steps": Math.max(1, Math.round((playsClip ? clipMs : ROTATE_MS) / 1000)) } as CSSProperties}>
@@ -283,7 +296,8 @@ export function LoginScreen({ license, onLogin, onStatus }: { license: LicenseSt
         {playsClip
           ? <video key={`${role}-${speaker === role}`} src={characterAsset(speaker === role ? `login/${role}.webm` : `home/${role}-work.webm`)} poster={characterAsset(`login/${role}.webp`)} autoPlay muted={speaker !== role || !soundOn} playsInline aria-hidden="true"
               onLoadedMetadata={(event) => { const ms = event.currentTarget.duration * 1000; if (Number.isFinite(ms) && ms > 0) setClipMs(Math.round(ms) + HANDOVER_MS); }}
-              onEnded={() => setClipEnded(true)} onError={() => setClipFailed(true)} />
+              onPlay={(event) => followClip(event.currentTarget)} onTimeUpdate={(event) => followClip(event.currentTarget)}
+              onEnded={() => { setProgress(1); setClipEnded(true); }} onError={() => setClipFailed(true)} />
           : <img src={characterAsset(`login/${role}.webp`)} alt="" aria-hidden="true" />}
       </figure>
     </section>
