@@ -3,6 +3,7 @@ import { Check, MessageCircle, Send, X } from "lucide-react";
 import type { FeedbackContext } from "./FeedbackCenter";
 import { FeedbackImages, useFeedbackImages } from "./FeedbackImages";
 import "./feedback-quick.css";
+import { NicknameGate } from "./NicknameDialog";
 import "./feedback-center.css";
 
 // Each page's logs are kept under a module name; the feedback carries the page and the logs of its module.
@@ -16,7 +17,12 @@ type Draft = { id: string; text: string; category: string; includeDiagnostics: b
 
 // 吐槽 from any page without leaving it (user decision 2026-10-29): the shared draft gets this page as its
 // context, and the submission goes the same way as in 吐槽中心.
-export function FeedbackQuickDialog({ page, pageTitle, onClose, onOpenCenter }: { page: string; pageTitle: string; onClose: () => void; onOpenCenter: () => void }) {
+// The quick 吐槽 asks for the name first too (user 2026-12-02).
+export function FeedbackQuickDialog(props: { page: string; pageTitle: string; onClose: () => void; onOpenCenter: () => void }) {
+  return <NicknameGate onLeave={props.onClose}><FeedbackQuickInner {...props} /></NicknameGate>;
+}
+
+function FeedbackQuickInner({ page, pageTitle, onClose, onOpenCenter }: { page: string; pageTitle: string; onClose: () => void; onOpenCenter: () => void }) {
   const [draft, setDraft] = useState<Draft>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

@@ -343,6 +343,11 @@ function registerWechatWorkflowIpc(options) {
     }
     if (cleanup().list().wechatRunning) return { ...cleanup().list(), removedNow: result.removedNow, wechatStarted: false, wechatReason: "wechat_delete_running" };
     const plan = cleanup().planWechatDelete(payload.entries, { currentAccount });
+    // People left out before starting are recorded too, each reason once with how many (a friend of another logged-in
+    // account is expected and not a fault).
+    const left = new Map();
+    for (const item of plan.skipped) if (item.reason !== "wechat_account_mismatch") left.set(item.reason, (left.get(item.reason) || 0) + 1);
+    for (const [reason, people] of left) options.logger?.event?.("wechat_workflow", "contact_cleanup.person_failed", { stage: "plan", reason, status: "failed", people }, { level: "error", code: reason });
     if (!plan.wanted.length) return { ...cleanup().list(), removedNow: result.removedNow, wechatStarted: false, wechatReason: "nothing_to_delete", wechatSkipped: plan.skipped.length };
     showFloating().catch(() => undefined);
     cleanupRunning = true;

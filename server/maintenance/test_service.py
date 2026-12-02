@@ -287,6 +287,10 @@ class ServiceTest(unittest.TestCase):
                                     "without the server key the persona cannot be recomputed from an install id")
                 again = get(origin, "/v1/feedback/public?offset=0&limit=99")["items"][0]
                 self.assertEqual((again["avatarSeed"], again["nickname"]), (persona["avatarSeed"], persona["nickname"]), "stable per computer")
+                # 2026-12-02: the admin list shows the name 大家的声音 shows, also for a computer that never named itself.
+                listed = {item["id"]: item for item in get(admin_origin, "/api/feedback")["items"]}
+                self.assertEqual((listed[community["id"]]["nickname"], listed[community["id"]]["nicknameOwn"]), (persona["nickname"], False))
+                self.assertEqual(listed[private["id"]]["nickname"], persona["nickname"], "a private note from the same computer carries the same name")
                 # 2026-12-01: screenshots of a public post are public; private, hidden and withdrawn ones are not.
                 import base64 as b64
                 for feedback_id in (community["id"], private["id"]):

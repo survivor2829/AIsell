@@ -8,6 +8,8 @@ const workflowPolicies = Object.freeze({
   wechat_delete_running: { classification: "environment", attentionScope: "task" },
   nothing_to_delete: { classification: "recoverable", attentionScope: "task" },
   delete_name_missing: { classification: "blocker", attentionScope: "task" },
+  // 清理无效好友: the removed person's row was not kept, so WeChat cannot be searched for them (now reported, 2026-12-02).
+  contact_not_saved: { classification: "blocker", attentionScope: "task" },
   wechat_delete_unavailable: { classification: "blocker", attentionScope: "task" },
   // Same-named friends with no 微信号 to tell them apart: never deleted automatically.
   contact_name_not_unique: { classification: "blocker", attentionScope: "task" },
