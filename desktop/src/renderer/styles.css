@@ -2935,3 +2935,9 @@ html[data-beat="1"] .floating-pulse:not(.paused):not(.stopped):not(.completed):n
   --t-small: clamp(14px, .85vw, 16px);
   --t-ink-soft: #4b5563;
 }
+
+/* The presenters' sound switch (presenter-sound.tsx), the same everywhere. */
+.presenter-sound { display: inline-grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 1px solid #0f172a14; border-radius: 50%; background: #ffffffd9; color: #334155; cursor: pointer; box-shadow: 0 4px 12px #0f172a14; }
+.presenter-sound:hover { background: #fff; color: #0f172a; }
+.presenter-sound[aria-pressed="false"] { color: #94a3b8; }
+.presenter-sound:focus-visible { outline: 3px solid #fecaca; outline-offset: 2px; }

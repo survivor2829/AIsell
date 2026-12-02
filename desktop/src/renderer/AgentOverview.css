@@ -140,3 +140,5 @@ button.home-phone:focus-visible { outline: 3px solid #ff6a3d; outline-offset: 3p
 .home-mascot { position: absolute; right: clamp(8px, 1.2vw, 26px); bottom: clamp(4px, .8vh, 14px); width: clamp(130px, min(11vw, 20vh), 230px); pointer-events: auto; }
 .home-mascot .mascot-hello { width: 100% !important; }
 @media (max-width: 1000px) { .home-mascot { display: none; } }
+/* The presenters' sound switch, in the corner of the headline card. */
+.home-sound { position: absolute; z-index: 2; right: clamp(14px, 1.4vw, 28px); top: clamp(14px, 1.4vw, 28px); }

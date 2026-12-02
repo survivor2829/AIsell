@@ -3,6 +3,7 @@ import { lowPowerDevice, useWindowActive } from "./power-saving";
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from "react";
 import "./LoginScreen.css";
 import { AGENT_ROLE_IDENTITIES, AGENT_ROLE_ORDER, ROLE_CATALOG, characterAsset, type AgentRoleKey } from "./role-appearance";
+import { SPOKEN_GREETING, SoundToggle, greetedOnItsOwn, mayGreetOnItsOwn, usePresenterSound } from "./presenter-sound";
 
 type LicenseStatus = { authorized: boolean; licenseId?: string; expiresAt?: string; code?: string; error?: string;
   mode?: "account" | "license"; phone?: string; displayName?: string; setupRequired?: boolean; mustChangePassword?: boolean; updateError?: string; isAdmin?: boolean; demo?: boolean };
@@ -101,13 +102,14 @@ function AccountForm({ status, onLogin, onStatus }: { status: LicenseStatus; onL
 
 // 登录页的「活人感」：一位 AI 员工站在页面里跟你打招呼，下面的头像点一下就换人。
 // 人物是抠好的透明图（public/agent-characters/login/），直接融进背景，不放卡片。
+// The first line is word for word what she says in her speaking clip (presenter-sound.tsx).
 const LINES: Record<AgentRoleKey, string[]> = {
-  production: ["我是小影，负责短视频获客。", "素材交给我，选题、剪辑、配音、字幕和封面一次做好。", "今天也一起多拿几个客户。"],
-  agent: ["我是小微，负责微信拓客。", "精准触达、自动回复、朋友圈运营，我按计划替你去跑。", "客户回你消息，我第一时间告诉你。"],
-  operations: ["我是小绘，负责产品详情图。", "一张产品图进来，整套详情页我帮你排好。", "想换风格，跟我说一声就行。"],
-  business: ["我是小睿，负责精准获客。", "谁在问价、谁想要联系方式，我帮你从评论里找出来。", "找到的线索，点赞关注我也能帮你跟上。"],
-  materials: ["我是小禾，管着场景素材库。", "现场照片、视频按场景分好类，做视频时随手就能用。", "素材越多，我做出来的片子越好看。"],
-  tutorials: ["我是小丽，负责账号矩阵。", "几十部手机、几个平台账号，我帮你一起管。", "养号、发视频，交给我就好。"]
+  production: [SPOKEN_GREETING.production, "素材交给我，选题、剪辑、配音、字幕和封面一次做好。", "今天也一起多拿几个客户。"],
+  agent: [SPOKEN_GREETING.agent, "精准触达、自动回复、朋友圈运营，我按计划替你去跑。", "客户回你消息，我第一时间告诉你。"],
+  operations: [SPOKEN_GREETING.operations, "一张产品图进来，整套详情页我帮你排好。", "想换风格，跟我说一声就行。"],
+  business: [SPOKEN_GREETING.business, "谁在问价、谁想要联系方式，我帮你从评论里找出来。", "找到的线索，点赞关注我也能帮你跟上。"],
+  materials: [SPOKEN_GREETING.materials, "现场照片、视频按场景分好类，做视频时随手就能用。", "素材越多，我做出来的片子越好看。"],
+  tutorials: [SPOKEN_GREETING.tutorials, "几十部手机、几个平台账号，我帮你一起管。", "养号、发视频，交给我就好。"]
 };
 // Each presenter greets once in character (login/<role>.webm, VP9 with alpha) and then simply stands
 // still on the closing smile: any looping or scheduled motion read as acted. Without a clip, the still cut-out.
@@ -177,6 +179,11 @@ export function LoginScreen({ license, onLogin, onStatus }: { license: LicenseSt
   const [error, setError] = useState("");
   const [role, setRole] = useState<AgentRoleKey>(nextRole);
   const [firstRole] = useState(role);
+  // Who speaks: the first presenter of this launch, and anyone the customer clicks. The others, coming round on their own,
+  // show their work without a word (2026-12-01: lips that move must be heard; six voices in a row while signing in is too much).
+  const [speaker, setSpeaker] = useState<AgentRoleKey | null>(() => mayGreetOnItsOwn("login") ? role : null);
+  useEffect(() => { greetedOnItsOwn("login"); }, []);
+  const [soundOn] = usePresenterSound();
   // Paused only while the pointer rests on the row of six avatars. The sign-in box takes the focus on its
   // own, and a resting pointer often sits over the big figure, so pausing for either stopped the rotation
   // for good (2026-10-30).
@@ -219,7 +226,8 @@ export function LoginScreen({ license, onLogin, onStatus }: { license: LicenseSt
     return () => window.clearTimeout(timer);
   }, [role, rotating, playsClip, clipEnded]);
 
-  function choose(next: AgentRoleKey) {
+  function choose(next: AgentRoleKey, asked = false) {
+    setSpeaker(asked ? next : null);
     setClipEnded(false);
     setClipMs(ROTATE_MS);
     setRole(next);
@@ -263,16 +271,17 @@ export function LoginScreen({ license, onLogin, onStatus }: { license: LicenseSt
         <p className="signin-role signin-rise" style={step(3)}><b>{identity.name}</b><strong>{identity.responsibility}</strong><span className="signin-live">在线</span></p>
         <nav className="signin-crew signin-rise" style={step(4)} aria-label="选择出镜的 AI 员工" onMouseEnter={() => setHovering(true)} onMouseLeave={() => setHovering(false)}>
           {AGENT_ROLE_ORDER.map((key) => <button key={key} type="button" className={key === role ? "is-active" : ""} aria-pressed={key === role}
-            aria-label={`${AGENT_ROLE_IDENTITIES[key].name}，${AGENT_ROLE_IDENTITIES[key].responsibility}`} onClick={() => choose(key)}>
+            aria-label={`${AGENT_ROLE_IDENTITIES[key].name}，${AGENT_ROLE_IDENTITIES[key].responsibility}`} onClick={() => choose(key, true)}>
             <img src={characterAsset(`login/${key}.webp`)} alt="" />
             <span className="signin-crew-name" aria-hidden="true"><b>{AGENT_ROLE_IDENTITIES[key].name}</b><small>{AGENT_ROLE_IDENTITIES[key].responsibility}</small></span>
             {key === role ? <i className="signin-crew-timer" aria-hidden="true" key={role} /> : <i className="signin-crew-timer is-idle" aria-hidden="true" />}
           </button>)}
         </nav>
       </div>
+      <SoundToggle className="signin-sound" />
       <figure className="signin-figure" key={role}>
         {playsClip
-          ? <video src={characterAsset(`login/${role}.webm`)} poster={characterAsset(`login/${role}.webp`)} autoPlay muted playsInline aria-hidden="true"
+          ? <video key={`${role}-${speaker === role}`} src={characterAsset(speaker === role ? `login/${role}.webm` : `home/${role}-work.webm`)} poster={characterAsset(`login/${role}.webp`)} autoPlay muted={speaker !== role || !soundOn} playsInline aria-hidden="true"
               onLoadedMetadata={(event) => { const ms = event.currentTarget.duration * 1000; if (Number.isFinite(ms) && ms > 0) setClipMs(Math.round(ms) + HANDOVER_MS); }}
               onEnded={() => setClipEnded(true)} onError={() => setClipFailed(true)} />
           : <img src={characterAsset(`login/${role}.webp`)} alt="" aria-hidden="true" />}
