@@ -16,7 +16,7 @@ type Task = { title: string; desc: string; tone?: "live" | "warn"; progress?: nu
 const ENGINE_LOOK: Record<string, Look> = { doubao: { short: "豆", color: "#ff7a45" }, qianwen: { short: "千", color: "#7c5cff" }, deepseek: { short: "D", color: "#3b82f6" }, yuanbao: { short: "元", color: "#10b981" } };
 const PLATFORM_LOOK: Record<string, Look> = { toutiao: { short: "头", color: "#f04142" }, baijiahao: { short: "百", color: "#2f6bff" }, sohu: { short: "搜", color: "#e8960c" }, zhihu: { short: "知", color: "#1772f6" } };
 const GREY: Look = { short: "·", color: "#a1a1a6" };
-const STATUS_TEXT: Record<GeoPublication["status"], string> = { scheduled: "按计划待发", queued: "马上发", running: "正在发", public: "已发出", reviewing: "平台审核中", failed: "没发出", unknown: "结果不明", cancelled: "已取消" };
+const STATUS_TEXT: Record<GeoPublication["status"], string> = { scheduled: "按计划待发", queued: "马上发", running: "正在发", public: "已发出", reviewing: "平台审核中", failed: "没发出", unknown: "等平台结果", cancelled: "已取消" };
 const GROUPS = ["本地", "场景", "价格", "选购", "售后", "大词"];
 const VIA = ["电话", "微信", "抖音私信", "上门", "其他"];
 const FROM = ["豆包", "千问", "DeepSeek", "元宝", "抖音", "搜公司名", "其他", "不记得"];
@@ -217,8 +217,9 @@ function todayTask(state: GeoState, run: Run, open: Open): Task {
     return { tone: "live", title: item ? `正在发《${item.title}》` : "正在发文章", desc: item?.detail || "会弹出浏览器窗口，请不要在窗口里操作。", secondary: stop };
   }
   if (state.aiPending.length) return { tone: "warn", title: "上次 AI 没有等到结果", desc: `${state.aiPending[0].label}。为了不重复花钱，软件没有自动重试。`, primary: { label: "再试一次", onClick: () => void run("retry", "retry-ai", { id: state.aiPending[0].id }, "可以重新写了。") } };
-  const unsure = state.publications.filter((row) => row.status === "unknown" || row.status === "reviewing");
-  if (unsure.length) return { tone: "warn", title: `${unsure.length} 篇要你去平台看一眼`, desc: "点了发布但没等到平台确认。看一下发没发出，软件不会自己重发。", primary: { label: "去看看", onClick: () => open({ kind: "records" }) } };
+  // Whether an unconfirmed article went out is looked up by the software (2026-12-02); only a signed-out account stops it.
+  const stuck = state.publications.find((row) => (row.status === "unknown" || row.status === "reviewing") && state.accounts.accounts.some((account) => account.id === row.accountId && account.status !== "active"));
+  if (stuck) return { tone: "warn", title: `${channelName(state, stuck.platform)}要重新扫码`, desc: "登录后软件去后台查发布结果。", primary: { label: "去扫码", onClick: () => open({ kind: "accounts" }) } };
   const scheduled = state.publications.filter((row) => row.status === "scheduled").sort((a, b) => Date.parse(a.dueAt || "") - Date.parse(b.dueAt || ""));
   if (state.pausedToday && scheduled.length) return { title: "今天的发布暂停了", desc: `还有 ${scheduled.length} 篇按计划待发，明天自动接着发。`, primary: { label: "现在继续", onClick: () => void run("resume", "resume-schedule", {}, "好的，接着发。") } };
   if (state.plan?.status === "ready") return { title: `这一周的 ${state.plan.items.length} 篇写好了`, desc: state.plan.message || "发到哪个平台、哪天发都排好了。过目一遍，没问题就全部确认。", primary: { label: "过目并确认", onClick: () => open({ kind: "plan" }) } };
@@ -493,7 +494,6 @@ function CompanySheet({ state, run, busy, close }: { state: GeoState; run: Run; 
   </SheetFrame>;
 }
 function RecordsSheet({ state, run, busy, open, close }: { state: GeoState; run: Run; busy: boolean; open: Open; close: () => void }) {
-  const [links, setLinks] = useState<Record<string, string>>({});
   const publications = [...state.publications].reverse().slice(0, 40);
   return <SheetFrame wide title="文章和发布" close={close} footer={<button type="button" className="ga-btn is-quiet" onClick={() => open({ kind: "paste" })}><Plus size={15} />加一篇自己的文章</button>}>
     <h4>发布记录</h4>
@@ -501,11 +501,6 @@ function RecordsSheet({ state, run, busy, open, close }: { state: GeoState; run:
       <Mark look={PLATFORM_LOOK[item.platform] || GREY} />
       <div className="ga-record-main"><b>《{item.title}》</b><small>{channelName(state, item.platform)} · {item.accountLabel} · {item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.clickedAt || item.confirmedAt)}</small>
         {(item.detail || item.reason) && <small>{item.detail || item.reason}</small>}
-        {(item.status === "unknown" || item.status === "reviewing") && <div className="ga-resolve">
-          <input aria-label="文章链接" value={links[item.id] || ""} placeholder="文章链接（选填，填了才能认出 AI 有没有引用它）" onChange={(event) => setLinks({ ...links, [item.id]: event.target.value })} />
-          <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run(`ok-${item.id}`, "resolve-publication", { id: item.id, outcome: "public", url: (links[item.id] || "").trim() }, "记下了。")}>发出了</button>
-          <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "记下了。")}>没发出</button>
-        </div>}
       </div>
       <span className={`ga-pill is-${item.status}`}>{STATUS_TEXT[item.status]}</span>
       {item.url ? <button type="button" className="ga-icon" aria-label="打开文章" onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}><ExternalLink size={15} /></button>

@@ -33,6 +33,7 @@ const listed = new Set(RUNNERS.map(([runner]) => runner));
 const KNOWN_REPORTED_ELSEWHERE = new Set([
   "moments-publish-ipc.cjs", "moments-campaign-ipc.cjs", // log every outcome themselves (logger.event with level)
   "content-engine-sidecar.cjs", "product-detail-sidecar.cjs", // engine journals feed the capsules
+  "geo-publish-drivers.cjs", // hands its results to geo-workbench.cjs, which settles and reports them
   "touch-unreachable.cjs", "task-passport.cjs", "feedback-controller.cjs", "component-paths.cjs", "diagnostics-ipc.cjs",
   "provider-gateway-client.cjs", "space-pause-hotkey.cjs", "sprite-activity.cjs", "product-detail-ipc.cjs" // states named, not runs settled
 ]);

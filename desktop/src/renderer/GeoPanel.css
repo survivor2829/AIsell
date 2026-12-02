@@ -199,8 +199,6 @@ html[data-beat="1"] .ga-live-dot { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .ga-records li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto; gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; }
 .ga-record-main { display: grid; gap: 2px; min-width: 0; }
 .ga-record-main small { color: var(--mute); }
-.ga-resolve { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.ga-portal .ga-resolve input { flex: 1 1 240px; width: auto; padding: 6px 10px; font-size: var(--t-note); }
 
 @media (prefers-reduced-motion: reduce) { .ga *, .ga-portal * { animation: none !important; transition: none !important; } }
 @media (max-width: 900px) {

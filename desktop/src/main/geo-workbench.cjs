@@ -9,7 +9,8 @@ const { promptRef } = require("../shared/prompt-ref.cjs");
 // accounts, and the AI assistants are asked whether they now mention the company.
 // Rules that do not bend: nothing is published without the user's confirmation of that exact text; a
 // click whose outcome is not confirmed stays "unknown" and is never redone automatically; a paid AI
-// request with an unknown outcome is not repeated until the user asks; verification is left to the user.
+// request with an unknown outcome is not repeated until the user asks. Whether an unconfirmed article went
+// out is looked up later by the software on the platform's own list, not asked of the user (2026-12-02).
 // A week's articles may be confirmed at once (user decision 2026-11-26): each keeps its own day and goes
 // out only while the software is open, on that exact confirmed text, at most three a day per account.
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -23,6 +24,9 @@ const AI_DAILY_LIMIT = 12, PUBLISH_DAILY_LIMIT = 3, MAX_QUESTIONS = 50, WEEK_SIZ
 // Scheduled articles go out only in daytime, on their day or later, and expire after a week unsent.
 const PUBLISH_HOURS = [8, 22], SCHEDULE_SLOTS = [[9, 30], [11, 20], [14, 40]], STALE_AFTER = 7 * DAY, PUBLISH_GAP = 20 * 60_000;
 const REPORT_STATUSES = ["public", "reviewing", "failed", "unknown"];
+// An unconfirmed article is looked up 10 minutes, an hour, 6 hours and a day after its click, then daily, for a week.
+// Missing from a list that did show, twice and at least 6 hours on, it did not go out.
+const CHECK_AFTER = [10 * 60_000, 60 * 60_000, 6 * 3_600_000, DAY], CHECK_FOR = 7 * DAY, GONE_MISSES = 2, GONE_AFTER = 6 * 3_600_000;
 const ENGINES = [{ id: "doubao", name: "豆包" }, { id: "qianwen", name: "千问" }, { id: "deepseek", name: "DeepSeek" }, { id: "yuanbao", name: "元宝" }];
 const PLATFORM_ORDER = ["toutiao", "zhihu", "baijiahao", "sohu"];
 const INQUIRY_VIA = ["电话", "微信", "抖音私信", "上门", "其他"];
@@ -125,7 +129,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
   }
   // Cut off mid-way: a click may have happened; before the click nothing went out.
   for (const item of state.publications) if (item.status === "running") {
-    if (item.clickedAt) Object.assign(item, { status: "unknown", reason: "软件中断时已经点了发布，请到平台上看一下是否发出。" });
+    if (item.clickedAt) Object.assign(item, { status: "unknown", reason: "软件中断时已经点了发布，软件会去平台后台查，不会重发。" });
     else Object.assign(item, { status: "failed", reason: "软件中断，没有发出。" });
   }
   // A confirmed weekly article that was about to go out waits for its turn again; a one-off confirmation lapses.
@@ -392,6 +396,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
       if (due) { due.status = "queued"; changed = true; }
     }
     if (changed) { commit(); setImmediate(() => void pump()); }
+    else recheck();
   }
   async function pump() {
     if (busy || closed) return;
@@ -401,6 +406,8 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     let finish;
     running = new Promise((resolve) => { finish = resolve; });
     try {
+      // A look-up still has the account's window: publishing waits for it rather than find the account busy.
+      if (checking) await checking.catch(() => {});
       for (let item = next; item && !closed && !stopping; item = state.publications.find((row) => row.status === "queued")) {
         current = item;
         await publishOne(item);
@@ -438,7 +445,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
       const waitable = !item.clickedAt && item.dueAt && error.code === "SOCIAL_ACCOUNT_BUSY";
       if (error.code !== "GEO_STOPPED" && !waitable) report(item, /^GEO_/.test(String(error.code || "")) ? error.code : "GEO_UNEXPECTED", error.evidence);
       if (error.code === "GEO_LOGIN_REQUIRED") accounts.markSignedOut?.(item.accountId);
-      if (item.clickedAt) Object.assign(item, { status: "unknown", reason: "已经点了发布，但之后出了问题。请到平台上看一下是否发出，不会自动重发。", finishedAt: stamp() });
+      if (item.clickedAt) Object.assign(item, { status: "unknown", reason: "已经点了发布，但之后出了问题。软件会去平台后台查，不会重发。", finishedAt: stamp() });
       // A scheduled article that never reached the button keeps its confirmation: after the user signs in again,
       // or the next day when the user stopped it.
       else if (item.dueAt && error.code === "GEO_LOGIN_REQUIRED") Object.assign(item, { status: "scheduled", reason: "账号要重新扫码登录，登录后接着发。" });
@@ -447,7 +454,51 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
       else Object.assign(item, { status: "failed", reason: /^(GEO|SOCIAL)_/.test(String(error.code || "")) ? error.message : "这次没发出去，可以再试一次。", finishedAt: stamp() });
     } finally { release?.(); delete item.detail; commit(); }
   }
-  // Only the user settles an unknown result, after looking on the platform.
+  // An article whose click was never confirmed is looked up on the platform's own list in a window nobody sees, so
+  // the customer is never asked whether it went out (user 2026-12-01: 结果软件自己判断). Nothing is ever published again.
+  let checking = null;
+  const checkDueAt = (item) => {
+    const n = item.checks || 0;
+    return Date.parse(item.clickedAt) + (n < CHECK_AFTER.length ? CHECK_AFTER[n] : CHECK_AFTER[CHECK_AFTER.length - 1] + (n - CHECK_AFTER.length + 1) * DAY);
+  };
+  function recheck() {
+    if (closed || busy || checking || typeof adapter?.check !== "function") return;
+    const now = clock(), active = new Set(accountList().filter((account) => account.status === "active").map((account) => account.id));
+    const item = state.publications.find((row) => (row.status === "unknown" || row.status === "reviewing") && row.clickedAt && active.has(row.accountId)
+      // Older than a week: still looked up until it has been looked at twice (records from before 2026-12-02).
+      && (now - Date.parse(row.clickedAt) < CHECK_FOR || (row.checks || 0) < GONE_MISSES) && checkDueAt(row) <= now);
+    if (!item) return;
+    let release;
+    // The account's window is in use (signing in, publishing): the next minute.
+    try { release = accounts.lease(item.accountId); } catch { return; }
+    checking = (async () => {
+      let result;
+      try { result = await adapter.check({ platform: item.platform, profileDir: accounts.profileDir(item.accountId), title: item.approved?.title || item.title, clickedAtMs: Date.parse(item.clickedAt) }); }
+      catch { result = { status: "unchecked" }; }
+      finally { release?.(); }
+      if (closed) return;
+      settleChecked(item, result);
+      commit();
+    })().finally(() => { checking = null; });
+  }
+  function settleChecked(item, result) {
+    const now = stamp(), url = /^https?:\/\//.test(result?.url || "") ? str(result.url, 3000) : item.url;
+    // Signed out: looked up again as soon as the account is signed in, not a step later in the schedule.
+    if (result?.status === "signed_out") { accounts.markSignedOut?.(item.accountId); return Object.assign(item, { reason: "账号要重新扫码登录，登录后软件接着查。" }); }
+    Object.assign(item, { checks: (item.checks || 0) + 1, checkedAt: now });
+    if (result?.status === "public") return Object.assign(item, { status: "public", url, reason: "软件在平台后台找到了这篇，已公开。", finishedAt: now });
+    if (result?.status === "failed") return Object.assign(item, { status: "failed", reason: str(result.reason, 500) || "平台没有通过这篇。", finishedAt: now });
+    if (result?.status === "reviewing") return Object.assign(item, { status: "reviewing", url, reason: str(result.reason, 500) || "平台还在审核，软件会再查。" });
+    if (result?.status === "missing") {
+      item.misses = (item.misses || 0) + 1;
+      if (item.misses >= GONE_MISSES && clock() - Date.parse(item.clickedAt) >= GONE_AFTER) {
+        Object.assign(item, { status: "failed", reason: "平台后台没有这篇，没发出去。可以重新发。", finishedAt: now });
+        // Clicked and never listed: the publishing steps may have gone wrong, so it is reported like any failed publish.
+        report(item, "GEO_NOT_LISTED", { step: "check" });
+      }
+    }
+  }
+  // Kept for records settled by hand before 2026-12-02; the page no longer asks the user.
   function resolvePublication(p) {
     const item = need(state.publications, p.id, "没有找到这条发布记录。");
     if (item.status !== "unknown" && item.status !== "reviewing") throw fail("GEO_PUBLICATION_SETTLED", "这条记录已经有结果了。");
@@ -558,7 +609,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
   timer?.unref?.();
   const first = scheduleEveryMs > 0 ? setTimeout(tick, Math.min(15_000, scheduleEveryMs)) : null;
   first?.unref?.();
-  return { dispatch, snapshot, tick, isBusy: () => Boolean(busy), emit, async dispose() { closed = true; stopping = true; clearInterval(timer); clearTimeout(first); adapter?.stop?.(); await running.catch(() => {}); adapter?.dispose?.(); } };
+  return { dispatch, snapshot, tick, isBusy: () => Boolean(busy), emit, async dispose() { closed = true; stopping = true; clearInterval(timer); clearTimeout(first); adapter?.stop?.(); await running.catch(() => {}); await checking?.catch(() => {}); adapter?.dispose?.(); } };
 }
 
 module.exports = { createGeoWorkbench, classifyVisibility, computeStats, groupOf, AI_DAILY_LIMIT, PUBLISH_DAILY_LIMIT, WEEK_SIZE };
