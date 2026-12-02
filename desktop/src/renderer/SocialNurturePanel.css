@@ -120,3 +120,15 @@ html[data-beat="1"] .nur-phase i { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
   .nur-wizard { padding: 28px 24px; }
 }
 @media (prefers-reduced-motion: reduce) { .nur-phase i { animation: none; } }
+
+/* The 8 days as four pictures, sized by how many days each takes (2026-12-01). */
+.nur-stages { display: flex; gap: 6px; margin: 14px 0 0; padding: 0; list-style: none; }
+.nur-stages li { flex-basis: 0; min-width: 0; display: grid; justify-items: center; gap: 2px; padding: 12px 8px; border-radius: 14px; background: color-mix(in srgb, var(--red) 8%, white); color: var(--red); text-align: center; }
+.nur-stages li:last-child { background: var(--red); color: #fff; }
+.nur-stages b { color: inherit; font-size: var(--t-main); font-weight: 900; }
+.nur-stages small { color: inherit; opacity: .8; font-size: var(--t-small); font-weight: 700; white-space: nowrap; }
+.nur-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.nur-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; border-radius: 999px; background: #f6f3ee; color: #374151; font-size: var(--t-small); font-weight: 800; }
+.nur-chip.is-video { background: color-mix(in srgb, var(--red) 10%, white); color: var(--red); }
+.nur-meta small { color: var(--muted); font-size: var(--t-small); }
+.nur-help b { font-weight: 900; }
