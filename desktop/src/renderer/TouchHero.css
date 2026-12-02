@@ -102,7 +102,7 @@
 .touch-hero.is-compact .touch-actions { margin: 0; }
 .touch-hero.is-compact .touch-kpis { flex: 1 1 460px; align-self: center; padding: 4px 0; border: 0; background: none; box-shadow: none; }
 .touch-hero.is-compact .touch-kpis dd b { font-size: 32px; }
-.touch-hero.is-compact .touch-kpis dt { font-size: 14px; }
+.touch-hero.is-compact .touch-kpis dt { font-size: var(--t-body); }
 .touch-hero.is-compact .touch-demo { overflow: visible; aspect-ratio: auto; border: 0; border-radius: 0; background: none; box-shadow: none; }
 .touch-demo-open { display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 50%; background: #fff; color: var(--brand-red); box-shadow: 0 4px 12px #1720331f; cursor: pointer; }
 .touch-demo-open:focus-visible { outline: 3px solid color-mix(in srgb, var(--brand-red) 30%, white); outline-offset: 3px; }

@@ -10,7 +10,7 @@
 .fbq header { display: flex; align-items: center; gap: 12px; }
 .fbq header h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 24px; font-weight: 900; }
 .fbq header h2 svg { color: #e60000; }
-.fbq header span { padding: 4px 12px; border-radius: 999px; background: #fff0f2; color: var(--brand-red); font-size: 14px; font-weight: 800; }
+.fbq header span { padding: 4px 12px; border-radius: 999px; background: #fff0f2; color: var(--brand-red); font-size: var(--t-body); font-weight: 800; }
 .fbq-close { margin-left: auto; display: grid; place-items: center; width: 40px; height: 40px; border: 0; border-radius: 12px; background: #f6f7f9; color: #6b7280; cursor: pointer; }
 .fbq form { display: grid; gap: 14px; }
 .fbq-chips { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -18,11 +18,11 @@
 .fbq-chips button.is-on { border-color: #e60000; background: #e60000; color: #fff; }
 .fbq textarea { min-height: 180px; height: 32vh; max-height: 320px; padding: 14px 16px; border: 2px solid #f1dfe1; border-radius: 16px; resize: vertical; font: inherit; font-size: 16px; line-height: 1.7; color: #1f2937; }
 .fbq textarea:focus { outline: none; border-color: #e60000; box-shadow: 0 0 0 4px rgba(230, 0, 0, .08); }
-.fbq-options { display: grid; gap: 8px; font-size: 14px; font-weight: 600; color: #4b5563; }
+.fbq-options { display: grid; gap: 8px; font-size: var(--t-body); font-weight: 600; color: #4b5563; }
 .fbq-options label { display: flex; align-items: center; gap: 8px; }
-.fbq-error { margin: 0; color: #b91c1c; font-size: 14px; font-weight: 700; }
+.fbq-error { margin: 0; color: #b91c1c; font-size: var(--t-body); font-weight: 700; }
 .fbq-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
-.fbq-actions > span { margin-right: auto; font-size: 13px; color: #9ca3af; }
+.fbq-actions > span { margin-right: auto; font-size: var(--t-note); color: #6b7280; }
 .fbq-actions .primary-button { display: inline-flex; align-items: center; gap: 6px; height: 46px; padding: 0 28px; font-size: 16px; }
 .fbq-done { display: grid; justify-items: center; gap: 10px; padding: 18px 0 4px; text-align: center; }
 .fbq-done svg { color: #16a34a; }
@@ -35,12 +35,12 @@
 .nick-input { height: 52px; padding: 0 16px; border: 2px solid #f1dfe1; border-radius: 14px; font: inherit; font-size: 18px; font-weight: 700; color: #1f2937; }
 .nick-input:focus { outline: none; border-color: #e60000; box-shadow: 0 0 0 4px rgba(230, 0, 0, .08); }
 .nick-input[aria-invalid="true"] { border-color: #dc2626; }
-.nick-hint { margin: 0; color: #9ca3af; font-size: 13px; }
+.nick-hint { margin: 0; color: #6b7280; font-size: var(--t-note); }
 .nick .fbq-actions .primary-button { padding: 0 32px; }
 .nick .fbq-actions .secondary-button { height: 46px; }
 .feedback-nickname { display: inline-flex; align-items: center; gap: 8px; }
 .feedback-nickname strong { color: #1f2937; }
 .feedback-nickname button { padding: 0; border: 0; background: none; color: var(--brand-red); font: inherit; font-weight: 700; cursor: pointer; }
-.fbq-public-note { color: #b45309; font-size: 14px; font-weight: 700; }
+.fbq-public-note { color: #b45309; font-size: var(--t-body); font-weight: 700; }
 /* A page with its own bar at the bottom: the launcher stands above it, never on its main button. */
 body:has(.ns-bar) .fbq-launcher { bottom: 112px; }

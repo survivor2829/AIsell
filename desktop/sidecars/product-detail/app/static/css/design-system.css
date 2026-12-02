@@ -6,6 +6,8 @@
 
 /* ── Design Tokens ── */
 :root {
+  /* Readable scale, the same as the desktop app's (user 2026-12-01). */
+  --t-tiny: clamp(13px, .78vw, 15px); --t-small: clamp(14px, .85vw, 16px); --t-note: clamp(15px, .92vw, 17px); --t-body: clamp(16px, 1vw, 19px);
   /* Primary — brand color, override per project */
   --color-primary: #146ef5;
   --color-primary-hover: #0055d4;
@@ -147,7 +149,7 @@ a:hover { color: var(--color-primary-hover); }
   gap: 8px;
   padding: 10px 20px;
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--t-body);
   font-weight: 500;
   line-height: 1.6;
   letter-spacing: -0.01em;
@@ -213,7 +215,7 @@ a:hover { color: var(--color-primary-hover); }
 
 .btn-sm {
   padding: 6px 12px;
-  font-size: 13px;
+  font-size: var(--t-note);
 }
 
 .btn-block { width: 100%; }
@@ -258,7 +260,7 @@ a:hover { color: var(--color-primary-hover); }
 
 .form-label {
   display: block;
-  font-size: 13px;
+  font-size: var(--t-note);
   font-weight: 500;
   color: var(--color-text-secondary);
   margin-bottom: var(--space-2);
@@ -272,7 +274,7 @@ a:hover { color: var(--color-primary-hover); }
   padding: 0 12px;
   height: 38px;
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--t-body);
   color: var(--color-text);
   background: var(--color-bg);
   border: 1px solid var(--color-border);
@@ -305,7 +307,7 @@ a:hover { color: var(--color-primary-hover); }
 }
 
 .form-hint {
-  font-size: 12px;
+  font-size: var(--t-small);
   color: var(--color-text-muted);
   margin-top: var(--space-1);
   line-height: 1.5;
@@ -316,7 +318,7 @@ a:hover { color: var(--color-primary-hover); }
   display: inline-flex;
   align-items: center;
   padding: 3px 10px;
-  font-size: 12px;
+  font-size: var(--t-small);
   font-weight: 500;
   border-radius: var(--radius-sm);
   letter-spacing: 0.02em;
@@ -333,7 +335,7 @@ a:hover { color: var(--color-primary-hover); }
 .flash-msg {
   padding: 12px 16px;
   border-radius: var(--radius-md);
-  font-size: 14px;
+  font-size: var(--t-body);
   margin-bottom: var(--space-4);
   line-height: 1.5;
   display: flex;
@@ -369,13 +371,13 @@ a:hover { color: var(--color-primary-hover); }
 .ds-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 14px;
+  font-size: var(--t-body);
 }
 
 .ds-table th {
   text-align: left;
   padding: 10px 14px;
-  font-size: 12px;
+  font-size: var(--t-small);
   font-weight: 600;
   color: var(--color-text-muted);
   text-transform: uppercase;
@@ -425,13 +427,13 @@ a:hover { color: var(--color-primary-hover); }
 .upload-box .icon { font-size: 28px; margin-bottom: 6px; opacity: 0.6; }
 
 .upload-box .label {
-  font-size: 13px;
+  font-size: var(--t-note);
   font-weight: 600;
   color: var(--color-text);
 }
 
 .upload-box .hint {
-  font-size: 11px;
+  font-size: var(--t-tiny);
   color: var(--color-text-muted);
   margin-top: 4px;
   line-height: 1.4;
@@ -441,7 +443,7 @@ a:hover { color: var(--color-primary-hover); }
   position: absolute; top: 6px; right: 6px;
   background: var(--color-primary);
   color: #fff;
-  font-size: 10px;
+  font-size: var(--t-tiny);
   font-weight: 600;
   padding: 2px 8px;
   border-radius: var(--radius-sm);
@@ -501,7 +503,7 @@ a:hover { color: var(--color-primary-hover); }
 }
 
 .progress-sub {
-  font-size: 13px;
+  font-size: var(--t-note);
   color: var(--color-text-muted);
 }
 
@@ -531,7 +533,7 @@ a:hover { color: var(--color-primary-hover); }
 
 .progress-steps li {
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--t-note);
   padding: 4px 0;
   transition: color 0.3s;
   display: flex;
@@ -568,8 +570,8 @@ a:hover { color: var(--color-primary-hover); }
 }
 
 .text-muted { color: var(--color-text-muted); }
-.text-sm { font-size: 13px; }
-.text-xs { font-size: 12px; }
+.text-sm { font-size: var(--t-note); }
+.text-xs { font-size: var(--t-small); }
 .font-medium { font-weight: 500; }
 .font-semibold { font-weight: 600; }
 
@@ -605,7 +607,7 @@ a:hover { color: var(--color-primary-hover); }
 }
 
 .ds-topbar-nav a {
-  font-size: 13px;
+  font-size: var(--t-note);
   font-weight: 500;
   color: var(--color-text-muted);
   padding: 6px 12px;
@@ -674,14 +676,14 @@ a:hover { color: var(--color-primary-hover); }
 }
 
 .auth-logo p {
-  font-size: 14px;
+  font-size: var(--t-body);
   color: var(--color-text-muted);
 }
 
 .auth-links {
   text-align: center;
   margin-top: var(--space-6);
-  font-size: 14px;
+  font-size: var(--t-body);
   color: var(--color-text-muted);
 }
 
@@ -735,7 +737,7 @@ a:hover { color: var(--color-primary-hover); }
   gap: var(--space-2);
   padding: 4px 10px;
   border-radius: var(--radius-pill);
-  font-size: 12px;
+  font-size: var(--t-small);
   font-weight: 500;
   letter-spacing: 0.02em;
   line-height: 1;
@@ -796,7 +798,7 @@ a:hover { color: var(--color-primary-hover); }
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
   animation: toastIn var(--duration-normal) var(--ease-spring);
-  font-size: 14px;
+  font-size: var(--t-body);
   line-height: 1.5;
   color: var(--color-text);
 }
@@ -823,7 +825,7 @@ a:hover { color: var(--color-primary-hover); }
 }
 .toast-msg {
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--t-note);
 }
 .toast-close {
   flex-shrink: 0;

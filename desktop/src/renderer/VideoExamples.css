@@ -6,14 +6,14 @@
 .video-example-cards > button:hover { border-color: var(--brand-red-dark); background: #fff3f5; }
 .video-example-cards img { display: block; width: min(100%, 190px); height: auto; aspect-ratio: 9 / 16; margin: 0 auto; object-fit: contain; border-radius: 7px; }
 .video-example-cards span { display: grid; gap: 9px; min-width: 0; }
-.video-example-cards small { color: #697184; font-size: 12px; }
+.video-example-cards small { color: #697184; font-size: var(--t-small); }
 .video-example-cards strong { font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; }
-.video-example-cards em { display: flex; align-items: center; gap: 6px; color: var(--brand-red); font-size: 13px; font-style: normal; }
+.video-example-cards em { display: flex; align-items: center; gap: 6px; color: var(--brand-red); font-size: var(--t-note); font-style: normal; }
 .video-example-dialog { width: fit-content; min-width: min(420px, calc(100vw - 32px)); max-width: calc(100vw - 32px); max-height: calc(100dvh - 24px); padding: 0; overflow: auto; border: 0; border-radius: 14px; background: #fff; color: #283344; box-shadow: 0 18px 60px #18212d40; }
 .video-example-dialog::backdrop { background: #17202bc9; }
 .video-example-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; }
 .video-example-dialog header > div { display: grid; gap: 5px; }
-.video-example-dialog header span { color: #697184; font-size: 13px; }
+.video-example-dialog header span { color: #697184; font-size: var(--t-note); }
 .video-example-dialog header button { display: grid; place-items: center; width: 36px; height: 36px; flex-shrink: 0; background: #f1f3f6; color: #283344; border: 0; border-radius: 7px; cursor: pointer; }
 .video-example-stage { display: flex; justify-content: center; background: #10141c; min-height: 240px; }
 .video-example-stage video { display: block; width: auto; max-width: 100%; height: calc(100dvh - 104px); aspect-ratio: 9 / 16; object-fit: contain; }
@@ -33,7 +33,7 @@
 .example-banner-poster { position: relative; display: block; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; }
 .example-banner-poster > span { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; background: #10141c33; transition: background .15s; }
 .example-banner-poster:hover > span { background: #10141c55; }
-.example-banner-error { display: grid; place-content: center; gap: 10px; height: 100%; padding: 12px; color: #fff; text-align: center; font-size: 13px; }
+.example-banner-error { display: grid; place-content: center; gap: 10px; height: 100%; padding: 12px; color: #fff; text-align: center; font-size: var(--t-note); }
 .example-banner-error p { margin: 0; }
 .example-banner-error button { padding: 6px 12px; border: 0; border-radius: 6px; cursor: pointer; }
 .example-banner-copy { display: flex; flex: 1 1 auto; flex-direction: column; gap: 16px; min-width: 0; }
@@ -43,15 +43,15 @@
 .example-banner-steps { flex: 1 1 auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
 .example-banner-steps li { display: flex; flex-direction: column; justify-content: center; gap: 10px; padding: 16px 18px; border: 1px solid #f1d7de; border-radius: 12px; background: #fff; }
 .example-banner-steps b { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--brand-red); color: #fff; font-size: 15px; }
-.example-banner-steps span { display: grid; gap: 4px; min-width: 0; color: #5b6475; font-size: 14px; line-height: 1.55; }
+.example-banner-steps span { display: grid; gap: 4px; min-width: 0; color: #5b6475; font-size: var(--t-body); line-height: 1.55; }
 .example-banner-steps strong { color: #283344; font-size: 16px; }
 @media (max-width: 900px) { .example-banner-steps { grid-template-columns: 1fr; } }
-.example-banner-copy small { color: var(--brand-red); font-size: 13px; font-weight: 600; }
+.example-banner-copy small { color: var(--brand-red); font-size: var(--t-note); font-weight: 600; }
 .example-banner-copy h2 { margin: 0; font-size: 22px; }
 .example-banner-copy p { margin: 0; color: #4b5565; line-height: 1.65; }
 .example-banner-copy .example-banner-title { color: #283344; font-weight: 600; }
 .example-banner-actions { display: flex; flex: 0 0 auto; gap: 10px; }
-.example-banner-actions button, .example-banner.is-collapsed button { display: inline-flex; align-items: center; gap: 4px; padding: 7px 14px; border: 1px solid #eadde1; border-radius: 8px; background: #fff; color: #283344; font: inherit; font-size: 14px; cursor: pointer; }
+.example-banner-actions button, .example-banner.is-collapsed button { display: inline-flex; align-items: center; gap: 4px; padding: 7px 14px; border: 1px solid #eadde1; border-radius: 8px; background: #fff; color: #283344; font: inherit; font-size: var(--t-body); cursor: pointer; }
 .example-banner-actions .example-banner-tutorial { border-color: var(--brand-red); color: var(--brand-red); }
 .example-banner-actions button:hover, .example-banner.is-collapsed button:hover { background: #fff3f5; }
 .example-banner.is-collapsed { align-items: center; justify-content: space-between; padding: 10px 14px; }
@@ -68,8 +68,8 @@
 .example-banner.is-wide .example-banner-copy h2 { font-size: 20px; }
 .example-banner.is-wide .example-banner-steps { gap: 10px; }
 .example-banner.is-wide .example-banner-steps li { flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; padding: 10px 12px; }
-.example-banner.is-wide .example-banner-steps b { flex: 0 0 auto; width: 26px; height: 26px; font-size: 13px; }
-.example-banner.is-wide .example-banner-steps span { font-size: 13px; line-height: 1.45; }
+.example-banner.is-wide .example-banner-steps b { flex: 0 0 auto; width: 26px; height: 26px; font-size: var(--t-note); }
+.example-banner.is-wide .example-banner-steps span { font-size: var(--t-note); line-height: 1.45; }
 .example-banner.is-wide .example-banner-steps strong { font-size: 15px; }
 @media (max-width: 1100px) { .example-banner.is-wide { flex-direction: column; } .example-banner.is-wide .example-banner-player { width: 100%; aspect-ratio: 480 / 169; } .example-banner.is-wide .example-banner-poster img { object-position: 50% 50%; } }
 .video-example-dialog.is-wide { width: min(1280px, calc(100vw - 48px)); }
@@ -95,7 +95,7 @@
 .example-banner:not(.is-wide) .example-banner-steps li { position: relative; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 40px 18px 24px; text-align: center; border-color: #f3d9de; box-shadow: 0 6px 16px #1720330d; }
 .example-banner:not(.is-wide) .example-banner-steps li:not(:last-child)::after { content: ""; position: absolute; top: 50%; right: -10px; width: 8px; height: 8px; border-top: 2px solid var(--brand-red); border-right: 2px solid var(--brand-red); transform: translateY(-50%) rotate(45deg); }
 .example-banner-step-icon { display: grid; place-items: center; width: clamp(60px, 9vh, 92px); height: clamp(60px, 9vh, 92px); border-radius: 50%; background: var(--brand-soft, #fff2f3); color: var(--brand-red); font-style: normal; }
-.example-banner:not(.is-wide) .example-banner-steps b { position: absolute; top: 12px; left: 12px; width: 26px; height: 26px; font-size: 13px; }
+.example-banner:not(.is-wide) .example-banner-steps b { position: absolute; top: 12px; left: 12px; width: 26px; height: 26px; font-size: var(--t-note); }
 .example-banner:not(.is-wide) .example-banner-steps span { justify-items: center; gap: 8px; font-size: 15px; }
 .example-banner:not(.is-wide) .example-banner-steps strong { font-size: 20px; }
 .example-banner-step-icon svg { width: 45%; height: 45%; }
@@ -128,11 +128,11 @@
 .example-banner.is-compare .example-compare-play:disabled { opacity: .4; cursor: default; }
 .example-banner.is-compare .example-compare-link { height: auto; box-shadow: none; display: inline-flex; align-items: center; gap: 2px; padding: 0; border: 0; background: none; color: var(--brand-red); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
 .example-banner.is-compare .example-compare-link:hover { text-decoration: underline; }
-.example-banner.is-compare .example-compare-collapse { height: auto; box-shadow: none; position: absolute; top: 16px; right: 18px; display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px; border: 0; background: none; color: #86868b; font: inherit; font-size: 13px; cursor: pointer; }
+.example-banner.is-compare .example-compare-collapse { height: auto; box-shadow: none; position: absolute; top: 16px; right: 18px; display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px; border: 0; background: none; color: #86868b; font: inherit; font-size: var(--t-note); cursor: pointer; }
 .example-banner.is-compare .example-compare-collapse:hover { color: #1d1d1f; }
 .example-compare-stage { display: flex; align-items: center; justify-content: center; gap: clamp(20px, 4vw, 56px); }
 .example-compare-stage figure { display: grid; justify-items: center; gap: 12px; margin: 0; }
-.example-banner.is-compare .example-compare-stage figcaption { color: #6e6e73; font-size: 14px; }
+.example-banner.is-compare .example-compare-stage figcaption { color: #6e6e73; font-size: var(--t-body); }
 .example-compare-frame { position: relative; height: var(--phone-h); aspect-ratio: 3 / 4; overflow: hidden; border-radius: 20px; background: #fff; box-shadow: 0 10px 30px #1d1d1f14; }
 .example-compare-frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .example-compare-pile { position: absolute; inset: 0; display: grid; place-content: center; grid-template-columns: repeat(2, 96px); gap: 14px; background: #fff; }

@@ -5,7 +5,7 @@
 .dist-platforms li { display: grid; justify-items: center; gap: 6px; min-width: 92px; padding: 16px 12px 12px; background: #fff; border: 2px solid #f1dfe1; border-radius: 16px; }
 .dist-platforms li .platform-icon { border-radius: 14px; box-shadow: 0 8px 18px rgba(31, 41, 55, .12); }
 .dist-platforms b { font-size: 15px; font-weight: 900; }
-.dist-platforms span { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #9ca3af; }
+.dist-platforms span { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-small); font-weight: 700; color: #6b7280; }
 .dist-platforms span i { width: 7px; height: 7px; border-radius: 50%; background: #d1d5db; }
 .dist-platforms span.is-ready { color: #166534; }
 .dist-platforms span.is-ready i { background: #16a34a; box-shadow: 0 0 0 3px rgba(22, 163, 74, .15); }

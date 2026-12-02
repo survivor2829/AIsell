@@ -27,7 +27,7 @@
   color: var(--agent-muted, #6b6f80);
   cursor: pointer;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--t-note);
 }
 
 .studio-production-tabs button[aria-current="page"] {
@@ -39,13 +39,13 @@
 .studio-production-tabs button span { font-variant-numeric: tabular-nums; }
 .studio-production-tabs button:focus-visible,
 .studio-production-steps summary:focus-visible { outline: 2px solid var(--agent-accent, #6847dc); outline-offset: 3px; }
-.studio-production-steps { margin-top: 10px; font-size: 12px; color: var(--agent-muted, #6b6f80); }
+.studio-production-steps { margin-top: 10px; font-size: var(--t-small); color: var(--agent-muted, #6b6f80); }
 .studio-production-steps summary { cursor: pointer; padding: 4px 0; }
 .studio-production-steps ol { margin: 8px 0 0; padding-left: 20px; max-height: 220px; overflow: auto; }
 .studio-production-steps li { padding: 5px 0; overflow-wrap: anywhere; }
-.studio-production-steps time { display: block; margin-top: 3px; font-size: 11px; }
+.studio-production-steps time { display: block; margin-top: 3px; font-size: var(--t-tiny); }
 .studio-production-steps p { margin: 4px 0; line-height: 1.5; }
-.studio-production-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; font-size: 12px; color: var(--agent-muted, #6b6f80); }
+.studio-production-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; font-size: var(--t-small); color: var(--agent-muted, #6b6f80); }
 
 .studio-header,
 .studio-section-heading,
@@ -78,7 +78,7 @@
 .studio-empty-state p {
   margin: 0;
   color: #747889;
-  font-size: 13px;
+  font-size: var(--t-note);
   line-height: 1.55;
 }
 
@@ -105,7 +105,7 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
-  font-size: 13px;
+  font-size: var(--t-note);
   font-weight: 650;
 }
 
@@ -218,12 +218,12 @@
 .studio-task-group-heading h3 {
   margin: 0;
   color: #383b4b;
-  font-size: 14px;
+  font-size: var(--t-body);
 }
 
 .studio-task-group-heading span {
   color: #8b8e9c;
-  font-size: 11px;
+  font-size: var(--t-tiny);
 }
 
 .studio-task-row {
@@ -248,7 +248,7 @@
 .studio-task-title-line strong {
   overflow: hidden;
   color: #2a2d3c;
-  font-size: 14px;
+  font-size: var(--t-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -259,7 +259,7 @@
   border-radius: 999px;
   color: var(--brand-red-dark, #5f4ab1);
   background: var(--brand-soft, #f0edff);
-  font-size: 10px;
+  font-size: var(--t-tiny);
   font-weight: 700;
 }
 
@@ -284,7 +284,7 @@
   gap: 10px;
   margin-top: 7px;
   color: #8b8e9c;
-  font-size: 11px;
+  font-size: var(--t-tiny);
 }
 
 .studio-task-meta span + span::before {
@@ -295,7 +295,7 @@
 .studio-task-progress > div {
   margin-bottom: 6px;
   color: #858897;
-  font-size: 11px;
+  font-size: var(--t-tiny);
 }
 
 .studio-task-progress strong {
@@ -328,7 +328,7 @@
   align-items: flex-start;
   gap: 6px;
   color: #a03642;
-  font-size: 11px;
+  font-size: var(--t-tiny);
   line-height: 1.45;
 }
 
@@ -353,12 +353,12 @@
 .studio-message strong {
   display: block;
   margin-bottom: 2px;
-  font-size: 12px;
+  font-size: var(--t-small);
 }
 
 .studio-message p {
   color: #8f5960;
-  font-size: 11px;
+  font-size: var(--t-tiny);
 }
 
 .studio-task-loading {
@@ -412,7 +412,7 @@
   padding: 16px 0 8px;
   border-top: 1px solid #ececf1;
   color: #878a98;
-  font-size: 12px;
+  font-size: var(--t-small);
 }
 
 .studio-system-list {
@@ -451,11 +451,11 @@
   display: block;
   margin: 1px 0 3px;
   color: #343747;
-  font-size: 13px;
+  font-size: var(--t-note);
 }
 
 .studio-system-row p {
-  font-size: 11px;
+  font-size: var(--t-tiny);
 }
 
 .studio-system-row button {
@@ -466,7 +466,7 @@
   border: 0;
   color: #6144c8;
   background: transparent;
-  font-size: 11px;
+  font-size: var(--t-tiny);
 }
 
 .studio-system-row button:hover {
@@ -484,11 +484,11 @@
   display: block;
   margin-bottom: 4px;
   color: #4c5060;
-  font-size: 11px;
+  font-size: var(--t-tiny);
 }
 
 .studio-system-note p {
-  font-size: 11px;
+  font-size: var(--t-tiny);
 }
 
 .is-spinning {
