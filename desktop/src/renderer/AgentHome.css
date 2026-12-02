@@ -817,3 +817,7 @@
   .agent-home-bottom .agent-metric.is-entry > svg:first-child { display: none; }
   .agent-home-bottom .agent-metric.is-entry strong { font-size: clamp(15px, calc(10cqw - 14px), 30px); }
 }
+
+/* The employee's work clip in place of the still portrait: shown whole, no breathing on top of real motion. */
+.agent-portrait-visual.is-clip { mix-blend-mode: normal; -webkit-mask-image: linear-gradient(180deg, #000 88%, transparent); mask-image: linear-gradient(180deg, #000 88%, transparent); }
+.agent-portrait-image.is-clip { object-fit: contain; object-position: center bottom; transform: none; animation: none; }

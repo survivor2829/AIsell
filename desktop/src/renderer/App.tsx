@@ -37,7 +37,6 @@ import { AiExpert } from "./AiExpert";
 import { AutoReply, FloatingAutoReplyWindow } from "./AutoReply";
 import { FloatingMomentsCampaignWindow } from "./MomentsCampaignPanel";
 import { FeedbackCenter, type FeedbackContext } from "./FeedbackCenter";
-import { NavRoleAvatar } from "./PageMate";
 import { FeedbackQuickDialog } from "./FeedbackQuickDialog";
 import { NicknamePrompt } from "./NicknameDialog";
 import { CustomerTools } from "./CustomerTools";
@@ -727,7 +726,7 @@ export default function App() {
             return (
               <div className="nav-group" key={group.key}>
                 <button className={`nav-item ${groupActive ? "active" : ""}`} onClick={() => selectGroup(group.key)} aria-expanded={group.key === "operations" ? undefined : expanded}>
-                  <NavRoleAvatar role={group.key} portrait={portraitAsset(appearance)} surface={appearance.surface} alive={groupActive} page={active} />
+                  <span className={`nav-role-avatar is-${group.key}`} style={{ background: appearance.surface }} aria-hidden="true"><img src={portraitAsset(appearance)} alt="" /></span>
                   <span className="nav-role-copy"><strong>{group.label}</strong><small title={visiblePreference(group.key).name}>{visiblePreference(group.key).name}</small></span>
                   {group.key !== "operations" && <span className="nav-chevron">{expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</span>}
                 </button>
@@ -754,7 +753,7 @@ export default function App() {
           {supportRoles.map(role => {
             const appearance = appearanceFor(role, visiblePreference(role).appearanceId);
             return <div className="nav-group" key={role}><button className={`nav-item ${active === role ? "active" : ""}`} onClick={() => setActive(role)}>
-              <NavRoleAvatar role={role} portrait={portraitAsset(appearance)} surface={appearance.surface} alive={active === role} page={active} />
+              <span className={`nav-role-avatar is-${role}`} style={{ background: appearance.surface }} aria-hidden="true"><img src={portraitAsset(appearance)} alt="" /></span>
               <span className="nav-role-copy"><strong>{AGENT_ROLE_IDENTITIES[role].responsibility}</strong><small>{visiblePreference(role).name}</small></span>
             </button></div>;
           })}

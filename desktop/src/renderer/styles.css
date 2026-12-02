@@ -2938,11 +2938,6 @@ html[data-beat="1"] .floating-pulse:not(.paused):not(.stopped):not(.completed):n
   --t-ink-soft: #4b5563;
 }
 
-/* The presenters' sound switch (presenter-sound.tsx), the same everywhere. */
-.presenter-sound { display: inline-grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 1px solid #0f172a14; border-radius: 50%; background: #ffffffd9; color: #334155; cursor: pointer; box-shadow: 0 4px 12px #0f172a14; }
-.presenter-sound:hover { background: #fff; color: #0f172a; }
-.presenter-sound[aria-pressed="false"] { color: #6b7280; }
-.presenter-sound:focus-visible { outline: 3px solid #fecaca; outline-offset: 2px; }
 
 /* Readable everywhere (user 2026-12-01, customers over 30): the menu, page titles and buttons are big and bold; the
    small print is the shared scale's smallest step, never below it. */
@@ -2957,11 +2952,7 @@ html[data-beat="1"] .floating-pulse:not(.paused):not(.stopped):not(.completed):n
 .text-button { font-size: var(--t-body); }
 .brand-copy small { white-space: nowrap; font-size: clamp(12px, .78vw, 14px); }
 
-/* The open page's icon before its title; the open module's employee comes alive in the side menu (PageMate.tsx). */
+/* The open page's own menu icon before its title (user 2026-12-02: an icon, not a face). */
 .topbar-start { min-width: 0; display: flex; align-items: center; gap: 10px; }
 .topbar-page-icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--brand-red); color: #fff;
   box-shadow: 0 4px 10px color-mix(in srgb, var(--brand-red) 28%, transparent); }
-.nav-role-avatar { position: relative; transition: width .25s ease, height .25s ease; }
-.nav-role-avatar.is-alive { width: 40px; height: 40px; border-radius: 12px; border-color: #fff; box-shadow: 0 0 0 2px #ffffff59, 0 4px 12px #0000002e; }
-.nav-role-avatar .nav-role-clip { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 0; transform: scale(1.9); transform-origin: 50% 8%; }
-.nav-item:has(.nav-role-avatar.is-alive) { height: 50px; }

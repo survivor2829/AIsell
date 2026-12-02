@@ -100,8 +100,8 @@ button.home-phone:focus-visible { outline: 3px solid #ff6a3d; outline-offset: 3p
 .home-mate-who strong { font-size: clamp(18px, min(1.4vw, 2.5vh), 30px); font-weight: 900; color: var(--ink); }
 .home-mate-who em { color: var(--mate-strong); font-size: var(--t-body, 16px); font-style: normal; font-weight: 900; }
 .home-mate-figure { position: absolute; right: -6%; bottom: 0; height: 82%; aspect-ratio: 720 / 828; pointer-events: none; transition: transform .35s cubic-bezier(.2, .8, .2, 1); transform-origin: bottom center; }
-.home-mate-figure img, .home-mate-figure video { display: block; width: 100%; height: 100%; object-fit: contain; object-position: bottom; }
-.home-mate:hover .home-mate-figure, .home-mate.is-greeting .home-mate-figure { transform: scale(1.06); }
+.home-mate-figure img { display: block; width: 100%; height: 100%; object-fit: contain; object-position: bottom; }
+.home-mate:hover .home-mate-figure { transform: scale(1.06); }
 /* The number sits on a frosted plate, so it reads over any outfit. */
 .home-mate-stat { position: absolute; z-index: 2; left: 6%; right: 6%; bottom: 6%; display: grid; gap: .05em; padding: .55em .75em .6em; border-radius: 16px;
   background: #ffffffc7; -webkit-backdrop-filter: blur(10px) saturate(1.4); backdrop-filter: blur(10px) saturate(1.4); box-shadow: 0 8px 20px -10px #0f172a40, inset 0 0 0 1px #ffffffb0; }
@@ -114,10 +114,6 @@ button.home-phone:focus-visible { outline: 3px solid #ff6a3d; outline-offset: 3p
   font-size: var(--t-small, 14px); font-style: normal; font-weight: 900; align-self: center; }
 .home.is-entered .home-up svg { animation: home-flicker .9s ease-in-out 3; transform-origin: 50% 90%; }
 @keyframes home-flicker { 0%, 100% { transform: scale(1) rotate(0); } 30% { transform: scale(1.18, .9) rotate(-6deg); } 60% { transform: scale(.92, 1.12) rotate(5deg); } }
-/* What she says when she greets you. */
-.home-bubble { position: absolute; z-index: 3; left: 6%; right: 10%; bottom: calc(6% + clamp(78px, min(5.4vw, 9.6vh), 122px)); padding: .6em .8em; border-radius: 16px 16px 16px 4px; background: #0f172a;
-  box-shadow: 0 10px 24px -8px #0f172a40; color: #fff; font-size: var(--t-body, 16px); font-weight: 800; line-height: 1.4; animation: home-pop .32s cubic-bezier(.2, 1.4, .4, 1) both; }
-@keyframes home-pop { from { opacity: 0; transform: translateY(6px) scale(.9); } }
 
 /* ---------- smaller windows ---------- */
 @media (max-width: 1280px) {
@@ -140,8 +136,6 @@ button.home-phone:focus-visible { outline: 3px solid #ff6a3d; outline-offset: 3p
 .home-mascot { position: absolute; right: clamp(8px, 1.2vw, 26px); bottom: clamp(4px, .8vh, 14px); width: clamp(130px, min(11vw, 20vh), 230px); pointer-events: auto; }
 .home-mascot .mascot-hello { width: 100% !important; }
 @media (max-width: 1000px) { .home-mascot { display: none; } }
-/* The presenters' sound switch, in the corner of the headline card. */
-.home-sound { position: absolute; z-index: 2; right: clamp(14px, 1.4vw, 28px); top: clamp(14px, 1.4vw, 28px); }
 /* The number stands on the card itself, no plate over her (user 2026-12-01: the plate hid the employee). A white halo
    keeps it readable over any outfit; only as wide as the words, at the left. */
 .home-mate-stat { right: auto; padding: 0; border-radius: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }

@@ -35,6 +35,7 @@ import {
 import type { WorkflowController, WorkflowTask } from "./WechatWorkflow";
 import { AGENT_ROLE_IDENTITIES, appearanceFor, appearanceStyle, type WorkspaceRoleKey, type RolePreference } from "./role-appearance";
 import type { ContentProduction } from "./content-production-types";
+import { lowPowerDevice, useWindowActive } from "./power-saving";
 import "./AgentHome.css";
 
 export { AGENT_ROLE_IDENTITIES } from "./role-appearance";
@@ -392,6 +393,9 @@ function usePortraitMotion(role: AgentRoleKey, availableFrames: FrameAvailabilit
   return { frame, motionActive, breathing };
 }
 
+const CLIP_ROLES = new Set(["production", "agent", "operations", "business", "materials", "tutorials"]);
+const isAgentRole = (role: string) => CLIP_ROLES.has(role);
+
 function assetUrl(fileName: string) {
   return new URL(`./agent-characters/${fileName}`, document.baseURI).toString();
 }
@@ -405,7 +409,14 @@ function portraitFrameFile(definition: RoleDefinition, frame: string) {
   return `${definition.portraitKey}-${frame}.png`;
 }
 
-function AgentPortrait({ definition }: { definition: RoleDefinition }) {
+// With a clip (her own look only: the clips were made from it), the module's employee does her work once when the page
+// opens and again when pointed at (user 2026-12-02: the module page moves, the home page stays still). Silent, lips closed.
+function AgentPortrait({ definition, clip }: { definition: RoleDefinition; clip?: string }) {
+  const windowActive = useWindowActive();
+  const clipLive = Boolean(clip) && windowActive && !lowPowerDevice;
+  const [clipFailed, setClipFailed] = useState(false);
+  const clipRef = useRef<HTMLVideoElement>(null);
+  const replay = () => { const video = clipRef.current; if (!video || !clipLive) return; video.currentTime = 0; void video.play().catch(() => {}); };
   const [availableFrames, setAvailableFrames] = useState<FrameAvailability>({});
   const framesResolved = PORTRAIT_FRAMES.every((candidate) => Object.prototype.hasOwnProperty.call(availableFrames, candidate));
   const { frame, breathing } = usePortraitMotion(
@@ -446,9 +457,14 @@ function AgentPortrait({ definition }: { definition: RoleDefinition }) {
     : null;
 
   return (
-    <div className={`agent-portrait-stage ${breathing ? "is-motion-active" : "is-motion-paused"}`}>
+    <div className={`agent-portrait-stage ${breathing && !(clip && !clipFailed) ? "is-motion-active" : "is-motion-paused"}`} onMouseEnter={replay}>
       <div className="agent-portrait-canvas">
-        {displayedFrame && (
+        {clip && !clipFailed ? (
+          <div className="agent-portrait-visual is-clip">
+            <video ref={clipRef} className="agent-portrait-image is-clip" src={assetUrl(clip)} autoPlay={clipLive} muted playsInline
+              aria-label={`${definition.name}数字员工形象`} onError={() => setClipFailed(true)} />
+          </div>
+        ) : displayedFrame && (
           <div className="agent-portrait-visual">
             <img
               key={displayedFrame}
@@ -459,7 +475,7 @@ function AgentPortrait({ definition }: { definition: RoleDefinition }) {
             />
           </div>
         )}
-        {!displayedFrame && (
+        {!displayedFrame && !(clip && !clipFailed) && (
           <div className="agent-portrait-fallback" role="img" aria-label={`${definition.name}角色形象待替换`}>
             <span className="agent-portrait-orbit" aria-hidden="true" />
             <strong>{definition.name.slice(-1)}</strong>
@@ -707,7 +723,7 @@ export function AgentHome({
       <AgentAtmosphere />
       <div className="agent-home-top">
       <section className="agent-hero">
-        <AgentPortrait key={definition.portraitKey} definition={definition} />
+        <AgentPortrait key={definition.portraitKey} definition={definition} clip={appearance.id === "original" && isAgentRole(role) ? `home/${role}-work.webm` : undefined} />
 
         <div className="agent-introduction">
           <div className="agent-status-row">

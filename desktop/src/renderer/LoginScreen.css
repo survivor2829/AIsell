@@ -204,7 +204,5 @@ html[data-beat="1"] .signin-line i { opacity: 0; }
 .signin-trial-button { padding: 8px 14px; border: 1.5px solid var(--brand-red); border-radius: 999px; background: #fff; color: var(--brand-red); font: inherit; font-weight: 800; cursor: pointer; }
 .signin-trial-button:hover:not(:disabled) { background: #fff0f2; }
 .signin-trial-button:disabled { opacity: .6; cursor: default; }
-/* The sound switch for the speaking presenter, quiet in the corner of the stage. */
-.signin-sound { position: absolute; z-index: 3; right: 2%; top: 2%; }
 /* While a clip plays the bar is its playback, start to end, paused or not by the pointer. */
 .signin-stage.is-clip .signin-crew-timer::after { animation: none; transform: scaleX(var(--signin-progress, 0)); }
