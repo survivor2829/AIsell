@@ -213,3 +213,50 @@ html[data-beat="1"] .ga-live-dot { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
   .ga-qrow { grid-template-columns: auto minmax(0, 1fr) auto; }
   .ga-qrow .ga-qcount, .ga-qrow > svg { display: none; }
 }
+
+/* Readable for the people who use it (user 2026-12-01): the words that matter big and bold, small print only for the skippable. */
+.ga, .ga-portal { --mute: var(--t-ink-soft); font-size: var(--t-body); }
+.ga h1 { font-size: clamp(32px, 2.6vw, 50px); font-weight: 900; }
+.ga h3, .ga-portal h2 { font-size: var(--t-title); font-weight: 900; }
+.ga-eyebrow { font-size: var(--t-small); }
+.ga-lead { font-size: var(--t-main); font-weight: 600; }
+.ga-btn { font-size: var(--t-main); font-weight: 800; padding: .65em 1.5em; }
+.ga-btn.sm { font-size: var(--t-small); }
+.ga-links button { font-size: var(--t-main); font-weight: 800; padding: .4em .8em; }
+.ga-ringcard { gap: clamp(28px, 3vw, 56px); }
+.ga-rings { width: clamp(280px, 22vw, 420px) !important; height: auto !important; aspect-ratio: 1; }
+.ga-rings svg { width: 100%; height: 100%; }
+.ga-rings-center b { font-size: var(--t-number); }
+.ga-rings-center span { font-size: var(--t-small); }
+.ga-legend { gap: clamp(14px, 1.2vw, 22px); font-size: var(--t-main); }
+.ga-legend li { grid-template-columns: 2em minmax(0, 1fr) auto; font-weight: 800; }
+.ga-legend li .ga-mark, .ga-tile .ga-mark { width: 2em; height: 2em; font-size: .75em; }
+.ga-legend b { font-size: 1.15em; font-weight: 900; }
+.ga-legend li.is-off b { font-size: var(--t-small); }
+.ga-stat > span { font-size: var(--t-main); font-weight: 800; color: var(--ink2); }
+.ga-stat strong { font-size: var(--t-number); font-weight: 900; }
+.ga-stat strong small { font-size: var(--t-main); }
+.ga-stat em { font-size: var(--t-small); }
+.ga-stat .ga-link { font-size: var(--t-body); }
+.ga-today b { font-size: var(--t-title); font-weight: 900; }
+.ga-today p { font-size: var(--t-body); }
+.ga-trend text { font-size: 13px; }
+.ga-trend .tv { font-size: 16px; }
+.ga-recent li { grid-template-columns: 6.5em minmax(0, 1fr); font-size: var(--t-body); }
+.ga-recent span { font-size: var(--t-small); }
+.ga-recent p { font-weight: 600; }
+.ga-dotlegend { font-size: var(--t-small); }
+.ga-dots i { width: 15px; height: 15px; }
+.ga-qrow { padding: clamp(12px, 1vw, 18px) 8px; font-size: var(--t-main); }
+.ga-qtext { font-weight: 800; }
+.ga-qcount { font-size: var(--t-small); }
+.ga-tag { padding: .15em .7em; font-size: var(--t-small); }
+.ga-field > span { font-size: var(--t-body); font-weight: 800; }
+.ga :is(input:not([type="checkbox"]), textarea, select), .ga-portal :is(input:not([type="checkbox"]), textarea, select) { font-size: var(--t-body); }
+.ga-tile b { font-size: var(--t-main); }
+.ga-tile span, .ga-pill, .ga-rank, .ga-chip, .ga-answer header small { font-size: var(--t-small); }
+.ga-steps button { font-size: var(--t-body); }
+.ga-qlist li, .ga-check, .ga-option { font-size: var(--t-body); }
+.ga-plan-where, .ga-plan-end, .ga-publist li, .ga-inqlist li, .ga-refs, .ga-chips em { font-size: var(--t-small); }
+.ga-answer blockquote { font-size: var(--t-body); }
+.ga-stat { align-content: center; }

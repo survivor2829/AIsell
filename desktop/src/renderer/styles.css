@@ -2924,3 +2924,14 @@ html[data-beat="1"] .floating-pulse:not(.paused):not(.stopped):not(.completed):n
 @media (max-width:1000px) { .topbar-end .topbar-update-caption { display: none; } }
 @media (max-width:1080px) { .topbar { column-gap:8px; padding-right:12px; }.topbar .account-name { max-width:110px; } }
 @media (max-width:860px) { .topbar .account-name { max-width:70px; }.topbar-current-module { font-size:14px; } }
+
+/* Type for people over 30 (user 2026-12-01): three sizes, growing with the window. What to read and press is big
+   and bold; only what can be skipped is small, and even that stays dark enough to read. */
+:root {
+  --t-number: clamp(40px, 3vw, 60px);
+  --t-title: clamp(20px, 1.35vw, 26px);
+  --t-main: clamp(17px, 1.1vw, 21px);
+  --t-body: clamp(16px, 1vw, 19px);
+  --t-small: clamp(14px, .85vw, 16px);
+  --t-ink-soft: #4b5563;
+}
