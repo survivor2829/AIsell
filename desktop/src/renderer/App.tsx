@@ -938,7 +938,7 @@ function ContactSyncPage({
       <div className="page-head">
         <div>
           <h1>同步微信联系人</h1>
-          <p>同步后即可选择触达客户。首次同步会重启微信，请在 5 分钟内扫码登录。</p>
+          <p>首次同步会重启微信，请在 5 分钟内扫码登录</p>
         </div>
         <div className="actions">
           <button className="secondary-button" onClick={onRefresh} disabled={busy}>
@@ -958,7 +958,6 @@ function ContactSyncPage({
         <span>最近同步<strong>{lastSynced}</strong></span>
         <span>状态<strong>{statusLabel}</strong></span>
       </div>
-      <p className="wechat-account-note">同步账号标识来自本机微信数据目录，不是公开微信号；切换登录微信后请重新同步。</p>
       {syncState.account_changed && <div className="touch-notice">检测到微信账号已切换。当前头像、昵称和微信任务已按新账号隔离，请确认后再启动任务。</div>}
       {locked && <div className="touch-notice">请先暂停微信拓客程序，再同步联系人。</div>}
       <details className="workflow-sync-details"><summary>连接设置与路径排查</summary>

@@ -42,3 +42,5 @@
 .feedback-nickname strong { color: #1f2937; }
 .feedback-nickname button { padding: 0; border: 0; background: none; color: var(--brand-red); font: inherit; font-weight: 700; cursor: pointer; }
 .fbq-public-note { color: #b45309; font-size: 14px; font-weight: 700; }
+/* A page with its own bar at the bottom: the launcher stands above it, never on its main button. */
+body:has(.ns-bar) .fbq-launcher { bottom: 112px; }

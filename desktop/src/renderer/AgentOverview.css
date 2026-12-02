@@ -1,96 +1,149 @@
-/* 主页 B1（2026-10-29）：效果大片用软件自己的白、浅粉和品牌红，不用深色；本周数字压在大片底部；6 位员工一排。
-   用户要求“饱满、大气”：整页撑满窗口高度，字号、数字、视频和人物都随窗口一起放大，放大时不留大片空白。
-   2026-11-02：任何窗口大小都一屏看到 6 位员工（一排、底部数字完整），大标题区让位，尺寸同时跟窗口高度走。 */
-.home { --gap: clamp(10px, min(1.3vw, 1.8vh), 26px); box-sizing: border-box; display: flex; flex-direction: column; gap: var(--gap); min-height: 100%;
-  padding: clamp(12px, min(1.6vw, 2.2vh), 34px) clamp(20px, 1.8vw, 40px); background: #fff9fa; color: #172033; }
+/* 主页（用户 2026-12-01：活泼型，参考 Bento 网格、Aceternity、大厂落地页）：一整面大小不一的格子，一屏看完。
+   左上大标题和唯一的主按钮；深色格放示例成片；右边「今天」「这 7 天」；下面 6 位 AI 员工，大数字是她们自己的成绩。
+   动只在有意义时动一次：数字进场跳到位、指到谁谁打招呼、打开时一位员工问好；不循环，省电规则下整页静止。 */
+@property --spin { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@property --glow { syntax: "<color>"; inherits: false; initial-value: #e60000; }
 
-.home-hero { position: relative; flex: 0 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 1fr auto;
-  column-gap: clamp(24px, 2.4vw, 56px); row-gap: clamp(10px, 1.8vh, 32px); padding: clamp(16px, min(2.4vw, 3vh), 52px) clamp(26px, 2.8vw, 60px); overflow: hidden;
-  border: 1px solid #f6dde1; border-radius: clamp(24px, 1.8vw, 36px); box-shadow: 0 18px 40px #e6000014;
-  background: radial-gradient(60% 75% at 6% 0%, #ffdfe5 0%, transparent 70%), radial-gradient(50% 70% at 94% 100%, #ffe7d9 0%, transparent 72%), linear-gradient(120deg, #ffffff 0%, #fff5f6 55%, #ffecef 100%); }
-.home-hero-copy { grid-column: 1; align-self: center; }
-.home-chip { display: inline-block; padding: .35em 1em; border-radius: 999px; border: 1px solid #f8d3d9; background: #fff0f2; color: var(--brand-red); font-size: clamp(13px, .95vw, 18px); font-weight: 900; letter-spacing: .06em; }
-/* 2026-11-05：大标题加大加粗，把左边撑满。 */
-.home-hero-copy h1 { margin: 0; font-size: clamp(38px, min(4.6vw, 7.2vh), 104px); font-weight: 900; line-height: 1.08; letter-spacing: 0; -webkit-text-stroke: .012em currentColor; }
-.home-hero-copy h1 em { font-style: normal; background: linear-gradient(90deg, #e60000, #ff5a3c); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.home-hero-copy p { margin: .5em 0 0; color: #3f4a5e; font-size: clamp(16px, min(1.3vw, 2.2vh), 26px); font-weight: 800; }
-.home-start { display: inline-flex; align-items: center; gap: .45em; margin-top: clamp(14px, 2.6vh, 40px); height: clamp(48px, min(4.2vw, 7vh), 80px); padding: 0 1.5em; border: 0; border-radius: 18px;
-  background: #e60000; color: #fff; font: inherit; font-size: clamp(19px, min(1.6vw, 2.8vh), 30px); font-weight: 900; box-shadow: 0 12px 24px #e6000040; cursor: pointer; transition: transform .15s, box-shadow .15s; }
-.home-start svg { width: 1em; height: 1em; }
-.home-start:hover { transform: translateY(-1px); box-shadow: 0 16px 28px #e600004d; }
-.home-start:focus-visible { outline: 3px solid #fecaca; outline-offset: 3px; }
+.home { --gap: clamp(12px, min(1.1vw, 1.6vh), 22px); --radius: clamp(22px, 1.6vw, 32px); --ink: #0f172a; --ink2: #334155; --mute: #64748b;
+  box-sizing: border-box; min-height: 100%; height: 100%; padding: clamp(14px, min(1.4vw, 2vh), 30px) clamp(18px, 1.6vw, 36px);
+  display: grid; gap: var(--gap); grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-rows: minmax(150px, 1fr) minmax(150px, 1fr) minmax(250px, 1.32fr);
+  background: radial-gradient(70% 50% at 20% 0%, #fff1ee 0%, transparent 70%), #f6f5f2; color: var(--ink); }
 
-.home-kpis { grid-column: 1; align-self: end; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding: clamp(10px, min(1.4vw, 1.8vh), 28px) 6px;
-  border: 1px solid #f3dfe2; border-radius: clamp(16px, 1.3vw, 26px); background: #ffffffe6; box-shadow: 0 10px 26px #1720330d; }
-.home-kpis > div { display: flex; flex-direction: column; padding: 0 clamp(14px, 1.4vw, 30px); border-left: 1px solid #f3e3e6; }
-.home-kpis > div:first-child { border-left: 0; }
-.home-kpis dt { order: 2; margin-top: .25em; color: #374151; font-size: clamp(17px, 1.4vw, 24px); font-weight: 900; }
-.home-kpis dd { order: 1; margin: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: .2em; }
-.home-kpis dd b { font-size: clamp(34px, min(3.6vw, 5.8vh), 76px); font-weight: 900; line-height: 1.02; font-variant-numeric: tabular-nums; }
-.home-kpis dd small { color: #4b5563; font-size: clamp(15px, 1.05vw, 22px); font-weight: 900; }
-.home-kpis > div > i { order: 3; align-self: flex-start; margin-top: .35em; padding: .1em .65em; border-radius: 999px; background: #dcfce7; color: #15803d; font-size: clamp(12px, .85vw, 16px); font-style: normal; font-weight: 900; }
+/* Every cell: white, rounded, a soft layered shadow; they rise in one after another when the page opens. */
+.home-cell { position: relative; min-width: 0; min-height: 0; overflow: hidden; box-sizing: border-box; border-radius: var(--radius); background: #fff;
+  box-shadow: 0 1px 2px #0f172a0a, 0 12px 32px -14px #0f172a24; padding: clamp(16px, 1.4vw, 30px); }
+.home.is-entered .home-cell { animation: home-rise .6s cubic-bezier(.2, .8, .2, 1) both; }
+.home.is-entered .home-reel-cell { animation-delay: .06s; }
+.home.is-entered .home-today { animation-delay: .12s; }
+.home.is-entered .home-week { animation-delay: .18s; }
+.home.is-entered .home-mate { animation-delay: calc(.22s + var(--i) * 50ms); }
+@keyframes home-rise { from { opacity: 0; transform: translateY(14px) scale(.985); } }
+.home-cell-label { display: flex; align-items: center; gap: .5em; margin: 0; color: var(--ink2); font-size: var(--t-main, 18px); font-weight: 900; }
+.home-cell-label.is-light { color: #fff; }
 
-.home-reel { grid-column: 2; grid-row: 1 / 3; align-self: center; display: flex; align-items: center; gap: clamp(14px, 1.2vw, 26px); }
-/* Sized by the window width only: a height tied to the hero would grow the hero with it.
-   2026-11-04：两只手机一样大并放大；点一下两条同时播，再点回到轮播。 */
-.home-reel { border-radius: clamp(24px, 1.8vw, 38px); }
-.home-phone { position: relative; width: clamp(150px, min(17vw, 31vh), 420px); aspect-ratio: 9 / 16; overflow: hidden; border: clamp(4px, .35vw, 7px) solid #fff; border-radius: clamp(24px, 1.8vw, 38px); box-shadow: 0 18px 36px #17203326; background: #f3e6e8; }
+/* The live dot: breathes on the shared heartbeat (beat.ts), not by its own animation. */
+.home-online { flex: none; width: .6em; height: .6em; border-radius: 50%; background: #22c55e; box-shadow: 0 0 0 0 #22c55e00; transition: box-shadow .8s ease; }
+html[data-beat="1"] .home-online { box-shadow: 0 0 0 .32em #22c55e33; }
+
+/* ---------- the headline cell ---------- */
+.home-hero { grid-column: 1 / span 5; grid-row: 1 / span 2; display: flex; flex-direction: column; justify-content: center; gap: clamp(14px, 2.2vh, 34px);
+  padding: clamp(24px, 2.6vw, 58px); isolation: isolate;
+  background: radial-gradient(48% 60% at 100% 0%, #ffe3dc 0%, transparent 70%), radial-gradient(40% 55% at 0% 100%, #ffe9f0 0%, transparent 72%), #fff; }
+/* Light that follows the pointer; it is only drawn while the pointer is over the card. */
+.home-hero::before { content: ""; position: absolute; inset: 0; z-index: -1; opacity: 0; transition: opacity .3s;
+  background: radial-gradient(420px circle at var(--mx, 50%) var(--my, 50%), #ff3b3b1f, transparent 60%); }
+.home.is-live .home-hero:hover::before { opacity: 1; }
+.home-hello { display: flex; flex-wrap: wrap; align-items: center; gap: .55em; margin: 0; color: var(--ink2); font-size: var(--t-main, 18px); font-weight: 800; }
+.home-hello b { margin-left: .4em; padding: .2em .8em; border-radius: 999px; background: #0f172a; color: #fff; font-size: .82em; font-weight: 800; }
+.home-hero h1 { margin: 0; font-size: clamp(44px, min(4.9vw, 8.4vh), 124px); font-weight: 900; line-height: 1.04; letter-spacing: -.02em; color: var(--ink); }
+.home-hero h1 em { font-style: normal; background: linear-gradient(100deg, #e60000 10%, #ff6a3d 55%, #e60000 90%); background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+.home.is-entered .home-hero h1 em { animation: home-sheen 1.6s .5s ease-out both; }
+@keyframes home-sheen { from { background-position: 100% 0; } to { background-position: 0 0; } }
+
+/* The one main button: when it is pointed at, a light runs once round its edge and fades. */
+.home-start { position: relative; align-self: flex-start; padding: 3px; border: 0; border-radius: 22px; background: #e60000; cursor: pointer; font: inherit;
+  box-shadow: 0 14px 30px -8px #e6000080; transition: transform .18s ease, box-shadow .18s ease; }
+.home-start > span { display: inline-flex; align-items: center; gap: .45em; height: clamp(54px, min(4.4vw, 7.2vh), 84px); padding: 0 1.4em; border-radius: 19px;
+  background: linear-gradient(180deg, #ff2a1f, #e60000); color: #fff; font-size: clamp(20px, min(1.7vw, 2.9vh), 32px); font-weight: 900; letter-spacing: .02em; }
+.home-start:hover { transform: translateY(-2px); box-shadow: 0 20px 38px -10px #e60000a0; }
+.home.is-live .home-start:hover { background: conic-gradient(from var(--spin), #e60000 0%, var(--glow) 12%, #e60000 24%, #e60000 100%); animation: home-spin 1.2s ease-out both; }
+@keyframes home-spin { 0% { --spin: 0deg; --glow: #ffd2c2; } 80% { --glow: #ffd2c2; } 100% { --spin: 360deg; --glow: #e60000; } }
+.home-start:focus-visible { outline: 3px solid #fecaca; outline-offset: 4px; }
+
+/* ---------- the sample videos: a dark cell, so the colour of the videos carries it ---------- */
+.home-reel-cell { grid-column: 6 / span 4; grid-row: 1 / span 2; display: flex; flex-direction: column; gap: 12px;
+  background: radial-gradient(80% 60% at 50% 0%, #3b1414 0%, transparent 70%), #12131a; box-shadow: 0 20px 44px -18px #0f172a80; }
+.home-reel-cell .home-reel { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; gap: clamp(8px, .8vw, 16px); }
+.home-phone { position: relative; height: 100%; max-height: 100%; width: auto; max-width: calc(50% - 6px); aspect-ratio: 9 / 16; overflow: hidden; padding: 0;
+  border: 3px solid #ffffff26; border-radius: clamp(16px, 1.2vw, 26px); background: #22232b; }
 .home-phone img, .home-phone video { display: block; width: 100%; height: 100%; object-fit: cover; }
-button.home-phone { padding: 0; cursor: zoom-in; transition: transform .18s ease, box-shadow .18s ease; }
-button.home-phone:hover { transform: translateY(-3px) scale(1.02); box-shadow: 0 24px 44px #1720333a; }
-button.home-phone:focus-visible { outline: 3px solid var(--brand-red, #d9343f); outline-offset: 3px; }
-.home-phone-zoom { position: absolute; right: 10px; bottom: 10px; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: #000000a0; color: #fff; opacity: .85; transition: opacity .18s; }
-button.home-phone:hover .home-phone-zoom { opacity: 1; }
-@media (prefers-reduced-motion: reduce) { button.home-phone, button.home-phone:hover { transition: none; transform: none; } }
-.home-phone span { position: absolute; left: 10px; top: 10px; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: #000000a0; color: #fff; font-size: clamp(12px, .8vw, 15px); font-weight: 800; }
-.home-phone span::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #ff3b3b; }
+button.home-phone { cursor: zoom-in; transition: transform .18s ease, border-color .18s ease; }
+button.home-phone:hover { transform: translateY(-3px); border-color: #ffffff66; }
+button.home-phone:focus-visible { outline: 3px solid #ff6a3d; outline-offset: 3px; }
+.home-phone-zoom { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #000000a0; color: #fff; opacity: .85; }
+.home-phone > span { display: none; }
 
-.home-crew-wrap { flex: 1 0 auto; display: flex; flex-direction: column; gap: clamp(8px, min(1vw, 1.4vh), 18px); }
-.home-crew-title { display: flex; align-items: baseline; gap: 14px; }
-.home-crew-title h2 { margin: 0; font-size: clamp(20px, min(1.6vw, 2.8vh), 34px); font-weight: 900; }
-.home-crew-title span { color: #4b5563; font-size: clamp(14px, 1vw, 20px); font-weight: 700; }
-.home-crew { flex: 1 0 auto; min-height: 180px; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--gap); }
-.home-mate { position: relative; min-height: 0; overflow: hidden; padding: 0; border: 1px solid #f1e1e4; border-radius: clamp(20px, 1.6vw, 32px); background: linear-gradient(170deg, var(--mate-surface) 0%, #ffffff 100%);
-  text-align: left; font: inherit; color: inherit; cursor: pointer; box-shadow: 0 10px 24px #1720330a; transition: transform .15s, box-shadow .15s, border-color .15s; }
-.home-mate:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--mate-accent) 35%, white); box-shadow: 0 16px 30px #17203314; }
+/* ---------- today and the last 7 days ---------- */
+.home-today { grid-column: 10 / span 3; grid-row: 1; display: flex; flex-direction: column; gap: clamp(6px, 1vh, 14px); }
+.home-today ul { flex: 1; display: grid; align-content: space-evenly; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.home-today li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: .55em; font-size: var(--t-main, 18px); font-weight: 800; color: var(--ink2); }
+.home-today li i { display: grid; place-items: center; width: 2em; height: 2em; border-radius: 12px; background: #fff1f0; color: #e60000; }
+.home-today li b { color: var(--ink); font-size: clamp(26px, min(2.2vw, 3.8vh), 44px); font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
+.home-today li small { color: var(--mute); font-size: var(--t-small, 14px); font-weight: 800; }
+
+.home-week { grid-column: 10 / span 3; grid-row: 2; display: flex; flex-direction: column; gap: 4px; }
+.home-week-total { display: flex; align-items: baseline; gap: .25em; margin: 0; }
+.home-week-total b { font-size: clamp(30px, min(2.6vw, 4.4vh), 56px); font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
+.home-week-total small { color: var(--mute); font-size: var(--t-body, 16px); font-weight: 800; }
+.home-bars { flex: 1; min-height: 40px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); align-items: end; gap: clamp(5px, .5vw, 10px); }
+.home-bars > span { height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; justify-items: center; gap: 4px; }
+.home-bars i { align-self: end; width: 100%; height: var(--h); border-radius: 8px; background: #f1d5d2; transform-origin: bottom; }
+.home-bars .is-today i { background: linear-gradient(180deg, #ff5a3c, #e60000); }
+.home.is-entered .home-bars i { animation: home-grow .7s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(.35s + var(--d)); }
+@keyframes home-grow { from { transform: scaleY(0); } }
+.home-bars small { color: var(--mute); font-size: var(--t-small, 14px); font-weight: 800; }
+.home-bars .is-today small { color: #e60000; }
+
+/* ---------- the six AI employees ---------- */
+.home-crew { grid-column: 1 / -1; grid-row: 3; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--gap); min-height: 0; perspective: 900px; }
+.home-mate { --rx: 0deg; --ry: 0deg; padding: 0; border: 0; text-align: left; font: inherit; color: inherit; cursor: pointer;
+  background: radial-gradient(90% 70% at 50% 100%, color-mix(in srgb, var(--mate-accent) 22%, white) 0%, transparent 70%), linear-gradient(170deg, var(--mate-soft) 0%, var(--mate-surface) 100%);
+  transform: rotateX(var(--rx)) rotateY(var(--ry)); transition: transform .25s ease, box-shadow .25s ease; }
+.home-mate::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .25s;
+  background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 30%), #ffffff8c, transparent 60%); }
+.home-mate:hover { box-shadow: 0 2px 4px #0f172a12, 0 24px 44px -16px color-mix(in srgb, var(--mate-strong) 55%, transparent); }
+.home.is-live .home-mate:hover::after { opacity: 1; }
 .home-mate:focus-visible { outline: 3px solid var(--mate-accent); outline-offset: 3px; }
-.home-mate-who { position: absolute; z-index: 2; left: 8%; top: 7%; right: 8%; display: grid; gap: .15em; }
-.home-mate-who strong { font-size: clamp(17px, min(1.45vw, 2.6vh), 32px); font-weight: 900; }
-.home-mate-who em { color: var(--mate-accent); font-size: clamp(14px, 1vw, 21px); font-style: normal; font-weight: 900; }
-.home-mate img { position: absolute; left: 50%; bottom: 0; height: 74%; max-width: 100%; object-fit: contain; object-position: bottom; transform: translateX(-50%); pointer-events: none; }
-.home-mate-stat { position: absolute; z-index: 2; left: 6%; right: 6%; bottom: 5%; padding: .65em .8em; border-radius: 14px; background: #ffffffeb; box-shadow: 0 6px 16px #1720331a;
-  color: #3f4a5e; font-size: clamp(13px, min(.95vw, 1.8vh), 19px); font-weight: 800;
-  /* Always one line (user 2026-11-09): on a narrow card the words shrink instead of wrapping. */
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@supports (font-size: 1cqi) { .home-mate { container-type: inline-size; } .home-mate-stat { font-size: max(10px, min(clamp(13px, min(.95vw, 1.8vh), 19px), 7cqi)); } }
-.home-mate-stat b { color: #172033; font-size: 1.3em; font-weight: 900; }
+.home-mate-who { position: absolute; z-index: 2; left: 9%; top: 8%; right: 8%; display: grid; gap: .1em; }
+.home-mate-who strong { font-size: clamp(18px, min(1.4vw, 2.5vh), 30px); font-weight: 900; color: var(--ink); }
+.home-mate-who em { color: var(--mate-strong); font-size: var(--t-body, 16px); font-style: normal; font-weight: 900; }
+.home-mate-figure { position: absolute; right: -6%; bottom: 0; height: 82%; aspect-ratio: 720 / 828; pointer-events: none; transition: transform .35s cubic-bezier(.2, .8, .2, 1); transform-origin: bottom center; }
+.home-mate-figure img, .home-mate-figure video { display: block; width: 100%; height: 100%; object-fit: contain; object-position: bottom; }
+.home-mate:hover .home-mate-figure, .home-mate.is-greeting .home-mate-figure { transform: scale(1.06); }
+/* The number sits on a frosted plate, so it reads over any outfit. */
+.home-mate-stat { position: absolute; z-index: 2; left: 6%; right: 6%; bottom: 6%; display: grid; gap: .05em; padding: .55em .75em .6em; border-radius: 16px;
+  background: #ffffffc7; -webkit-backdrop-filter: blur(10px) saturate(1.4); backdrop-filter: blur(10px) saturate(1.4); box-shadow: 0 8px 20px -10px #0f172a40, inset 0 0 0 1px #ffffffb0; }
+.home-mate-number { display: flex; align-items: baseline; gap: .15em; }
+.home-mate-number b { font-size: clamp(34px, min(3vw, 5.4vh), 66px); font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; color: var(--ink); }
+.home-mate-number small { color: var(--ink2); font-size: var(--t-main, 18px); font-weight: 900; }
+.home-mate-label { color: var(--ink2); font-size: var(--t-body, 16px); font-weight: 800; }
+/* Ahead of last week: a small flame. */
+.home-up { display: inline-flex; align-items: center; gap: 2px; margin-left: .35em; padding: .12em .5em .12em .35em; border-radius: 999px; background: #fff3e0; color: #ea580c;
+  font-size: var(--t-small, 14px); font-style: normal; font-weight: 900; align-self: center; }
+.home.is-entered .home-up svg { animation: home-flicker .9s ease-in-out 3; transform-origin: 50% 90%; }
+@keyframes home-flicker { 0%, 100% { transform: scale(1) rotate(0); } 30% { transform: scale(1.18, .9) rotate(-6deg); } 60% { transform: scale(.92, 1.12) rotate(5deg); } }
+/* What she says when she greets you. */
+.home-bubble { position: absolute; z-index: 3; left: 6%; right: 10%; bottom: calc(6% + clamp(78px, min(5.4vw, 9.6vh), 122px)); padding: .6em .8em; border-radius: 16px 16px 16px 4px; background: #0f172a;
+  box-shadow: 0 10px 24px -8px #0f172a40; color: #fff; font-size: var(--t-body, 16px); font-weight: 800; line-height: 1.4; animation: home-pop .32s cubic-bezier(.2, 1.4, .4, 1) both; }
+@keyframes home-pop { from { opacity: 0; transform: translateY(6px) scale(.9); } }
 
-@media (max-width: 1280px), (max-height: 820px) {
-  .home-phone { width: clamp(130px, min(15vw, 27vh), 300px); }
-}
-/* Short windows: the headline takes one line and the staff numbers sit tight, so the faces stay visible. */
-@media (max-height: 820px) {
-  .home-hero-copy h1 br { display: none; }
-  .home-hero-copy h1 { font-size: clamp(32px, min(3.8vw, 6vh), 80px); }
-  .home-mate-stat { padding: .4em .6em; border-radius: 10px; }
-  .home-mate img { height: 80%; }
-}
-/* Cards never collapse: a window too small for all of it scrolls instead. */
-/* Room for the six staff comes first: on a short window the sample video goes. */
-@media (max-height: 700px) {
-  .home-reel { display: none; }
-  .home-hero { grid-template-columns: 1fr; }
+/* ---------- smaller windows ---------- */
+@media (max-width: 1280px) {
+  .home-hero { grid-column: 1 / span 7; }
+  .home-reel-cell { display: none; }
+  .home-today, .home-week { grid-column: 8 / span 5; }
 }
 @media (max-width: 1000px) {
-  .home-hero { grid-template-columns: 1fr; }
-  .home-reel { display: none; }
+  .home { height: auto; grid-template-rows: auto auto auto auto; }
+  .home-hero { grid-column: 1 / -1; grid-row: auto; min-height: 280px; }
+  .home-today, .home-week { grid-column: span 6; grid-row: auto; min-height: 190px; }
+  .home-crew { grid-row: auto; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .home-mate { min-height: 240px; }
 }
-@media (prefers-reduced-motion: reduce) { .home-start, .home-mate { transition: none; } }
-/* 很矮的窗口（如 1366×768）：大标题和数字略收，仍然一屏看到 6 位员工。 */
-@media (max-height: 780px) {
-  .home-kpis dd b { font-size: clamp(28px, 4.6vh, 60px); }
-  .home-start { height: clamp(44px, 6vh, 64px); margin-top: 10px; }
-  .home-hero { row-gap: 8px; }
-  .home-phone { width: clamp(130px, min(14vw, 25vh), 260px); }
-}
-@media (max-height: 740px) { .home-phone { width: clamp(120px, min(13vw, 22vh), 230px); } }
+/* Short windows: the page scrolls instead of squeezing the employees. */
+@media (max-height: 760px) { .home { height: auto; grid-template-rows: 150px 150px 250px; } }
+@media (prefers-reduced-motion: reduce) { .home *, .home *::before, .home *::after { animation: none !important; transition: none !important; } }
+
+/* 小玺 stands in the corner of the headline card. */
+.home-mascot { position: absolute; right: clamp(8px, 1.2vw, 26px); bottom: clamp(4px, .8vh, 14px); width: clamp(130px, min(11vw, 20vh), 230px); pointer-events: auto; }
+.home-mascot .mascot-hello { width: 100% !important; }
+@media (max-width: 1000px) { .home-mascot { display: none; } }
+/* The presenters' sound switch, in the corner of the headline card. */
+.home-sound { position: absolute; z-index: 2; right: clamp(14px, 1.4vw, 28px); top: clamp(14px, 1.4vw, 28px); }
+/* The number stands on the card itself, no plate over her (user 2026-12-01: the plate hid the employee). A white halo
+   keeps it readable over any outfit; only as wide as the words, at the left. */
+.home-mate-stat { right: auto; padding: 0; border-radius: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+.home-mate-number b, .home-mate-number small, .home-mate-label { text-shadow: 0 0 2px #fff, 0 0 6px #fff, 0 0 12px #ffffffd9, 0 0 22px #ffffffa6; }
+.home-mate-label { color: var(--ink); }

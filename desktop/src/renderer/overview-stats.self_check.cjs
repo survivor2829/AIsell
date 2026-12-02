@@ -73,3 +73,18 @@ assert.equal(gain(stats.reached), 33); assert.equal(gain({ now: 1, before: 4 }),
 // 什么都没有时全是 0，不报错。
 assert.deepEqual(overviewStats({}, now).finished, { now: 0, before: 0 });
 console.log("overview stats self-check passed");
+
+// 主页「今天」和「这 7 天」：按自然日分到 7 格，最后一格是今天；未来的、7 天以前的不算。
+{
+  const { dailyActivity } = loadTs("overview-stats.ts");
+  const days = dailyActivity({
+    finished: [{ createdAt: ago(0.1) }, { createdAt: ago(1) }, { createdAt: ago(1), available: false }, { createdAt: ago(9) }, { createdAt: ago(-1) }],
+    acquisitionLeads: [{ createdAt: ago(0.2) }, { createdAt: ago(6.4) }], mapLeads: [{ collectedAt: ago(3) }],
+    workflowTasks: [{ type: "touch", status: "completed", runs: [{ completedAt: ago(0.3), done: 5 }, { completedAt: ago(2), done: 3 }] }]
+  }, now);
+  assert.equal(days.length, 7);
+  assert.deepEqual(days[6], { finished: 1, reached: 5, leads: 1 }, "今天");
+  assert.deepEqual(days[5], { finished: 1, reached: 0, leads: 0 }, "昨天，下架的成片不算");
+  assert.equal(days[4].reached, 3); assert.equal(days[3].leads, 1); assert.equal(days[0].leads, 1, "6 天前还在 7 天里");
+  assert.equal(days.reduce((sum, day) => sum + day.finished, 0), 2, "9 天前和明天的不算");
+}

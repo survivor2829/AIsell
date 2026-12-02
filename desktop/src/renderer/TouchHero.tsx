@@ -19,27 +19,30 @@ export function runNumbers(tasks: Loose[], type: string, now = Date.now()) {
   };
 }
 
+// Once a task of this kind has run, the page opens on the work (user 2026-12-01).
+const ranBefore = (tasks: Loose[], type: string) => taskRuns(tasks, type).length > 0;
+
 // 微信拓客各页的页头（用户 2026-10-29：页面放大后太空，要饱满、大气）：和主页同一套浅色大卡片，
 // 左边标题、按钮和数字，右边是真实操作录屏，点一下弹出大窗播放（用户 2026-11-13）。
 // No breadcrumb chip: the sidebar and the top bar already say where the page is (AGENTS.md 界面设计).
-export function PageHero({ label, title, lead, actions, kpis, video, seconds }: {
+export function PageHero({ label, title, lead, actions, kpis, video, seconds, compact = false }: {
   label: string; title: ReactNode; lead: string; actions: ReactNode;
-  kpis: { value: ReactNode; unit: string; label: string }[]; video: string; seconds: number;
+  kpis: { value: ReactNode; unit: string; label: string }[]; video: string; seconds: number; compact?: boolean;
 }) {
   const [playing, setPlaying] = useState(false);
-  return <section className="touch-hero" aria-label={label}>
+  return <section className={`touch-hero${compact ? " is-compact" : ""}`} aria-label={label}>
     <div className="touch-hero-copy">
-      <h1>{title}</h1>
-      <p>{lead}</p>
+      {compact ? <h1 className="touch-hero-sr">{label}</h1> : <><h1>{title}</h1><p>{lead}</p></>}
       <div className="touch-actions">{actions}</div>
     </div>
     <dl className="touch-kpis">
       {kpis.map((kpi) => <div key={kpi.label}><dt>{kpi.label}</dt><dd><b>{kpi.value}</b><small>{kpi.unit}</small></dd></div>)}
     </dl>
     <div className="touch-demo">
+      {compact ? <button type="button" className="touch-demo-open" aria-label={`${label}操作演示`} title="看操作演示" onClick={() => setPlaying(true)}><PlayCircle size={26} aria-hidden="true" /></button> :
       <button type="button" className="touch-demo-poster" aria-label={`放大播放${label}操作演示`} onClick={() => setPlaying(true)}>
         <img src={asset(`${video}.jpg`)} alt="" /><span><PlayCircle size={56} aria-hidden="true" /></span><small>真实操作录屏 · {atTutorialSpeed(seconds)}</small>
-      </button>
+      </button>}
       {playing && <DemoPlayer file={video} onClose={() => setPlaying(false)} />}
     </div>
   </section>;
@@ -49,7 +52,7 @@ export function TouchHero({ tasks, contactCount, planned, toggle, onAdd, addDisa
   tasks: Loose[]; contactCount: number; planned: number; toggle: ReactNode; onAdd: () => void; addDisabled: boolean;
 }) {
   const numbers = runNumbers(tasks, "touch");
-  return <PageHero label="精准触达" title={<>选好客户，<br /><em>AI 帮你</em>挨个聊</>}
+  return <PageHero compact={ranBefore(tasks, "touch") || planned > 0} label="精准触达" title={<>选好客户，<br /><em>AI 帮你</em>挨个聊</>}
     lead="按你的话术和图片，一个个发给选定的客户，发完自动接着跟进。" video="wechat-touch" seconds={68}
     actions={<><button type="button" className="touch-add" onClick={onAdd} disabled={addDisabled}><Plus size={20} />新建触达任务</button><div className="touch-toggle">{toggle}</div></>}
     kpis={[
@@ -65,7 +68,7 @@ export function MomentsHero({ tasks, planned, toggle, onAdd, addDisabled }: {
 }) {
   const posts = runNumbers(tasks, "publish");
   const interactions = runNumbers(tasks, "interact");
-  return <PageHero label="朋友圈运营" title={<>朋友圈天天有动静，<br /><em>AI 帮你</em>发和互动</>}
+  return <PageHero compact={ranBefore(tasks, "publish") || ranBefore(tasks, "interact") || planned > 0} label="朋友圈运营" title={<>朋友圈天天有动静，<br /><em>AI 帮你</em>发和互动</>}
     lead="写好文案、选好图片，按时间自动发朋友圈；再给客户的动态点赞评论，让客户常常看到你。" video="wechat-moments" seconds={65}
     actions={<><button type="button" className="touch-add" onClick={() => onAdd("publish")} disabled={addDisabled}><ImagePlus size={20} />发朋友圈</button>
       <button type="button" className="touch-add is-light" onClick={() => onAdd("interact")} disabled={addDisabled}><ThumbsUp size={20} />朋友圈互动</button>

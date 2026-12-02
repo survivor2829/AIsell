@@ -203,6 +203,9 @@
       box-shadow: 0 3px 8px var(--color-primary-shadow-strong);
       transform: translateY(-1px);
     }
+    /* One main button; the other two are there without shouting (user 2026-12-01). */
+    .desktop-workspace #btn_generate_parameter, .desktop-workspace #btn_ai_html_v2[data-desktop-paid-ready] { background: #fff; color: var(--color-text); border: 1px solid var(--color-border); box-shadow: none; }
+    .desktop-workspace #btn_generate_parameter:hover:not(:disabled), .desktop-workspace #btn_ai_html_v2[data-desktop-paid-ready]:hover:not(:disabled) { background: #f8fafc; border-color: #cbd5e1; }
     .btn-generate:disabled { opacity: 0.65; cursor: not-allowed; }
 
     /* ── Center Panel: Empty State ──────────────────────────── */
@@ -679,14 +682,12 @@
     <!-- Generate Button -->
     <div class="panel-section">
       <button class="btn-generate" id="btn_generate" onclick="generatePreview()">
-        ✨ 一键生成详情页
+        一键生成详情页
       </button>
-      <p class="text-hint" style="margin-top:8px;">根据产品主图、标题和文案生成模板详情页</p>
 
-      <button class="btn-generate" id="btn_generate_parameter" type="button" onclick="generateParameterSheet()" style="margin-top:14px; background:var(--color-error); border:none;">
-        📋 一键生成产品参数图
+      <button class="btn-generate" id="btn_generate_parameter" type="button" onclick="generateParameterSheet()" style="margin-top:14px;">
+        一键生成产品参数图
       </button>
-      <p class="text-hint" style="margin-top:8px;">复用已上传产品图和参数文案，只输出产品参数图</p>
 
       {% if desktop_mode %}
       {% if desktop_capabilities.get('paid_ai_ready') %}
@@ -700,8 +701,8 @@
         </div>
         <p class="style-result" id="style_result" role="status" hidden></p>
       </div>
-      <button class="btn-generate" id="btn_ai_html_v2" type="button" onclick="generateAiHtmlV2()" data-desktop-paid-ready="true" style="margin-top:14px; background:linear-gradient(135deg,#10b981,#059669); border:none; box-shadow:0 2px 6px rgba(15,23,42,0.18);">
-        🎨 AI精修（专业版）
+      <button class="btn-generate" id="btn_ai_html_v2" type="button" onclick="generateAiHtmlV2()" data-desktop-paid-ready="true" style="margin-top:14px;">
+        AI精修（专业版）
       </button>
       <p class="text-hint" style="margin-top:8px; color:#047857;">详情图 8–15 张、主图 3 张，按张扣算力；白底图免费。产品颜色不变</p>
       {% else %}
@@ -716,7 +717,7 @@
       {% else %}
 
       <button class="btn-generate" id="btn_ai_html_v2" onclick="generateAiHtmlV2()" style="margin-top:14px; background:linear-gradient(135deg,#10b981,#059669); border:none; box-shadow:0 2px 6px rgba(15,23,42,0.18);">
-        🎨 AI精修（专业版）
+        AI精修（专业版）
       </button>
       <p class="text-hint" style="margin-top:8px;">根据产品资料与图片配色确定风格，先精选客户买点，一买点一张图，另含封面与资料支持的参数图。详情图合计8至15张，另生成3张1:1电商主图（主图、场景图、参数图，按张扣算力），白底图免费排版；可下载单张和长图。</p>
       <div id="ark_key_status" style="margin-top:8px; padding:8px 10px; background:#f9fafb; border:1px solid #e5e7eb; border-radius:6px; font-size:12px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
@@ -1503,7 +1504,7 @@
     const buttonId = options.buttonId || 'btn_generate';
     const btn = document.getElementById(buttonId);
     if (!btn) return false;
-    const idleText = options.idleText || '✨ 一键生成详情页';
+    const idleText = options.idleText || '一键生成详情页';
     const loadingText = options.loadingText || '正在生成...';
     const renderProductType = currentProductType;
     const renderVersion = nextWorkspaceRenderVersion();
@@ -1569,7 +1570,7 @@
     return generatePreview({
       buttonId: 'btn_generate_parameter',
       loadingText: '正在生成参数图...',
-      idleText: '📋 一键生成产品参数图',
+      idleText: '一键生成产品参数图',
       targetTab: 'parameter'
     });
   }

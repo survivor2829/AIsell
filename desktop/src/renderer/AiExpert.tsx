@@ -125,7 +125,7 @@ export function AiExpert() {
 
   const activeSlot = tab === "expert_rules" ? status.expertRules : status.businessKnowledge;
   return <section className="page workflow-expert-page">
-    <div className="page-head workflow-page-head"><div><h1>您的AI专家</h1><p>整理产品和接待要求，让AI按您的业务资料回应客户。两份专家资料都可以编辑。</p></div><span className={"ai-expert-state " + (status.ready ? "is-configured" : "")}>{dirty ? "有未保存内容" : status.ready ? "专家已就绪" : "待建立"}</span></div>
+    <div className="page-head workflow-page-head"><div><h1>您的AI专家</h1></div><span className={"ai-expert-state " + (status.ready ? "is-configured" : "")}>{dirty ? "有未保存内容" : status.ready ? "专家已就绪" : "待建立"}</span></div>
     {(error || notice) && <div className={error ? "workflow-alert" : "workflow-notice"} role={error ? "alert" : "status"}>{!error && <Check size={16} />}{error || notice}</div>}
     <div className="workflow-expert-layout">
       <section className="workflow-expert-conversation" aria-label="建立专家的对话">
@@ -142,7 +142,7 @@ export function AiExpert() {
         <div className="workflow-expert-tabs" role="tablist" aria-label="资料类型"><button role="tab" id="expert-rules-tab" aria-controls="expert-document-panel" aria-selected={tab === "expert_rules"} onClick={() => setTab("expert_rules")}>专家规则</button><button role="tab" id="expert-knowledge-tab" aria-controls="expert-document-panel" aria-selected={tab === "business_knowledge"} onClick={() => setTab("business_knowledge")}>业务知识</button></div>
         <div id="expert-document-panel" role="tabpanel" aria-labelledby={tab === "expert_rules" ? "expert-rules-tab" : "expert-knowledge-tab"} className="workflow-expert-document-panel"><p>{tab === "expert_rules" ? "AI 的身份、语气、回答原则，以及何时交给人工。" : "产品、价格、适用场景、常见问题和售后政策。"}</p><label className="workflow-sr-only" htmlFor="expert-document-text">{tab === "expert_rules" ? "专家规则正文" : "业务知识正文"}</label><textarea id="expert-document-text" value={tab === "expert_rules" ? rules : knowledge} disabled={Boolean(busy) || loading || !api} placeholder={tab === "expert_rules" ? "对话后将在这里整理专家规则，也可以直接填写或导入。" : "对话后将在这里整理业务知识，也可以直接填写或导入。"} onChange={(event) => { if (tab === "expert_rules") setRules(event.target.value); else setKnowledge(event.target.value); setDirty(true); setNotice(""); }} /></div>
         <div className="workflow-expert-import"><span>{activeSlot.fileName || "已有文件？可直接导入"}</span><button className="secondary-button" onClick={() => void importDocument()} disabled={Boolean(busy) || loading || !api}><FileUp size={15} />{busy === "import" ? "导入中…" : "导入文件"}</button></div>
-        <p className="workflow-small-note">支持 TXT、Markdown、Word；每份不超过 5MB。两份资料保存后用于自动回复。</p>
+        <p className="workflow-small-note">TXT、Markdown、Word，每份不超过 5MB</p>
       </section>
     </div>
   </section>;

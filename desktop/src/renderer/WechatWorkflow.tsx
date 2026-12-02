@@ -703,7 +703,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
       toggle={heroToggle} onAdd={() => void addPlannedTask("touch")} addDisabled={addLocked} />
     : mode === "moments" ? <MomentsHero tasks={heroTasks} planned={activeTasks.length} toggle={heroToggle} onAdd={(type) => void addPlannedTask(type)} addDisabled={addLocked} />
     : <div className="page-head workflow-page-head">
-      <div><h1>今日计划</h1><p>集中安排客户联系、朋友圈和咨询接待，方便持续跟进。先完成当前可执行任务，空闲时接待新咨询。</p></div>
+      <div><h1>今日计划</h1></div>
       {heroToggle}
     </div>}
 
