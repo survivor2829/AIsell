@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Ear, ScanFace, Smartphone, Timer } from 'lucide-react';
 import type { DigitalHumanResult } from './digital-human-types';
 import type { ReferenceAsset, ReferenceHumanApi, ReferenceTask, ViralJob, ViralLibrary, ViralLibraryItem, ViralLibraryScript } from './reference-human-types';
 import { FlowFunnel } from './FlowFunnel';
@@ -46,6 +47,8 @@ function ScriptCard({ item, draft, made, writing, selected, onSelect }: { item: 
     </button>
   );
 }
+
+const SHOOT = [{ icon: Smartphone, text: '竖着拍' }, { icon: ScanFace, text: '正对镜头' }, { icon: Timer, text: '说 10 秒以上' }, { icon: Ear, text: '安静的地方' }];
 
 export function NarrationSimplePage({ onOpenPending }: { onOpenPending?: () => void } = {}) {
   const [page, setPage] = useState<'pick' | 'upload'>('pick');
@@ -174,13 +177,13 @@ export function NarrationSimplePage({ onOpenPending }: { onOpenPending?: () => v
           <div className="ns-kicker">爆款文案库{library.preview && <span className="ns-preview">预览数据，仅开发版可见</span>}{DEVELOPMENT_EDITION && library.offline && <span className="ns-preview">开发版可见：云端没读到，用的是本地兜底</span>}</div>
           <h1 className="ns-h1">{headline!.lead}<br />挑出 <em>{headline!.ready}</em>，选一条就能仿写成你的原创稿。</h1>
           <div className="ns-flow" ref={flowBox}><FlowFunnel strands={flow.strands} stages={flow.stages} height={flowHeight} ambient showOutput outputLabel="爆款文案库" outputNote="选一条，按你要的时长仿写" emptyText=""
-            caption="示意图：每条线是一条扒到的口播；搬运和重复的合成一束；经过「够爆」的闸门，只有真爆款的几束通过，汇进爆款文案库。鼠标移上去可以看每条线是什么。" /></div>
-          <div className="ns-sec"><b>选一条爆款</b><span>按爆款热度排序 · 点「仿写」后只学它的结构和节奏，内容换成清洁设备</span></div>
+            caption="每条线是一条扒到的口播，只有真爆款能过闸门（鼠标移上去看是哪条）" /></div>
+          <div className="ns-sec"><b>选一条爆款</b><span>按热度排序 · 仿写只学结构，内容换成你的</span></div>
           <div className="ns-list"><button type="button" className={`ns-card is-own${own ? ' is-on' : ''}`} aria-pressed={own} onClick={() => setSelected(OWN)}>
             <i className="ns-pick" aria-hidden="true" />
             <span className="ns-src">不用文案库</span>
             <span className="ns-title">自己写一篇</span>
-            <span className="ns-text">有现成的稿子就直接粘贴，也可以自己写；下一步上传本人视频就能出片。</span>
+            <span className="ns-text">粘贴或自己写</span>
           </button>{items.map((item) => <ScriptCard key={item.id} item={item} draft={drafts[item.id]} made={made[item.id] || 0} writing={busy === `write:${item.id}`} selected={item.id === selected} onSelect={() => setSelected(item.id)} />)}</div>
         </> : libraryError ? <div className="ns-wait is-pending">
           <b>爆款文案库没有读到</b>
@@ -192,8 +195,8 @@ export function NarrationSimplePage({ onOpenPending }: { onOpenPending?: () => v
           有 {stuckCount} 条以前的视频没做完，软件不会自己重做（免得重复花钱）<b>去看看 →</b></button>}
         <div className="ns-bar"><div className="ns-bar-in">
           <div className="ns-sel">{own ? '自己写一篇' : draft ? `已仿写：${draft.title}` : pick ? pick.title : '选一条爆款'}
-            <small>{own ? '下一步里写稿或粘贴，再上传本人视频' : !pick ? '选好后挑时长，点「仿写」生成你的原创稿，或者自己写一篇' : draft ? '想要另一篇就点「换一篇」 · 满意就下一步，下一步里还能改字'
-              : '点「仿写」生成你的原创稿，只学它的结构和节奏'}</small></div>
+            <small>{own ? '下一步写稿' : !pick ? '选好挑时长，点「仿写」' : draft ? '不满意就「换一篇」，下一步还能改字'
+              : '点「仿写」生成你的原创稿'}</small></div>
           {pick && <div className="ns-dur" role="group" aria-label="稿子时长">{SCRIPT_SECONDS.map((s) => (
             <button type="button" key={s} className={s === want ? 'is-on' : ''} aria-pressed={s === want} disabled={!!busy}
               onClick={() => setWant(s)}>{s} 秒</button>))}</div>}
@@ -212,8 +215,9 @@ export function NarrationSimplePage({ onOpenPending }: { onOpenPending?: () => v
             <small className={count(final.script) > SCRIPT_MAX ? 'is-over' : ''}>{count(final.script)}/{SCRIPT_MAX} 字{count(final.script) > 0 && ` · 念出来约 ${speakSeconds(final.script)} 秒`}{UNSPOKEN.test(final.script) && ' · 表情符号会自动去掉，不会念出来'}</small></label>
         </div>}
         <h1 className="ns-h1 is-small">上传本人视频</h1>
-        <p className="ns-lead">用手机竖着拍，正对镜头自然说一段话，10 秒以上就行，说什么都可以；不知道说什么，可以参考下面这段。45 秒、60 秒的稿子都能做。</p>
-        <div className="ns-read"><span>可以参考这段（不用照着读）</span><b>{READ_ALOUD}</b><small>拍摄时：竖屏、正脸、身体少动、找个安静的地方。画面会自动接长到稿子的时长。</small></div>
+        {/* How to film it, in four pictures (user 2026-12-01: pictures before words). */}
+        <ul className="ns-shoot" aria-label="怎么拍">{SHOOT.map(({ icon: Icon, text }) => <li key={text}><Icon size={26} aria-hidden="true" /><b>{text}</b></li>)}</ul>
+        <div className="ns-read"><span>可以参考这段（不用照着读）</span><b>{READ_ALOUD}</b></div>
         <div className="ns-person">
           {person?.previewDataUrl ? <img src={person.previewDataUrl} alt="" /> : <i className="ns-ph" aria-hidden="true" />}
           <div className="ns-person-text">

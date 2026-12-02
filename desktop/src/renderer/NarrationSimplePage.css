@@ -136,3 +136,8 @@
 .ns-edit label small.is-over { color: var(--brand-red); }
 .ns-card.is-own { border-style: dashed; }
 .ns-card.is-own .ns-src { color: var(--brand-red); font-weight: 900; }
+/* How to film the self-video: four pictures instead of a paragraph. */
+.ns-shoot { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 14px 0 8px; padding: 0; list-style: none; }
+.ns-shoot li { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-radius: 16px; background: color-mix(in srgb, var(--brand-red) 7%, white); color: var(--brand-red); }
+.ns-shoot b { color: #1f2937; font-size: var(--t-main); font-weight: 900; }
+@media (max-width: 900px) { .ns-shoot { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
