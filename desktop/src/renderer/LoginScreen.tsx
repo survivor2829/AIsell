@@ -1,6 +1,6 @@
 import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { lowPowerDevice, useWindowActive } from "./power-saving";
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent } from "react";
 import "./LoginScreen.css";
 import { AGENT_ROLE_IDENTITIES, AGENT_ROLE_ORDER, ROLE_CATALOG, characterAsset, type AgentRoleKey } from "./role-appearance";
 import { SPOKEN_GREETING, SoundToggle, greetedOnItsOwn, mayGreetOnItsOwn, usePresenterSound } from "./presenter-sound";
@@ -192,13 +192,17 @@ export function LoginScreen({ license, onLogin, onStatus }: { license: LicenseSt
   const windowActive = useWindowActive();
   const rotating = !hovering && windowActive;
   const [still] = useState(prefersStill);
-  const [clipFailed, setClipFailed] = useState(false);
+  // Failures are kept per file: one missing clip must not silence everyone after it (review 2026-12-01).
+  const [failedClips, setFailedClips] = useState<ReadonlySet<string>>(new Set());
   const [clipEnded, setClipEnded] = useState(false);
   const [clipMs, setClipMs] = useState(ROTATE_MS);
-  const playsClip = VIDEO_ROLES.has(role) && !still && !clipFailed;
+  const clipFile = speaker === role ? `login/${role}.webm` : `home/${role}-work.webm`;
+  const playsClip = VIDEO_ROLES.has(role) && !still && !failedClips.has(clipFile);
   const saved = Boolean(license?.authorized) && !replaceSaved;
   const identity = AGENT_ROLE_IDENTITIES[role];
-  const line = useTyping(LINES[role]);
+  // Her spoken line is typed only while she says it: a silent presenter does not get words put in her mouth.
+  const lines = useMemo(() => speaker === role ? LINES[role] : LINES[role].slice(1), [role, speaker]);
+  const line = useTyping(lines);
   const accent = ROLE_CATALOG[role].appearances[0].accent;
   const scene = useRef<HTMLElement>(null);
   // The bar under the presenter's avatar follows her clip as it plays (user 2026-12-01: it should start and end with her
@@ -294,10 +298,10 @@ export function LoginScreen({ license, onLogin, onStatus }: { license: LicenseSt
       <SoundToggle className="signin-sound" />
       <figure className="signin-figure" key={role}>
         {playsClip
-          ? <video key={`${role}-${speaker === role}`} src={characterAsset(speaker === role ? `login/${role}.webm` : `home/${role}-work.webm`)} poster={characterAsset(`login/${role}.webp`)} autoPlay muted={speaker !== role || !soundOn} playsInline aria-hidden="true"
+          ? <video key={`${role}-${speaker === role}`} src={characterAsset(clipFile)} poster={characterAsset(`login/${role}.webp`)} autoPlay muted={speaker !== role || !soundOn} playsInline aria-hidden="true"
               onLoadedMetadata={(event) => { const ms = event.currentTarget.duration * 1000; if (Number.isFinite(ms) && ms > 0) setClipMs(Math.round(ms) + HANDOVER_MS); }}
               onPlay={(event) => followClip(event.currentTarget)} onTimeUpdate={(event) => followClip(event.currentTarget)}
-              onEnded={() => { setProgress(1); setClipEnded(true); }} onError={() => setClipFailed(true)} />
+              onEnded={() => { setProgress(1); setClipEnded(true); }} onError={() => setFailedClips((current) => new Set(current).add(clipFile))} />
           : <img src={characterAsset(`login/${role}.webp`)} alt="" aria-hidden="true" />}
       </figure>
     </section>

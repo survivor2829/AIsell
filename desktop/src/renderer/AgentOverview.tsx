@@ -102,6 +102,9 @@ export function AgentOverview({ preferences, onOpenRole, onStart, workflowTasks 
   }, [refresh]);
   const active = useWindowActive();
   const live = !lowPowerDevice && active;
+  // The page comes in once: switching to another program and back must not replay it (review 2026-12-01).
+  const [entered, setEntered] = useState(false);
+  useEffect(() => { if (live) setEntered(true); }, [live]);
 
   // One employee says hello when the page opens: the one with the best week, otherwise the next in turn.
   const [greeter, setGreeter] = useState<{ role: AgentRoleKey; clip: Clip } | null>(null);
@@ -113,14 +116,18 @@ export function AgentOverview({ preferences, onOpenRole, onStart, workflowTasks 
     const best = AGENT_ROLE_ORDER.map((key) => [key, mateOf(key, stats).week] as const).filter(([, week]) => week && gain(week) > 0)
       .sort((a, b) => gain(b[1]!) - gain(a[1]!))[0]?.[0];
     let next: AgentRoleKey = AGENT_ROLE_ORDER[0];
-    try { next = AGENT_ROLE_ORDER[(AGENT_ROLE_ORDER.indexOf(localStorage.getItem(FIRST_KEY) as AgentRoleKey) + 1) % AGENT_ROLE_ORDER.length] || next; localStorage.setItem(FIRST_KEY, next); } catch { /* Only a convenience. */ }
+    try { next = AGENT_ROLE_ORDER[(AGENT_ROLE_ORDER.indexOf(localStorage.getItem(FIRST_KEY) as AgentRoleKey) + 1) % AGENT_ROLE_ORDER.length] || next; } catch { /* Only a convenience. */ }
     // After 小玺's wave, not on top of it.
-    const timer = window.setTimeout(() => { if (!mayGreetOnItsOwn("home")) return; greetedOnItsOwn("home"); setGreeter(best ? { role: best, clip: "cheer" } : { role: next, clip: "greet" }); }, 2200);
+    const timer = window.setTimeout(() => {
+      if (!mayGreetOnItsOwn("home")) return;
+      greetedOnItsOwn("home");
+      // The turn moves on only when someone really speaks, so nobody is skipped.
+      if (!best) try { localStorage.setItem(FIRST_KEY, next); } catch { /* Only a convenience. */ } setGreeter(best ? { role: best, clip: "cheer" } : { role: next, clip: "greet" }); }, 2200);
     return () => window.clearTimeout(timer);
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps -- fresh numbers must not restart the wait
 
   const now = new Date();
-  return <div className={`home${live ? " is-live" : ""}`}>
+  return <div className={`home${live ? " is-live" : ""}${entered ? " is-entered" : ""}`}>
     <Hero greeting={greetingOf(now.getHours())} date={`${now.getMonth() + 1}月${now.getDate()}日 星期${WEEKDAY[now.getDay()]}`} onStart={onStart} live={live} />
     <section className="home-cell home-reel-cell" aria-label="示例成片">
       <p className="home-cell-label is-light"><Video size={18} aria-hidden="true" />示例成片</p>
@@ -130,7 +137,7 @@ export function AgentOverview({ preferences, onOpenRole, onStart, workflowTasks 
     <Week days={days} live={live} />
     <section className="home-crew" aria-label="6 位 AI 员工">
       {AGENT_ROLE_ORDER.map((key, index) => <MateCard key={key} role={key} index={index} preferences={preferences} mate={mateOf(key, stats)} live={live}
-        greeting={greeter?.role === key ? greeter.clip : null} onGreet={() => setGreeter({ role: key, clip: "work" })} onDone={() => setGreeter((current) => current?.role === key ? null : current)} onOpen={() => onOpenRole(key)} />)}
+        greeting={greeter?.role === key ? greeter.clip : null} onGreet={() => setGreeter((current) => current && current.clip !== "work" ? current : { role: key, clip: "work" })} onDone={() => setGreeter((current) => current?.role === key ? null : current)} onOpen={() => onOpenRole(key)} />)}
     </section>
   </div>;
 }
@@ -213,6 +220,8 @@ function MateCard({ role, index, preferences, mate, live, greeting, onGreet, onD
     bubbleTimer.current = window.setTimeout(() => setBubble(""), 4200);
   }, [greeting]);
   useEffect(() => () => window.clearTimeout(bubbleTimer.current), []);
+  // The window went out of use mid-clip: she stops for good, she does not start the same sentence over later.
+  useEffect(() => { if (greeting && !live) { setBubble(""); onDone(); } }, [greeting, live]); // eslint-disable-line react-hooks/exhaustive-deps
   const tilt = (event: MouseEvent<HTMLButtonElement>) => {
     if (!live || frame.current) return;
     const { clientX, clientY } = event;

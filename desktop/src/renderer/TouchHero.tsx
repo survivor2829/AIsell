@@ -32,7 +32,7 @@ export function PageHero({ label, title, lead, actions, kpis, video, seconds, co
   const [playing, setPlaying] = useState(false);
   return <section className={`touch-hero${compact ? " is-compact" : ""}`} aria-label={label}>
     <div className="touch-hero-copy">
-      {!compact && <><h1>{title}</h1><p>{lead}</p></>}
+      {compact ? <h1 className="touch-hero-sr">{label}</h1> : <><h1>{title}</h1><p>{lead}</p></>}
       <div className="touch-actions">{actions}</div>
     </div>
     <dl className="touch-kpis">

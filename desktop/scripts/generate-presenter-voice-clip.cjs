@@ -34,7 +34,7 @@ const userData = path.join(app.getPath("appData"), "xiaoxi-active-touch-test");
 app.setPath("userData", userData);
 // The app keeps this profile's sign-in fresh; a script talking to the gateway at the same time makes the two trade the
 // device token and the loser wipes the saved sign-in (2026-12-01, twice). Electron's lock is per profile: refuse while it is open.
-if (!app.requestSingleInstanceLock()) { console.error("AI获客 is open on this profile: close it first, then run this again. Nothing was sent."); app.exit(2); }
+if (!app.requestSingleInstanceLock()) { console.error("AI获客 is open on this profile: close it first, then run this again. Nothing was sent."); process.exit(2); }
 
 function upload(policy, file) {
   const target = new URL(policy.upload_host);

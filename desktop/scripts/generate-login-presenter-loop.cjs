@@ -70,7 +70,7 @@ const userData = path.join(app.getPath("appData"), "xiaoxi-active-touch-test");
 app.setPath("userData", userData);
 // The app keeps this profile's sign-in fresh; a script talking to the gateway at the same time makes the two trade the
 // device token and the loser wipes the saved sign-in (2026-12-01, twice). Electron's lock is per profile: refuse while it is open.
-if (!app.requestSingleInstanceLock()) { console.error("AI获客 is open on this profile: close it first, then run this again. Nothing was sent."); app.exit(2); }
+if (!app.requestSingleInstanceLock()) { console.error("AI获客 is open on this profile: close it first, then run this again. Nothing was sent."); process.exit(2); }
 
 app.whenReady().then(async () => {
   const config = cloudConfig({ developmentEdition: true });
@@ -79,7 +79,7 @@ app.whenReady().then(async () => {
     accountStore: createAccountStore({ rootDir: path.join(userData, "data"), safeStorage }),
     appId: config.appId, channel: config.channel, version: require("../package.json").version, buildId: "login-presenter-loop",
     // The device token belongs to this computer's install id; a made-up one is refused as an unknown device.
-    installId: (() => { try { return fs.readFileSync(path.join(userData, "data", "logs", "install-id"), "utf8").trim(); } catch { return randomUUID(); } })() });
+    installId: fs.readFileSync(path.join(userData, "data", "logs", "install-id"), "utf8").trim() }); // no made-up id: it would be refused and wipe the sign-in
   await client.initialize({ force: true, verify: true });
   const state = client.status();
   if (!state.ready) throw new Error(`Gateway session unavailable (${state.code || "unknown"}).`);

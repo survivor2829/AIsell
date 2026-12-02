@@ -13,11 +13,11 @@
 /* Every cell: white, rounded, a soft layered shadow; they rise in one after another when the page opens. */
 .home-cell { position: relative; min-width: 0; min-height: 0; overflow: hidden; box-sizing: border-box; border-radius: var(--radius); background: #fff;
   box-shadow: 0 1px 2px #0f172a0a, 0 12px 32px -14px #0f172a24; padding: clamp(16px, 1.4vw, 30px); }
-.home.is-live .home-cell { animation: home-rise .6s cubic-bezier(.2, .8, .2, 1) both; }
-.home.is-live .home-reel-cell { animation-delay: .06s; }
-.home.is-live .home-today { animation-delay: .12s; }
-.home.is-live .home-week { animation-delay: .18s; }
-.home.is-live .home-mate { animation-delay: calc(.22s + var(--i) * 50ms); }
+.home.is-entered .home-cell { animation: home-rise .6s cubic-bezier(.2, .8, .2, 1) both; }
+.home.is-entered .home-reel-cell { animation-delay: .06s; }
+.home.is-entered .home-today { animation-delay: .12s; }
+.home.is-entered .home-week { animation-delay: .18s; }
+.home.is-entered .home-mate { animation-delay: calc(.22s + var(--i) * 50ms); }
 @keyframes home-rise { from { opacity: 0; transform: translateY(14px) scale(.985); } }
 .home-cell-label { display: flex; align-items: center; gap: .5em; margin: 0; color: var(--ink2); font-size: var(--t-main, 18px); font-weight: 900; }
 .home-cell-label.is-light { color: #fff; }
@@ -39,7 +39,7 @@ html[data-beat="1"] .home-online { box-shadow: 0 0 0 .32em #22c55e33; }
 .home-hero h1 { margin: 0; font-size: clamp(44px, min(4.9vw, 8.4vh), 124px); font-weight: 900; line-height: 1.04; letter-spacing: -.02em; color: var(--ink); }
 .home-hero h1 em { font-style: normal; background: linear-gradient(100deg, #e60000 10%, #ff6a3d 55%, #e60000 90%); background-size: 200% 100%;
   -webkit-background-clip: text; background-clip: text; color: transparent; }
-.home.is-live .home-hero h1 em { animation: home-sheen 1.6s .5s ease-out both; }
+.home.is-entered .home-hero h1 em { animation: home-sheen 1.6s .5s ease-out both; }
 @keyframes home-sheen { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
 /* The one main button: when it is pointed at, a light runs once round its edge and fades. */
@@ -81,7 +81,7 @@ button.home-phone:focus-visible { outline: 3px solid #ff6a3d; outline-offset: 3p
 .home-bars > span { height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; justify-items: center; gap: 4px; }
 .home-bars i { align-self: end; width: 100%; height: var(--h); border-radius: 8px; background: #f1d5d2; transform-origin: bottom; }
 .home-bars .is-today i { background: linear-gradient(180deg, #ff5a3c, #e60000); }
-.home.is-live .home-bars i { animation: home-grow .7s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(.35s + var(--d)); }
+.home.is-entered .home-bars i { animation: home-grow .7s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(.35s + var(--d)); }
 @keyframes home-grow { from { transform: scaleY(0); } }
 .home-bars small { color: var(--mute); font-size: var(--t-small, 14px); font-weight: 800; }
 .home-bars .is-today small { color: #e60000; }
@@ -112,7 +112,7 @@ button.home-phone:focus-visible { outline: 3px solid #ff6a3d; outline-offset: 3p
 /* Ahead of last week: a small flame. */
 .home-up { display: inline-flex; align-items: center; gap: 2px; margin-left: .35em; padding: .12em .5em .12em .35em; border-radius: 999px; background: #fff3e0; color: #ea580c;
   font-size: var(--t-small, 14px); font-style: normal; font-weight: 900; align-self: center; }
-.home.is-live .home-up svg { animation: home-flicker .9s ease-in-out 3; transform-origin: 50% 90%; }
+.home.is-entered .home-up svg { animation: home-flicker .9s ease-in-out 3; transform-origin: 50% 90%; }
 @keyframes home-flicker { 0%, 100% { transform: scale(1) rotate(0); } 30% { transform: scale(1.18, .9) rotate(-6deg); } 60% { transform: scale(.92, 1.12) rotate(5deg); } }
 /* What she says when she greets you. */
 .home-bubble { position: absolute; z-index: 3; left: 6%; right: 10%; bottom: calc(6% + clamp(78px, min(5.4vw, 9.6vh), 122px)); padding: .6em .8em; border-radius: 16px 16px 16px 4px; background: #0f172a;

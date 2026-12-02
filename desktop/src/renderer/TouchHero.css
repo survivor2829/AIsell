@@ -106,3 +106,4 @@
 .touch-hero.is-compact .touch-demo { overflow: visible; aspect-ratio: auto; border: 0; border-radius: 0; background: none; box-shadow: none; }
 .touch-demo-open { display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 50%; background: #fff; color: var(--brand-red); box-shadow: 0 4px 12px #1720331f; cursor: pointer; }
 .touch-demo-open:focus-visible { outline: 3px solid color-mix(in srgb, var(--brand-red) 30%, white); outline-offset: 3px; }
+.touch-hero-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

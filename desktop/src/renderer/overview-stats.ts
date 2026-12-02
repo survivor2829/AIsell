@@ -79,6 +79,8 @@ export function dailyActivity(input: Parameters<typeof overviewStats>[0], now = 
   const add = (key: keyof DayCounts, ms: number, amount = 1) => { const index = slot(ms); if (index >= 0 && index < 7) days[index][key] += amount; };
   for (const item of input.finished || []) if (item.available !== false) add("finished", time(item.createdAt));
   for (const run of taskRuns(input.workflowTasks || [], "touch")) add("reached", time(run.completedAt), runDone(run));
-  for (const item of [...(input.acquisitionLeads || []), ...(input.mapLeads || [])]) add("leads", time(item.collectedAt ?? item.createdAt));
+  // The same dates as the weekly numbers: keyword leads by when they were found, map leads by when they were collected.
+  for (const item of input.acquisitionLeads || []) add("leads", time(item.createdAt));
+  for (const item of input.mapLeads || []) add("leads", time(item.collectedAt ?? item.createdAt));
   return days;
 }
