@@ -239,7 +239,7 @@
   z-index: 1;
   margin-top: 34px;
   color: color-mix(in srgb, var(--agent-accent-strong) 72%, #596176);
-  font-size: 12px;
+  font-size: var(--t-small);
   font-weight: 700;
 }
 
@@ -259,7 +259,7 @@
 
 .agent-portrait-name span {
   color: var(--agent-muted);
-  font-size: 12px;
+  font-size: var(--t-small);
   font-weight: 600;
 }
 
@@ -279,7 +279,7 @@
   border-radius: 999px;
   color: var(--agent-accent-strong);
   background: rgba(255, 255, 255, 0.72);
-  font-size: 12px;
+  font-size: var(--t-small);
   font-weight: 800;
 }
 
@@ -310,7 +310,7 @@
   max-width: 54ch;
   margin: 17px 0 21px;
   color: var(--agent-muted);
-  font-size: 14px;
+  font-size: var(--t-body);
   line-height: 1.72;
 }
 
@@ -393,7 +393,7 @@
 .agent-metric span {
   display: block;
   color: var(--agent-muted);
-  font-size: 12px;
+  font-size: var(--t-small);
   font-weight: 700;
 }
 
@@ -417,7 +417,7 @@
 
 .agent-metric p small {
   color: var(--agent-muted);
-  font-size: 12px;
+  font-size: var(--t-small);
   font-weight: 700;
 }
 
@@ -425,7 +425,7 @@
   display: block;
   overflow: hidden;
   color: var(--agent-muted);
-  font-size: 11px;
+  font-size: var(--t-tiny);
   font-style: normal;
   line-height: 1.5;
   text-overflow: ellipsis;
@@ -470,7 +470,7 @@
   border-radius: 999px;
   color: var(--agent-accent-strong);
   background: var(--agent-surface);
-  font-size: 10px;
+  font-size: var(--t-tiny);
   font-weight: 800;
 }
 
@@ -485,7 +485,7 @@
   min-height: 43px;
   margin: 0;
   color: var(--agent-muted);
-  font-size: 13px;
+  font-size: var(--t-note);
   line-height: 1.65;
 }
 
@@ -502,7 +502,7 @@
   color: var(--agent-accent-strong);
   background: transparent;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--t-small);
   font-weight: 800;
 }
 
@@ -573,12 +573,12 @@
 
 .agent-capability-copy strong {
   color: #30384b;
-  font-size: 12px;
+  font-size: var(--t-small);
 }
 
 .agent-capability-copy small {
   color: var(--agent-muted);
-  font-size: 10px;
+  font-size: var(--t-tiny);
 }
 
 .agent-capability-list button > em {
@@ -586,7 +586,7 @@
   border-radius: 999px;
   color: #747b8c;
   background: #e9ebef;
-  font-size: 9px;
+  font-size: var(--t-tiny);
   font-style: normal;
   font-weight: 800;
   white-space: nowrap;
@@ -661,37 +661,37 @@
 
 /* 人物介绍：大字、粗字 */
 .agent-home-top .agent-introduction { padding: 0; }
-.agent-home-top .agent-live-status { min-height: 32px; padding: 0 14px; font-size: 14px; }
+.agent-home-top .agent-live-status { min-height: 32px; padding: 0 14px; font-size: var(--t-body); }
 .agent-home-top .agent-introduction h1 { margin: 14px 0 6px; font-size: clamp(34px, min(3.2vw, 5.4vh), 56px); font-weight: 900; letter-spacing: -0.01em; }
 .agent-home-top .agent-introduction h2 { font-size: clamp(22px, min(1.8vw, 3vh), 30px); font-weight: 900; }
 .agent-home-top .agent-introduction > p { margin: 12px 0 18px; color: #3f4a5e; font-size: clamp(15px, min(1.15vw, 2vh), 19px); font-weight: 700; line-height: 1.65; }
 .agent-home .agent-primary-action { min-height: clamp(46px, 6vh, 56px); padding: 0 24px; border-radius: 14px; font-size: clamp(16px, min(1.25vw, 2.1vh), 20px); font-weight: 900; }
 .agent-home .agent-portrait-name strong { font-size: 20px; font-weight: 900; }
-.agent-home .agent-portrait-name span { font-size: 13px; font-weight: 800; }
+.agent-home .agent-portrait-name span { font-size: var(--t-note); font-weight: 800; }
 
 /* 能做的事、接下来做什么、数字：都加大加粗 */
 .agent-home .agent-capabilities, .agent-home .agent-important-task { padding: 14px 18px; border-radius: 18px; }
 .agent-home .agent-section-heading h2 { font-size: 18px; font-weight: 900; }
-.agent-home .agent-section-heading > span { padding: 5px 10px; font-size: 13px; }
+.agent-home .agent-section-heading > span { padding: 5px 10px; font-size: var(--t-note); }
 .agent-home .agent-capability-list { margin-top: 12px; }
 .agent-home .agent-capability-list button { min-height: 64px; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 12px; padding: 10px 14px; border-radius: 14px; }
 .agent-home .agent-capability-icon { width: 44px; height: 44px; border-radius: 12px; }
 .agent-home .agent-capability-copy { gap: 4px; }
 .agent-home .agent-capability-copy strong { color: #172033; font-size: 17px; font-weight: 900; }
-.agent-home .agent-capability-copy small { color: #4b5568; font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.45; }
+.agent-home .agent-capability-copy small { color: #4b5568; font-size: var(--t-note); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.45; }
 .agent-home-bottom { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 18px; align-items: stretch; }
 .agent-home-bottom .agent-metric-strip { margin-top: 0; border-radius: 18px; }
 .agent-home-bottom .agent-important-task { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 20px; align-content: center; }
 .agent-home-bottom .agent-important-task .agent-section-heading { grid-column: 1 / -1; }
 .agent-home-bottom .agent-important-task h3 { grid-column: 1; margin: 4px 0 0; font-size: 20px; font-weight: 900; }
-.agent-home-bottom .agent-important-task > p { grid-column: 1; min-height: 0; color: #4b5568; font-size: 14px; font-weight: 700; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.agent-home-bottom .agent-important-task > p { grid-column: 1; min-height: 0; color: #4b5568; font-size: var(--t-body); font-weight: 700; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .agent-home-bottom .agent-important-task .agent-task-action { grid-column: 2; grid-row: 2 / span 2; width: auto; min-height: 48px; margin: 0; padding: 0 20px; align-self: center; font-size: 16px; font-weight: 900; }
 .agent-home-bottom .agent-important-task .agent-text-action { grid-column: 1; justify-self: start; margin: 0; }
 .agent-home-bottom .agent-metric { align-items: center; padding: 16px 18px; }
-.agent-home-bottom .agent-metric span { color: #4b5568; font-size: 14px; font-weight: 800; }
+.agent-home-bottom .agent-metric span { color: #4b5568; font-size: var(--t-body); font-weight: 800; }
 .agent-home-bottom .agent-metric p strong { font-size: 30px; font-weight: 900; }
-.agent-home-bottom .agent-metric p small { font-size: 14px; }
-.agent-home-bottom .agent-metric em { color: #5b6476; font-size: 12px; font-weight: 700; }
+.agent-home-bottom .agent-metric p small { font-size: var(--t-body); }
+.agent-home-bottom .agent-metric em { color: #5b6476; font-size: var(--t-small); font-weight: 700; }
 
 /* 右边视频：高度跟左边人物对齐，下面不留白 */
 .has-media .agent-home-top { align-items: stretch; }
@@ -703,15 +703,15 @@
 /* 短视频获客：两条成片横着放，图在左、字在右 */
 .agent-home-media .video-examples { display: flex; flex-direction: column; padding: 16px 18px; border-radius: 18px; background: var(--agent-panel); }
 .agent-home-media .video-examples h2 { font-size: 20px; font-weight: 900; }
-.agent-home-media .video-examples > p { margin: 4px 0 12px; font-size: 14px; font-weight: 700; color: #4b5568; }
+.agent-home-media .video-examples > p { margin: 4px 0 12px; font-size: var(--t-body); font-weight: 700; color: #4b5568; }
 .agent-home-media .video-example-cards { flex: 1; min-height: 0; }
 .agent-home-media .video-example-cards > button { min-height: 0; gap: 8px; padding: 8px; }
 .agent-home-media .video-example-cards img { flex: 1 1 auto; width: 100%; height: 0; min-height: 0; aspect-ratio: auto; margin: 0; object-fit: cover; object-position: top center; }
 .agent-home-media .video-example-cards span { gap: 4px; }
 .agent-home-media .video-example-cards strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-home-media .video-example-cards strong { font-size: 17px; font-weight: 900; }
-.agent-home-media .video-example-cards small { font-size: 13px; font-weight: 700; }
-.agent-home-media .video-example-cards em { font-size: 14px; font-weight: 800; }
+.agent-home-media .video-example-cards small { font-size: var(--t-note); font-weight: 700; }
+.agent-home-media .video-example-cards em { font-size: var(--t-body); font-weight: 800; }
 
 /* 账号运营：示例录像撑满右边，三步紧贴在下面 */
 .agent-home-media .pm-demo.is-compact { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 18px; }
@@ -719,7 +719,7 @@
 .agent-home-media .pm-demo.is-compact .pm-demo-copy strong { margin-bottom: 8px; font-size: 18px; }
 .agent-home-media .pm-demo.is-compact .pm-demo-copy li { flex-direction: row; align-items: center; gap: 8px; }
 .agent-home-media .pm-demo.is-compact .pm-demo-copy li b { font-size: 15px; font-weight: 900; }
-.agent-home-media .pm-demo.is-compact .pm-demo-copy li small { font-size: 12px; font-weight: 700; }
+.agent-home-media .pm-demo.is-compact .pm-demo-copy li small { font-size: var(--t-small); font-weight: 700; }
 
 /* 微信拓客：三段操作录屏轮流播放 */
 .wechat-demo-reel { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 18px; background: var(--agent-panel); box-shadow: 0 12px 32px color-mix(in srgb, var(--agent-accent) 8%, rgba(38, 46, 72, 0.06)); }
@@ -730,11 +730,11 @@
 .wechat-demo-stage video, .wechat-demo-stage img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top center; }
 /* 精准获客 recordings show the whole 16:10 screen, not a cropped strip. */
 .wechat-demo-reel.is-1610 .wechat-demo-stage video, .wechat-demo-reel.is-1610 .wechat-demo-stage img { object-fit: contain; object-position: center; }
-.wechat-demo-tag, .wechat-demo-zoom { position: absolute; display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; background: #000000a6; color: #fff; font-size: 13px; font-weight: 800; pointer-events: none; }
+.wechat-demo-tag, .wechat-demo-zoom { position: absolute; display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; background: #000000a6; color: #fff; font-size: var(--t-note); font-weight: 800; pointer-events: none; }
 .wechat-demo-tag { left: 10px; top: 10px; }
 .wechat-demo-zoom { right: 10px; bottom: 10px; }
 .wechat-demo-caption { display: flex; align-items: baseline; gap: 10px; margin: 0; color: #273044; font-size: 17px; font-weight: 900; }
-.wechat-demo-caption b { padding: 2px 10px; border-radius: 999px; background: var(--agent-surface); color: var(--agent-accent-strong); font-size: 14px; }
+.wechat-demo-caption b { padding: 2px 10px; border-radius: 999px; background: var(--agent-surface); color: var(--agent-accent-strong); font-size: var(--t-body); }
 .wechat-demo-tabs button:focus-visible, .wechat-demo-stage:focus-visible { outline: 3px solid color-mix(in srgb, var(--agent-accent) 35%, transparent); outline-offset: 2px; }
 
 @media (max-width: 1100px) {
@@ -766,7 +766,7 @@
 .agent-home:not(.has-media) .agent-home-actions .agent-capabilities { flex: 1; }
 .agent-home:not(.has-media) .agent-home-actions .agent-capability-list { flex: 1; grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(72px, 1fr); }
 .agent-home:not(.has-media) .agent-capability-copy strong { font-size: 20px; }
-.agent-home:not(.has-media) .agent-capability-copy small { font-size: 14px; -webkit-line-clamp: 2; }
+.agent-home:not(.has-media) .agent-capability-copy small { font-size: var(--t-body); -webkit-line-clamp: 2; }
 .agent-home:not(.has-media) .agent-capability-list button { grid-template-columns: 60px minmax(0, 1fr) auto; gap: 16px; padding: 14px 20px; }
 .agent-home:not(.has-media) .agent-capability-icon { width: 60px; height: 60px; border-radius: 16px; }
 .agent-home:not(.has-media) .agent-capability-icon svg { width: 30px; height: 30px; }
@@ -817,3 +817,7 @@
   .agent-home-bottom .agent-metric.is-entry > svg:first-child { display: none; }
   .agent-home-bottom .agent-metric.is-entry strong { font-size: clamp(15px, calc(10cqw - 14px), 30px); }
 }
+
+/* The employee's work clip in place of the still portrait: shown whole, no breathing on top of real motion. */
+.agent-portrait-visual.is-clip { mix-blend-mode: normal; -webkit-mask-image: linear-gradient(180deg, #000 88%, transparent); mask-image: linear-gradient(180deg, #000 88%, transparent); }
+.agent-portrait-image.is-clip { object-fit: contain; object-position: center bottom; transform: none; animation: none; }

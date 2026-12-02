@@ -1,6 +1,6 @@
 .ns-page { max-width: 1680px; min-height: calc(100vh - 96px); margin: 0 auto; padding: 44px 56px 0; color: #1f2937; display: flex; flex-direction: column; }
 .ns-kicker { display: flex; align-items: center; gap: 12px; font-size: 15px; font-weight: 900; letter-spacing: 0.16em; color: var(--brand-red); }
-.ns-preview { padding: 3px 10px; border-radius: 999px; background: #fff4e0; color: #92400e; font-size: 13px; letter-spacing: 0; }
+.ns-preview { padding: 3px 10px; border-radius: 999px; background: #fff4e0; color: #92400e; font-size: var(--t-note); letter-spacing: 0; }
 .ns-h1 { margin: 16px 0 0; font-size: 54px; font-weight: 900; line-height: 1.22; letter-spacing: -0.025em; }
 .ns-h1 em { font-style: normal; color: #e60000; }
 .ns-wait { padding: 72px 0 24px; font-size: 22px; font-weight: 900; color: #6b7280; }
@@ -14,9 +14,9 @@
 /* 流图：铺满整行，高度随宽度放大 */
 .ns-flow { margin-top: 30px; }
 .ns-flow .flow-funnel { --flow-bg: 255, 247, 247; background: transparent; }
-.ns-flow .flow-funnel-caption { margin-top: 10px; font-size: 14px; }
+.ns-flow .flow-funnel-caption { margin-top: 10px; font-size: var(--t-body); }
 .ns-flow .flow-funnel-output b { font-size: 18px; }
-.ns-flow .flow-funnel-output span { font-size: 14px; }
+.ns-flow .flow-funnel-output span { font-size: var(--t-body); }
 /* 四张步骤卡：编号、大号数字、说明、明细 */
 .ns-flow .flow-funnel-stages { margin-top: 18px; border-top-color: #f0dfe1; }
 .ns-flow .flow-funnel-stage { padding: 22px 28px 4px; border-right-color: #f3e6e7; }
@@ -25,9 +25,9 @@
 .ns-flow .flow-funnel-n { display: inline-block; margin-top: 10px; font-size: 46px; line-height: 1.05; }
 .ns-flow .flow-funnel-u { font-size: 16px; font-weight: 700; }
 .ns-flow .flow-funnel-d { margin-top: 12px; font-size: 15px; font-weight: 500; line-height: 1.7; color: #4b5563; }
-.ns-flow .flow-funnel-h { font-size: 13px; }
+.ns-flow .flow-funnel-h { font-size: var(--t-note); }
 .ns-flow .flow-funnel-tip b { font-size: 15px; }
-.ns-flow .flow-funnel-tip span { font-size: 13px; }
+.ns-flow .flow-funnel-tip span { font-size: var(--t-note); }
 
 .ns-sec { display: flex; align-items: baseline; gap: 14px; margin: 48px 0 18px; flex-wrap: wrap; }
 .ns-sec b { font-size: 26px; font-weight: 900; }
@@ -37,10 +37,10 @@
 .ns-card { position: relative; display: flex; flex-direction: column; align-items: stretch; text-align: left; background: #fff; border: 2px solid #f1dfe1; border-radius: 16px; padding: 22px 24px 20px; font: inherit; color: inherit; cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s; }
 .ns-card:hover { border-color: #f5b5bd; }
 .ns-card.is-on { border-color: #e60000; box-shadow: 0 0 0 4px rgba(230, 0, 0, 0.08); }
-.ns-src { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-right: 32px; font-size: 14px; font-weight: 800; color: #6b7280; }
+.ns-src { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-right: 32px; font-size: var(--t-body); font-weight: 800; color: #6b7280; }
 .ns-src b { color: var(--brand-red); font-weight: 900; }
-.ns-made { padding: 2px 9px; border-radius: 999px; background: #eef2f7; color: #475569; font-size: 13px; font-weight: 800; }
-.ns-pf { width: 22px; height: 22px; border-radius: 5px; color: #fff; font-size: 12px; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; background: #111; }
+.ns-made { padding: 2px 9px; border-radius: 999px; background: #eef2f7; color: #475569; font-size: var(--t-note); font-weight: 800; }
+.ns-pf { width: 22px; height: 22px; border-radius: 5px; color: #fff; font-size: var(--t-small); font-weight: 900; display: inline-flex; align-items: center; justify-content: center; background: #111; }
 .ns-pf.is-xiaohongshu { background: #ff2442; }
 .ns-title { margin-top: 12px; padding-right: 32px; font-size: 22px; font-weight: 900; line-height: 1.4; }
 .ns-text { margin-top: 10px; font-size: 16px; font-weight: 500; line-height: 1.75; color: #4b5563; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
@@ -51,7 +51,7 @@
 .ns-bar { position: sticky; bottom: 0; margin: auto -56px 0; background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(8px); border-top: 1px solid #f1dfe1; }
 .ns-bar-in { padding: 18px 56px; display: flex; align-items: center; gap: 20px; }
 .ns-sel { min-width: 0; flex: 1; font-size: 19px; font-weight: 900; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ns-sel small { display: block; margin-top: 4px; font-size: 14px; font-weight: 700; color: #6b7280; white-space: normal; }
+.ns-sel small { display: block; margin-top: 4px; font-size: var(--t-body); font-weight: 700; color: #6b7280; white-space: normal; }
 .ns-sel.is-done small { color: #166534; }
 .ns-sel.is-failed small { color: var(--brand-red); }
 .ns-progress { display: block; height: 6px; margin-top: 10px; border-radius: 3px; background: #fbd5d9; overflow: hidden; }
@@ -69,7 +69,7 @@
 .ns-h1.is-small { margin-top: 20px; font-size: 46px; }
 .ns-lead { margin: 12px 0 0; font-size: 19px; font-weight: 700; color: #4b5563; }
 .ns-chosen { margin-top: 32px; padding: 20px 26px; border-left: 5px solid #e60000; background: #fff; border-radius: 0 16px 16px 0; }
-.ns-chosen span { font-size: 14px; font-weight: 900; letter-spacing: 0.12em; color: var(--brand-red); }
+.ns-chosen span { font-size: var(--t-body); font-weight: 900; letter-spacing: 0.12em; color: var(--brand-red); }
 .ns-chosen b { display: block; margin-top: 8px; font-size: 23px; font-weight: 900; }
 .ns-chosen p { margin: 8px 0 0; font-size: 17px; font-weight: 500; line-height: 1.8; color: #4b5563; }
 .ns-person { display: flex; align-items: center; gap: 24px; margin: 22px 0 40px; padding: 28px; background: #fff; border: 2px dashed #f0c4ca; border-radius: 18px; }
@@ -103,14 +103,14 @@
 .ns-wait.is-pending { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
 .ns-wait.is-pending b { font-size: 30px; font-weight: 900; color: #1f2937; }
 .ns-wait.is-pending span { font-size: 17px; font-weight: 700; color: #6b7280; }
-.ns-wait.is-pending small { font-size: 13px; font-weight: 600; color: #9ca3af; }
+.ns-wait.is-pending small { font-size: var(--t-note); font-weight: 600; color: #6b7280; }
 
 /* 仿写好的原创稿接在爆款标题下面；时长按钮放在底部栏 */
 .ns-draft { display: flex; flex-direction: column; margin-top: 16px; padding-top: 14px; border-top: 1px dashed #f1dfe1; }
 .ns-draft b { margin-top: 6px; font-size: 18px; font-weight: 900; }
-.ns-draft-k { font-size: 13px; font-weight: 900; letter-spacing: 0.08em; color: var(--brand-red); }
+.ns-draft-k { font-size: var(--t-note); font-weight: 900; letter-spacing: 0.08em; color: var(--brand-red); }
 .ns-draft.is-writing { font-size: 15px; font-weight: 800; color: #6b7280; }
-.ns-warn { margin-top: 8px; font-size: 13px; font-weight: 800; color: #b45309; }
+.ns-warn { margin-top: 8px; font-size: var(--t-note); font-weight: 800; color: #b45309; }
 .ns-dur { display: flex; gap: 8px; flex-shrink: 0; }
 .ns-dur button { height: 48px; padding: 0 16px; border: 2px solid #f1dfe1; border-radius: 12px; background: #fff; color: #4b5563; font: inherit; font-size: 16px; font-weight: 900; cursor: pointer; }
 .ns-dur button.is-on { border-color: #e60000; color: var(--brand-red); background: #fff5f5; }
@@ -120,9 +120,9 @@
 
 /* 照着读的一段：大字、醒目，客户拍摄时能看清。 */
 .ns-read { display: grid; gap: 6px; margin: 4px 0 14px; padding: 14px 18px; border: 2px dashed #f5b5bd; border-radius: 14px; background: #fffafa; }
-.ns-read span { color: var(--brand-red); font-size: 14px; font-weight: 900; }
+.ns-read span { color: var(--brand-red); font-size: var(--t-body); font-weight: 900; }
 .ns-read b { font-size: 19px; line-height: 1.8; font-weight: 800; color: #1f2937; }
-.ns-read small { color: #6b7280; font-size: 14px; font-weight: 700; }
+.ns-read small { color: #6b7280; font-size: var(--t-body); font-weight: 700; }
 
 /* 改稿 / 自己写（2026-11-04）：出片前在这里定稿。 */
 .ns-edit { display: grid; gap: 14px; margin-bottom: 8px; }
@@ -132,7 +132,12 @@
 .ns-edit input { font-weight: 900; }
 .ns-edit textarea { min-height: 160px; resize: vertical; }
 .ns-edit input:focus, .ns-edit textarea:focus { outline: 2px solid #fecaca; border-color: #e60000; }
-.ns-edit label small { grid-column: 2; justify-self: end; font-size: 13px; font-weight: 700; color: #6b7280; }
+.ns-edit label small { grid-column: 2; justify-self: end; font-size: var(--t-note); font-weight: 700; color: #6b7280; }
 .ns-edit label small.is-over { color: var(--brand-red); }
 .ns-card.is-own { border-style: dashed; }
 .ns-card.is-own .ns-src { color: var(--brand-red); font-weight: 900; }
+/* How to film the self-video: four pictures instead of a paragraph. */
+.ns-shoot { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 14px 0 8px; padding: 0; list-style: none; }
+.ns-shoot li { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-radius: 16px; background: color-mix(in srgb, var(--brand-red) 7%, white); color: var(--brand-red); }
+.ns-shoot b { color: #1f2937; font-size: var(--t-main); font-weight: 900; }
+@media (max-width: 900px) { .ns-shoot { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

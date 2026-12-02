@@ -4,14 +4,14 @@
 .tutorials-search{display:flex;align-items:center;gap:8px;padding:0 12px;background:white;border:1px solid #cdd5df;border-radius:8px;margin-left:auto}
 .tutorials-search input{border:0;padding:10px 0;outline:none;min-width:120px;width:180px;color:#263342;background:transparent}
 .tutorials-search input::placeholder{color:#687589}
-.tutorials-notice{background:#fff5df;padding:12px 14px;border-radius:8px;font-size:14px;color:#714d13;line-height:1.6}
+.tutorials-notice{background:#fff5df;padding:12px 14px;border-radius:8px;font-size: var(--t-body);color:#714d13;line-height:1.6}
 .tutorials-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:22px}
 .tutorials-card{display:flex;flex-direction:column;align-items:stretch;background:transparent;border:0;padding:0;text-align:left;cursor:pointer;color:#263342}
 .tutorials-cover{display:flex;align-items:center;justify-content:center;position:relative;background:#e9eef3;border-radius:12px;aspect-ratio:16/9;overflow:hidden;color:#526c80}
 .tutorials-cover>img{width:100%;height:100%;object-fit:cover;transition:filter 160ms ease}
 .tutorials-card:hover .tutorials-cover>img{filter:brightness(.93)}
 .tutorials-play{position:absolute;left:14px;bottom:14px;width:42px;height:42px;display:grid;place-items:center;border-radius:50%;background:#ffffffed;color:#c72638;padding-left:2px}
-.tutorials-duration{position:absolute;right:10px;bottom:12px;display:flex;align-items:center;gap:4px;background:#172635de;color:white;padding:4px 7px;border-radius:5px;font-size:12px}
+.tutorials-duration{position:absolute;right:10px;bottom:12px;display:flex;align-items:center;gap:4px;background:#172635de;color:white;padding:4px 7px;border-radius:5px;font-size: var(--t-small)}
 .tutorials-card>strong{font-size:16px;line-height:1.5;margin:11px 0 4px}
 .tutorials-player{background:#f0f3f7;border-radius:12px;overflow:hidden;margin:12px 0 26px}
 .tutorials-player header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;gap:12px}
@@ -48,12 +48,12 @@
 .tutorials-featured-play{display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:999px;background:#e60012;font-weight:700}
 .tutorials-row{margin-top:26px}
 .tutorials-row h2{display:flex;align-items:center;gap:10px;margin:0 0 14px;font-size:18px}
-.tutorials-row h2>span:last-child{font-size:13px;font-weight:500;color:#637183}
+.tutorials-row h2>span:last-child{font-size: var(--t-note);font-weight:500;color:#637183}
 .tutorials-category{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;font-size:15px;font-weight:700;background:#eef2f6;color:#34465b}
 .tutorials-category.is-short-video{background:#fff0f0;color:#c8102e}.tutorials-category.is-wechat{background:#ebf8f0;color:#17794a}
 .tutorials-category.is-accounts{background:#f3efff;color:#5b3fc4}.tutorials-category.is-business{background:#ecf2ff;color:#2f5bb8}
 .tutorials-category.is-product-detail{background:#fff5e8;color:#a75c00}.tutorials-category.is-materials{background:#e9f8f6;color:#127569}
 .tutorials-grid{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
-.tutorials-offline{position:absolute;left:10px;top:10px;background:#1f9d55;color:#fff;font-size:11px;font-weight:700;padding:2px 8px;border-radius:5px}
+.tutorials-offline{position:absolute;left:10px;top:10px;background:#1f9d55;color:#fff;font-size: var(--t-tiny);font-weight:700;padding:2px 8px;border-radius:5px}
 @media(max-width:900px){.tutorials-page{padding:18px}.tutorials-featured{grid-template-columns:1fr;gap:16px}.tutorials-featured-text strong{font-size:20px}}
 @media(max-width:640px){.tutorials-top{flex-wrap:wrap}.tutorials-top .tutorials-search{width:100%;order:3}.tutorials-grid{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}}

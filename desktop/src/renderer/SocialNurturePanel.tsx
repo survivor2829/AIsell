@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
-import { Check, Pause, Pencil, Play, Plus, Square, Trash2, X, Zap } from "lucide-react";
+import { Check, Eye, Heart, MessageCircle, Pause, Pencil, Play, Plus, Send, Square, Tag, Trash2, X, Zap } from "lucide-react";
 import type { NurturePlan, NurturePlanInput, NurtureResult, NurtureState } from "./social-nurture-types";
 import type { SocialAccountsState } from "./social-accounts-types";
 import { PlatformIcon } from "./PlatformIcon";
@@ -12,6 +12,8 @@ const GENERATED_ID = /^generated_video_[a-f0-9]{32}$/i;
 const coverOf = (item: FinishedItem) => { const id = item.metadata?.generated_video_id; return typeof id === "string" && GENERATED_ID.test(id) ? `xiaoxi-content://generated/${id}/thumbnail` : ""; };
 
 const DAYS = [{ day: 1, name: "冷启动" }, { day: 2, name: "打标签" }, { day: 3, name: "打标签" }, { day: 4, name: "加评论" }, { day: 5, name: "加评论" }, { day: 6, name: "强化" }, { day: 7, name: "强化" }, { day: 8, name: "发视频" }];
+// The 8 days in four pictures instead of a paragraph (user 2026-12-01: 克制, pictures before words).
+const STAGES = [{ days: "第 1 天", what: "只看", icon: Eye, span: 1 }, { days: "第 2–3 天", what: "点赞关注", icon: Heart, span: 2 }, { days: "第 4–7 天", what: "加评论", icon: MessageCircle, span: 4 }, { days: "第 8 天", what: "发视频", icon: Send, span: 1 }];
 const SUGGESTED = ["洗地机", "扫地车", "商用清洁设备", "清洁机器人", "驾驶式洗地机", "物业保洁"];
 const DEFAULT_COMMENTS = ["讲得很清楚", "这台设备效率不错", "学到了，感谢分享"];
 // Same rule as the main process: contact details or ad wording get comments hidden.
@@ -148,7 +150,9 @@ export function SocialNurturePanel({ onManageAccounts }: { onManageAccounts: () 
           <div><span>今天进度</span><b>{today?.segmentsDone ?? 0}<small>/{today?.segments ?? 0} 段</small></b></div>
         </div>
         {plan.lastSegment && <p className={`nur-last is-${plan.lastSegment.outcome}`}>上一段 {stamp(plan.lastSegment.endedAt)} 结束：{plan.lastSegment.text}</p>}
-        <p className="nur-meta">关键词：{plan.keywords.join("、")}{plan.mode === "feed" ? " · 抖音不让搜索，已改为刷推荐页、只和带关键词的视频互动" : ""}{plan.testVideo ? ` · 第 8 天发「${plan.testVideo.title}」` : ""}{plan.publishResult ? ` · ${plan.publishResult}` : ""}</p>
+        <p className="nur-meta">{plan.keywords.map((word) => <span key={word} className="nur-chip"><Tag size={14} aria-hidden="true" />{word}</span>)}
+          {plan.testVideo && <span className="nur-chip is-video" title="第 8 天发这条"><Send size={14} aria-hidden="true" />{plan.testVideo.title}</span>}
+          {plan.mode === "feed" && <small>抖音不让搜索，改刷推荐页</small>}{plan.publishResult && <small>{plan.publishResult}</small>}</p>
       </section>;
     })}
 
@@ -156,7 +160,7 @@ export function SocialNurturePanel({ onManageAccounts }: { onManageAccounts: () 
 
     {showWizard && <section className="nur-wizard" aria-label={editingId ? "编辑养号计划" : "新建养号计划"}>
       <header><h2>{editingId ? "编辑养号计划" : "新号先养 8 天，再稳定发视频"}</h2>
-        <p>第 1 天起就搜行业词刷视频，第 1 天只看不互动，第 2–7 天逐步加点赞关注评论，第 8 天发一条测试视频。每天连续跑一次 30–60 分钟，也可以随时点「现在就跑」。</p>
+        <ol className="nur-stages" aria-label="8 天怎么养">{STAGES.map(({ days, what, icon: Icon, span }) => <li key={days} style={{ flexGrow: span }}><Icon size={22} aria-hidden="true" /><b>{what}</b><small>{days}</small></li>)}</ol>
         {plans.length > 0 && <button type="button" className="nur-close" aria-label="收起" onClick={() => { setWizard(false); setEditingId(""); }}><X size={20} /></button>}</header>
 
       <div className="nur-step"><h3><em>1</em>选一个抖音号</h3>
@@ -167,13 +171,12 @@ export function SocialNurturePanel({ onManageAccounts }: { onManageAccounts: () 
       </div>
 
       <div className="nur-step"><h3><em>2</em>行业关键词</h3>
-        <p className="nur-help">抖音会根据你搜的词给账号打标签。输入后按回车，可以填多个，每次随机用一个。</p>
         <TagInput values={keywords} onChange={setKeywords} placeholder="例如：洗地机，按回车添加" />
         <div className="nur-suggest">{SUGGESTED.filter((word) => !keywords.includes(word)).map((word) => <button type="button" key={word} onClick={() => setKeywords([...keywords, word].slice(0, 20))}><Plus size={14} />{word}</button>)}</div>
       </div>
 
       <div className="nur-step"><h3><em>3</em>评论话术</h3>
-        <p className="nur-help">第 4 天起会在同行视频下评论，每次随机挑一条。只写普通互动的话，<b>不要写电话、微信、链接</b>，平台会当广告隐藏。</p>
+        <p className="nur-help"><b>别写电话、微信、链接</b>，会被当广告隐藏</p>
         <ul className="nur-comments">{comments.map((text) => <li key={text} className={CONTACT.test(text) ? "is-bad" : ""}><span>{text}</span>{CONTACT.test(text) && <small>有联系方式或广告字样，请删掉</small>}
           <button type="button" aria-label={`删除 ${text}`} onClick={() => setComments(comments.filter((item) => item !== text))}><X size={16} /></button></li>)}</ul>
         <div className="nur-add"><input value={newComment} maxLength={40} placeholder="再写一条，例如：这个效果真不错" onChange={(event) => setNewComment(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addComment(); } }} />
@@ -191,7 +194,7 @@ export function SocialNurturePanel({ onManageAccounts }: { onManageAccounts: () 
       </div>
 
       <footer>
-        <p>点开始后会弹出 Chrome 窗口刷抖音，请不要在那个窗口里操作。抖音弹验证码时窗口会跳到前面，请你完成验证；一天出现两次就停到第二天。</p>
+        <p>Chrome 会弹出来刷抖音，别在里面点；要验证时它会跳到前面，请你完成</p>
         <button type="button" className="ns-go" disabled={!ready || Boolean(pending) || !api} onClick={() => void submit()}><Play size={22} />{editingId ? "保存" : "开始养号"}</button>
       </footer>
     </section>}

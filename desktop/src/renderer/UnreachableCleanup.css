@@ -9,7 +9,7 @@
 .cleanup-list label{display:flex;align-items:center;gap:12px;min-height:48px;padding:0 14px;border-radius:12px;background:#f8fafc;cursor:pointer;font-size:16px}
 .cleanup-list input{width:20px;height:20px;accent-color:#e60000}
 .cleanup-name{flex:1;min-width:0;font-weight:800;color:#111827;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cleanup-kind{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:13px;font-weight:800}
+.cleanup-kind{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size: var(--t-note);font-weight:800}
 .cleanup-kind svg{width:14px;height:14px}
 .cleanup-kind.is-blocked{background:#fee2e2;color:#b91c1c}
 .cleanup-kind.is-deleted{background:#f1f5f9;color:#475569}
@@ -26,10 +26,10 @@
 .touch-sum-button.cleanup-entry{background:var(--brand-red, #e60000);box-shadow:none;color:#fff}
 .cleanup-wechat{display:flex;align-items:center;flex-wrap:wrap;gap:8px 10px;font-size:16px;font-weight:800;color:#111827;cursor:pointer}
 .cleanup-wechat input{width:20px;height:20px;accent-color:#e60000}
-.cleanup-wechat small{flex-basis:100%;padding-left:30px;font-size:13px;font-weight:600;color:#b45309}
+.cleanup-wechat small{flex-basis:100%;padding-left:30px;font-size: var(--t-note);font-weight:600;color:#b45309}
 .cleanup-progress{position:relative;overflow:hidden;padding:12px 14px;border-radius:12px;background:#fff7ed;color:#9a3412;font-size:15px;font-weight:800}
 .cleanup-progress i{position:absolute;left:0;bottom:0;height:3px;background:#f97316;transition:width .3s}
-.cleanup-wechat-result{font-size:13px;font-weight:800;padding:3px 10px;border-radius:999px}
+.cleanup-wechat-result{font-size: var(--t-note);font-weight:800;padding:3px 10px;border-radius:999px}
 .cleanup-wechat-result.is-deleted{background:#dcfce7;color:#166534}
 .cleanup-wechat-result.is-failed{background:#fef3c7;color:#92400e}
 .cleanup-wechat-result.is-unknown{background:#fee2e2;color:#b91c1c}
@@ -40,13 +40,13 @@
 .cleanup-hero{display:grid;gap:14px;padding:20px;border-radius:16px;background:#fff5f5}
 .cleanup-hero p{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;margin:0;font-size:18px;font-weight:900;color:#111827}
 .cleanup-hero p b{font-size:44px;line-height:1;color:var(--brand-red, #e60000)}
-.cleanup-hero p span{flex-basis:100%;font-size:14px;font-weight:700;color:#6b7280}
+.cleanup-hero p span{flex-basis:100%;font-size: var(--t-body);font-weight:700;color:#6b7280}
 .cleanup-hero .cleanup-primary{height:56px;font-size:19px}
 .cleanup-hero .cleanup-wechat small{flex-basis:auto;padding-left:0}
 .cleanup-progress{display:grid;grid-template-columns:1fr auto;align-items:center;padding:16px 18px 18px}
 .cleanup-progress div{display:grid;gap:4px}
 .cleanup-progress strong{font-size:17px}
-.cleanup-progress div span{font-size:13px;font-weight:700;color:#c2410c}
+.cleanup-progress div span{font-size: var(--t-note);font-weight:700;color:#c2410c}
 .cleanup-progress i{height:4px}
 .cleanup-fold summary{display:flex;align-items:center;gap:6px;list-style:none;cursor:pointer;font-size:15px;font-weight:800;color:#4b5563}
 .cleanup-fold summary::-webkit-details-marker{display:none}

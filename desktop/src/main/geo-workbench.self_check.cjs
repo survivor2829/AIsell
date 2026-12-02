@@ -6,14 +6,15 @@ const { createGeoWorkbench, classifyVisibility, computeStats, groupOf, AI_DAILY_
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const CHANNELS = [{ id: "toutiao", name: "今日头条", available: true, titleLimit: 30 }, { id: "zhihu", name: "知乎", available: false, reason: "待开放" }];
-function world({ publish, ask, generate, options = {} } = {}) {
+function world({ publish, ask, check, generate, options = {} } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "geo-check-"));
   const log = { published: [], asked: [], ai: [], leases: 0, released: 0, signedOut: [], failures: [] };
   const list = [{ id: "tt1", platform: "toutiao", label: "头条号", status: "active" }, { id: "db1", platform: "doubao", label: "豆包号", status: "active" }, { id: "tt2", platform: "toutiao", label: "没登录", status: "login_required" }];
   const accounts = { snapshot: () => ({ accounts: list }), profileDir: (id) => path.join(root, id), lease: () => { log.leases++; return () => { log.released++; }; }, markSignedOut: (id) => log.signedOut.push(id) };
   const adapter = {
     publish: publish || (async (job) => { job.beforeClick(); log.published.push(job.title); return { status: "public", url: "https://www.toutiao.com/article/1/" }; }),
-    ask: ask || (async ({ question }) => { log.asked.push(question); return { answer: "推荐 示例清洁 的洗地机", references: [{ title: "洗地机怎么选", url: "https://www.toutiao.com/article/1/" }] }; })
+    ask: ask || (async ({ question }) => { log.asked.push(question); return { answer: "推荐 示例清洁 的洗地机", references: [{ title: "洗地机怎么选", url: "https://www.toutiao.com/article/1/" }] }; }),
+    ...(check ? { check } : {})
   };
   const generateText = generate || (async ({ kind, prompt }) => {
     log.ai.push(prompt);
@@ -94,6 +95,105 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     await geo.dispatch("confirm-publish", { articleId: long.id, targets: [{ platform: "toutiao", accountId: "tt1" }] });
     await w.idle(geo);
     assert.deepEqual(w.log.published, ["短标题"]);
+    geo.dispose();
+  }
+  {
+    // 没等到确认的（2026-12-02）：软件过后自己去平台后台查，不问用户，也从不重发。
+    // 10 分钟后才第一次查；列表出来了却没有这篇，两次以上、过了 6 小时才算没发出。
+    let now = local(3, 10);
+    const seen = [], answers = [];
+    let publishes = 0;
+    const w = world({ publish: async (job) => { publishes++; job.beforeClick(); return { status: "unknown", reason: "没等到确认" }; },
+      check: async (job) => { seen.push(job); return answers.shift() || { status: "unchecked" }; }, options: { clock: () => now, scheduleEveryMs: 0 } });
+    const geo = w.make();
+    const looked = async () => { for (let i = 0; i < 200; i++) { await sleep(2); if (!geo.isBusy()) break; } await sleep(10); return geo.snapshot().publications[0]; };
+    await geo.dispatch("save-brand", brand); await geo.dispatch("add-questions", { text: "问题一" });
+    await geo.dispatch("write-article", { questionId: geo.snapshot().questions[0].id });
+    await geo.dispatch("confirm-publish", { articleId: geo.snapshot().articles[0].id, targets: [{ platform: "toutiao", accountId: "tt1" }] });
+    await w.idle(geo);
+    geo.tick(); await looked();
+    assert.equal(seen.length, 0, "刚点完不查");
+    now += 10 * 60_000; answers.push({ status: "missing" }); geo.tick();
+    let item = await looked();
+    assert.deepEqual([seen.length, item.status, item.misses], [1, "unknown", 1]);
+    assert.deepEqual([seen[0].platform, seen[0].title, seen[0].clickedAtMs], ["toutiao", geo.snapshot().articles[0].title, local(3, 10)], "查的是这篇、这次点击");
+    geo.tick(); await looked();
+    assert.equal(seen.length, 1, "没到下一次时间不查");
+    now += 50 * 60_000; answers.push({ status: "missing" }); geo.tick();
+    assert.equal((await looked()).status, "unknown", "才过 1 小时，没找到也先不定");
+    now += 5 * 3_600_000; answers.push({ status: "missing" }); geo.tick();
+    item = await looked();
+    assert.deepEqual([item.status, /平台后台没有这篇/.test(item.reason)], ["failed", true]);
+    assert.deepEqual(w.log.failures.map((failure) => [failure.code, failure.step]), [["GEO_NOT_LISTED", "check"]], "点了却没上列表，要上报");
+    assert.equal(publishes, 1, "从不重发");
+    geo.dispose();
+  }
+  {
+    // 审核中会再查，审核过了就是已发出、记下链接；没登录就标账号要扫码，登录后接着查（不跳过这一次）。
+    let now = local(3, 10);
+    const answers = [{ status: "signed_out" }, { status: "reviewing", reason: "已提交，头条审核通过后公开。" }, { status: "public", url: "https://www.toutiao.com/item/9/" }];
+    const w = world({ publish: async (job) => { job.beforeClick(); throw new Error("page gone"); }, check: async () => answers.shift(), options: { clock: () => now, scheduleEveryMs: 0 } });
+    const geo = w.make();
+    const looked = async () => { for (let i = 0; i < 200; i++) { await sleep(2); if (!geo.isBusy()) break; } await sleep(10); return geo.snapshot().publications[0]; };
+    await geo.dispatch("save-brand", brand); await geo.dispatch("add-questions", { text: "问题一" });
+    await geo.dispatch("write-article", { questionId: geo.snapshot().questions[0].id });
+    await geo.dispatch("confirm-publish", { articleId: geo.snapshot().articles[0].id, targets: [{ platform: "toutiao", accountId: "tt1" }] });
+    await w.idle(geo);
+    assert.match(geo.snapshot().publications[0].reason, /软件会去平台后台查/);
+    now += 10 * 60_000; geo.tick();
+    let item = await looked();
+    assert.deepEqual([w.log.signedOut, item.checks || 0, /重新扫码/.test(item.reason)], [["tt1"], 0, true]);
+    geo.tick(); item = await looked();
+    assert.equal(item.status, "reviewing");
+    now += 50 * 60_000; geo.tick(); item = await looked();
+    assert.deepEqual([item.status, item.url, /软件在平台后台找到/.test(item.reason)], ["public", "https://www.toutiao.com/item/9/", true]);
+    assert.equal(answers.length, 0);
+    // 一周以前的旧记录（2026-12-02 以前发的）也补查，查满两次为止。
+    const old = geo.snapshot().publications[0];
+    assert.equal(old.status, "public");
+    geo.dispose();
+  }
+  {
+    let now = local(20, 10);
+    const seen = [];
+    const w = world({ publish: async (job) => { job.beforeClick(); return { status: "reviewing", reason: "审核中" }; }, check: async () => { seen.push(now); return { status: "missing" }; }, options: { clock: () => now, scheduleEveryMs: 0 } });
+    const geo = w.make();
+    const looked = async () => { for (let i = 0; i < 200; i++) { await sleep(2); if (!geo.isBusy()) break; } await sleep(10); return geo.snapshot().publications[0]; };
+    await geo.dispatch("save-brand", brand); await geo.dispatch("add-questions", { text: "问题一" });
+    await geo.dispatch("write-article", { questionId: geo.snapshot().questions[0].id });
+    await geo.dispatch("confirm-publish", { articleId: geo.snapshot().articles[0].id, targets: [{ platform: "toutiao", accountId: "tt1" }] });
+    await w.idle(geo);
+    now += 20 * 86_400_000;
+    geo.tick(); await looked(); geo.tick(); let item = await looked(); geo.tick(); item = await looked();
+    // 审查 2026-12-02：一个月前的文章早不在列表第一页，没找到不能说没发出；查一次，交给人定，不报失败。
+    assert.deepEqual([seen.length, item.status, item.lookupEnded], [1, "reviewing", true], "过期的旧记录查一次，没找到就交给人定");
+    assert.equal(w.log.failures.length, 0, "不误报");
+    await geo.dispatch("resolve-publication", { id: item.id, outcome: "public" });
+    assert.equal(geo.snapshot().publications[0].status, "public", "人可以定");
+    geo.dispose();
+  }
+  {
+    // 查不到东西（验证码、页面慢）不消耗查的次数，半小时后再试；一个账号忙着，先查别的账号；
+    // 同一个链接已经是别的记录的，不算这篇；搜狐这种查不了的，直接交给人定。
+    let now = local(3, 10);
+    const answers = [];
+    const w = world({ publish: async (job) => { job.beforeClick(); return { status: "unknown" }; }, check: async (job) => answers.shift()?.(job) || { status: "unchecked" }, options: { clock: () => now, scheduleEveryMs: 0 } });
+    const geo = w.make();
+    const looked = async () => { for (let i = 0; i < 200; i++) { await sleep(2); if (!geo.isBusy()) break; } await sleep(10); return geo.snapshot().publications[0]; };
+    await geo.dispatch("save-brand", brand); await geo.dispatch("add-questions", { text: "问题一\n问题二" });
+    for (const question of geo.snapshot().questions) await geo.dispatch("write-article", { questionId: question.id });
+    for (const article of geo.snapshot().articles) await geo.dispatch("confirm-publish", { articleId: article.id, targets: [{ platform: "toutiao", accountId: "tt1" }] });
+    await w.idle(geo);
+    assert.equal(geo.snapshot().publications.length, 2);
+    now += 10 * 60_000; geo.tick();
+    let item = await looked();
+    assert.deepEqual([item.checks || 0, Boolean(item.retryAt)], [0, true], "没读到东西不算一次");
+    geo.tick(); await looked();
+    now += 31 * 60_000;
+    answers.push(() => ({ status: "public", url: "https://www.toutiao.com/item/1/" }), () => ({ status: "public", url: "https://www.toutiao.com/item/1/" }));
+    geo.tick(); await looked(); geo.tick(); await looked();
+    const [first, second] = geo.snapshot().publications;
+    assert.deepEqual([first.status, second.status], ["public", "unknown"], "同一个链接只算一篇");
     geo.dispose();
   }
   {

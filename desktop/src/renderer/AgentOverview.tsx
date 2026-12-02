@@ -5,7 +5,6 @@ import { dailyActivity, gain, overviewStats, type DayCounts, type OverviewStats,
 import { lowPowerDevice, useWindowActive } from "./power-saving";
 import { HomeReel } from "./HomeReel";
 import { MascotHello } from "./MascotHello";
-import { SPOKEN_CHEER, SPOKEN_GREETING, SoundToggle, greetedOnItsOwn, mayGreetOnItsOwn, usePresenterSound } from "./presenter-sound";
 import "./AgentOverview.css";
 
 type Loose = Record<string, unknown>;
@@ -38,7 +37,7 @@ async function readSources(): Promise<Sources> {
   };
 }
 
-// Each employee's own number for the week (what she says out loud is in presenter-sound.tsx).
+// Each employee's own number for the week.
 type Mate = { value: number | null; unit: string; label: string; week?: WeekCount };
 function mateOf(key: AgentRoleKey, s: OverviewStats | undefined): Mate {
   switch (key) {
@@ -51,8 +50,7 @@ function mateOf(key: AgentRoleKey, s: OverviewStats | undefined): Mate {
   }
 }
 
-// Motion only where it says something, and once: numbers count up when they arrive, an employee greets
-// when you point at her, one greets you when the page opens. Nothing loops; a low-power computer, Windows'
+// Motion only where it says something, and once: numbers count up when they arrive. Nothing loops; a low-power computer, Windows'
 // "turn off animations" or a window not in use gets the still page (the 省电 rules in power-saving.ts).
 function useCountUp(target: number | null, live: boolean) {
   const [shown, setShown] = useState<number | null>(live ? 0 : target);
@@ -77,10 +75,6 @@ function greetingOf(hour = new Date().getHours()) {
   return hour < 6 ? "夜深了" : hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
 }
 const WEEKDAY = "日一二三四五六";
-const FIRST_KEY = "home-first-greeter";
-// Which clip an employee plays, cut out like the login ones: her spoken hello, her own job (no words), or glad about her week (spoken).
-type Clip = "greet" | "work" | "cheer";
-const CLIP_FILE: Record<Clip, (role: AgentRoleKey) => string> = { greet: (role) => `login/${role}.webm`, work: (role) => `home/${role}-work.webm`, cheer: (role) => `home/${role}-cheer.webm` };
 
 // 主页（用户 2026-12-01：活泼型，不以登录页为标杆，参考 Bento 网格与大厂落地页）：一整面大小不一的格子——
 // 左上大标题和主按钮，中间深色格放示例成片，右边「今天」和「这 7 天」，下面 6 位 AI 员工各一格，大数字是她们自己的成绩。
@@ -106,26 +100,6 @@ export function AgentOverview({ preferences, onOpenRole, onStart, workflowTasks 
   const [entered, setEntered] = useState(false);
   useEffect(() => { if (live) setEntered(true); }, [live]);
 
-  // One employee says hello when the page opens: the one with the best week, otherwise the next in turn.
-  const [greeter, setGreeter] = useState<{ role: AgentRoleKey; clip: Clip } | null>(null);
-  const ready = Boolean(stats) && live;
-  useEffect(() => {
-    // Once a launch: coming back to the home page later does not start another speech. Counted when she actually
-    // starts, so a page that is mounted, dropped and mounted again (React's checks do this) still gets its hello.
-    if (!ready || !stats || !mayGreetOnItsOwn("home")) return;
-    const best = AGENT_ROLE_ORDER.map((key) => [key, mateOf(key, stats).week] as const).filter(([, week]) => week && gain(week) > 0)
-      .sort((a, b) => gain(b[1]!) - gain(a[1]!))[0]?.[0];
-    let next: AgentRoleKey = AGENT_ROLE_ORDER[0];
-    try { next = AGENT_ROLE_ORDER[(AGENT_ROLE_ORDER.indexOf(localStorage.getItem(FIRST_KEY) as AgentRoleKey) + 1) % AGENT_ROLE_ORDER.length] || next; } catch { /* Only a convenience. */ }
-    // After 小玺's wave, not on top of it.
-    const timer = window.setTimeout(() => {
-      if (!mayGreetOnItsOwn("home")) return;
-      greetedOnItsOwn("home");
-      // The turn moves on only when someone really speaks, so nobody is skipped.
-      if (!best) try { localStorage.setItem(FIRST_KEY, next); } catch { /* Only a convenience. */ } setGreeter(best ? { role: best, clip: "cheer" } : { role: next, clip: "greet" }); }, 2200);
-    return () => window.clearTimeout(timer);
-  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps -- fresh numbers must not restart the wait
-
   const now = new Date();
   return <div className={`home${live ? " is-live" : ""}${entered ? " is-entered" : ""}`}>
     <Hero greeting={greetingOf(now.getHours())} date={`${now.getMonth() + 1}月${now.getDate()}日 星期${WEEKDAY[now.getDay()]}`} onStart={onStart} live={live} />
@@ -136,8 +110,7 @@ export function AgentOverview({ preferences, onOpenRole, onStart, workflowTasks 
     <Today day={days?.[6]} published={stats?.publishedToday ?? null} live={live} />
     <Week days={days} live={live} />
     <section className="home-crew" aria-label="6 位 AI 员工">
-      {AGENT_ROLE_ORDER.map((key, index) => <MateCard key={key} role={key} index={index} preferences={preferences} mate={mateOf(key, stats)} live={live}
-        greeting={greeter?.role === key ? greeter.clip : null} onGreet={() => setGreeter((current) => current && current.clip !== "work" ? current : { role: key, clip: "work" })} onDone={() => setGreeter((current) => current?.role === key ? null : current)} onOpen={() => onOpenRole(key)} />)}
+      {AGENT_ROLE_ORDER.map((key, index) => <MateCard key={key} role={key} index={index} preferences={preferences} mate={mateOf(key, stats)} live={live} onOpen={() => onOpenRole(key)} />)}
     </section>
   </div>;
 }
@@ -155,7 +128,6 @@ function Hero({ greeting, date, onStart, live }: { greeting: string; date: strin
     });
   };
   return <section ref={box} className="home-cell home-hero" aria-label="素材进来，客户跟着来" onMouseMove={follow}>
-    <SoundToggle className="home-sound" />
     <p className="home-hello"><span className="home-online" aria-hidden="true" />{greeting} · {date}<b>6 位 AI 员工在线</b></p>
     <h1>素材进来，<br /><em>客户</em>跟着来</h1>
     <button type="button" className="home-start" onClick={onStart}><span><Play size={22} fill="currentColor" aria-hidden="true" />马上做一条</span></button>
@@ -197,31 +169,14 @@ function Week({ days, live }: { days: DayCounts[] | null; live: boolean }) {
   </section>;
 }
 
-function MateCard({ role, index, preferences, mate, live, greeting, onGreet, onDone, onOpen }: {
-  role: AgentRoleKey; index: number; preferences: RolePreferences; mate: Mate; live: boolean; greeting: Clip | null;
-  onGreet: () => void; onDone: () => void; onOpen: () => void;
+// The home page shows the six still (user 2026-12-02: videos belong on each module's own page, not here).
+function MateCard({ role, index, preferences, mate, live, onOpen }: {
+  role: AgentRoleKey; index: number; preferences: RolePreferences; mate: Mate; live: boolean; onOpen: () => void;
 }) {
   const appearance = appearanceFor(role, preferences[role].appearanceId);
   const shown = useCountUp(mate.value, live);
-  const [soundOn] = usePresenterSound();
-  // The caption is word for word what she says; at work she says nothing.
-  const said = greeting === "greet" ? SPOKEN_GREETING[role] : greeting === "cheer" ? SPOKEN_CHEER : "";
   const up = mate.week ? gain(mate.week) : 0;
   const card = useRef<HTMLButtonElement>(null), frame = useRef(0);
-  const [bubble, setBubble] = useState("");
-  const bubbleTimer = useRef(0);
-  // The greeting clip plays once and her line stays a little longer, whatever happens to the clip.
-  // At work (pointed at) she just shows it: a line over her hands would hide what she is doing.
-  useEffect(() => {
-    if (!greeting || greeting === "work") return;
-    // Held as text: the clip may end first, the caption still stays its full time.
-    setBubble(said);
-    window.clearTimeout(bubbleTimer.current);
-    bubbleTimer.current = window.setTimeout(() => setBubble(""), 4200);
-  }, [greeting]);
-  useEffect(() => () => window.clearTimeout(bubbleTimer.current), []);
-  // The window went out of use mid-clip: she stops for good, she does not start the same sentence over later.
-  useEffect(() => { if (greeting && !live) { setBubble(""); onDone(); } }, [greeting, live]); // eslint-disable-line react-hooks/exhaustive-deps
   const tilt = (event: MouseEvent<HTMLButtonElement>) => {
     if (!live || frame.current) return;
     const { clientX, clientY } = event;
@@ -237,17 +192,14 @@ function MateCard({ role, index, preferences, mate, live, greeting, onGreet, onD
     });
   };
   const rest = () => { card.current?.style.setProperty("--rx", "0deg"); card.current?.style.setProperty("--ry", "0deg"); };
-  return <button ref={card} type="button" className={`home-cell home-mate${greeting ? " is-greeting" : ""}`} onClick={onOpen}
-    onMouseEnter={() => { if (live && !greeting) onGreet(); }} onMouseMove={tilt} onMouseLeave={rest} onFocus={() => { if (live && !greeting) onGreet(); }}
+  return <button ref={card} type="button" className="home-cell home-mate" onClick={onOpen}
+    onMouseMove={tilt} onMouseLeave={rest}
     style={{ "--mate-surface": appearance.surface, "--mate-soft": appearance.soft, "--mate-accent": appearance.accent, "--mate-strong": appearance.strong, "--i": index } as CSSProperties}
     aria-label={`${AGENT_ROLE_IDENTITIES[role].responsibility}，${preferences[role].name}，${mate.label} ${mate.value ?? 0} ${mate.unit}`}>
     <span className="home-mate-who"><strong>{AGENT_ROLE_IDENTITIES[role].responsibility}</strong><em>{preferences[role].name}</em></span>
     <span className="home-mate-figure" aria-hidden="true">
-      {greeting && live
-        ? <video key={greeting} src={characterAsset(CLIP_FILE[greeting](role))} poster={characterAsset(`login/${role}.webp`)} autoPlay muted={greeting === "work" || !soundOn} playsInline onEnded={onDone} onError={onDone} />
-        : <img src={characterAsset(`login/${role}.webp`)} alt="" />}
+      <img src={characterAsset(`login/${role}.webp`)} alt="" />
     </span>
-    {bubble && <span className="home-bubble" role="status">{bubble}</span>}
     <span className="home-mate-stat">
       <span className="home-mate-number"><b>{shown ?? "—"}</b><small>{mate.unit}</small>{up > 0 && <i className="home-up" title={`比上周多 ${up}`}><Flame size={15} aria-hidden="true" />+{up}</i>}</span>
       <span className="home-mate-label">{mate.label}</span>

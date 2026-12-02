@@ -8,8 +8,8 @@
 .agent-stage-cards { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
 .agent-stage-cards li { display: grid; justify-items: start; align-content: start; gap: 4px; min-height: 74px; padding: 10px; border-radius: 12px;
   background: #ffffff0d; box-shadow: inset 0 0 0 1px var(--stage-line); transition: background .3s, box-shadow .3s; }
-.agent-stage-cards b { font-size: 14px; font-weight: 800; line-height: 1.3; }
-.agent-stage-cards small { color: var(--stage-muted); font-size: 12px; line-height: 1.35; }
+.agent-stage-cards b { font-size: var(--t-body); font-weight: 800; line-height: 1.3; }
+.agent-stage-cards small { color: var(--stage-muted); font-size: var(--t-small); line-height: 1.35; }
 .agent-stage-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: #ffffff14; color: var(--stage-muted); }
 .agent-stage-cards .is-now { background: #38bdf81f; box-shadow: inset 0 0 0 1px #38bdf8aa, 0 0 18px #38bdf833; }
 .agent-stage-cards .is-now .agent-stage-icon { color: #7dd3fc; }
@@ -24,7 +24,7 @@
 .agent-cursor { position: absolute; left: 0; top: 0; z-index: 2; display: flex; align-items: flex-start; gap: 2px; pointer-events: none;
   transition: transform .9s cubic-bezier(.22, 1, .36, 1); }
 .agent-cursor svg { fill: var(--agent); stroke: #0b1020; stroke-width: 1.4; stroke-linejoin: round; filter: drop-shadow(0 0 6px var(--agent)); }
-.agent-cursor i { margin-top: 12px; padding: 1px 7px; border-radius: 6px; background: var(--agent); color: #0b1020; font-size: 11px; font-style: normal; font-weight: 800; white-space: nowrap; box-shadow: 0 0 10px color-mix(in srgb, var(--agent) 55%, transparent); }
+.agent-cursor i { margin-top: 12px; padding: 1px 7px; border-radius: 6px; background: var(--agent); color: #0b1020; font-size: var(--t-tiny); font-style: normal; font-weight: 800; white-space: nowrap; box-shadow: 0 0 10px color-mix(in srgb, var(--agent) 55%, transparent); }
 /* Working: the cursor clicks on its card with the shared heartbeat (html[data-beat], beat.ts) rather than an
    endless animation, which would keep the window redrawing (power policy, endless-animation.self_check).
    Done or waiting: parked and dimmed. Failed: stopped, red. */

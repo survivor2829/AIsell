@@ -688,6 +688,8 @@ export default function App() {
   );
   const activeRole = activeGroup?.key === active ? activeGroup.key : undefined;
   const themedRole = isSupportRole(active) ? active : activeGroup?.key;
+  // The open page's own menu icon stands before its title (user 2026-12-02: an icon, not a face).
+  const PageIcon = active === "overview" ? null : navItems.find((item) => item.key === active)?.icon || activeGroup?.children.find((item) => item.key === active)?.icon || null;
   const roleThemeClass = themedRole ? ` role-theme-${themedRole}` : "";
   const parentGroup = activeGroup && activeGroup.key !== active && activeGroup.key !== "operations" ? activeGroup : null;
   const creativeSubview = active === "workspace" && creativeView !== "studio";
@@ -768,7 +770,8 @@ export default function App() {
 
       <section className={`workspace${roleThemeClass}`} style={themedRole ? appearanceStyle(appearanceFor(themedRole, visiblePreference(themedRole).appearanceId), isSupportRole(themedRole) || themedRole === "business") : undefined}>
         <header className="topbar">
-          <div className="topbar-current-module" aria-label="当前模块">{active === "overview" ? productDisplayName : activeGroup?.key === active ? activeGroup.label : navItems.find((item) => item.key === active)?.label || ""}</div>
+          <div className="topbar-start">{PageIcon && <span className="topbar-page-icon" aria-hidden="true"><PageIcon size={18} strokeWidth={2.5} /></span>}
+            <div className="topbar-current-module" aria-label="当前模块">{active === "overview" ? productDisplayName : activeGroup?.key === active ? activeGroup.label : navItems.find((item) => item.key === active)?.label || ""}</div></div>
           <div className="top-actions account-menu-wrap">
             <BillingBadge enabled={license.mode === "account" && Boolean(license.authorized) && !license.demo} />
             <button className="account-trigger" aria-haspopup="menu" aria-expanded={accountMenuOpen} onClick={() => setAccountMenuOpen((open) => !open)}>

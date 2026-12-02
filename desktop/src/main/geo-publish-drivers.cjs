@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { findBrowser, launchBrowser } = require("./social-browser.cjs");
-const { pageFor, attr, textOf, sleep } = require("./social-page.cjs");
+const { pageFor, attachPage, attr, textOf, sleep } = require("./social-page.cjs");
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const VERIFY = /验证码|安全验证|拖动滑块|完成验证|请按住滑块|点击完成验证/;
@@ -108,11 +108,57 @@ const ZHIHU = {
   publishButton: `[...document.querySelectorAll("button")].find((el) => el.innerText.trim() === "发布" && el.className.includes("Button--primary"))`,
   // A published article lands on its own page. The draft autosaved while typing lives at /p/<id>/edit, so
   // that address says nothing (2026-11-02: it read as published while the button still said 发布中).
-  published: (url) => (/^https:\/\/zhuanlan\.zhihu\.com\/p\/\d+\/?(\?|#|$)/.test(url) ? { status: "public", url: url.split(/[?#]/)[0] } : null)
+  published: (url) => (/^https:\/\/zhuanlan\.zhihu\.com\/p\/\d+\/?(\?|#|$)/.test(url) ? { status: "public", url: url.split(/[?#]/)[0] } : null),
+  // The creator centre's article list (read on the real account 2026-12-02): a row is the title, then 发布于 MM-DD.
+  listUrl: "https://www.zhihu.com/creator/manage/creation/article",
+  listReady: /共\s*\d+\s*条内容/,
+  rows(text, clickedAtMs) {
+    const lines = String(text).split(/\n/).map((line) => line.trim()).filter(Boolean), rows = [];
+    for (let at = 1; at < lines.length; at++) {
+      const day = lines[at].match(/^发布于\s*(?:(\d{4})-)?(\d{1,2})-(\d{1,2})$/);
+      if (day) rows.push({ title: lines[at - 1], when: day[1] ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])).getTime() : nearYear(clickedAtMs, Number(day[2]), Number(day[3])), status: "public" });
+    }
+    return rows;
+  },
+  listed(text, job) {
+    const lines = String(text).split(/\n/).map((line) => line.trim()).filter(Boolean);
+    const at = lines.indexOf(job.title);
+    if (at >= 0 && /审核中/.test(lines.slice(at + 1, at + 4).join(" "))) return { status: "reviewing", reason: "已提交，知乎审核通过后公开。" };
+    // 知乎 shows only the day: the same day as the click or the next.
+    const row = rowFor(ZHIHU.rows(text, job.clickedAtMs), text, { ...job, window: "day" }, ZHIHU_WINDOW);
+    return !row || row.unclear ? row : { status: "public" };
+  },
+  covers: (text, job) => listCovers(ZHIHU.rows(text, job.clickedAtMs), text, new Date(new Date(job.clickedAtMs).setHours(0, 0, 0, 0)).getTime()),
+  // The row's link has the title and then its date as its text.
+  linkOf: (job) => `[...document.querySelectorAll("a[href]")].find((a) => (a.innerText || "").trim().split("\\n")[0].trim() === ${JSON.stringify(job.title)} && /zhuanlan\\.zhihu\\.com\\/p\\/\\d+/.test(a.href))?.href.split("?")[0] || ""`
 };
 
 // The centre of an element, only where it is itself on top: a tip or dialog over it would take the click.
 const pointOf = (page, expression) => page.evaluate(`(() => { const el = ${expression}; if (!el || el.disabled) return null; el.scrollIntoView({ block: "center" }); const r = el.getBoundingClientRect(); if (!r.width || !r.height) return null; const x = r.x + r.width / 2, y = r.y + r.height / 2, top = document.elementFromPoint(x, y); return top && (top === el || el.contains(top)) ? { x, y } : null; })()`);
+
+// Reading a platform's own article list (头条 confirmed 2026-11-02, 知乎 2026-12-02). Lists show MM-DD without a
+// year: the year is the one that puts the date nearest the click (31 December clicked, 01-01 listed: next year).
+function nearYear(clickedAtMs, month, day, hour = 0, minute = 0) {
+  const year = new Date(clickedAtMs).getFullYear();
+  return [year - 1, year, year + 1].map((y) => new Date(y, month - 1, day, hour, minute).getTime())
+    .sort((a, b) => Math.abs(a - clickedAtMs) - Math.abs(b - clickedAtMs))[0];
+}
+const listTotal = (text) => Number(String(text).match(/共\s*(\d+)\s*条内容/)?.[1] || Number.NaN);
+// The list reaches back to the click (a row from before it shows, or every article is on the page): only then can
+// "not on the list" mean anything. An article clicked weeks ago is past the first page.
+const listCovers = (rows, text, clickedAtMs) => rows.some((row) => row.when <= clickedAtMs) || rows.length >= listTotal(text);
+// 头条 lists an article at the time it was submitted: within half an hour of the click.
+const TOUTIAO_WINDOW = [-60_000, 30 * 60_000], ZHIHU_WINDOW = [0, 2 * 86_400_000];
+// This publication's row: same title, inside the window after the click, the nearest one. A republish of the same
+// title later is another record's. The title on the page with no readable time is "unclear".
+function rowFor(rows, text, job, [before, after]) {
+  const clickedDay = job.window === "day" ? new Date(new Date(job.clickedAtMs).setHours(0, 0, 0, 0)).getTime() : job.clickedAtMs;
+  const mine = rows.filter((row) => row.title === job.title && row.when >= clickedDay + before && row.when <= clickedDay + after)
+    .sort((a, b) => a.when - b.when);
+  if (mine.length) return mine[0];
+  const shownTitles = String(text).split(/\n/).filter((line) => line.trim() === job.title).length;
+  return shownTitles > rows.filter((row) => row.title === job.title).length ? { status: "unclear", unclear: true } : null;
+}
 
 const TOUTIAO = {
   id: "toutiao", name: "今日头条", titleLimit: 30,
@@ -165,20 +211,30 @@ const TOUTIAO = {
   // Confirmed 2026-11-02: the list shows the title, then its time and 已发布.
   published(url, text, job) {
     if (!/\/profile_v4\/graphic\/articles/.test(url)) return null;
-    const lines = String(text).split(/\n/).map((line) => line.trim()).filter(Boolean);
-    for (let at = 0; at < lines.length; at++) {
-      if (lines[at] !== job.title) continue;
-      // The row's own time and status follow its title. An older article of the same title does not count.
-      const stamp = lines[at + 1]?.match(/^(\d{2})-(\d{2}) (\d{2}):(\d{2})$/);
-      if (!stamp) continue;
-      const when = new Date(new Date(job.clickedAtMs).getFullYear(), Number(stamp[1]) - 1, Number(stamp[2]), Number(stamp[3]), Number(stamp[4])).getTime();
-      if (when < job.clickedAtMs - 60_000) continue;
-      const status = lines[at + 2] || "";
-      if (/已发布/.test(status)) return { status: "public" };
-      return /审核/.test(status) ? { status: "reviewing", reason: "已提交，头条审核通过后公开。" } : null;
-    }
-    return null;
+    const found = TOUTIAO.listed(text, job);
+    return found && (found.status === "public" || found.status === "reviewing") ? found : null;
   },
+  listReady: /共\s*\d+\s*条内容/,
+  // A row is its title, then its own time, then its status. Read again later, a row the platform turned down is a
+  // result as well; a row whose time or status cannot be read is "unclear", never taken as missing.
+  rows(text, clickedAtMs) {
+    const lines = String(text).split(/\n/).map((line) => line.trim()).filter(Boolean), rows = [];
+    for (let at = 1; at < lines.length; at++) {
+      const stamp = lines[at].match(/^(\d{2})-(\d{2}) (\d{2}):(\d{2})$/);
+      if (stamp) rows.push({ title: lines[at - 1], when: nearYear(clickedAtMs, Number(stamp[1]), Number(stamp[2]), Number(stamp[3]), Number(stamp[4])), status: lines[at + 1] || "" });
+    }
+    return rows;
+  },
+  listed(text, job) {
+    const row = rowFor(TOUTIAO.rows(text, job.clickedAtMs), text, job, TOUTIAO_WINDOW);
+    if (!row || row.unclear) return row;
+    if (/已发布/.test(row.status)) return { status: "public" };
+    // 审核未通过 also says 审核: it is not "being reviewed".
+    if (/未通过|不通过/.test(row.status)) return { status: "failed", confirmed: true, reason: "头条审核没通过，这篇没有公开。" };
+    if (/审核/.test(row.status)) return { status: "reviewing", reason: "已提交，头条审核通过后公开。" };
+    return { status: "unclear" };
+  },
+  covers: (text, job) => listCovers(TOUTIAO.rows(text, job.clickedAtMs), text, job.clickedAtMs),
   linkOf: (job) => `[...document.querySelectorAll("a[href]")].find((a) => (a.innerText || "").trim() === ${JSON.stringify(job.title)} && /toutiao\\.com\\/(item|article)\\//.test(a.href))?.href.split("?")[0] || ""`,
   // After 预览并发布 the editor does not always move on to the list (2026-11-09: published, never confirmed).
   // The list is then opened in a tab of its own, so the editor tab is left as it is.
@@ -448,8 +504,42 @@ async function makeCover(page, title) {
   return { file, remove: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
-function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrowser(), makePage = pageFor } = {}) {
+function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrowser(), makePage = pageFor, attach = attachPage } = {}) {
   const open = new Set();
+  // Read later, in a window nobody sees: the account's own article list, for one article (2026-12-02: 头条 and 知乎
+  // lists read fine headless on the real accounts). Nothing is clicked or typed. "missing" only when the list itself
+  // showed and the article was not on it; anything unclear is "unchecked" and is looked at again later.
+  async function check({ platform, profileDir, title, clickedAtMs }) {
+    const driver = DRIVERS[platform];
+    // A platform whose list the software cannot read yet (搜狐号, 百家号): the person settles it.
+    if (!driver?.listUrl || !driver.listed) return { status: "unsupported" };
+    const browser = launch({ executable, profileDir, headless: true });
+    open.add(browser);
+    try {
+      const page = await attach(browser, "", { open: driver.listUrl, hideHeadless: true, timeoutMs: 40_000 });
+      const job = { title, clickedAtMs };
+      let shown = false, covered = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        // The list can take well over 6 seconds to fill in (头条 2026-12-02): looked at every 2 seconds until it shows.
+        for (let waited = 0; waited < 20_000; waited += 2000) {
+          await sleep(2000);
+          const where = String(await page.url()), text = await shownText(page);
+          if (driver.loginRequired(where, text)) return { status: "signed_out" };
+          // A check only a person can pass cannot be passed in a hidden window.
+          if (VERIFY.test(text)) return { status: "unchecked" };
+          const found = driver.listed(text, job);
+          // The title is there but its time or status cannot be read: not missing, looked at again later.
+          if (found?.unclear) return { status: "unchecked" };
+          if (found) return driver.linkOf ? { ...found, url: String(await page.evaluate(driver.linkOf(job)).catch(() => "") || "") } : found;
+          if (driver.listReady.test(text)) { shown = true; covered = covered || driver.covers(text, job); break; }
+        }
+        if (!attempt) await page.reload();
+      }
+      // Missing only when the list showed and reached back to the click.
+      return { status: shown && covered ? "missing" : "unchecked" };
+    } catch { return { status: "unchecked" }; }
+    finally { open.delete(browser); await browser.close().catch(() => {}); }
+  }
   async function withPage(profileDir, work) {
     const browser = launch({ executable, profileDir });
     open.add(browser);
@@ -506,7 +596,8 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
         if (listed) return listed;
       }
       const hint = (await shownText(page)).match(/[^\n]{0,30}(话题|必填|失败|审核|违规|频繁)[^\n]{0,30}/)?.[0] || "";
-      return { status: "unknown", reason: hint ? `已点发布，页面提示：${hint.slice(0, 100)}。请到平台上看一下，不会自动重发。` : "已点发布，但没等到平台确认。请到平台上看一下，不会自动重发。", evidence: await pageEvidence(page, step, job) };
+      const later = driver.listed ? "软件会去后台再查，不会重发。" : `在${driver.name}后台能看到这篇，软件不会重发。`;
+      return { status: "unknown", reason: hint ? `已点发布，页面提示：${hint.slice(0, 100)}。${later}` : `已点发布，还没等到平台确认。${later}`, evidence: await pageEvidence(page, step, job) };
       } catch (error) {
         if (error?.code === "GEO_STOPPED") throw error;
         // A page that went to the sign-in or an account notice only late reads as a missing field: its own reason is said instead.
@@ -530,7 +621,7 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
       const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
       await browser.send("DOM.enable", {}, sessionId);
       const list = makePage(browser, sessionId);
-      const look = async () => driver.published(String(await list.url()), await shownText(list), job);
+      const look = async () => { const found = driver.listed ? driver.listed(await shownText(list), job) : driver.published(String(await list.url()), await shownText(list), job); return found?.unclear ? null : found; };
       await sleep(5000);
       let result = await waitThroughVerify(list, look, { ms: 15_000, shouldStop, onDetail });
       // A list read straight after publishing can still miss the newest article.
@@ -596,7 +687,7 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
   }
   // Closing the browser ends whatever step is in flight.
   const stop = () => { for (const browser of open) void browser.close().catch(() => {}); };
-  return { publish, ask, stop, dispose: stop };
+  return { publish, check, ask, stop, dispose: stop };
 }
 
 module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, waitThroughVerify, findSoon, noticesOf, VERIFY };

@@ -27,22 +27,22 @@ html[data-beat="1"] .nur-phase i { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .nur-days li::before { content: ""; position: absolute; top: 22px; left: -50%; width: 100%; height: 4px; background: #f3e6e8; z-index: 0; }
 .nur-days li:first-child::before { display: none; }
 .nur-days li.is-done::before, .nur-days li.is-now::before { background: var(--red); }
-.nur-days b { position: relative; z-index: 1; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: #fff; border: 3px solid #f3e6e8; font-size: 18px; font-weight: 900; color: #9ca3af; }
+.nur-days b { position: relative; z-index: 1; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: #fff; border: 3px solid #f3e6e8; font-size: 18px; font-weight: 900; color: #6b7280; }
 .nur-days li.is-done b { background: var(--red); border-color: var(--red); color: #fff; }
 .nur-days li.is-now b { border-color: var(--red); color: var(--red); box-shadow: 0 0 0 6px rgba(230, 0, 0, .1); }
-.nur-days span { font-size: 14px; font-weight: 800; }
-.nur-days small { font-size: 13px; font-weight: 700; color: var(--muted); }
+.nur-days span { font-size: var(--t-body); font-weight: 800; }
+.nur-days small { font-size: var(--t-note); font-weight: 700; color: var(--muted); }
 .nur-days li.is-now span, .nur-days li.is-now small { color: var(--brand-red); }
 
 .nur-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
 .nur-stats div { display: grid; gap: 4px; padding: 16px 18px; border-radius: 16px; background: #fff7f8; }
-.nur-stats span { font-size: 14px; font-weight: 800; color: var(--muted); }
+.nur-stats span { font-size: var(--t-body); font-weight: 800; color: var(--muted); }
 .nur-stats b { font-size: 34px; font-weight: 900; line-height: 1.1; }
 .nur-stats b small { margin-left: 4px; font-size: 16px; font-weight: 800; color: var(--muted); }
 .nur-last { margin: 0; padding: 12px 16px; border-radius: 12px; background: #f6f7f9; font-size: 15px; font-weight: 700; }
 .nur-last.is-verification, .nur-last.is-page_changed, .nur-last.is-error, .nur-last.is-login { background: #fff7ed; color: #9a3412; }
 .nur-last.is-completed { background: #f0fdf4; color: #166534; }
-.nur-meta { margin: 0; font-size: 14px; font-weight: 600; color: var(--muted); }
+.nur-meta { margin: 0; font-size: var(--t-body); font-weight: 600; color: var(--muted); }
 
 .nur-new { display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 64px; border: 2px dashed #f5b5bd; border-radius: 20px; background: #fffafb; color: var(--brand-red); font-size: 18px; font-weight: 900; }
 
@@ -63,7 +63,7 @@ html[data-beat="1"] .nur-phase i { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .nur-account { position: relative; display: flex; align-items: center; gap: 14px; padding: 16px 48px 16px 16px; border: 2px solid var(--rose); border-radius: 18px; background: #fff; text-align: left; }
 .nur-account span { display: grid; min-width: 0; }
 .nur-account b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px; font-weight: 900; }
-.nur-account small { font-size: 13px; font-weight: 700; color: var(--muted); }
+.nur-account small { font-size: var(--t-note); font-weight: 700; color: var(--muted); }
 .nur-account i { position: absolute; right: 16px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #e5d5d7; }
 .nur-account.is-on { border-color: var(--red); box-shadow: 0 0 0 4px rgba(230, 0, 0, .08); }
 .nur-account.is-on i { border-color: var(--red); background: var(--red); box-shadow: inset 0 0 0 5px #fff; }
@@ -80,7 +80,7 @@ html[data-beat="1"] .nur-phase i { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .nur-comments { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
 .nur-comments li { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 10px 0 18px; border: 2px solid var(--rose); border-radius: 14px; font-size: 16px; font-weight: 700; }
 .nur-comments li span { flex: 1; }
-.nur-comments li small { color: #b45309; font-size: 13px; font-weight: 800; }
+.nur-comments li small { color: #b45309; font-size: var(--t-note); font-weight: 800; }
 .nur-comments li.is-bad { border-color: #f59e0b; background: #fffbeb; }
 .nur-comments li button { display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 10px; background: transparent; color: var(--muted); }
 .nur-add { display: flex; gap: 12px; }
@@ -91,7 +91,7 @@ html[data-beat="1"] .nur-phase i { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .nur-videos { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 14px; }
 .nur-video { position: relative; display: grid; gap: 8px; padding: 8px; border: 2px solid var(--rose); border-radius: 16px; background: #fff; text-align: left; }
 .nur-video img, .nur-video-blank { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 10px; background: #f3e6e8; }
-.nur-video small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; font-weight: 700; line-height: 1.4; }
+.nur-video small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: var(--t-note); font-weight: 700; line-height: 1.4; }
 .nur-video i { position: absolute; top: 14px; right: 14px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; background: rgba(0, 0, 0, .25); }
 .nur-video.is-on { border-color: var(--red); box-shadow: 0 0 0 4px rgba(230, 0, 0, .08); }
 .nur-video.is-on i { background: var(--red); box-shadow: inset 0 0 0 4px #fff; }
@@ -101,7 +101,7 @@ html[data-beat="1"] .nur-phase i { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .nur-title { display: grid; gap: 8px; font-size: 16px; font-weight: 800; }
 
 .nur-wizard footer { display: flex; align-items: center; gap: 24px; padding-top: 24px; border-top: 2px solid #f8eef0; }
-.nur-wizard footer p { flex: 1; margin: 0; font-size: 14px; font-weight: 600; line-height: 1.7; color: var(--muted); }
+.nur-wizard footer p { flex: 1; margin: 0; font-size: var(--t-body); font-weight: 600; line-height: 1.7; color: var(--muted); }
 .nur-wizard footer .ns-go { display: inline-flex; align-items: center; gap: 10px; }
 
 /* ---- 记录 ---- */
@@ -120,3 +120,15 @@ html[data-beat="1"] .nur-phase i { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
   .nur-wizard { padding: 28px 24px; }
 }
 @media (prefers-reduced-motion: reduce) { .nur-phase i { animation: none; } }
+
+/* The 8 days as four pictures, sized by how many days each takes (2026-12-01). */
+.nur-stages { display: flex; gap: 6px; margin: 14px 0 0; padding: 0; list-style: none; }
+.nur-stages li { flex-basis: 0; min-width: 0; display: grid; justify-items: center; gap: 2px; padding: 12px 8px; border-radius: 14px; background: color-mix(in srgb, var(--red) 8%, white); color: var(--red); text-align: center; }
+.nur-stages li:last-child { background: var(--red); color: #fff; }
+.nur-stages b { color: inherit; font-size: var(--t-main); font-weight: 900; }
+.nur-stages small { color: inherit; opacity: .8; font-size: var(--t-small); font-weight: 700; white-space: nowrap; }
+.nur-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.nur-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; border-radius: 999px; background: #f6f3ee; color: #374151; font-size: var(--t-small); font-weight: 800; }
+.nur-chip.is-video { background: color-mix(in srgb, var(--red) 10%, white); color: var(--red); }
+.nur-meta small { color: var(--muted); font-size: var(--t-small); }
+.nur-help b { font-weight: 900; }

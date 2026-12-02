@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ExternalLink, PlayCircle, RefreshCw, Search, Settings2, X } from "lucide-react";
 import { appearanceStyle, portraitAsset, type RoleAppearance, type RolePreference } from "./role-appearance";
 import type { OfficialCatalog, OfficialMaterial, SearchUpdate } from "./official-materials-types";
+import { WorkClip } from "./WorkClip";
 import "./OfficialMaterialsPage.css";
 
 // 9 大场景（用户 2026-11-09）。早期的「机器人」「保洁作业」不是场景，素材仍在「全部」里，不再单独成类。
@@ -121,7 +122,7 @@ export function OfficialMaterialsPage({ onUseMaterial, preference, appearance, o
     </header>
     <div className="materials-assistant">
       <button type="button" className="materials-assistant-trigger" onClick={() => promptInput.current?.focus()} aria-label={`向${preference.name}描述想找的素材`}>
-        <img src={portraitAsset(appearance)} alt="" />
+        <WorkClip role="materials" appearanceId={appearance.id} still={portraitAsset(appearance)} />
       </button>
       <div className="materials-assistant-dialog">
         <div className="materials-assistant-title"><h2>{preference.name}</h2><button type="button" className="materials-assistant-personalize" onClick={onPersonalize}><Settings2 size={16} />形象与名字</button></div>
