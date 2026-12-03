@@ -964,7 +964,9 @@ function resolveSectionedPopup(visual, popup, identity, column, rawLines = visua
 }
 
 function isVerifiedWechatSearchResultMode(mode) {
-  return ["unique_local_uia", "identity_matched_uia", "exact_wechat_id_visual", "unique_local_visual", "exact_wechat_id_local_visual", "unique_local_surface_visual", "unique_local_wechat_id_uia", "unique_local_wechat_id_visual", "exact_name_contact_section_visual", "sectioned_wechat_id_visual", "sectioned_name_visual"].includes(mode);
+  // uia_exact_name_unique (2026-12-02): the only row bearing this name, read from WeChat's UI Automation tree, opened
+  // and its title read the same way (wechat_window_driver.cjs openWechatSearchResultByUia).
+  return ["uia_exact_name_unique", "unique_local_uia", "identity_matched_uia", "exact_wechat_id_visual", "unique_local_visual", "exact_wechat_id_local_visual", "unique_local_surface_visual", "unique_local_wechat_id_uia", "unique_local_wechat_id_visual", "exact_name_contact_section_visual", "sectioned_wechat_id_visual", "sectioned_name_visual"].includes(mode);
 }
 
 module.exports = { firstLocalContactRow, firstLocalRowFallback, NETWORK_SEARCH_LABELS, isNetworkSearchLabel, isVerifiedWechatSearchResultMode, resolveWechatSearchResultObservation, searchObservationEvidence };

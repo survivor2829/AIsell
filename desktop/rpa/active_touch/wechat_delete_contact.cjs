@@ -299,17 +299,39 @@ if ($phase -eq "open") {
   } 6000
   # No rows at all: WeChat had not answered yet (worth another try). Rows without this name: not found.
   if (-not $found) { Clear-Search $box; Out-Result $false "open" $(if ($state.rows) { "search_result_not_found" } else { "search_results_not_loaded" }) @{ result_count = $state.rows } }
-  $target = @($found) | Sort-Object { $_.Current.BoundingRectangle.Y } | Select-Object -First 1
-  Press-Element $target "open"
+  # Touch opens a chat only when one row bears this exact name (two same-named friends: not this way).
+  if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1" -and @($found).Count -gt 1) { Clear-Search $box; Out-Result $false "open" "search_result_ambiguous" @{ result_count = @($found).Count } }
+  # A 微信号 search keeps adding sections for a moment and the rows move down (dev test account 2026-12-02: the first
+  # click on 向锦涛 by 微信号 missed one time in two). The row is clicked once it stands still: the same place twice.
+  $lastY = $null
+  $settle = Wait-Element {
+    $rows = @(Get-ContactResults (Get-WxMain) | Where-Object { $_.Current.Name -eq $name })
+    if ($rows.Count) {
+      $y = ($rows | Sort-Object { $_.Current.BoundingRectangle.Y } | Select-Object -First 1).Current.BoundingRectangle.Y
+      if ($null -ne $lastY -and [Math]::Abs($y - $lastY) -lt 1) { $true } else { $script:lastY = $y; $null }
+    }
+  } 2500
   # The chat is open when its title (left of 聊天信息) is this person.
-  $opened = Wait-Element {
+  $isOpen = {
     $m = Get-WxMain
     $infoButton = Find-Elements $m "Button" "聊天信息" "" | Select-Object -First 1
     if ($infoButton) {
       $ib = $infoButton.Current.BoundingRectangle
       Find-Elements $m "Text" $name "" | Where-Object { $b = $_.Current.BoundingRectangle; $b.X -lt $ib.X -and [Math]::Abs(($b.Y + $b.Height / 2) - ($ib.Y + $ib.Height / 2)) -le $ib.Height } | Select-Object -First 1
     }
-  } 4000
+  }
+  $opened = $null
+  # Clicking a search result only opens a chat: a second click on the row found afresh is harmless.
+  foreach ($try in 1..2) {
+    $rows = @(Get-ContactResults (Get-WxMain) | Where-Object { $_.Current.Name -eq $name })
+    if (-not $rows.Count) { $rows = @($found) }
+    # Read again once the list stood still: a second same-named row may only have arrived now.
+    if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1" -and $rows.Count -gt 1) { Clear-Search $box; Out-Result $false "open" "search_result_ambiguous" @{ result_count = $rows.Count } }
+    $target = $rows | Sort-Object { $_.Current.BoundingRectangle.Y } | Select-Object -First 1
+    Press-Element $target "open"
+    $opened = Wait-Element $isOpen $(if ($try -eq 1) { 2500 } else { 4000 })
+    if ($opened) { break }
+  }
   if (-not $opened) { Out-Result $false "open" "chat_not_opened" }
   Out-Result $true "open" "" @{ opened = $true }
 }

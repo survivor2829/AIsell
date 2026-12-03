@@ -3051,8 +3051,31 @@ function cleanupStaleSearchCaptures(now = Date.now()) {
   } catch {}
 }
 
+// The fast way first (user 2026-12-02: 每个人发得更快、不跳过): WeChat 4's own UI Automation tree is read, the result row
+// bearing exactly this name is clicked once the list stands still, and the chat counts as open only when its title (left
+// of 聊天信息) is that name. Measured on the dev test account: about 3 s, 11 of 12 opens, the 12th stopped by someone at
+// the mouse; the screenshot reading took about 7 s and left most skips in the field. Only a clean open is taken: two
+// same-named rows, no tree, nothing found, or anything else goes on to the screenshot reading as before.
+const UIA_OPEN_MODE = "uia_exact_name_unique";
+function openWechatSearchResultByUia(query, context = {}) {
+  const name = String(context.searchIdentity?.expectedName || "").trim();
+  if (!name || process.env.XIAOXI_TOUCH_UIA_OPEN === "0") return null;
+  // Self-checks inject their own runner for the screenshot path; the fast path runs only with a real one or its own.
+  const runner = typeof context.uiaRunner === "function" ? context.uiaRunner : typeof context.runner === "function" ? null : runPowerShell;
+  if (!runner) return null;
+  const { DELETE_SCRIPT } = require("./wechat_delete_contact.cjs");
+  const opened = runner(DELETE_SCRIPT, { XIAOXI_DELETE_PHASE: "open", XIAOXI_DELETE_QUERY: String(query), XIAOXI_DELETE_NAME: name, XIAOXI_OPEN_REQUIRE_UNIQUE: "1",
+    XIAOXI_EXPECTED_PID: String(context.pid ?? ""), XIAOXI_EXPECTED_HWND: String(context.hWnd ?? "") }, { ensure: false, timeout: 25000 });
+  if (opened?.ok !== true || opened.opened !== true) return { fellBack: String(opened?.reason || "uia_open_failed") };
+  return { ok: true, pid: Number(context.pid) || undefined, hWnd: String(context.hWnd || "") || undefined, processName: "Weixin", title: name,
+    searchQuery: String(query), exactSearchOpened: true, searchResultMode: UIA_OPEN_MODE,
+    searchEvidence: { resolver_mode: UIA_OPEN_MODE, rule_id: "search-uia", evidence_summary: { query_present: true, expected_name_present: true, identity_match: true } } };
+}
+
 function openWechatSearchResult(query, context = {}) {
   if (!String(query ?? "").trim()) return { ok: false };
+  const fast = openWechatSearchResultByUia(query, context);
+  if (fast?.ok) return fast;
   const runner = typeof context.runner === "function" ? context.runner : runPowerShell;
   const clickRunner = typeof context.clickRunner === "function" ? context.clickRunner : runner;
   if (context.searchIdentity) {

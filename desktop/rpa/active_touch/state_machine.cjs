@@ -850,7 +850,15 @@ function clickSearchResultDryRun(
     return block(baseDir, "click search result dry-run", clearConversationState(state, reason), reason, wechatWindowBlockText(reason));
   }
 
-  const exactWechatIdSearch = Boolean(wechatId)
+  // A chat opened by UI Automation had its title read as exactly this name already (uia_exact_name_unique), whichever
+  // query found it.
+  const uiaVerified = inputResult.searchResultMode === "uia_exact_name_unique"
+    && inputResult.title === customerName
+    && inputResult.exactSearchOpened === true
+    && ["Weixin", "WeChat"].includes(inputResult.processName)
+    && Boolean(inputResult.pid)
+    && Boolean(inputResult.hWnd);
+  const exactWechatIdSearch = uiaVerified || Boolean(wechatId)
     && searchQuery === wechatId
     && inputResult.exactSearchOpened === true
     && inputResult.searchQuery === searchQuery
