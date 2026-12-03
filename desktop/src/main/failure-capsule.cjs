@@ -456,7 +456,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
     const byTask = taskId ? known.filter(capsule => capsule.taskId === taskId || Object.values(capsule.context || {}).includes(taskId)) : [];
     const byModule = known.filter(capsule => !module || capsule.module === module);
     // Then the modules the page's work also logs under, newest first.
-    const family = new Set(RELATED_MODULES[module] || []);
+    const family = new Set((Object.hasOwn(RELATED_MODULES, module) ? RELATED_MODULES[module] : []) || []);
     const byFamily = known.filter(capsule => family.has(capsule.module));
     return [...new Set([...byTask, ...byModule, ...byFamily].map(capsule => capsule.id))].slice(0, 5);
   }

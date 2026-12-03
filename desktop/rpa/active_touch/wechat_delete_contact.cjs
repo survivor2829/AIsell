@@ -522,16 +522,20 @@ async function deleteVisually(options, markCommitting) {
   finally { stop(); if (folder) fs.rmSync(folder, { recursive: true, force: true }); }
 }
 
-// The search's own reading, as plain identifiers and counts only (never the query, a name or a 微信号).
-function searchSeen(opened) {
-  const seen = opened?.diagnostics && typeof opened.diagnostics === "object" ? opened.diagnostics : {};
-  const rule = String(seen.rule_id || "");
+// The search's own reading, as plain identifiers and counts only (never the query, a name or a 微信号). A resolver
+// refusal carries it in diagnostics; a search script that failed outright (powershell_output_invalid,
+// wechat_user_active) carries rule_id at the top level and searchEvidence beside it.
+const plainObject = value => value && typeof value === "object" ? value : {};
+function searchSeen(opened, type) {
+  const seen = { ...plainObject(opened?.searchEvidence), ...plainObject(opened?.diagnostics) };
+  const rule = String(seen.rule_id || opened?.rule_id || "");
+  const queryType = String(opened?.searchQueryType || type || "");
   return {
     ...(/^[a-z0-9]+(?:-[a-z0-9]+)*-[a-z0-9]+$/u.test(rule) && rule.length <= 40 ? { searchRule: rule } : {}),
     ...(Number.isFinite(seen.candidate_count) ? { searchCandidates: seen.candidate_count } : {}),
     ...(Number.isFinite(seen.visual_candidate_count) ? { searchVisualCandidates: seen.visual_candidate_count } : {}),
     ...(typeof seen.ocr_ok === "boolean" ? { searchOcrOk: seen.ocr_ok } : {}),
-    ...(/^[a-z_]{1,30}$/u.test(String(opened?.searchQueryType || "")) ? { searchQueryType: opened.searchQueryType } : {})
+    ...(/^[a-z_]{1,30}$/u.test(queryType) ? { searchQueryType: queryType } : {})
   };
 }
 
@@ -541,7 +545,7 @@ const counted = (key, ...runs) => { const sum = runs.reduce((total, run) => tota
 async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, window, runner, opener, titleCheck, stopped }, markCommitting, folder) {
   // As touch does (state_machine.cjs): after an unconfirmed 微信号 the name search may not take the first row.
   const queries = plan.queryType === "wechat_id" ? [[wechatId, "wechat_id"], [plan.fallbackQuery, "name_fallback"]] : [[plan.query, plan.queryType || "name"]];
-  let opened = null;
+  let opened = null, openedType = "";
   for (const [query, type] of queries) {
     if (!query) continue;
     if (stopped()) return { ok: false, stage: "open", reason: "stopped_by_user", visual: true };
@@ -549,12 +553,13 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
       : opened?.reason === "search_result_identity_unverified" ? "wechat_id_unverified" : "wechat_id_no_result";
     opened = await Promise.resolve(opener(query, { pid: window.pid, hWnd: window.hWnd, minIdleMs: 0, searchQueryType: type,
       searchFallbackReason: fallbackReason, searchIdentity: { expectedName: name } }));
+    openedType = type;
     if (opened?.ok) break;
     if (!["exact_search_result_not_found", "search_result_identity_unverified"].includes(String(opened?.reason || ""))) break;
   }
   // What touch's search saw is kept (rule, how many rows it read): a cleanup that could not find a person reported the
   // reason alone, so 152 misses on one computer could not be told apart (浩阳, 1.3.91, 2026-12-03).
-  if (!opened?.ok) return { ok: false, stage: "open", reason: String(opened?.reason || "chat_not_opened"), visual: true, ...searchSeen(opened) };
+  if (!opened?.ok) return { ok: false, stage: "open", reason: String(opened?.reason || "chat_not_opened"), visual: true, ...searchSeen(opened, openedType) };
   const title = await Promise.resolve(titleCheck(name, { pid: window.pid, hWnd: window.hWnd, verificationMode: "conversation_title" }));
   // The title is read from the screen too and can lose a character (a 1 read as l, dev machine 2026-11-26). The
   // card's 微信号 then decides alone: it must match exactly; without one to compare, stop.

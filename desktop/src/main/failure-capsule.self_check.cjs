@@ -476,6 +476,8 @@ async function feedbackFromAPageFindsItsWorkUnderSharedModules() {
   assert.deepEqual(t.capsules.related({ module: "active_touch" }), [cleanup.id], "a touch-page 吐槽 carries the cleanup's capsule, not a video failure");
   assert.ok(t.capsules.related({ module: "moments" }).includes(cleanup.id), "WeChat pages share the WeChat workflow's capsules");
   assert.deepEqual(t.capsules.related({ module: "content_engine" }), [video.id], "a video 吐槽 stays with video failures");
+  // A page name is any string: one named like an Object key still gets an answer, never a thrown lookup.
+  assert.deepEqual(t.capsules.related({ module: "constructor" }), [], "an unknown page has no shared modules");
   t.capsules.stop();
 }
 

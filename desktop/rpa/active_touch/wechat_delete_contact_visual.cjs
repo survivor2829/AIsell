@@ -204,7 +204,7 @@ $pid0 = [uint32]$env:XIAOXI_EXPECTED_PID
 $engine = Initialize-XiaoxiOcr
 function Out-Result($ok, $stage, $reason, $extra = @{}) {
   # A stop that closed nothing (no card open yet) still leaves its picture, with the reason.
-  if (-not $ok -and -not $script:stopFrameSaved -and (Get-Command Save-DeleteFrame -ErrorAction SilentlyContinue)) { $script:stopFrameSaved = $true; Save-DeleteFrame "stop" @{ reason = [string]$reason; stage = [string]$stage } -Force }
+  if (-not $ok -and -not $script:stopFrameSaved -and (Get-Command Save-DeleteFrame -ErrorAction SilentlyContinue)) { $script:stopFrameSaved = $true; Save-DeleteFrame "stop" @{ reason = [string]$reason; stage = [string]$stage } }
   if (-not $ok -and (Get-Command Add-XiaoxiFlightNote -ErrorAction SilentlyContinue)) { Add-XiaoxiFlightNote "cleanup.result" @{ phase = $phase; stage = [string]$stage; reason = [string]$reason } }
   $result = @{ ok = [bool]$ok; stage = [string]$stage; reason = [string]$reason; visual = $true }
   # Every stop on commit before the press: 删除 was certainly not pressed, so it may be tried again.
@@ -444,6 +444,10 @@ function Get-Popups { @(Get-WechatWindows | Where-Object { $script:baseline -not
 # Anything that breaks midway: close what this run opened and say so. After the press on commit the result is
 # unknown (never retried); before it, nothing was deleted.
 trap {
+  # The picture of the moment it broke, before anything is closed.
+  if (-not $script:stopFrameSaved -and (Get-Command Save-DeleteFrame -ErrorAction SilentlyContinue)) {
+    $script:stopFrameSaved = $true; try { Save-DeleteFrame "stop" @{ reason = "visual_script_failed" } } catch { }
+  }
   if ($script:baselineReady -and (Get-Command Get-Popups -ErrorAction SilentlyContinue)) {
     foreach ($h in @(Get-Popups)) { try { [void][XiaoxiVisualDelete]::SendMessage([IntPtr]$h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } catch { } }
   }
@@ -456,7 +460,9 @@ trap {
 # frame per step. 清理无效好友 had none, so its failures arrived with a picture taken after the card and confirm were
 # closed, never what the step decided on (浩阳, 1.3.91, 2026-12-03: 82 confirms not seen, nothing to show why).
 # Records only: nothing here reads, moves or presses anything for the delete itself.
-function Save-DeleteFrame([string]$step, $note = @{}, [switch]$Force) {
+# One frame per step, a handful per person: never dropped by the 400 ms throttle meant for screens read in a loop (the
+# confirm frame comes about 450 ms after the menu frame, dev test account 2026-12-03).
+function Save-DeleteFrame([string]$step, $note = @{}) {
   if (-not $env:XIAOXI_FLIGHT_DIR -or -not (Get-Command Save-XiaoxiFlightFrame -ErrorAction SilentlyContinue)) { return }
   try {
     $handles = @($mainHwnd) + @(if ($script:baselineReady) { Get-Popups })
@@ -471,13 +477,13 @@ function Save-DeleteFrame([string]$step, $note = @{}, [switch]$Force) {
     $note = @{ phase = $phase; popups = @($handles).Count - 1; at = @([int]$l, [int]$t) } + $note
     if ($script:lastRead) { $note.read = $script:lastRead }
     $bitmap = New-Object System.Drawing.Bitmap ([int]($r - $l)), ([int]($b - $t))
-    try { if ([XiaoxiScreenPixels]::Copy($bitmap, [int]$l, [int]$t)) { Save-XiaoxiFlightFrame ("cleanup." + $step) $bitmap $note -Force:$Force } }
+    try { if ([XiaoxiScreenPixels]::Copy($bitmap, [int]$l, [int]$t)) { Save-XiaoxiFlightFrame ("cleanup." + $step) $bitmap $note -Force } }
     finally { $bitmap.Dispose() }
   } catch { }
 }
 # Every stop closes what was opened: the picture is taken first, while the card, menu or confirm is still there.
 function Close-Opened {
-  if (-not $script:stopFrameSaved) { $script:stopFrameSaved = $true; Save-DeleteFrame "stop" -Force }
+  if (-not $script:stopFrameSaved) { $script:stopFrameSaved = $true; Save-DeleteFrame "stop" }
   foreach ($h in @(Get-Popups)) { [void][XiaoxiVisualDelete]::SendMessage([IntPtr]$h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
 }
 function Wait-For([scriptblock]$probe, [int]$ms = 3000) {
@@ -707,6 +713,8 @@ Press $item.x $item.y "confirm"
 $dialog = Find-Confirm 4000
 if (-not $dialog) { Close-Opened; Out-Result $false "confirm" "confirm_dialog_not_shown" @{ id_check = $idCheck } }
 Save-DeleteFrame "confirm" @{ by = [string]$dialog.by; button = [bool]$dialog.button; cancel = [bool]$dialog.cancel }
+# From here a stop presses 取消 before closing: the confirm frame above is its picture, not a stop frame taken after.
+$script:stopFrameSaved = $true
 if (-not $dialog.button) { if ($dialog.cancel) { Press $dialog.cancel.x $dialog.cancel.y "confirm" }; Close-Opened; Out-Result $false "confirm" "confirm_button_not_found" @{ id_check = $idCheck } }
 if (-not $confirm) {
   if ($dialog.cancel) { Press $dialog.cancel.x $dialog.cancel.y "confirm" }
