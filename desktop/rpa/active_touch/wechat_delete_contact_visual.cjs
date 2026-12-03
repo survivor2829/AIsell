@@ -203,6 +203,9 @@ $mainHwnd = [int64]$env:XIAOXI_EXPECTED_HWND
 $pid0 = [uint32]$env:XIAOXI_EXPECTED_PID
 $engine = Initialize-XiaoxiOcr
 function Out-Result($ok, $stage, $reason, $extra = @{}) {
+  # A stop that closed nothing (no card open yet) still leaves its picture, with the reason.
+  if (-not $ok -and -not $script:stopFrameSaved -and (Get-Command Save-DeleteFrame -ErrorAction SilentlyContinue)) { $script:stopFrameSaved = $true; Save-DeleteFrame "stop" @{ reason = [string]$reason; stage = [string]$stage } }
+  if (-not $ok -and (Get-Command Add-XiaoxiFlightNote -ErrorAction SilentlyContinue)) { Add-XiaoxiFlightNote "cleanup.result" @{ phase = $phase; stage = [string]$stage; reason = [string]$reason } }
   $result = @{ ok = [bool]$ok; stage = [string]$stage; reason = [string]$reason; visual = $true }
   # Every stop on commit before the press: 删除 was certainly not pressed, so it may be tried again.
   if (-not $ok -and $phase -eq "commit" -and -not $script:pressedCommit -and -not $extra.outcomeUnknown) { $result.notClicked = $true }
@@ -244,6 +247,8 @@ function Read-Lines([int]$left, [int]$top, [int]$width, [int]$height, [int]$scal
     $g = [System.Drawing.Graphics]::FromImage($big); $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
     $g.DrawImage($bitmap, 0, 0, $width * $scale, $height * $scale); $g.Dispose()
     $ocr = Read-SearchOcrBitmap $big $engine
+    # The flight record's note: what the last reading saw, so a stop shows what the decision was made on.
+    $script:lastRead = @{ rect = @($left, $top, $width, $height); lines = @($ocr.Lines | Select-Object -First 25 | ForEach-Object { [string]$_.Text }) }
     @($ocr.Lines | ForEach-Object {
       $words = @($_.Words); if (-not $words.Count) { return }
       $l = ($words | ForEach-Object { $_.BoundingRect.X } | Measure-Object -Minimum).Minimum / $scale + $left
@@ -439,6 +444,10 @@ function Get-Popups { @(Get-WechatWindows | Where-Object { $script:baseline -not
 # Anything that breaks midway: close what this run opened and say so. After the press on commit the result is
 # unknown (never retried); before it, nothing was deleted.
 trap {
+  # The picture of the moment it broke, before anything is closed.
+  if (-not $script:stopFrameSaved -and (Get-Command Save-DeleteFrame -ErrorAction SilentlyContinue)) {
+    $script:stopFrameSaved = $true; try { Save-DeleteFrame "stop" @{ reason = "visual_script_failed" } } catch { }
+  }
   if ($script:baselineReady -and (Get-Command Get-Popups -ErrorAction SilentlyContinue)) {
     foreach ($h in @(Get-Popups)) { try { [void][XiaoxiVisualDelete]::SendMessage([IntPtr]$h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } catch { } }
   }
@@ -447,7 +456,36 @@ trap {
     script_line = [int]$_.InvocationInfo.ScriptLineNumber; error_type = [string]$_.Exception.GetType().Name; error_text = ([string]$_.Exception.Message).Substring(0, [Math]::Min(200, ([string]$_.Exception.Message).Length)) } | ConvertTo-Json -Compress
   exit 0
 }
-function Close-Opened { foreach ($h in @(Get-Popups)) { [void][XiaoxiVisualDelete]::SendMessage([IntPtr]$h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } }
+# Flight record (internal profile only, XIAOXI_FLIGHT_DIR): the chat window and the windows this run opened, as one
+# frame per step. 清理无效好友 had none, so its failures arrived with a picture taken after the card and confirm were
+# closed, never what the step decided on (浩阳, 1.3.91, 2026-12-03: 82 confirms not seen, nothing to show why).
+# Records only: nothing here reads, moves or presses anything for the delete itself.
+# One frame per step, a handful per person: never dropped by the 400 ms throttle meant for screens read in a loop (the
+# confirm frame comes about 450 ms after the menu frame, dev test account 2026-12-03).
+function Save-DeleteFrame([string]$step, $note = @{}) {
+  if (-not $env:XIAOXI_FLIGHT_DIR -or -not (Get-Command Save-XiaoxiFlightFrame -ErrorAction SilentlyContinue)) { return }
+  try {
+    $handles = @($mainHwnd) + @(if ($script:baselineReady) { Get-Popups })
+    $rects = @($handles | ForEach-Object { Rect $_ } | Where-Object { ($_.Right - $_.Left) -gt 0 -and ($_.Bottom - $_.Top) -gt 0 })
+    if (-not $rects.Count) { return }
+    $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $l = [Math]::Max($screen.Left, ($rects | ForEach-Object { $_.Left } | Measure-Object -Minimum).Minimum)
+    $t = [Math]::Max($screen.Top, ($rects | ForEach-Object { $_.Top } | Measure-Object -Minimum).Minimum)
+    $r = [Math]::Min($screen.Right, ($rects | ForEach-Object { $_.Right } | Measure-Object -Maximum).Maximum)
+    $b = [Math]::Min($screen.Bottom, ($rects | ForEach-Object { $_.Bottom } | Measure-Object -Maximum).Maximum)
+    if (($r - $l) -lt 8 -or ($b - $t) -lt 8) { return }
+    $note = @{ phase = $phase; popups = @($handles).Count - 1; at = @([int]$l, [int]$t) } + $note
+    if ($script:lastRead) { $note.read = $script:lastRead }
+    $bitmap = New-Object System.Drawing.Bitmap ([int]($r - $l)), ([int]($b - $t))
+    try { if ([XiaoxiScreenPixels]::Copy($bitmap, [int]$l, [int]$t)) { Save-XiaoxiFlightFrame ("cleanup." + $step) $bitmap $note -Force } }
+    finally { $bitmap.Dispose() }
+  } catch { }
+}
+# Every stop closes what was opened: the picture is taken first, while the card, menu or confirm is still there.
+function Close-Opened {
+  if (-not $script:stopFrameSaved) { $script:stopFrameSaved = $true; Save-DeleteFrame "stop" }
+  foreach ($h in @(Get-Popups)) { [void][XiaoxiVisualDelete]::SendMessage([IntPtr]$h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+}
 function Wait-For([scriptblock]$probe, [int]$ms = 3000) {
   $stop = [Environment]::TickCount + $ms
   do { $value = & $probe; if ($value) { return $value }; Start-Sleep -Milliseconds 250 } while ([Environment]::TickCount -lt $stop)
@@ -507,6 +545,7 @@ if ($phase -eq "commit") {
   if ($env:XIAOXI_VDEL_COVER_TEST -eq "1") { Raise-Window $mainHwnd }
   $dialog = Find-Confirm 1500
   if (-not $dialog -or -not $dialog.button) { Close-Opened; Out-Result $false "commit" "confirm_dialog_gone" @{ notClicked = $true } }
+  Save-DeleteFrame "commit" @{ by = [string]$dialog.by }
   Press $dialog.button.x $dialog.button.y "commit"
   # Deleted when the confirm and the card are gone and the chat of this person is closed (its title no longer shown).
   # After the press nothing is moved: the check only looks.
@@ -530,6 +569,7 @@ if ($phase -eq "probe") {
   Out-Result $true "probe" "" @{ window = @($main.Left, $main.Top, $mw, $mh); band = $band; dots = @($dots | ForEach-Object { "$($_.x),$($_.y)" });
     lines = @($right | Select-Object -First 25 | ForEach-Object { "$([int]$_.left),$([int]$_.top) $($_.text) like:$((Like $_.text '查找聊天内容'))" }) }
 }
+Save-DeleteFrame "start"
 # 1. The chat's "…" (聊天信息): the rightmost three dots in the band of the chat title, unless the panel is open.
 $script:panelReads = 0; $script:panelLines = 0
 $panelProbe = { $lines = @(Read-Lines ($main.Left + [int]($mw * 0.55)) $main.Top ([int]($mw * 0.45)) $mh); $script:panelReads++; $script:panelLines = $lines.Count
@@ -555,6 +595,7 @@ for ($try = 0; -not $panel -and $try -lt 2; $try++) {
   $panel = Wait-For $panelProbe 4000
 }
 if (-not $panel) { Close-Opened; Out-Result $false "member" "chat_info_panel_not_shown" @{ presses = $script:panelPresses; reads = $script:panelReads; last_line_count = $script:panelLines } }
+Save-DeleteFrame "panel" @{ presses = @($script:panelPresses).Count }
 
 # 2. The one member: the avatar left of 添加 on its row (its label is too small to read reliably; who it is is
 # checked on the card). A group's panel lists group settings and is refused.
@@ -631,6 +672,7 @@ $idCheck = @{ id_label_kind = $(if ($idLine) { "inline" } else { "none" }); id_v
 $idCheck.id_check_state = if (-not $wechatId) { "no_stored_id" } elseif ($idCheck.same_ignoring_case) { "matched" } elseif ($shownId) { "mismatch" } elseif ($uniqueName) { "degraded_unread" } else { "unread" }
 # A 微信号 read on the card that differs is another person (or a misreading): always stop, a delete cannot be undone.
 $idCheck.line_reader = [bool]$idCheck_line
+Save-DeleteFrame "card" @{ name_shown = [bool]$nameShown; id_check_state = [string]$idCheck.id_check_state; card_lines = @($cardLines | Select-Object -First 25 | ForEach-Object { [string]$_.text }) }
 if (-not $nameShown -and $idCheck.id_check_state -ne "matched") { Close-Opened; Out-Result $false "profile" "chat_title_mismatch" @{ id_check = $idCheck } }
 if ($idCheck.id_check_state -eq "mismatch") { Close-Opened; Out-Result $false "profile" "profile_wechat_id_mismatch" @{ id_check = $idCheck } }
 if ($idCheck.id_check_state -eq "unread") { Close-Opened; Out-Result $false "profile" "profile_wechat_id_unreadable" @{ id_check = $idCheck } }
@@ -664,11 +706,15 @@ if (-not $item) {
   if (-not $ai -or -not $ai.ok -or -not $ai.points.main) { Close-Opened; Out-Result $false "menu" "delete_menu_item_not_found" @{ id_check = $idCheck } }
   $item = $ai.points.main
 }
+Save-DeleteFrame "menu"
 Press $item.x $item.y "confirm"
 
 # 5. The confirm names this person; it is left open for commit (or cancelled on a look-only run).
 $dialog = Find-Confirm 4000
 if (-not $dialog) { Close-Opened; Out-Result $false "confirm" "confirm_dialog_not_shown" @{ id_check = $idCheck } }
+Save-DeleteFrame "confirm" @{ by = [string]$dialog.by; button = [bool]$dialog.button; cancel = [bool]$dialog.cancel }
+# From here a stop presses 取消 before closing: the confirm frame above is its picture, not a stop frame taken after.
+$script:stopFrameSaved = $true
 if (-not $dialog.button) { if ($dialog.cancel) { Press $dialog.cancel.x $dialog.cancel.y "confirm" }; Close-Opened; Out-Result $false "confirm" "confirm_button_not_found" @{ id_check = $idCheck } }
 if (-not $confirm) {
   if ($dialog.cancel) { Press $dialog.cancel.x $dialog.cancel.y "confirm" }

@@ -33,6 +33,17 @@ const WECHAT_MODULES = /wechat|active_touch|auto_reply|moments|contact_sync/;
 // happening on one computer, which suggests it is a bug after all.
 const ENVIRONMENT_REPEAT_LIMIT = 5;
 const ATTACHMENT_NAME = /^[a-z0-9][a-z0-9_.-]{0,140}\.(png|jpg|json)$/;
+// A page's work logs under more than its own module: 清理无效好友 on the touch page logs as
+// wechat_workflow and the WeChat steps as wechat_adapter. A 吐槽 from the touch page about it found
+// nothing under active_touch and went without evidence (浩阳, 1.3.91, 2026-12-03).
+const WECHAT_SHARED = ["wechat_adapter", "wechat_workflow", "line_ocr"];
+const RELATED_MODULES = Object.freeze({
+  active_touch: WECHAT_SHARED,
+  auto_reply: WECHAT_SHARED,
+  moments: WECHAT_SHARED,
+  contact_sync: ["wechat_adapter", "line_ocr"],
+  wechat_workflow: ["active_touch", "moments", "wechat_adapter", "line_ocr"]
+});
 
 function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; } }
 function text(value, limit) { return typeof value === "string" ? value.slice(0, limit) : ""; }
@@ -444,7 +455,10 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
       .filter(capsule => capsule && Date.parse(capsule.lastSeenAt) >= since).sort((a, b) => Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt));
     const byTask = taskId ? known.filter(capsule => capsule.taskId === taskId || Object.values(capsule.context || {}).includes(taskId)) : [];
     const byModule = known.filter(capsule => !module || capsule.module === module);
-    return [...new Set([...byTask, ...byModule].map(capsule => capsule.id))].slice(0, 5);
+    // Then the modules the page's work also logs under, newest first.
+    const family = new Set((Object.hasOwn(RELATED_MODULES, module) ? RELATED_MODULES[module] : []) || []);
+    const byFamily = known.filter(capsule => family.has(capsule.module));
+    return [...new Set([...byTask, ...byModule, ...byFamily].map(capsule => capsule.id))].slice(0, 5);
   }
 
   function start() {

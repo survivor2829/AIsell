@@ -420,6 +420,30 @@ function checkLabelReading(script) {
   await deleteWechatContact(person, { confirm: false, uniqueName: true, focus, visualOnly: true, titleCheck: async () => ({ ok: false }), runner: async () => ({ ok: false, reason: "x" }),
     opener: async (query, context) => { searches.push([context.searchQueryType, context.searchFallbackReason]); return searches.length === 1 ? { ok: false, reason: "search_result_identity_unverified" } : { ok: false, reason: "y" }; } });
   assert.deepEqual(searches, [["wechat_id", ""], ["name_fallback", "wechat_id_unverified"]]);
+  // 浩阳 1.3.91 (2026-12-03): a person the search could not find reported the reason alone. The search's own reading
+  // comes back now, plain identifiers and counts only, and reaches the failure log under readable keys.
+  const missed = await deleteWechatContact(person, { confirm: false, uniqueName: true, focus, visualOnly: true, titleCheck: async () => ({ ok: true }), runner: async () => ({ ok: false, reason: "x" }),
+    opener: async (query, context) => ({ ok: false, reason: "exact_search_result_not_found", searchQueryType: context.searchQueryType,
+      diagnostics: { rule_id: "search-r015", candidate_count: 0, visual_candidate_count: 3, ocr_ok: true, query: "must not travel" } }) });
+  assert.deepEqual([missed.reason, missed.searchRule, missed.searchCandidates, missed.searchVisualCandidates, missed.searchOcrOk, missed.searchQueryType],
+    ["exact_search_result_not_found", "search-r015", 0, 3, true, "name_fallback"]);
+  assert.ok(!JSON.stringify(missed).includes("must not travel"), "the query never travels");
+  // A search script that failed outright has rule_id at the top level, its reading in searchEvidence and no query type.
+  const broken = await deleteWechatContact(person, { confirm: false, uniqueName: true, focus, visualOnly: true, titleCheck: async () => ({ ok: true }), runner: async () => ({ ok: false, reason: "x" }),
+    opener: async () => ({ ok: false, reason: "wechat_user_active", rule_id: "wx1-r031", searchEvidence: { candidate_count: 2, ocr_ok: false } }) });
+  assert.deepEqual([broken.reason, broken.searchRule, broken.searchCandidates, broken.searchOcrOk, broken.searchQueryType],
+    ["wechat_user_active", "wx1-r031", 2, false, "wechat_id"]);
+  const { evidenceOf: seenBy } = require("./touch-cleanup.cjs");
+  assert.deepEqual(Object.fromEntries(Object.entries(seenBy(missed)).filter(([key]) => key.startsWith("search_"))),
+    { search_rule_kind: "search-r015", search_candidate_count: 0, search_visual_candidate_count: 3, search_ocr_ok: true, search_query_type: "name_fallback" });
+  const { VISUAL_DELETE_SCRIPT: framed } = require("../../rpa/active_touch/wechat_delete_contact_visual.cjs");
+  for (const step of ["start", "panel", "card", "menu", "confirm", "commit"]) assert.match(framed, new RegExp(`Save-DeleteFrame "${step}"`, "u"), `a frame at ${step}`);
+  // Every step frame keeps its picture (the 400 ms throttle dropped the confirm, ~450 ms after the menu frame); a crash
+  // takes its picture before closing; once the confirm frame is taken, a cancel is not followed by a stop frame.
+  assert.match(framed, /Save-XiaoxiFlightFrame \("cleanup\." \+ \$step\) \$bitmap \$note -Force \}/u, "step frames are never throttled");
+  assert.match(framed, /trap \{\s*\n[^\n]*\n\s*if \(-not \$script:stopFrameSaved[^\n]*\n[^\n]*Save-DeleteFrame "stop"/u, "a crash leaves its picture");
+  assert.match(framed, /Save-DeleteFrame "confirm"[^\n]*\n(?:#[^\n]*\n)?\$script:stopFrameSaved = \$true\n/u, "the confirm frame stands for a cancelled confirm");
+  assert.match(framed, /function Close-Opened \{\s*\n\s*if \(-not \$script:stopFrameSaved\)[^\n]*Save-DeleteFrame "stop"/u, "the picture of a stop is taken before what was opened is closed");
   assert.equal(forced.result.deleted, true); assert.equal(forced.result.visual, true); assert.equal(forced.result.idCheck.id_check_state, "matched");
   const fallback = await run({ uia: { ok: false, stage: "open", reason: "search_box_not_found" }, options: { visualOnly: false } });
   assert.deepEqual(fallback.calls, ["uia:open", "open:wechat_id", "title", "visual:prepare", "visual:commit"], "no UIA tree: the screen is read instead");

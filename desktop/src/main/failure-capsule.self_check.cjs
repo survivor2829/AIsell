@@ -462,8 +462,28 @@ async function earlyTouchPauseFilesItsOwnCapsule() {
   t.capsules.stop();
 }
 
+// 浩阳 1.3.91 (2026-12-03): a 吐槽 from the touch page about 清理无效好友 carried no capsule, because the
+// cleanup logs as wechat_workflow and the search for evidence asked for active_touch only.
+async function feedbackFromAPageFindsItsWorkUnderSharedModules() {
+  const t = fixture("related");
+  t.capsules.start();
+  t.logger.event("wechat_workflow", "contact_cleanup.person_failed", { stage: "confirm", reason: "confirm_dialog_not_shown" }, { level: "error", code: "confirm_dialog_not_shown" });
+  t.logger.event("content_engine", "task_terminal", { task_id: "task_9" }, { level: "error", code: "render_failed" });
+  await new Promise(resolve => setTimeout(resolve, 60));
+  const cleanup = t.files().find(capsule => capsule.code === "confirm_dialog_not_shown");
+  const video = t.files().find(capsule => capsule.code === "render_failed");
+  assert.ok(cleanup && video);
+  assert.deepEqual(t.capsules.related({ module: "active_touch" }), [cleanup.id], "a touch-page 吐槽 carries the cleanup's capsule, not a video failure");
+  assert.ok(t.capsules.related({ module: "moments" }).includes(cleanup.id), "WeChat pages share the WeChat workflow's capsules");
+  assert.deepEqual(t.capsules.related({ module: "content_engine" }), [video.id], "a video 吐槽 stays with video failures");
+  // A page name is any string: one named like an Object key still gets an answer, never a thrown lookup.
+  assert.deepEqual(t.capsules.related({ module: "constructor" }), [], "an unknown page has no shared modules");
+  t.capsules.stop();
+}
+
 (async () => {
   await logFailureBecomesOneCapsuleWithItsSteps();
+  await feedbackFromAPageFindsItsWorkUnderSharedModules();
   await earlyTouchPauseFilesItsOwnCapsule();
   await longTrailsNeverCostTheScreenshots();
   await engineJournalAndTaskLogMergeIntoOneCapsule();
