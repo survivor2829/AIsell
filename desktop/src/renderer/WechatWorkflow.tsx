@@ -245,7 +245,7 @@ export function workflowStatusText(state: WorkflowState) {
     const next = state.tasks.find((item) => item.id === state.nextTaskId);
     return next ? `正在继续${TASK_LABELS[next.type]}` : "正在继续执行";
   }
-  return state.replyEnabled !== false && state.recipients.length ? "监听新消息" : "正在整理本轮结果";
+  return state.replyEnabled === true && state.recipients.length ? "监听新消息" : "正在整理本轮结果";
 }
 
 const TASK_ERROR_LABELS: Record<string, string> = {
@@ -388,7 +388,7 @@ function formatTaskTime(task: WorkflowTask) {
 
 export function hasRunnablePlan(state: WorkflowState) {
   return state.tasks.some((task) => task.status === "pending" && !task.accountMismatch)
-    || (state.replyEnabled !== false && state.recipients.length > 0);
+    || (state.replyEnabled === true && state.recipients.length > 0);
 }
 
 export type WorkflowView = "start" | "history" | "tasks";
@@ -498,7 +498,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
         : executionDetail || (next ? `下一项：${next.title}`
           : current ? "正在执行本轮已安排任务"
             : waitingForSchedule ? "到达已安排的时间后继续执行"
-              : state.replyBackoff ? state.replyStatus : state.replyError || state.replyStatus || (state.replyEnabled === false ? "自动回复未开启" : "正在准备自动回复"));
+              : state.replyBackoff ? state.replyStatus : state.replyError || state.replyStatus || (state.replyEnabled !== true ? "自动回复未开启" : "正在准备自动回复"));
 
   useEffect(() => {
     if (editor) editorAnchor.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -724,7 +724,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
     {notice && <div className="workflow-notice" role="status"><Check size={16} />{notice}</div>}
     {savedPlannedTask && !state.enabled && <div className="workflow-ready-start" role="status">
       <div><strong>已安排：{savedPlannedTask.title || TASK_LABELS[savedPlannedTask.type]}</strong><p>{savedPlannedTask.type === "touch"
-        ? `本项会依次触达 ${savedPlannedTask.progress.total} 位客户${state.replyEnabled !== false ? "，并继续监听接待范围内的新消息" : ""}。`
+        ? `本项会依次触达 ${savedPlannedTask.progress.total} 位客户${state.replyEnabled === true ? "，并继续监听接待范围内的新消息" : ""}。`
         : `本项会执行 ${savedPlannedTask.progress.total} ${savedPlannedTask.type === "interact" ? "条互动" : "条发布"}。`} 启动后会按顺序处理当前可执行任务。</p></div>
       <button type="button" className="primary-button" data-xiaoxi-workflow-start onClick={() => api && void run(() => api.start())} disabled={busy}>启动已安排任务<Play size={16} /></button>
     </div>}
@@ -954,7 +954,7 @@ export function WorkflowRecipients({ workflow, contacts = [] }: { workflow: Work
       {!addOpen && filtered.length > limit && <button type="button" className="text-button" onClick={() => setLimit((value) => value + 50)}>显示更多</button>}
     </>}
     {excluded > 0 && <p className="reply-scope-note">{excluded} 位客户因重名或资料变化暂不自动回复。</p>}
-    <label className="workflow-check reply-scope-toggle"><input type="checkbox" checked={state.replyEnabled !== false} disabled={busy || state.enabled || state.phase === "pausing"} onChange={(event) => window.xiaoxiWorkflow && void run(() => window.xiaoxiWorkflow!.setReplyEnabled(event.target.checked))} />全部任务完成或跳过后，开启自动回复</label>
+    <label className="workflow-check reply-scope-toggle"><input type="checkbox" checked={state.replyEnabled === true} disabled={busy || state.enabled || state.phase === "pausing"} onChange={(event) => window.xiaoxiWorkflow && void run(() => window.xiaoxiWorkflow!.setReplyEnabled(event.target.checked))} />全部任务完成或跳过后，开启自动回复</label>
   </section>;
 }
 

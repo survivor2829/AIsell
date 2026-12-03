@@ -36,6 +36,7 @@ async function checkRecipientsFollowContactSync() {
     executors: {}
   });
   await control.addRecipients(["wxid_customer"]);
+  await control.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await control.start();
   await control.tick();
   fs.mkdirSync(path.join(rootDir, "touch"), { recursive: true });
@@ -64,6 +65,7 @@ async function checkLiveAccountGate() {
     executors: {}
   });
   await control.addRecipients(["customer"]);
+  await control.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await control.start();
   await control.tick();
   assert.equal(replies, 1, "the synced account still logged in keeps replying");
@@ -86,6 +88,7 @@ async function checkLiveAccountGate() {
     executors: {}
   });
   await switched.addRecipients(["customer"]);
+  await switched.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await switched.start();
   await switched.tick();
   assert.equal(replies, 0, "a switched WeChat account must not receive automatic replies");
@@ -105,6 +108,7 @@ async function checkLiveAccountGate() {
     executors: {}
   });
   await unreadable.addRecipients(["customer"]);
+  await unreadable.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await unreadable.start();
   await unreadable.tick();
   assert.equal(replies, 1, "an unreadable account check does not halt the workflow");
@@ -1849,7 +1853,7 @@ async function checkRetryAndContinueIpc() {
       executors: { touch }, ...(reply ? { reply: replyExecutor } : {}) };
     const setup = createWechatWorkflowController(options);
     for (const row of rows) await setup.addTask({ type: "touch", title: row.title, payload: { contactIds: [`${row.title}-contact`], script: "test" } });
-    if (reply) await setup.addRecipients(["reply-contact"]);
+    if (reply) { await setup.addRecipients(["reply-contact"]); await setup.setReplyEnabled(true); } // auto reply is off by default (2026-12-03)
     await setup.dispose();
     const stateFile = path.join(rootDir, "wechat_workflow", "state.json");
     const stored = JSON.parse(fs.readFileSync(stateFile, "utf8"));
@@ -2328,6 +2332,7 @@ async function checkFailedRetryRecoveryGuards() {
     for (const row of rows) await setup.addTask({ type: "touch", title: row.title,
       payload: { contactIds: [`${row.title}-contact`], script: "test" } });
     await setup.addRecipients(["r"]);
+    await setup.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
     await setup.dispose();
     const stateFile = path.join(rootDir, "wechat_workflow", "state.json");
     const stored = JSON.parse(fs.readFileSync(stateFile, "utf8"));
@@ -2570,6 +2575,7 @@ async function checkWorkflowDiagnostics() {
   await assert.rejects(control.start(), /没有待执行任务/);
   assert.equal(events.at(-1).reason, "no_pending_work");
   await control.addRecipients(["private-customer"]);
+  await control.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await control.start();
   const beforeIdle = events.length;
   await control.tick(); await control.tick();
@@ -2844,6 +2850,7 @@ async function checkRealReplyWorkflowRecovery() {
     assert.equal(accountEvents.find((event) => event.name === "reply.enroll_excluded")?.code, "workflow_account_changed",
       "enrollment diagnostics must use the actual exclusion cause");
     await accountController.dispose();
+    await controller.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
     await controller.start();
     await controller.tick();
     await controller.tick();
@@ -2894,6 +2901,7 @@ async function checkReplyFailureDiagnosticsAcrossRuns() {
   try {
     await controller.addTask({ type: "touch", scheduledAt: "2026-07-15T11:00:00+08:00",
       payload: { contactIds: [contact.id], script: "private-script" } });
+    await controller.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
     await controller.start();
     await controller.tick();
     await controller.tick();
@@ -2939,6 +2947,9 @@ async function checkControlSnapshotAndPauseTrace() {
       pauseWorkflow: async () => { if (rejectPause) throw new Error("pause_failed"); }
     }
   });
+  // Auto reply is off until the user turns it on (user 2026-12-03: "自动回复……直接默认不开启").
+  assert.equal(controller.status().replyEnabled, false, "auto reply starts off");
+  await controller.setReplyEnabled(true);
   await controller.addRecipients(["private-customer"]);
   const stateFile = path.join(rootDir, "wechat_workflow", "state.json");
   const priorState = fs.existsSync(stateFile) ? fs.readFileSync(stateFile, "utf8") : null;
@@ -3105,6 +3116,7 @@ async function main() {
   const replyOnly = createWechatWorkflowController(replyOptions);
   await assert.rejects(replyOnly.addRecipients(["unknown"]), /联系人无效/);
   await replyOnly.addRecipients(["selected"]);
+  await replyOnly.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   assert.equal(replyOnly.status().tasks.length, 0, "Reply-only setup must not invent a touch task");
   assert.equal(replyOnly.status().enabled, false, "Saving recipients must not start messaging");
   await replyOnly.dispose();
@@ -3229,7 +3241,9 @@ async function main() {
     } }
   });
   await scheduled.addRecipients(["reply-contact"]);
+  await scheduled.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await scheduled.addTask({ type: "publish", scheduledAt: new Date(2026, 8, 4, 11, 0).toISOString(), payload: { content: "future" } });
+  await scheduled.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await scheduled.start(); await scheduled.tick();
   assert.equal(scheduledReplyCalls, 0, "a future planned task must finish before automatic reply");
   scheduledClock = new Date(2026, 8, 4, 11, 0);
@@ -3340,6 +3354,7 @@ async function main() {
     }
   });
   await localAttention.addRecipients(["reply-contact"]);
+  await localAttention.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   const localBlocked = await localAttention.addTask({ type: "interact", title: "local-block", payload: { maxPosts: 1 } });
   const localNext = await localAttention.addTask({ type: "publish", title: "still-runnable", payload: { content: "test" } });
   await localAttention.start(); await localAttention.tick();
@@ -3368,6 +3383,7 @@ async function main() {
     } }
   });
   await globalAttention.addRecipients(["reply-contact"]);
+  await globalAttention.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await globalAttention.addTask({ type: "interact", payload: { maxPosts: 1 } });
   await globalAttention.start(); await globalAttention.tick();
   // Unattended: an unknown interaction outcome skips that task (never redone) and the run goes on.
@@ -3399,6 +3415,7 @@ async function main() {
   const brokenPayloadFile = path.join(brokenPayloadRoot, "touch", "planned_tasks", `${brokenPayloadTask.task.id}.json`);
   fs.writeFileSync(brokenPayloadFile, "{invalid-json");
   const brokenPayload = createWechatWorkflowController(brokenPayloadOptions);
+  await brokenPayload.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await brokenPayload.start(); await brokenPayload.tick();
   const brokenPayloadStatus = brokenPayload.status();
   const brokenPayloadRow = brokenPayloadStatus.tasks.find((task) => task.id === brokenPayloadTask.task.id);
@@ -3434,6 +3451,7 @@ async function main() {
     } }
   });
   await dailyPayload.addRecipients(["reply-contact"]);
+  await dailyPayload.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   const dailyPayloadTask = await dailyPayload.addTask({
     type: "interact",
     repeat: "daily",
@@ -3483,6 +3501,7 @@ async function main() {
     } }
   });
   await cooldown.addRecipients(["reply-contact"]);
+  await cooldown.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await cooldown.addTask({ type: "touch", payload: { contactIds: ["a", "b"], script: "test" } });
   await cooldown.addTask({ type: "interact", payload: { maxPosts: 1 } });
   await cooldown.start(); await cooldown.tick();
@@ -3520,6 +3539,7 @@ async function main() {
     } }
   });
   await attention.addRecipients(["reply-contact"]);
+  await attention.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await attention.addTask({ type: "touch", title: "blocked", payload: {} });
   await attention.addTask({ type: "touch", title: "must-wait", payload: {} });
   await attention.start(); await attention.tick();
@@ -3560,6 +3580,7 @@ async function main() {
     } }
   });
   await bulkRetry.addRecipients(["reply-contact"]);
+  await bulkRetry.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   const bulkRetryTask = await bulkRetry.addTask({ type: "touch", payload: { contactIds: ["safe", "poisoned"], script: "test" } });
   await bulkRetry.start(); await bulkRetry.tick(); await bulkRetry.tick();
   // 2026-11-18: a finished touch with someone still retryable holds reply until settled.

@@ -26,11 +26,12 @@ export function WechatGettingStarted({ active, connected, aiConfigured, workflow
   };
   useEffect(() => { void refresh(); }, [active]);
   const taskType = choice === "touch" ? "touch" : momentsType;
-  const needsExpert = choice === "reply";
+  // Auto reply runs on built-in general wording until AI专家 is set up (2026-12-03): no expert step is required.
+  const needsExpert = false;
   const saved = choice === "reply"
-    ? workflow.state.replyEnabled !== false && workflow.state.recipients.length > 0
+    ? workflow.state.replyEnabled === true && workflow.state.recipients.length > 0
     : workflow.state.tasks.some(task => task.type === taskType && task.status === "pending" && !task.accountMismatch);
-  const needsAiConnection = needsExpert && !aiConfigured;
+  const needsAiConnection = choice === "reply" && !aiConfigured;
   const ready = connected && !needsAiConnection && (!needsExpert || expertReady) && saved;
   const step = !connected ? "连接微信" : needsAiConnection ? "查看服务状态" : needsExpert && !expertReady ? "建立您的AI专家" : !saved ? choice === "reply" ? "选择回复联系人" : "填写任务并保存" : "确认后启动";
   const go = () => { if (!connected) onOpen("contact-sync"); else if (needsAiConnection) onOpen("diagnostics"); else if (needsExpert && !expertReady) onOpen("expert"); else if (choice === "reply") onOpen("reply"); else onEditor(taskType); };

@@ -11,12 +11,25 @@ function codedError(code, message) {
   return error;
 }
 
+// Used until the user sets up AI专家 (user 2026-12-03: "内置自动回复的话术……直接设置一个默认通用的就行了"). It knows
+// nothing about the business, so it never states prices, specs or promises: it answers politely, asks what the person
+// needs and says a colleague will follow up with the details.
+const DEFAULT_EXPERT_RULES = [
+  "你是这家公司的客服助理，用微信和客户聊天。",
+  "语气亲切、简短、口语化，每次回复不超过两三句话，不用表格和列表。",
+  "不报价格、不说具体参数和库存、不承诺发货时间、优惠或售后条款；这些问题统一说“这个我让同事稍后给您详细回复”。",
+  "客户问的问题不清楚时，先问清对方想了解什么（比如用在什么场地、大概需要多少台）。",
+  "客户只是打招呼或说谢谢，就礼貌回应，不追问。",
+  "不确定的事一律不编造。"
+].join("\n");
+const DEFAULT_BUSINESS_KNOWLEDGE = "暂未提供具体业务资料。涉及产品、价格、参数、合作方式的问题，都请转给同事稍后详细回复。";
+
 function expertDocuments(store) {
   const expert = store?.read?.();
   const expertRules = String(expert?.expertRules?.text || "").trim();
   const businessKnowledge = String(expert?.businessKnowledge?.text || "").trim();
   if (expert?.ready !== true || !expertRules || !businessKnowledge) {
-    throw codedError("AI_EXPERT_NOT_READY", "请先在 AI专家 中补齐专家规则和业务知识");
+    return { expertRules: DEFAULT_EXPERT_RULES, businessKnowledge: DEFAULT_BUSINESS_KNOWLEDGE, builtIn: true };
   }
   return { expertRules, businessKnowledge };
 }
