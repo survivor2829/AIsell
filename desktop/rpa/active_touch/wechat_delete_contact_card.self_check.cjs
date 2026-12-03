@@ -22,13 +22,19 @@ const cases = {
   wrapped: [line("长沙骏晴t8杨高见", 1281, 153), line("15116497065", 1281, 180), line("昵称：杨高见15116497065", 1281, 212, 16),
     line("微信号：wxid_h09coiiaj8gw", 1281, 234, 16), line("22", 1341, 254, 16), line("地区：湖南长沙", 1281, 275, 16)],
   // 连云港港口集团LT590吴 with the person icon read as one more character at its end.
-  icon: [line("连云港港口集团LT", 1281, 153), line("590吴&", 1281, 180)],
+  icon: [line("连云港港口集团LT", 1281, 154), line("590吴&", 1283, 183), line("昵称：月满西", 1282, 215, 14), line("微信号：wxid_v6e5u25ycfn", 1281, 236, 16)],
+  // 浩阳's frames as read: the chat list left of the card on the name's row, 昵称 misread as 坭称 / 日尼称.
+  fieldWrapped: [line("长沙骏晴t8杨高见", 1281, 155, 19), line("长沙捘,」", 1097, 172, 15), line("15116497065", 1283, 183, 15),
+    line("日尼称:杨见15116497065", 1282, 215, 14), line("找聊天「", 1107, 236, 16), line("微信号:wxidh09coiiaj8gw", 1281, 236, 16)],
+  fieldMisread: [line("雅颂居T7刘工", 1281, 154, 18), line("坭称:芳成", 1282, 188, 14), line("微信号:lkl3702070643", 1281, 210, 14)],
+  // A card read without any label row: nothing to place the name by.
+  noLabels: [line("雅颂居T7刘工", 1281, 153)],
   // The name on one line (雅颂居T7刘工), and a card of somebody else.
   single: [line("雅颂居T7刘工", 1281, 153), line("微信号：lkl3702070643", 1281, 216, 16)],
   // The nickname line right below the name, its colon not read.
   nickname: [line("雅颂居T7刘工", 1281, 153), line("昵称芳成", 1281, 176, 16)],
   // Two lines far apart are not one name.
-  apart: [line("长沙骏晴t8杨高见", 1281, 153), line("15116497065", 1281, 300)],
+  apart: [line("长沙骏晴t8杨高见", 1281, 153), line("微信号：abc", 1281, 216, 16), line("15116497065", 1281, 300)],
   // Review 2026-12-03, each a card of another person: a name plus one character on its own line, a name going on after
   // a colon.
   plusOne: [line("长沙骏晴t8杨高见", 1281, 153), line("5", 1281, 180), line("昵称：若", 1281, 212, 16)],
@@ -37,6 +43,9 @@ const cases = {
   // label on the card of 李四.
   labelWord: [line("朋友圈达人小王", 1281, 153), line("15116497065", 1281, 180), line("昵称：小王", 1281, 212, 16)],
   nickApart: [line("李四", 1281, 153), line("昵称：", 1281, 180, 16), line("张三", 1326, 180, 16)],
+  // Fourth review: the label misread (呢称), and another label (个性签名) lower down with nothing above the value.
+  nickMisread: [line("李四", 1281, 153), line("呢称：", 1281, 180, 16), line("张三", 1326, 180, 16)],
+  signApart: [line("李四", 1281, 153), line("微信号：abc", 1281, 180, 16), line("个性签名", 1281, 260, 16), line("张三", 1400, 260, 16)],
   // A line under the 微信号 one row further down (a region value read without its label) is not its end.
   farTail: [line("张三", 1281, 153), line("微信号：abc", 1281, 216, 16), line("22", 1341, 252, 16)],
 };
@@ -68,6 +77,11 @@ const script = [
     labelWordWhole = Test-NameOnCard $labelWord (Core '朋友圈达人小王15116497065')
     labelWordHalf = Test-NameOnCard $labelWord (Core '15116497065')
     nickApart = Test-NameOnCard $nickApart (Core '张三')
+    fieldWrapped = Test-NameOnCard $fieldWrapped (Core '长沙骏晴t8杨高见15116497065')
+    fieldMisread = Test-NameOnCard $fieldMisread (Core '雅颂居T7刘工')
+    noLabels = Test-NameOnCard $noLabels (Core '雅颂居T7刘工')
+    nickMisread = Test-NameOnCard $nickMisread (Core '张三')
+    signApart = Test-NameOnCard $signApart (Core '张三')
     farTail = Get-IdTail $farTail ($farTail | Where-Object { $_.text -like '微信号*' })
   }
   $out | ConvertTo-Json -Compress`
@@ -101,6 +115,13 @@ assert.equal(out.tailNotExact, "wxid_h09coiiaj8gw", "a tail that does not make e
 assert.equal(out.labelWordWhole, true, "a name starting with 朋友圈 is still one name");
 assert.equal(out.labelWordHalf, false, "its second line is not a name of its own");
 assert.equal(out.nickApart, false, "a 昵称 value elsewhere on the card is not the name");
+assert.equal(out.fieldWrapped, true, "浩阳's card: the chat list left of the name does not hide it");
+assert.equal(out.fieldMisread, true, "浩阳's card: 昵称 read as 坭称 is a label, not the name's second line");
+assert.equal(out.noLabels, false, "a card read without a label row shows no name");
+assert.equal(out.nickMisread, false, "nor when OCR misreads the label");
+assert.equal(out.signApart, false, "nor a value of another label lower down");
+// At commit the vision model is asked only about the confirm prepare checked.
+assert.match(VISUAL_DELETE_SCRIPT, /if \(\$phase -eq "commit" -and \[string\]\$h -ne \[string\]\$env:XIAOXI_VDEL_CONFIRM_HWND\) \{ return \$dialog \}\r?\n  Uncover \$h/u);
 assert.equal(out.farTail, "", "a line a row further down is not the 微信号's end");
 // The shape alone never decides: it counts only beside the name on the card.
 // Never where the 微信号 alone must decide (REQUIRE_ID: the title not confirmed, or a row from a near 微信号).

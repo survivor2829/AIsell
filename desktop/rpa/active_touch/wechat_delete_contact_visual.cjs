@@ -244,7 +244,9 @@ $coreName = Core $name
 # longer name) is not it (second review 2026-12-03). The card is read with a margin, so text beside it (the chat's side
 # panel, a desktop icon) does not count. Only a name on one line may carry one more character at its end, the person
 # icon read as a letter.
-$script:cardLabel = '^(昵称|微信号|地区)'
+# OCR misreads the labels on customers' cards (昵称 as 坭称, 日尼称; 微信号 as 信号, 微信号.): a line reading as a word
+# ending in 称/号/区 then a colon or a dot is a label too (浩阳 1.3.96 frames).
+$script:cardLabel = '^(昵称|微信号|地区)|^(.{0,2}称|.{0,3}号|.{0,2}区)\s*[:：.]'
 function Test-Follows($upper, $lower) {
   $height = [Math]::Max(1, $upper.bottom - $upper.top)
   return ($lower.top -gt $upper.top -and $lower.top - $upper.bottom -le $height -and [Math]::Abs($lower.left - $upper.left) -le $height * 1.5 -and
@@ -253,16 +255,21 @@ function Test-Follows($upper, $lower) {
 function Test-NameOnCard($lines, [string]$core) {
   if ($core.Length -lt 2) { return $false }
   $sorted = @($lines | Where-Object { $_ -and $_.text -and (Core $_.text) } | Sort-Object { $_.top })
+  # The card's labels give its column; a card read without any label shows no name it can be checked by.
+  $labels = @($sorted | Where-Object { (Fold $_.text) -match $script:cardLabel })
+  if (-not $labels.Count) { return $false }
+  $column = @($labels | ForEach-Object { $_.left } | Sort-Object)[0]
+  $firstLabel = @($labels | ForEach-Object { $_.top } | Sort-Object)[0]
   foreach ($start in $sorted) {
     $startHeight = [Math]::Max(1, $start.bottom - $start.top)
     # Nothing with letters above it in its column (the "…" beside the name is no letter).
     $above = @($sorted | Where-Object { -not [object]::ReferenceEquals($_, $start) -and $_.bottom -le $start.top + $startHeight / 2 -and
       $_.left -lt $start.right -and $_.right -gt $start.left })
     if ($above.Count) { continue }
-    # Nor a value on the row of a label (昵称：张三 read as two lines): it is that label's value, not the name.
-    $labelRow = @($sorted | Where-Object { -not [object]::ReferenceEquals($_, $start) -and (Fold $_.text) -match $script:cardLabel -and
-      $_.left -lt $start.left -and $_.top -lt $start.bottom -and $_.bottom -gt $start.top })
-    if ($labelRow.Count) { continue }
+    # And it starts in the card's label column, above the labels: the name, 昵称, 微信号 and 地区 share one left edge.
+    # A value read apart from its label (昵称：/ 张三, 个性签名 张三, a misread label) lies right of that column or below
+    # the labels; the chat list left of the card lies left of it (fourth review and 浩阳's frames, 2026-12-03).
+    if ([Math]::Abs($start.left - $column) -gt $startHeight * 1.5 -or $start.bottom -gt $firstLabel + $startHeight / 2) { continue }
     # Only the first line of a block starts one.
     if (@($sorted | Where-Object { -not [object]::ReferenceEquals($_, $start) -and (Test-Follows $_ $start) }).Count) { continue }
     $block = @($start); $last = $start
@@ -600,6 +607,9 @@ function Find-Confirm([int]$ms) {
   $h = if ($dialog) { $dialog.hwnd } else { @(Get-Popups) | Select-Object -First 1 }
   # Only a window this run opened: a 删除 on the chat window itself (multi-select bar, a message) is never asked about.
   if (-not $h -or $h -eq $mainHwnd) { return $dialog }
+  # At commit (a new process) the vision model is asked only about the very window prepare confirmed: another 删除
+  # dialog that appeared meanwhile is never pressed (fourth review 2026-12-03).
+  if ($phase -eq "commit" -and [string]$h -ne [string]$env:XIAOXI_VDEL_CONFIRM_HWND) { return $dialog }
   Uncover $h
   $r = Rect $h
   $ai = Ask-Eyes "confirm" $r.Left $r.Top ($r.Right - $r.Left) ($r.Bottom - $r.Top)
