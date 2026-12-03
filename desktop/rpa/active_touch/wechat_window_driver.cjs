@@ -2172,7 +2172,13 @@ if ($observeLocalResults) {
         $automationId = [string]$item.Current.AutomationId
         if ([string]$item.Current.ClassName -eq "mmui::XTableCell" -and -not $item.Current.IsOffscreen -and
             -not $automationId.StartsWith("search_item_function_", [StringComparison]::Ordinal)) {
-          [void]$cellHeaders.Add(@{ name = ([string]$item.Current.Name).Trim(); top = [int]$item.Current.BoundingRectangle.Top })
+          # A header cell WeChat has not laid out has an empty rectangle (top = infinity): [int] of it threw and the whole
+          # search failed as powershell_output_invalid (1.3.76 customer 2026-11-27, dev test account 2026-12-03). Such a
+          # cell is on no row of the list, so it is no section header for any row.
+          $headerTop = [double]$item.Current.BoundingRectangle.Top
+          if (-not [double]::IsInfinity($headerTop) -and -not [double]::IsNaN($headerTop)) {
+            [void]$cellHeaders.Add(@{ name = ([string]$item.Current.Name).Trim(); top = [int]$headerTop })
+          }
           continue
         }
         if ([string]$item.Current.ClassName -eq "mmui::SearchContentCellView" -and -not $item.Current.IsOffscreen) {

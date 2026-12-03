@@ -135,4 +135,9 @@ assert.equal(openWechatSearchResult("wx_test", { ...identity, runner: fallback }
 // The script refuses a second same-named row, also one that arrives once the list stands still.
 // Twice for a second same-named row, once for the group check.
 assert.equal((DELETE_SCRIPT.match(/XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1"/g) || []).length, 3);
+// A section header WeChat has not laid out has top = infinity; [int] of it threw and failed the whole search as
+// powershell_output_invalid (1.3.76 customer 2026-11-27, dev test account 2026-12-03). Never cast an unchecked top.
+const searchSource = require("node:fs").readFileSync(require("node:path").join(__dirname, "wechat_window_driver.cjs"), "utf8").split("const SEARCH_SCRIPT = `")[1].split("`;")[0];
+assert.ok(!/cellHeaders\.Add\([^\n]*\[int\]\$item\.Current\.BoundingRectangle/u.test(searchSource), "a header's top is checked before it is cast");
+assert.match(searchSource, /IsInfinity\(\$headerTop\)[^\n]*IsNaN\(\$headerTop\)[\s\S]{0,200}cellHeaders\.Add/u, "an empty header rectangle is skipped");
 console.log("wechat UI Automation open self-check passed: clean unique opens taken (name searches only under 联系人/最常使用, 308 layouts with and without wrapped rows, cut-short sections and groups refused), everything else falls back");
