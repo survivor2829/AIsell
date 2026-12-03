@@ -22,7 +22,9 @@ const DIGITAL_HUMAN_CHANNELS = Object.freeze(Object.fromEntries([
 
 // 失败时上报的操作：写稿/润色、出片、配音和数字人生成、封面。
 const REPORTED_OPERATIONS = new Set(['reference-write-script', 'reference-viral-pipeline-start', 'reference-viral-pipeline-start-script', 'reference-viral-pipeline-retry',
-  'reference-prepare', 'reference-confirm', 'reference-resume', 'reference-train', 'reference-cover-generate', 'reference-quote', 'reference-import-video']);
+  'reference-prepare', 'reference-confirm', 'reference-resume', 'reference-train', 'reference-cover-generate', 'reference-quote', 'reference-import']);
+// 填写、选择没过关（缺视频、没确认本人、参数不对）是正常提示，记为 warn，不生成问题包；额度用完、超预算这类“出不来”照样上报。
+const EXPECTED_STOP = /_(?:invalid|not_found|missing|consent|required)$/u;
 function registerDigitalHumanIpc(options = {}) {
   const { ipcMain, dialog, getMainWindow = () => null } = options;
   const reference = options.referenceService || createReferenceHumanService(options);
@@ -73,7 +75,8 @@ function registerDigitalHumanIpc(options = {}) {
     provider: gatewayProvider, ffmpegPath: options.ffmpegPath || 'ffmpeg', fontFile: options.coverFontFile,
     renderCover: renderBigtypeCover, probe: (file) => probeMedia(file, options.ffmpegPath || 'ffmpeg'), resolveVideo: (videoId) => options.resolveGeneratedVideoPath?.(videoId),
     notify: options.notify || (() => {}), onChange: sendPipeline,
-    report: (details) => options.logger?.event?.('digital_human', 'pipeline_failed', details, { level: 'error', code: details.code, phase: details.step }) }) : null);
+    // Each stopped job is its own report: the job id keeps two jobs failing the same way from collapsing into one.
+    report: (details) => options.logger?.event?.('digital_human', 'pipeline_failed', details, { level: EXPECTED_STOP.test(details.code) ? 'warn' : 'error', code: details.code, phase: details.stage, dedupeKey: details.job_id }) }) : null);
   const pipelineReady = () => { if (!pipeline) throw fail('viral_pipeline_unavailable', '一键成片暂不可用，请重新打开软件。'); return pipeline; };
   const jobId = (payload) => { assertKeys(payload, ['id']); if (!JOB_ID.test(String(payload.id || ''))) throw fail('viral_job_not_found', '找不到这条一键成片任务。'); return payload.id; };
   const referenceId = (payload, extra = []) => {
@@ -229,8 +232,10 @@ function registerDigitalHumanIpc(options = {}) {
       } catch (error) {
         // 花钱或出片的操作失败要上报（用户 2026-12-03）；只是窗口、点击校验没过的不报。
         if (REPORTED_OPERATIONS.has(name) && !['digital_human_untrusted_sender', 'digital_human_click_guard_missing'].includes(error.code)) {
-          try { options.logger?.event?.('digital_human', 'operation_failed', { operation: name, code: String(error.code || 'digital_human_operation_failed').slice(0, 80), message: cleanMessage(error.message || '').slice(0, 200) },
-            { level: 'error', code: error.code || 'digital_human_operation_failed' }); } catch { /* 上报失败不影响操作 */ }
+          // Only the code goes out: the message can quote the customer's script, and the logger drops it anyway.
+          const code = String(error.code || 'digital_human_operation_failed').slice(0, 80);
+          try { options.logger?.event?.('digital_human', 'operation_failed', { action: name, code },
+            { level: EXPECTED_STOP.test(code) ? 'warn' : 'error', code, dedupeKey: name }); } catch { /* 上报失败不影响操作 */ }
         }
         return { ok: false, code: error.code || 'digital_human_operation_failed', error: cleanMessage(error.message || '操作未完成，请稍后重试。') };
       }

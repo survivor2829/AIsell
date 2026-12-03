@@ -213,8 +213,8 @@ function createViralPipeline(options) {
       save(job, { status: 'failed', error: message, final: Boolean(error.final), taskStatus: error.taskStatus || null,
         internalError: String(error.code || error.message || '').slice(0, 200) });
       // 出错上报（用户 2026-12-03：数字人出错也要上报）：停在哪一步、为什么，带进问题日报。
-      try { options.report?.({ code: String(error.code || 'viral_pipeline_failed').slice(0, 80), step: job.step, mode: job.mode, final: Boolean(error.final),
-        task_status: error.taskStatus || '', quote_cny: job.quoteMaximumCny ?? null, max_cny: job.maxCny, message: message.slice(0, 200) }); } catch { /* 上报失败不影响任务 */ }
+      try { options.report?.({ code: String(error.code || 'viral_pipeline_failed').slice(0, 80), stage: job.step, mode: job.mode, final: Boolean(error.final),
+        task_status: error.taskStatus || '', quote_cny: job.quoteMaximumCny ?? null, max_cny: job.maxCny, job_id: job.id }); } catch { /* 上报失败不影响任务 */ }
       notify('一键成片停下了', `${chars(job.item.title).slice(0, 20).join('')}：${message}`);
     }
   }

@@ -91,7 +91,7 @@ const start = (pipeline, extra = {}) => pipeline.start({ item: item('74000000000
     // 停下要上报（用户 2026-12-03）：原因代码、停在哪一步、报价和上限
     assert.equal(reports.length, 1);
     assert.deepEqual([reports[0].code, reports[0].max_cny, reports[0].quote_cny, reports[0].final], ['viral_budget', 12, 12.5, true]);
-    assert.match(reports[0].message, /上限/);
+    assert.equal(reports[0].job_id, failed.id);
     assert.match(failed.error, /超过每条 12 元的上限/, '默认上限 12 元（用户 2026-12-03）');
     assert.equal(failed.retryable, false);
     assert.equal(w.calls.prepare, 0);
