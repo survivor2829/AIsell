@@ -15,7 +15,8 @@ const take = (name) => {
   const end = source.slice(start + 1, lineEnd).trimEnd().endsWith("}") ? lineEnd : source.indexOf("\n}", start + 1) + 2;
   return source.slice(start + 1, end);
 };
-const line = (text, left, top, height = 20) => `@{ text = '${text.replace(/'/g, "''")}'; left = ${left}; top = ${top}; bottom = ${top + height}; right = ${left + 200} }`;
+// Width as the card shows it: about one line height per character (third review: fixed 200 px boxes hid a case).
+const line = (text, left, top, height = 20, width = Math.max(height, [...text].length * height)) => `@{ text = '${text.replace(/'/g, "''")}'; left = ${left}; top = ${top}; bottom = ${top + height}; right = ${left + width} }`;
 const cases = {
   // 长沙骏晴t8杨高见15116497065: the name on two lines, the 微信号 wxid_h09coiiaj8gw22 with its 22 below.
   wrapped: [line("长沙骏晴t8杨高见", 1281, 153), line("15116497065", 1281, 180), line("昵称：杨高见15116497065", 1281, 212, 16),
@@ -35,7 +36,7 @@ const cases = {
   // Second review: a name starting with a word that is a label elsewhere (朋友圈), and a 昵称 value read apart from its
   // label on the card of 李四.
   labelWord: [line("朋友圈达人小王", 1281, 153), line("15116497065", 1281, 180), line("昵称：小王", 1281, 212, 16)],
-  nickApart: [line("李四", 1281, 153), line("昵称：", 1281, 180, 16), line("张三", 1340, 180, 16)],
+  nickApart: [line("李四", 1281, 153), line("昵称：", 1281, 180, 16), line("张三", 1326, 180, 16)],
   // A line under the 微信号 one row further down (a region value read without its label) is not its end.
   farTail: [line("张三", 1281, 153), line("微信号：abc", 1281, 216, 16), line("22", 1341, 252, 16)],
 };
@@ -108,6 +109,8 @@ assert.match(VISUAL_DELETE_SCRIPT, /\$idCheck\.same_shape = \[bool\]\(\$openedBy
 assert.match(require("node:fs").readFileSync(require("node:path").join(__dirname, "wechat_delete_contact.cjs"), "utf8"), /XIAOXI_DELETE_OPENED_BY_ID: openedType === "wechat_id" \? "1" : "0"/u);
 // A name of symbols with no letter left is never confirmed; its confirm is a window the 删除联系人 press opened.
 assert.match(VISUAL_DELETE_SCRIPT, /if \(\$coreName\.Length -eq 0\) \{ return \$null \}/u);
+// ... and the vision model is never asked about the confirm of a name of symbols.
+assert.match(VISUAL_DELETE_SCRIPT, /if \(\$coreName\.Length -lt 2\) \{ return \$dialog \}\r?\n  \$h = if \(\$dialog\)/u);
 assert.match(VISUAL_DELETE_SCRIPT, /\$script:beforeConfirm = @\(Get-Popups\)\r?\nPress \$item\.x \$item\.y "confirm"/u);
 // At commit a name of symbols is pressed only on the confirm prepare checked, and the letter it keeps is in the question.
 assert.match(VISUAL_DELETE_SCRIPT, /if \(\$short -and \$phase -eq "commit" -and \[string\]\$h -ne \[string\]\$env:XIAOXI_VDEL_CONFIRM_HWND\) \{ continue \}/u);

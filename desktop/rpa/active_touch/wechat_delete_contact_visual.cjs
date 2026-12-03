@@ -259,6 +259,10 @@ function Test-NameOnCard($lines, [string]$core) {
     $above = @($sorted | Where-Object { -not [object]::ReferenceEquals($_, $start) -and $_.bottom -le $start.top + $startHeight / 2 -and
       $_.left -lt $start.right -and $_.right -gt $start.left })
     if ($above.Count) { continue }
+    # Nor a value on the row of a label (昵称：张三 read as two lines): it is that label's value, not the name.
+    $labelRow = @($sorted | Where-Object { -not [object]::ReferenceEquals($_, $start) -and (Fold $_.text) -match $script:cardLabel -and
+      $_.left -lt $start.left -and $_.top -lt $start.bottom -and $_.bottom -gt $start.top })
+    if ($labelRow.Count) { continue }
     # Only the first line of a block starts one.
     if (@($sorted | Where-Object { -not [object]::ReferenceEquals($_, $start) -and (Test-Follows $_ $start) }).Count) { continue }
     $block = @($start); $last = $start
@@ -590,6 +594,9 @@ function Read-Confirm([switch]$Still) {
 function Find-Confirm([int]$ms) {
   $dialog = Wait-For { Read-Confirm } $ms
   if ($dialog -and $dialog.button -and -not (Forced "confirm")) { return $dialog }
+  # A name of symbols is confirmed only by the checks in Read-Confirm (its letter, the window the press opened, the same
+  # window at commit): the vision model sees none of them, so it is never asked (third review 2026-12-03).
+  if ($coreName.Length -lt 2) { return $dialog }
   $h = if ($dialog) { $dialog.hwnd } else { @(Get-Popups) | Select-Object -First 1 }
   # Only a window this run opened: a 删除 on the chat window itself (multi-select bar, a message) is never asked about.
   if (-not $h -or $h -eq $mainHwnd) { return $dialog }
