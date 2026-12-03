@@ -1219,7 +1219,8 @@ def _narration_script_input(body):
     if body.get("mode") == "polish":
         reference = body.get("reference")
         if ("libraryId" in body or "avoidTitles" in body or "targetSeconds" in body or not isinstance(reference, dict)
-                or not isinstance(reference.get("body"), str) or not reference["body"].strip()):
+                or not isinstance(reference.get("body"), str) or not reference["body"].strip() or len(reference["body"]) > 1000
+                or reference.get("url")):
             raise ValueError("script_mode")
         result["mode"] = "polish"
     # "换一篇": write a new script on the item's stored structure, steering away from titles already written on it.
@@ -1247,6 +1248,7 @@ SCRIPT_ORIGINALITY_LIMIT = .15
 # 0.08 yuan a second plus 3.6 yuan of voice, recognition and cover reserves: 420 characters is 11.84 yuan, inside
 # the 12-yuan cap of one-click videos (user 2026-12-03).
 POLISH_MAX_CHARS = 420
+POLISH_PARSE_MAX = 2000
 
 
 def _script_chars(text):
@@ -1442,13 +1444,13 @@ def _narration_expand_prompt(inputs, output, missing):
     }
 
 
-def _narration_script_output(raw):
+def _narration_script_output(raw, maximum=500):
     payload = json.loads(raw)
     if payload["choices"][0].get("finish_reason") != "stop":
         raise ValueError("script_incomplete")
     output = json.loads(payload["choices"][0]["message"]["content"])
     script = output.get("script")
-    if not isinstance(script, str) or not 1 <= len(script.strip()) <= 500:
+    if not isinstance(script, str) or not 1 <= len(script.strip()) <= maximum:
         raise ValueError("script_body_invalid")
     title = output.get("title")
     if not isinstance(title, str) or not title.strip():
@@ -2618,7 +2620,8 @@ class Handler(BaseHTTPRequestHandler):
             if 200 <= upstream["status"] < 300:
                 usage_state = "consumed"
                 try:
-                    output = _narration_script_output(upstream["raw"])
+                    # A polish that came back too long is named to the one rewrite below instead of failing outright.
+                    output = _narration_script_output(upstream["raw"], POLISH_PARSE_MAX if inputs.get("mode") == "polish" else 500)
                     evidence = {"providerEvidence": _narration_script_evidence(upstream["raw"])}
                     ratio, fragments = _narration_originality(output["script"], source)
                     problems = _script_problems(output["script"], inputs)
@@ -2627,13 +2630,13 @@ class Handler(BaseHTTPRequestHandler):
                     if ratio > SCRIPT_ORIGINALITY_LIMIT or [problem for problem in problems if not problem.startswith("正文只有")]:
                         # Same operation and quota: one rewrite naming what failed, never a third call.
                         # A draft that was original enough survives a failed rewrite; a copied one does not.
-                        first = (output, ratio, problems) if ratio <= SCRIPT_ORIGINALITY_LIMIT else (None, None, [])
+                        first = (output, ratio, problems) if ratio <= SCRIPT_ORIGINALITY_LIMIT and len(output["script"].strip()) <= 500 else (None, None, [])
                         attempts, output, ratio, retry = 2, None, None, None
                         try:
                             retry = call_deepseek(_narration_script_prompt(inputs, fragments if fragments and first[0] is None else None, problems))
                             if 200 <= retry["status"] < 300:
                                 evidence["retryEvidence"] = _narration_script_evidence(retry["raw"])
-                                output = _narration_script_output(retry["raw"])
+                                output = _narration_script_output(retry["raw"])  # the desktop takes 500 at most
                                 ratio, _ = _narration_originality(output["script"], source)
                                 problems = _script_problems(output["script"], inputs)
                         except Exception:

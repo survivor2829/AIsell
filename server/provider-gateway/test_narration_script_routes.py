@@ -390,12 +390,24 @@ class NarrationScriptTest(unittest.TestCase):
         status, long = self.call("script-3", body)
         self.assertEqual((status, len(self.calls) - calls), (200, 2))
         self.assertTrue(any("太长" in p for p in long["problems"]), long["problems"])
+        # 润色回来超过 500 字（数字改汉字会变长）：不当场作废，按“太长”改一次；改完还超就不交回去。
+        calls = len(self.calls)
+        self.scripts = ["好" * 600, fixed]
+        status, shortened = self.call("script-4", body)
+        self.assertEqual((status, shortened["script"], len(self.calls) - calls), (200, fixed, 2))
+        notes = json.loads(json.loads(self.calls[-1].data)["messages"][1]["content"])["fixNotes"]
+        self.assertTrue(any("太长" in n for n in notes), notes)
+        self.scripts = ["好" * 600, "好" * 600]
+        status, failed = self.call("script-5", body)
+        self.assertEqual((status, failed["error"]), (502, "script_response_invalid"))
 
     def test_polish_requests_carry_only_the_customers_draft(self):
         good = {"topic": "清洁设备渠道商", "productFacts": "", "mode": "polish", "reference": {"platform": "manual", "title": "", "body": "原稿"}}
         self.assertEqual(_narration_script_input(good)["mode"], "polish")
         for broken in ({**good, "reference": {"platform": "manual", "body": " "}}, {k: v for k, v in good.items() if k != "reference"},
-                       {**good, "targetSeconds": 45}, {**good, "avoidTitles": ["标题"]}, {**good, "libraryId": "abc"}):
+                       {**good, "targetSeconds": 45}, {**good, "avoidTitles": ["标题"]}, {**good, "libraryId": "abc"},
+                       {**good, "reference": {"platform": "manual", "body": "原稿", "url": "https://example.com/a"}},
+                       {**good, "reference": {"platform": "manual", "body": "字" * 1001}}):
             with self.assertRaises(ValueError):
                 _narration_script_input(broken)
 

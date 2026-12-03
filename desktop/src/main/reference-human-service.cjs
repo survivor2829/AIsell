@@ -40,7 +40,7 @@ const EXTENDED_VERSION = 6;
 // 没有指定时长的写稿（爆款链接一键出片、完整页）按 45 秒写。
 const DEFAULT_SCRIPT_SECONDS = 45;
 // 报价按稿子估的最长配音：每秒 4.2 个字再加 3 秒（实测 171 字的稿子配出 37 秒，每秒 4.6 字，2026-11-02），不超过对口型服务的上限。
-// 实际报价约为 2.41 元加每秒 0.08 元，所以 276 字的 60 秒稿报 69 秒、7.93 元，放得进每条 8 元的上限。
+// 实际报价约为 2.41 元加每秒 0.08 元，所以 276 字的 60 秒稿报 69 秒、7.93 元；润色稿最多 420 字报 11.84 元，都放得进一键出片每条 12 元的上限。
 // 数字按一个半字算：1280 念「一千二百八十」，念出来比写出来长。
 const voiceSecondsFor = (script) => { const text = String(script || ''); return Math.min(policy.limits.maxSeconds - 1, Math.ceil(([...text].length + (text.match(/[0-9]/gu) || []).length / 2) / 4.2) + 3); };
 function libraryOriginality(reported) {
@@ -219,7 +219,7 @@ function createReferenceHumanService(options = {}) {
     // 润色（用户 2026-12-03）：自己写的稿交给云端改成适合数字人念的样子，保留原意；不用文案库、不定时长。
     const polish = input.mode === 'polish';
     if (polish && (input.libraryId !== undefined || input.targetSeconds !== undefined || input.avoidTitles !== undefined
-      || typeof input.referenceSource?.body !== 'string' || !input.referenceSource.body.trim() || input.referenceSource.url)) throw fail('reference_script_mode_invalid', '先写好要润色的口播稿。');
+      || typeof input.referenceSource?.body !== 'string' || !input.referenceSource.body.trim() || input.referenceSource.body.length > 1000 || input.referenceSource.url)) throw fail('reference_script_mode_invalid', '先写好要润色的口播稿，1000 字以内。');
     // 换一篇：按这条爆款拆好的结构另写一篇，避开这张卡片上已经写过的标题；只用于文案库。
     if (!polish && (input.mode !== undefined || input.avoidTitles !== undefined) && (input.libraryId === undefined || !['rewrite', 'structure'].includes(input.mode ?? 'rewrite')
       || !Array.isArray(input.avoidTitles ?? []) || (input.avoidTitles ?? []).length > 10 || (input.avoidTitles ?? []).some((t) => typeof t !== 'string' || !t.trim() || t.length > 40))) throw fail('reference_script_mode_invalid', '请从爆款文案库里选一条再换一篇。');
