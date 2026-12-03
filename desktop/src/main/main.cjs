@@ -999,7 +999,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       } catch { return { status: 'unavailable', message: '音乐库暂不可用，本片保留讲解。' }; }
     };
     digitalHumanRegistration = registerDigitalHumanIpc({
-      ipcMain, dialog, getMainWindow: () => mainWindow,
+      ipcMain, dialog, getMainWindow: () => mainWindow, logger,
       rootDir: path.join(runtime.rootDir, "digital_human"),
       gatewayClient: providerGatewayClient,
       readReferencePrices: createReferencePriceReader({ fetch: net.fetch.bind(net) }),
