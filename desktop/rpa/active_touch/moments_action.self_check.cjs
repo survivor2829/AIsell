@@ -1104,6 +1104,41 @@ async function main() {
     assert.equal(movedStableLike.blocked_reason, "moments_attempt_already_recorded");
     assert.equal(movedDuplicateDriverCalls, 0, "moving/reopening the same post must not bypass durable like deduplication");
 
+    // A driver whose like reads the menu first gets no separate look (2026-12-03: 2.6 of 5.8 s on WeChat 4.2). A
+    // fresh like is still prepared, clicked and verified; an already liked post is verified as a no-op with no tap;
+    // a like that stops before tapping stays prepared and locked, never retried as unknown.
+    for (const [name, likeResult, expected] of [
+      ["reads-first-fresh", (id) => ({ ok: true, actionAttempted: true, observationId: id, menuState: "取消" }), { ok: true, status: "verified", no_op: false, real_action_attempted: true }],
+      ["reads-first-already", (id) => ({ ok: true, actionAttempted: false, observationId: id, menuState: "取消", status: "already_liked_verified" }), { ok: true, status: "verified", no_op: true, real_action_attempted: false }],
+      ["reads-first-blocked", () => ({ ok: false, actionAttempted: false, reason: "moments_menu_ambiguous" }), { ok: false, blocked_reason: "moments_menu_ambiguous", retry_locked: true }],
+      ["reads-first-unknown", () => ({ ok: false, actionAttempted: true, reason: "moments_like_verification_failed" }), { ok: false, status: "outcome_unknown" }]
+    ]) {
+      const directory = path.join(root, name);
+      const dryRun = prepareMomentsDryRun(directory, { mode: "targeted", likeEnabled: true, commentEnabled: false, commentText: "" }, () => MOMENTS_WINDOW);
+      const id = dryRun.post_snapshot.observation_id;
+      let looks = 0;
+      const result = await executeMomentsLike({
+        baseDir: directory,
+        observationId: id,
+        driver: verifiedDriver(id, { likeReadsMenuFirst: true, inspectMenu: () => { looks += 1; return {}; }, like: () => likeResult(id) })
+      });
+      assert.equal(looks, 0, `${name}: no separate menu look`);
+      for (const [key, value] of Object.entries(expected)) assert.equal(result[key], value, `${name}: ${key} in ${JSON.stringify(result)}`);
+    }
+    {
+      const directory = path.join(root, "looks-first");
+      const dryRun = prepareMomentsDryRun(directory, { mode: "targeted", likeEnabled: true, commentEnabled: false, commentText: "" }, () => MOMENTS_WINDOW);
+      let looks = 0;
+      const id = dryRun.post_snapshot.observation_id;
+      const result = await executeMomentsLike({
+        baseDir: directory,
+        observationId: id,
+        driver: verifiedDriver(id, { inspectMenu: () => { looks += 1; return { ok: true, observationId: id, menuState: "赞" }; } })
+      });
+      assert.equal(looks, 1, "a driver that does not read first still gets the look");
+      assert.equal(result.ok, true);
+    }
+
     const inspectFixture = preparedDirectory(root, "inspect");
     let inspectedContext;
     let inspectedDraftContext;

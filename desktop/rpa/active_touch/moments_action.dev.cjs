@@ -1428,7 +1428,11 @@ async function executeMomentsLikeOnScreen(options = {}) {
   if (typeof driver.like !== "function") {
     return persistBlocked(baseDir, context.state, action, context.observationId, "moments_like_driver_unavailable", { attempt_key: attemptKey });
   }
-  const inspected = await inspectWithDriver(driver, context, "like", attemptKey);
+  // A driver whose like reads the menu before it taps 赞 (and returns the liked state without a tap) needs no
+  // separate look first: on WeChat 4.2 that look was its own PowerShell run, 2.6 of a 5.8 s like (2026-12-03).
+  const inspected = driver.likeReadsMenuFirst === true
+    ? { ok: true, menuState: "赞" }
+    : await inspectWithDriver(driver, context, "like", attemptKey);
   if (!inspected.ok) {
     return persistBlocked(baseDir, context.state, action, context.observationId, inspected.reason, {
       attempt_key: attemptKey,

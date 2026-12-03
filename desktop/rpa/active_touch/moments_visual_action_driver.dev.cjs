@@ -5959,7 +5959,11 @@ function inspectCommentDraft(context = {}) {
   };
 }
 
+// like() opens the menu and reads 赞 / 取消 before it taps; an already liked post comes back as already_liked_verified.
+const likeReadsMenuFirst = true;
+
 module.exports = {
+  likeReadsMenuFirst,
   MOMENTS_VISUAL_POST_RELOCK_TOLERANCE_PX,
   MOMENTS_GREEN_COMPONENTS_CSHARP,
   MOMENTS_VISUAL_ACTION_POWERSHELL,
