@@ -73,13 +73,14 @@ const STOPPED: Record<string, string> = {
   windows_still_covered: "微信被其他窗口挡住了，没有点，可以再删一次",
   wechat_window_changed: "微信窗口变了，为免点错已停下",
   wechat_input_lease_unavailable: "微信正被别的功能占着，稍后再试",
-  input_guard_lost: "删除时有人动了鼠标键盘，已停下"
+  input_guard_lost: "删除时有人动了鼠标键盘，已停下",
+  delete_failed: "删除中途出错，不知道删没删，请到微信看一眼"
 };
 // Every reason the delete steps can return has words above (checked by unreachable-cleanup.self_check.cjs); a new one
-// still says honestly that it was not deleted and that the reason went to the developers, never a guessed cause.
+// still says honestly at which step it stopped and that nothing was deleted, never a guessed cause.
 const wechatText = (result: WechatDelete) => result.status === "deleted" ? "微信里已删"
   : result.status === "unknown" ? "微信里结果不明，请到微信看一眼"
-  : `微信里没删成：${STOPPED[result.reason] || "遇到新情况，没有删，原因已发给开发者"}`;
+  : `微信里没删成：${STOPPED[result.reason] || (result.stage === "open" ? "没打开这个人的聊天，没有删" : "没有删，可以稍后再删一次")}`;
 // People removed from the list whose WeChat delete stopped before 删除 and may work on another try.
 // (A friend of another WeChat account is left for when that account is logged in, not counted here.)
 const PERMANENT = new Set(["contact_name_not_unique", "delete_name_missing", "contact_not_saved", "wechat_version_unsupported", "wechat_account_mismatch", "contact_not_friend"]);

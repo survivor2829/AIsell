@@ -33,7 +33,7 @@ export function NicknameDialog({ current, first, required, inline, onLeave, onCl
   }
   const length = Array.from(value.trim()).length;
   return <div className={inline ? "nick-gate" : "fbq-backdrop"} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) later(); }}>
-    <form className="fbq nick" role="dialog" aria-modal="true" aria-labelledby="nick-title" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+    <form className="fbq nick" role="dialog" aria-modal={inline ? undefined : true} aria-labelledby="nick-title" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <header><h2 id="nick-title">{first || required ? "给这台电脑起个名字" : "修改昵称"}</h2>
         {(!required || onLeave) && <button type="button" className="fbq-close" aria-label="关闭" disabled={busy} onClick={later}><X size={20} /></button>}</header>
       <input ref={input} className="nick-input" value={value} maxLength={24} disabled={busy} placeholder="例如：深圳王总" aria-describedby="nick-hint"
@@ -50,6 +50,7 @@ export function NicknameDialog({ current, first, required, inline, onLeave, onCl
 // Mounted once in the app: opens the dialog by itself while this computer has no name and has not
 // been asked in this version.
 export function NicknamePrompt() {
+  const gated = useGateOpen();
   const [nickname, setNickname] = useState<NicknameState>();
   // Once shown, the dialog stays until it closes itself: saving updates the state mid-request.
   const [open, setOpen] = useState<"no" | "yes" | "done">("no");
@@ -60,26 +61,42 @@ export function NicknamePrompt() {
     void api.status().then((result) => { if (result.ok && result.data) setNickname(result.data.nickname); }).catch(() => {});
     return api.onUpdate((state) => setNickname(state.nickname));
   }, []);
-  if (open !== "yes") return null;
+  // A 吐槽 page asking for the name itself takes over; a name set anywhere ends this question too.
+  useEffect(() => { if (nickname?.value?.trim()) setOpen((value) => value === "yes" ? "done" : value); }, [nickname?.value]);
+  if (open !== "yes" || gated) return null;
   return <NicknameDialog current={nickname} first onClose={() => setOpen("done")} />;
 }
 
 // 吐槽 only with a name (user 2026-12-02: otherwise we cannot tell who is who). Until this computer has a name, the
 // name comes first and nothing behind it can be used; once named, the children show as before. Where 吐槽 is not
 // connected at all, nothing is asked.
+// While a 吐槽 page asks for the name, the first-run question stays away: never two name boxes at once.
+let gatesAsking = 0;
+const gateListeners = new Set<() => void>();
+const gateChanged = () => gateListeners.forEach((listener) => listener());
+function useGateOpen() {
+  const [open, setOpen] = useState(gatesAsking > 0);
+  useEffect(() => { const listener = () => setOpen(gatesAsking > 0); gateListeners.add(listener); listener(); return () => { gateListeners.delete(listener); }; }, []);
+  return open;
+}
+
 export function NicknameGate({ children, inline, onLeave }: { children: ReactNode; inline?: boolean; onLeave?: () => void }) {
   const [nickname, setNickname] = useState<NicknameState | null>(null);
   const [enabled, setEnabled] = useState(false);
-  const [saved, setSaved] = useState(false);
+  // Nothing shows until the name is known, so 吐槽 cannot be used for a moment without one. If 吐槽 is not connected
+  // or its state cannot be read, nothing is asked (it could not be saved anyway).
+  const [loaded, setLoaded] = useState(!window.xiaoxiFeedback);
   useEffect(() => {
     const api = window.xiaoxiFeedback;
     if (!api) return;
-    void api.status().then((result) => { if (result.ok && result.data) { setNickname(result.data.nickname || null); setEnabled(result.data.enabled !== false); } }).catch(() => {});
-    return api.onUpdate((state) => { setNickname(state.nickname || null); setEnabled(state.enabled !== false); });
+    void api.status().then((result) => { if (result.ok && result.data) { setNickname(result.data.nickname || null); setEnabled(result.data.enabled !== false); } })
+      .catch(() => {}).finally(() => setLoaded(true));
+    return api.onUpdate((state) => { setNickname(state.nickname || null); setEnabled(state.enabled !== false); setLoaded(true); });
   }, []);
-  const named = saved || Boolean(nickname?.value?.trim());
-  if (!window.xiaoxiFeedback || !enabled || nickname === null || named) return <>{children}</>;
-  // The first-run question is already on screen: it is answered (or put off) first, then the name is asked here.
-  if (nickname.prompt) return null;
-  return <NicknameDialog current={nickname} required inline={inline} onLeave={onLeave} onClose={() => setSaved(true)} />;
+  // A name the server turned down comes back empty: the box is asked again, never a blank page.
+  const asking = loaded && enabled && nickname !== null && !nickname.value?.trim();
+  useEffect(() => { if (!asking) return undefined; gatesAsking += 1; gateChanged(); return () => { gatesAsking -= 1; gateChanged(); }; }, [asking]);
+  if (!loaded) return null;
+  if (!asking) return <>{children}</>;
+  return <NicknameDialog current={nickname} required inline={inline} onLeave={onLeave} onClose={() => {}} />;
 }

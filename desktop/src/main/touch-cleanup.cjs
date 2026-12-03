@@ -117,12 +117,14 @@ function createTouchCleanup(activeTouchDir) {
       wechatRun.progress = { done: 0, total: wanted.length, deleted: 0, failed: 0, unknown: 0, current: "" };
       // Every kind of miss is recorded, each kind once a run (user 2026-12-02: 同一个 bug 记录一次，不同的 bug 都要记录);
       // how often it happened is told once at the end, so 114 people skipped for one reason make one record, not 114.
-      const seen = new Map(), report = onFailure;
-      onFailure = (failure) => {
-        const kind = `${failure.retrying ? "retry" : failure.degraded ? "degraded" : "miss"}:${failure.reason}`;
-        const count = (seen.get(kind)?.count || 0) + 1;
-        seen.set(kind, { count, failure });
-        if (count === 1) report(failure);
+      // A kind is the step and the reason: the same reason at another step is another bug. Reporting never stops a run.
+      const seen = new Map(), report = (failure) => { try { onFailure(failure); } catch { /* the run goes on */ } };
+      const record = (failure) => {
+        const kind = `${failure.retrying ? "retry" : "miss"}:${failure.stage}:${failure.reason}`;
+        const known = seen.get(kind);
+        if (known) { known.count += 1; return; }
+        seen.set(kind, { count: 1, failure });
+        report(failure);
       };
       const finish = (entry, status, stage, reason) => {
         registry.recordWechatDelete(entry.accountId, entry.key, { status, stage, reason });
@@ -135,13 +137,13 @@ function createTouchCleanup(activeTouchDir) {
         const live = await Promise.resolve(verifyLiveAccount(currentAccount)).catch(() => null);
         if (!live || live.reason === "wechat_account_changed") {
           const reason = live ? "wechat_account_changed" : "wechat_account_unverified";
-          onFailure({ stage: "account", reason, status: "failed", retrying: false, people: wanted.length });
+          record({ stage: "account", reason, status: "failed", retrying: false, people: wanted.length });
           for (const entry of wanted) finish(entry, "failed", "account", reason);
           return { started: true, ...wechatRun.progress };
         }
         lock = coordinator?.acquire?.({ state: "touching", taskId: `contact-cleanup-${Date.now()}`, account: currentAccount, phase: "touch:delete-contact" });
         if (!lock?.ok) {
-          onFailure({ stage: "lock", reason: String(lock?.error || "wechat_operation_busy"), status: "failed", retrying: false, people: wanted.length });
+          record({ stage: "lock", reason: String(lock?.error || "wechat_operation_busy"), status: "failed", retrying: false, people: wanted.length });
           for (const entry of wanted) finish(entry, "failed", "lock", String(lock?.error || "wechat_operation_busy"));
           return { started: true, ...wechatRun.progress };
         }
@@ -152,7 +154,7 @@ function createTouchCleanup(activeTouchDir) {
           const contact = registry.removedContact(entry.accountId, entry.key);
           wechatRun.progress.current = shown(contact);
           onProgress({ ...wechatRun.progress });
-          if (!contact) { onFailure({ stage: "input", reason: "contact_not_saved", status: "failed", retrying: false }); finish(entry, "failed", "input", "contact_not_saved"); continue; }
+          if (!contact) { record({ stage: "input", reason: "contact_not_saved", status: "failed", retrying: false }); finish(entry, "failed", "input", "contact_not_saved"); continue; }
           const uniqueName = coreName(shown(contact)).length >= 2 && !rows.some((row) => coreName(shown(row)) === coreName(shown(contact)));
           // Stopped before 删除 because WeChat was not ready (a menu or panel still opening): one more try. A pressed 删除
           // without a clear answer is never retried, and neither is anything in NO_RETRY.
@@ -161,17 +163,17 @@ function createTouchCleanup(activeTouchDir) {
             try { result = await deleteContact(contact, { confirm: true, uniqueName, stopped: () => wechatRun.stopRequested === true }); }
             catch (error) { result = { ok: false, outcomeUnknown: true, stage: "script", reason: String(error?.message || "delete_failed").slice(0, 120) }; }
             if (result?.deleted || result?.outcomeUnknown || NO_RETRY.has(String(result?.reason || "")) || modelLooked(result) || wechatRun.stopRequested || attempt === ATTEMPTS) break;
-            onFailure({ stage: String(result?.stage || ""), reason: String(result?.reason || ""), attempt, retrying: true, ...evidenceOf(result) });
+            record({ stage: String(result?.stage || ""), reason: String(result?.reason || ""), attempt, retrying: true, ...evidenceOf(result) });
             await wait(2500);
             // 停止 pressed while waiting: no further attempt.
             if (wechatRun.stopRequested) break;
           }
           const status = result?.deleted ? "deleted" : result?.outcomeUnknown ? "unknown" : "failed";
-          // Deleted although the 微信号 on the card could not be confirmed (name unique): reported once per person so the
-          // failure report shows how the card was read.
-          if (status === "deleted" && result?.idCheck?.id_check_state === "degraded_unread") onFailure({ stage: "profile", reason: "contact_cleanup_id_check_degraded", status, degraded: true, ...evidenceOf(result) });
+          // Deleted although the 微信号 on the card could not be confirmed (name unique): reported for every person (not
+          // folded into kinds) so the failure report shows how each card was read.
+          if (status === "deleted" && result?.idCheck?.id_check_state === "degraded_unread") report({ stage: "profile", reason: "contact_cleanup_id_check_degraded", status, degraded: true, ...evidenceOf(result) });
           // A stop the customer asked for is not a failure to report.
-          if (status !== "deleted" && result?.reason !== "stopped_by_user") onFailure({ stage: String(result?.stage || ""), reason: String(result?.reason || ""), status, retrying: false, ...evidenceOf(result) });
+          if (status !== "deleted" && result?.reason !== "stopped_by_user") record({ stage: String(result?.stage || ""), reason: String(result?.reason || ""), status, retrying: false, ...evidenceOf(result) });
           finish(entry, status, result?.stage, result?.reason);
           if (status === "failed" && WHOLE_RUN.has(String(result?.reason || ""))) {
             const rest = wanted.slice(wanted.indexOf(entry) + 1);
@@ -182,13 +184,14 @@ function createTouchCleanup(activeTouchDir) {
         }
         return { started: true, ...wechatRun.progress };
       } finally {
-        // How many people each repeated kind of miss hit this run, once per kind.
-        for (const { count, failure } of seen.values()) if (count > 1) report({ ...failure, repeated: count, summary: true });
         if (lock?.ok) coordinator.release(lock.lock.owner);
         wechatRun.running = false;
         wechatRun.stopRequested = false;
         wechatRun.progress.current = "";
         onProgress({ ...wechatRun.progress, finished: true });
+        // How many people each repeated kind hit this run, once per kind, after the run is closed and as a count only
+        // (not another failure): the first person's record already carries the evidence.
+        for (const { count, failure } of seen.values()) if (count > 1) report({ stage: failure.stage, reason: failure.reason, retrying: failure.retrying, repeated: count, summary: true });
       }
     },
     restore(entry) {

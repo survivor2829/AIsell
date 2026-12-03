@@ -386,8 +386,9 @@ function registerWechatWorkflowIpc(options) {
         showCleanup(progress);
       },
       // Each miss is logged (step and reason, no names) so a failure report shows where deleting stops.
-      onFailure: (failure) => options.logger?.event?.("wechat_workflow", failure.retrying ? "contact_cleanup.retry" : failure.degraded ? "contact_cleanup.id_check_degraded" : "contact_cleanup.person_failed", failure,
-        { level: failure.retrying ? "warn" : "error", code: failure.reason || "contact_cleanup_failed" })
+      // A kind's count at the end of a run is information, not one more failure (it must not count twice toward repeats).
+      onFailure: (failure) => options.logger?.event?.("wechat_workflow", failure.summary ? "contact_cleanup.summary" : failure.retrying ? "contact_cleanup.retry" : failure.degraded ? "contact_cleanup.id_check_degraded" : "contact_cleanup.person_failed", failure,
+        { level: failure.summary ? "info" : failure.retrying ? "warn" : "error", code: failure.reason || "contact_cleanup_failed" })
     });
     const ended = () => { cleanupRunning = false; syncSpaceHotkey(controller.status()); };
     run.then(ended, (failure) => {
