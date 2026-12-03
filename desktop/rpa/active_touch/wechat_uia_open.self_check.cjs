@@ -29,10 +29,88 @@ for (const reason of ["search_result_ambiguous", "search_result_not_found", "wec
 // Done in another window than the one asked for: not taken (review 2026-12-02).
 result = openWechatSearchResult("wx_test", { ...identity, uiaRunner: uia({ ok: true, opened: true, pid: 999, hwnd: "16" }), runner: fallback });
 assert.deepEqual([result.reason, result.diagnostics?.uia_fallback_reason], ["fallback_ran", "uia_window_mismatch"]);
-// A name search never goes this way: a group or a chat-history row can bear a friend's name (review 2026-12-02).
-calls.length = 0;
-for (const type of ["name", "name_fallback", undefined]) assert.equal(openWechatSearchResult("测试客户", { ...identity, searchQueryType: type, uiaRunner: uia({ ok: true, opened: true, pid: 4242, hwnd: "16" }), runner: fallback }).reason, "fallback_ran");
-assert.equal(calls.length, 0);
+// A name search goes this way too (user 2026-12-03, no 微信号 stored), but only rows under the 联系人 header count:
+// a group or a chat-history row can bear a friend's name (review 2026-12-02). A 微信号 search reads every row as before.
+for (const type of ["name", "name_fallback", undefined]) {
+  calls.length = 0;
+  result = openWechatSearchResult("测试客户", { ...identity, searchQueryType: type, uiaRunner: uia({ ok: true, opened: true, pid: 4242, hwnd: "16" }), runner: fallback });
+  assert.equal(result.searchResultMode, "uia_exact_name_unique", `${type}: a clean open is taken`);
+  assert.equal(calls.at(-1).XIAOXI_OPEN_CONTACT_SECTION, "1", `${type}: only the 联系人 rows`);
+}
+openWechatSearchResult("wx_test", { ...identity, uiaRunner: uia({ ok: true, opened: true, pid: 4242, hwnd: "16" }), runner: fallback });
+assert.equal(calls.at(-1).XIAOXI_OPEN_CONTACT_SECTION, "0");
+
+// Property over the section reading (WeChat 4.2 search list, measured 2026-12-03 on the dev test account: headers 32 px,
+// friend and group rows 64, chat rows 88, 查看全部 34): the rows taken are exactly those whose nearest header above is 联系人
+// or 最常使用 (an exact name is listed under 最常使用).
+{
+  const { spawnSync } = require("node:child_process");
+  const fs = require("node:fs"); const os = require("node:os"); const path = require("node:path");
+  const fn = DELETE_SCRIPT.match(/function Select-ContactSectionRows\([\s\S]*?\r?\n\}/u);
+  assert.ok(fn, "Select-ContactSectionRows is present");
+  let seed = 20261203;
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
+  const measured = [
+    // 锦涛: one friend, a group and a chat bearing the name below.
+    [["联系人", 1], ["群聊", 1], ["聊天记录", 1, 88], ["搜索网络结果", 0]],
+    // 机器人: three friends shown of eleven, then groups.
+    [["联系人", 3, 64, true], ["群聊", 3, 64, true], ["最近使用过的小程序", 2]],
+    // 王: no 联系人 header at all; the group must not be taken.
+    [["群聊", 1], ["搜索网络结果", 0], ["聊天记录", 3, 88]],
+    // 向锦涛: the exact name under 最常使用, no 联系人 header.
+    [["最常使用", 1], ["群聊", 1], ["聊天记录", 1, 88], ["搜索网络结果", 1]]
+  ];
+  const layouts = [...measured];
+  const names = ["最常使用", "联系人", "群聊", "聊天记录", "搜索网络结果", "最近使用过的小程序", "公众号"];
+  for (let i = 0; i < 150; i++) {
+    const order = names.filter(() => rand(3) > 0).sort(() => rand(3) - 1);
+    layouts.push(order.map((name) => [name, rand(5), name === "聊天记录" ? 88 : 64, rand(2) === 1]));
+  }
+  const cases = layouts.map((sections) => {
+    let y = 71; const cells = []; const rows = []; const expected = [];
+    for (const [name, count, height = 64, more = false] of sections) {
+      cells.push({ name, top: y, height: 32 }); y += 32;
+      for (let k = 0; k < count; k++) { const id = rows.length; rows.push({ id, top: y, height }); if (name === "联系人" || name === "最常使用") expected.push(id); y += height; }
+      if (more) { cells.push({ name: `查看全部(${count + 5})`, top: y, height: 34 }); y += 34; }
+    }
+    return { cells, rows, expected };
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-section-"));
+  try {
+    const input = path.join(dir, "cases.json"); fs.writeFileSync(input, JSON.stringify(cases), "utf8");
+    const memberCount = DELETE_SCRIPT.match(/function Test-MemberCount\(.*\}/u);
+    assert.ok(memberCount, "Test-MemberCount is present");
+    const script = path.join(dir, "probe.ps1");
+    fs.writeFileSync(script, `﻿[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+${fn[0]}
+$cases = Get-Content -Raw -Encoding UTF8 "${input.replace(/\\/gu, "/")}" | ConvertFrom-Json
+$out = @()
+foreach ($c in $cases) {
+  $cells = @($c.cells | ForEach-Object { @{ name = [string]$_.name; top = [double]$_.top; height = [double]$_.height } })
+  $rows = @($c.rows | ForEach-Object { @{ id = [int]$_.id; top = [double]$_.top; height = [double]$_.height } })
+  $out += ,@(@(Select-ContactSectionRows $rows $cells) | ForEach-Object { $_.id })
+}
+${memberCount[0]}
+$counts = @("(3)", "（12）", " (500) ", "测试", "(3)测试", "测试(3)", "()", "(a)") | ForEach-Object { [bool](Test-MemberCount $_) }
+ConvertTo-Json -InputObject @{ rows = $out; counts = $counts } -Compress -Depth 5
+`, "utf8");
+    const run = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], { encoding: "utf8", timeout: 120000 });
+    assert.equal(run.status, 0, run.stderr);
+    const answer = JSON.parse(run.stdout.trim().split(/\r?\n/u).at(-1));
+    const out = answer.rows;
+    // A group chat shows its member count as its own text beside the title (测试 then (3)); a name is never one.
+    assert.deepEqual(answer.counts, [true, true, true, false, false, false, false, false]);
+    cases.forEach((c, i) => assert.deepEqual([].concat(out[i] ?? []), c.expected, `layout ${i}: ${JSON.stringify(layouts[i])}`));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+// A group of this name that opened (its member count beside the title) is a skip, never handed to the screenshot
+// reading, which could open the same group again; a 微信号 search refuses it the same way.
+for (const type of ["name_fallback", "wechat_id"]) {
+  let slow = 0;
+  result = openWechatSearchResult("测试客户", { ...identity, searchQueryType: type, uiaRunner: uia({ ok: false, reason: "search_result_is_group" }), runner: () => { slow += 1; return { ok: true }; } });
+  assert.deepEqual([result.ok, result.reason, result.diagnostics?.uia_fallback_reason, slow], [false, "search_result_identity_unverified", "search_result_is_group", 0], type);
+}
+assert.ok(DELETE_SCRIPT.includes('if ($count.Count) { Out-Result $false "open" "search_result_is_group" }'));
 // Without the expected name there is nothing to check the row against: not tried.
 calls.length = 0;
 openWechatSearchResult("wx_test", { searchQueryType: "wechat_id", uiaRunner: uia({ ok: true, opened: true }), runner: fallback });
@@ -41,5 +119,6 @@ assert.equal(calls.length, 0);
 calls.length = 0;
 assert.equal(openWechatSearchResult("wx_test", { ...identity, runner: fallback }).reason, "fallback_ran");
 // The script refuses a second same-named row, also one that arrives once the list stands still.
-assert.equal((DELETE_SCRIPT.match(/XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1"/g) || []).length, 2);
-console.log("wechat UI Automation open self-check passed: clean unique opens taken, everything else falls back");
+// Twice for a second same-named row, once for the group check.
+assert.equal((DELETE_SCRIPT.match(/XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1"/g) || []).length, 3);
+console.log("wechat UI Automation open self-check passed: clean unique opens taken (name searches only under 联系人/最常使用, 154 layouts, groups refused), everything else falls back");

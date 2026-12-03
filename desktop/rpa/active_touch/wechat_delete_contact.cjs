@@ -266,7 +266,28 @@ function Clear-Search($searchBox) {
 function Get-ContactResults($mainWindow) {
   if (-not $mainWindow) { return @() }
   $condition = New-Object System.Windows.Automation.PropertyCondition($ui::ClassNameProperty, "mmui::SearchContentCellView")
-  @($mainWindow.FindAll($scope::Descendants, $condition))
+  $rows = @($mainWindow.FindAll($scope::Descendants, $condition))
+  if ($env:XIAOXI_OPEN_CONTACT_SECTION -ne "1") { return $rows }
+  # A name search takes only the rows under 联系人 or 最常使用 (WeChat 4.2, dev test account 2026-12-03: an exact name is
+  # listed under 最常使用, part of a name under 联系人): the result list names its
+  # sections in plain cells (最常使用, 联系人, 群聊, 聊天记录, 搜索网络结果, 查看全部(n)) and a group row has the same class as a
+  # friend's, so a group or a chat bearing this name is told apart by the header above it; a group that is still taken
+  # is refused by its member count once open.
+  $cells = @($mainWindow.FindAll($scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($ui::ClassNameProperty, "mmui::XTableCell"))) |
+    Where-Object { -not $_.Current.IsOffscreen -and [string]$_.Current.Name } |
+    ForEach-Object { @{ name = [string]$_.Current.Name; top = [double]$_.Current.BoundingRectangle.Y; height = [double]$_.Current.BoundingRectangle.Height } })
+  $places = @($rows | ForEach-Object { @{ top = [double]$_.Current.BoundingRectangle.Y; height = [double]$_.Current.BoundingRectangle.Height; element = $_ } })
+  @(Select-ContactSectionRows $places $cells | ForEach-Object { $_.element })
+}
+# A group chat's member count as WeChat writes it beside the title: (3), also with full-width brackets.
+function Test-MemberCount([string]$text) { return $text -match '^\s*[\(（]\d+[\)）]\s*$' }
+# A row counts when the nearest header cell above it is 联系人 or 最常使用 (a 查看全部 or 群聊 cell ends the section).
+function Select-ContactSectionRows($rows, $cells) {
+  @($rows | Where-Object {
+    $middle = $_.top + ($_.height / 2)
+    $header = @($cells | Where-Object { ($_.top + $_.height) -le $middle } | Sort-Object { $_.top } | Select-Object -Last 1)
+    $header.Count -eq 1 -and @("联系人", "最常使用") -contains $header[0].name
+  })
 }
 if ($phase -eq "open") {
   $query = [string]$env:XIAOXI_DELETE_QUERY
@@ -344,6 +365,17 @@ if ($phase -eq "open") {
     if ($opened) { break }
   }
   if (-not $opened) { Out-Result $false "open" "chat_not_opened" }
+  # A group bearing this name opens with the same title text, plus its member count beside it (WeChat 4.2, dev test
+  # account 2026-12-03: 测试 then (3); a friend's chat has none). Touch never takes a group for a friend.
+  if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1") {
+    $m = Get-WxMain
+    $infoButton = Find-Elements $m "Button" "聊天信息" "" | Select-Object -First 1
+    if (-not $infoButton) { Out-Result $false "open" "chat_not_opened" }
+    $ib = $infoButton.Current.BoundingRectangle
+    $count = @(Find-Elements $m "Text" $null "" | Where-Object { $b = $_.Current.BoundingRectangle
+      $b.X -lt $ib.X -and [Math]::Abs(($b.Y + $b.Height / 2) - ($ib.Y + $ib.Height / 2)) -le $ib.Height -and (Test-MemberCount ([string]$_.Current.Name)) })
+    if ($count.Count) { Out-Result $false "open" "search_result_is_group" }
+  }
   # The window this was done in, as WeChat reports it: the caller compares it with the one it asked for.
   $acted = Get-WxMain
   Out-Result $true "open" "" @{ opened = $true; pid = [int]$acted.Current.ProcessId; hwnd = [string]$acted.Current.NativeWindowHandle }
