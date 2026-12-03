@@ -1759,6 +1759,7 @@ ${openMenuReader}
 $script:menuScenario = ""
 $script:menuReadCount = 0
 function Start-Sleep { param([int]$Milliseconds) }
+function Read-UiaTimelineMenu($lock, $menu) { return @{ ok = $false; reason = "moments_uia_menu_missing" } }
 function Read-OpenVisualMenuOnce($lock, $menu, [string]$requestedAction, [string]$proofPurpose = "authorize_action") {
   $script:menuReadCount += 1
   if ($script:menuScenario -ceq "retry_success" -and $script:menuReadCount -eq 1) {
@@ -1914,6 +1915,7 @@ function New-OutcomeFrame(
     }
   }
 }
+function Read-UiaTimelineMenu($lock, $menu) { return @{ ok = $false; reason = "moments_uia_menu_missing" } }
 function Read-OpenVisualMenuOnce($lock, $menu, [string]$requestedAction, [string]$proofPurpose = "authorize_action") {
   $frame = $script:outcomeFrames[$script:outcomeReadCount]
   $script:outcomeReadCount += 1
@@ -2017,6 +2019,7 @@ const menuLabelDiagnosticsProbeSource = `
 ${openMenuReader}
 $script:menuReadCount = 0
 function Start-Sleep { param([int]$Milliseconds) }
+function Read-UiaTimelineMenu($lock, $menu) { return @{ ok = $false; reason = "moments_uia_menu_missing" } }
 function Read-OpenVisualMenuOnce($lock, $menu, [string]$requestedAction, [string]$proofPurpose = "authorize_action") {
   $script:menuReadCount += 1
   if ($script:menuReadCount -eq 1) {

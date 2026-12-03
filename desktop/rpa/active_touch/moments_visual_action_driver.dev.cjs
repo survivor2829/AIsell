@@ -2462,6 +2462,109 @@ function Read-OpenVisualMenuOnce(
   }
 }
 
+# WeChat 4.2 draws the "··" menu as a UI Automation element, mmui::TimelineFloatMenu, whose buttons are named
+# 赞 (取消 once liked) and 评论 (measured on 4.2.0.53, 2026-12-02). Reading those names replaces reading the screen,
+# whose OCR could not read 赞 there (moments_menu_ambiguous on every like). The tree read is split from the check so
+# the check can be tested without WeChat.
+function Get-UiaTimelineMenuSnapshot($lock) {
+  try {
+    $ui = [System.Windows.Automation.AutomationElement]
+    $menus = @($lock.root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+      (New-Object System.Windows.Automation.PropertyCondition($ui::ClassNameProperty, "mmui::TimelineFloatMenu"))))
+    $snapshot = @{ ok = $true; menuCount = $menus.Count; menuBounds = $null; buttons = @() }
+    if ($menus.Count -ne 1) { return $snapshot }
+    $rect = $menus[0].Current.BoundingRectangle
+    $snapshot.menuBounds = @{ left = [double]$rect.X; top = [double]$rect.Y; width = [double]$rect.Width; height = [double]$rect.Height }
+    $buttonCondition = New-Object System.Windows.Automation.PropertyCondition($ui::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $snapshot.buttons = @($menus[0].FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition) | ForEach-Object {
+      $buttonRect = $_.Current.BoundingRectangle
+      @{
+        name = [string]$_.Current.Name
+        bounds = @{ left = [double]$buttonRect.X; top = [double]$buttonRect.Y; width = [double]$buttonRect.Width; height = [double]$buttonRect.Height }
+        enabled = [bool]$_.Current.IsEnabled
+        offscreen = [bool]$_.Current.IsOffscreen
+      }
+    })
+    return $snapshot
+  } catch {
+    return @{ ok = $false; reason = "moments_uia_menu_unreadable" }
+  }
+}
+
+# The menu counts only when it is the one menu in the locked window, lies inside the render pane, sits against the
+# dots this run clicked (its right edge at their left, their middle inside its height), and holds exactly one like
+# button and one comment button side by side. Screen coordinates come in; window-relative entries go out, the same
+# shape the screen reading returns.
+function Resolve-UiaTimelineMenu($snapshot, $lock, $menu) {
+  if (-not $snapshot.ok) { return @{ ok = $false; reason = [string]$snapshot.reason } }
+  if ([int]$snapshot.menuCount -eq 0) { return @{ ok = $false; reason = "moments_uia_menu_missing" } }
+  if ([int]$snapshot.menuCount -ne 1) { return @{ ok = $false; reason = "moments_uia_menu_ambiguous" } }
+  $scale = [Math]::Max(1.0, [double]$lock.scale)
+  $originX = [double]$lock.windowRect.Left
+  $originY = [double]$lock.windowRect.Top
+  $menuBounds = @{
+    left = [double]$snapshot.menuBounds.left - $originX
+    top = [double]$snapshot.menuBounds.top - $originY
+    width = [double]$snapshot.menuBounds.width
+    height = [double]$snapshot.menuBounds.height
+  }
+  if (-not (Test-VisualBounds $menuBounds (40.0 * $scale) (16.0 * $scale)) -or
+    -not (Test-VisualBoundsInside $menuBounds $lock.relativeRenderPaneBounds)) {
+    return @{ ok = $false; reason = "moments_uia_menu_outside_pane" }
+  }
+  if (-not (Test-VisualBounds $menu.bounds)) { return @{ ok = $false; reason = "moments_uia_menu_not_at_dots" } }
+  $menuRight = [double]$menuBounds.left + [double]$menuBounds.width
+  $dotsLeft = [double]$menu.bounds.left
+  $dotsMiddle = [double]$menu.centerY
+  if ($menuRight -lt ($dotsLeft - 24.0 * $scale) -or $menuRight -gt ($dotsLeft + 8.0 * $scale) -or
+    $dotsMiddle -lt ([double]$menuBounds.top - 2.0 * $scale) -or
+    $dotsMiddle -gt ([double]$menuBounds.top + [double]$menuBounds.height + 2.0 * $scale)) {
+    return @{ ok = $false; reason = "moments_uia_menu_not_at_dots" }
+  }
+  $likes = @()
+  $comments = @()
+  foreach ($button in @($snapshot.buttons)) {
+    $name = [string]$button.name
+    $isLike = @("赞", "取消", "取消赞") -ccontains $name
+    if (-not $isLike -and $name -cne "评论") { continue }
+    $bounds = @{
+      left = [double]$button.bounds.left - $originX
+      top = [double]$button.bounds.top - $originY
+      width = [double]$button.bounds.width
+      height = [double]$button.bounds.height
+    }
+    if (-not [bool]$button.enabled -or [bool]$button.offscreen -or -not (Test-VisualBounds $bounds 4.0 4.0) -or
+      -not (Test-VisualBoundsInsideWithTolerance $bounds $menuBounds (2.0 * $scale))) {
+      return @{ ok = $false; reason = "moments_uia_menu_entry_invalid" }
+    }
+    $entry = @{
+      text = $name
+      bounds = $bounds
+      centerX = [double]$bounds.left + ([double]$bounds.width / 2.0)
+      centerY = [double]$bounds.top + ([double]$bounds.height / 2.0)
+    }
+    if ($isLike) { $likes += ,$entry } else { $comments += ,$entry }
+  }
+  if ($likes.Count -ne 1 -or $comments.Count -ne 1) { return @{ ok = $false; reason = "moments_uia_menu_entries_ambiguous" } }
+  $like = $likes[0]
+  $comment = $comments[0]
+  if (([double]$like.bounds.left + [double]$like.bounds.width) -gt ([double]$comment.bounds.left + 2.0 * $scale)) {
+    return @{ ok = $false; reason = "moments_uia_menu_entries_ambiguous" }
+  }
+  return @{
+    ok = $true
+    like = $like
+    comment = $comment
+    menuState = [string]$like.text
+    menuSurface = $menuBounds
+    diagnostics = @{ likeResolutionMode = "uia_name"; requiresStability = $false }
+  }
+}
+
+function Read-UiaTimelineMenu($lock, $menu) {
+  return Resolve-UiaTimelineMenu (Get-UiaTimelineMenuSnapshot $lock) $lock $menu
+}
+
 function Read-OpenVisualMenu(
   $lock,
   $menu,
@@ -2469,6 +2572,12 @@ function Read-OpenVisualMenu(
   [string]$proofPurpose = "authorize_action"
 ) {
   $normalizedProofPurpose = $(if ($proofPurpose -ceq "verify_outcome") { "verify_outcome" } else { "authorize_action" })
+  $uiaRead = Read-UiaTimelineMenu $lock $menu
+  if ($uiaRead.ok) {
+    $uiaRead.diagnostics = @{ menuReadRetryCount = 0; requestedAction = [string]$requestedAction; proofPurpose = $normalizedProofPurpose; outcomeObservationCount = 1; firstLikeResolutionMode = "uia_name"; firstRequiresStability = $false; secondRequiresStability = $false }
+    return $uiaRead
+  }
+  $uiaReason = [string]$uiaRead.reason
   $first = Read-OpenVisualMenuOnce $lock $menu $requestedAction $normalizedProofPurpose
   $firstReason = $(if ($first.ok) { "" } else { [string]$first.reason })
   $firstRequiresStability = [bool]$first.diagnostics.requiresStability
@@ -2477,6 +2586,7 @@ function Read-OpenVisualMenu(
     (-not $first.ok -and [string]$first.reason -notin @("moments_menu_surface_ambiguous", "moments_menu_ambiguous"))) {
     $first.diagnostics = @{
       menuReadRetryCount = 0
+      uiaReason = $uiaReason
       firstReason = $firstReason
       secondReason = ""
       requestedAction = [string]$requestedAction
@@ -2543,6 +2653,7 @@ function Read-OpenVisualMenu(
   }
   $second.diagnostics = @{
     menuReadRetryCount = 1
+    uiaReason = $uiaReason
     firstReason = $firstReason
     secondReason = $(if ($second.ok) { "" } else { [string]$second.reason })
     requestedAction = [string]$requestedAction

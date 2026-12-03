@@ -310,7 +310,7 @@ function sanitizeVisualMenuDiagnostics(raw) {
   if (["authorize_action", "verify_outcome"].includes(raw.proofPurpose)) {
     sanitized.proof_purpose = raw.proofPurpose;
   }
-  for (const [source, target] of [["firstReason", "first_reason"], ["secondReason", "second_reason"]]) {
+  for (const [source, target] of [["firstReason", "first_reason"], ["secondReason", "second_reason"], ["uiaReason", "uia_reason"]]) {
     const code = safeDiagnosticCode(raw[source]);
     if (code.startsWith("moments_")) sanitized[target] = code;
   }
@@ -356,7 +356,7 @@ function sanitizeVisualMenuDiagnostics(raw) {
     ["firstLikeResolutionMode", "first_like_resolution_mode"],
     ["secondLikeResolutionMode", "second_like_resolution_mode"]
   ]) {
-    if (["ocr", "targeted_ocr", "visual_signature", "ambiguous"].includes(raw[source])) {
+    if (["ocr", "targeted_ocr", "visual_signature", "ambiguous", "uia_name"].includes(raw[source])) {
       sanitized[target] = raw[source];
     }
   }

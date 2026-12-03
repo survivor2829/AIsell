@@ -58,6 +58,15 @@ const workflowPolicies = Object.freeze({
   message_snapshot_unavailable: { classification: "recoverable", attentionScope: "task" },
   touch_task_payload_incomplete: { classification: "blocker", attentionScope: "task" },
   moments_no_new_posts: { classification: "recoverable", attentionScope: "task" },
+  // WeChat 4.2 menu read by UI Automation names (2026-12-02): these only say why the screen reading was used
+  // instead; they are logged as uia_reason and never end a like or comment by themselves.
+  moments_uia_menu_missing: { classification: "recoverable", attentionScope: "task" },
+  moments_uia_menu_ambiguous: { classification: "recoverable", attentionScope: "task" },
+  moments_uia_menu_unreadable: { classification: "recoverable", attentionScope: "task" },
+  moments_uia_menu_outside_pane: { classification: "recoverable", attentionScope: "task" },
+  moments_uia_menu_not_at_dots: { classification: "recoverable", attentionScope: "task" },
+  moments_uia_menu_entry_invalid: { classification: "recoverable", attentionScope: "task" },
+  moments_uia_menu_entries_ambiguous: { classification: "recoverable", attentionScope: "task" },
   moments_interaction_incomplete: { classification: "recoverable", attentionScope: "task" },
   moments_publish_file_name_readback_failed: { classification: "environment", attentionScope: "task" },
   moments_publish_overlay_read_failed: { classification: "environment", attentionScope: "task" },
