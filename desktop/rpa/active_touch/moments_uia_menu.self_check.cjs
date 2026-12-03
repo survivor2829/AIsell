@@ -92,7 +92,8 @@ try {
   const input = path.join(dir, "cases.json");
   fs.writeFileSync(input, JSON.stringify({ cases, generated }), "utf8");
   const script = path.join(dir, "probe.ps1");
-  fs.writeFileSync(script, `﻿${functions}
+  fs.writeFileSync(script, `﻿[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+${functions}
 function ConvertTo-Hash($value) {
   if ($value -is [System.Management.Automation.PSCustomObject]) {
     $hash = @{}; foreach ($p in $value.PSObject.Properties) { $hash[$p.Name] = ConvertTo-Hash $p.Value }; return $hash
