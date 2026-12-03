@@ -3060,16 +3060,19 @@ const UIA_OPEN_MODE = "uia_exact_name_unique";
 function openWechatSearchResultByUia(query, context = {}) {
   const name = String(context.searchIdentity?.expectedName || "").trim();
   if (!name || process.env.XIAOXI_TOUCH_UIA_OPEN === "0") return null;
-  // Only a 微信号 search (review 2026-12-02): a group chat or a chat-history row can bear a friend's name, and the tree
-  // does not say which section a row is in; a row bearing exactly this name in answer to this friend's 微信号 is them.
-  // A name search keeps the screenshot reading, which tells the sections apart.
-  if (context.searchQueryType !== "wechat_id") return null;
+  // A 微信号 search: a row bearing exactly this name in answer to this friend's 微信号 is them. A name search (no 微信号
+  // stored, user 2026-12-03: "搜一个'颖'字跳出三个联系人" and the screenshot reading skipped them): only a row under the
+  // 联系人 or 最常使用 header counts (a group or a chat can bear a friend's name, review 2026-12-02), and only when exactly one there
+  // bears exactly this name; 何颖 and 陈颖 are not 颖. Two friends of one name still go on to the screenshot reading. A chat
+  // that opens with a member count is a group: the person is skipped then, the screenshot reading could open it again.
+  const byName = context.searchQueryType !== "wechat_id";
   // Self-checks inject their own runner for the screenshot path; the fast path runs only with a real one or its own.
   const runner = typeof context.uiaRunner === "function" ? context.uiaRunner : typeof context.runner === "function" ? null : runPowerShell;
   if (!runner) return null;
   const { DELETE_SCRIPT } = require("./wechat_delete_contact.cjs");
   const started = Date.now();
   const opened = runner(DELETE_SCRIPT, { XIAOXI_DELETE_PHASE: "open", XIAOXI_DELETE_QUERY: String(query), XIAOXI_DELETE_NAME: name, XIAOXI_OPEN_REQUIRE_UNIQUE: "1",
+    XIAOXI_OPEN_CONTACT_SECTION: byName ? "1" : "0",
     XIAOXI_WECHAT_MIN_IDLE_MS: String(context.minIdleMs ?? 0),
     XIAOXI_EXPECTED_PID: String(context.pid ?? ""), XIAOXI_EXPECTED_HWND: String(context.hWnd ?? "") }, { ensure: false, timeout: 25000 });
   const ms = Date.now() - started;
@@ -3087,6 +3090,13 @@ function openWechatSearchResult(query, context = {}) {
   if (!String(query ?? "").trim()) return { ok: false };
   const fast = openWechatSearchResultByUia(query, context);
   if (fast?.ok) return fast;
+  // A group of this name opened: not a friend, and the screenshot reading could open the same group again.
+  if (fast?.fellBack === "search_result_is_group") {
+    // Skipped as an identity not confirmed (the reason touch already explains and retries); the detail says why.
+    // With a rule id, so it is counted, retried and reported like every other identity skip (review 2026-12-03).
+    return { ok: false, reason: "search_result_identity_unverified", rule_id: "search-uia-group", diagnostics: { uia_fallback_reason: fast.fellBack, uia_ms: fast.ms, rule_id: "search-uia-group" },
+      searchQueryType: String(context.searchQueryType || "unknown"), searchFallbackReason: String(context.searchFallbackReason || "") };
+  }
   // Why the fast way was not taken, and what it cost, goes with whatever the screenshot reading returns.
   if (fast?.fellBack) {
     const slow = openWechatSearchResultSlow(query, context);

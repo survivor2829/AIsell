@@ -355,7 +355,7 @@ function createWechatWorkflowController(options) {
     if (reconcile) reconcileUnknownResolutions();
     const waiting = ["waiting_safety_interval", "waiting_recovery"].includes(phase) ? waitingTask() : null;
     return {
-      enabled, phase, currentTaskId, currentExecution, lastTaskId, replyEnabled: store.replyEnabled !== false,
+      enabled, phase, currentTaskId, currentExecution, lastTaskId, replyEnabled: store.replyEnabled === true,
       waitingTaskId: waiting?.id || null, waitUntil: waiting?.notBefore || null,
       nextTaskId: nextTask()?.id || null, error, replyStatus: replyStatus === TOUCH_FIRST_STATUS && !touchUnfinished() ? "" : replyStatus, replyError, replyBackoff, replyExcludedCount, replyExcludedReasons, replyEnrollExcludedCount, replyEnrollAmbiguousCount, revision,
       classificationQuality: qualitySummary(),
@@ -578,7 +578,7 @@ function createWechatWorkflowController(options) {
       phase = nextTask() ? "working" : "scheduled";
       return;
     }
-    const replyWanted = store.replyEnabled !== false && accountRecipients().length > 0;
+    const replyWanted = store.replyEnabled === true && accountRecipients().length > 0;
     if (replyWanted && !touchUnfinished()) {
       phase = "listening";
       return;
@@ -599,7 +599,7 @@ function createWechatWorkflowController(options) {
     if (enabled || inFlight || mutating) return { alreadyActive: true };
     refreshDay();
     const pendingHere = store.tasks.some((task) => task.status === "pending" && (!task.accountName || task.accountName === getAccount()));
-    const replyWanted = store.replyEnabled !== false && accountRecipients().length > 0;
+    const replyWanted = store.replyEnabled === true && accountRecipients().length > 0;
     if (!pendingHere && replyWanted && touchUnfinished()) {
       throw new Error("触达任务还没完成，自动回复会在触达完成后开始。请先处理需要处理的触达任务。");
     }
@@ -660,7 +660,7 @@ function createWechatWorkflowController(options) {
     if (!enabled || mutating) return;
     const finiteWorkPending = store.tasks.some((task) => task.status === "pending"
       && (!task.accountName || task.accountName === getAccount()));
-    const people = store.replyEnabled === false ? [] : accountRecipients();
+    const people = store.replyEnabled !== true ? [] : accountRecipients();
     // Finite work has absolute priority. Automatic reply is checked only after
     // every planned task has completed or been safely isolated. A send cooldown
     // or a future appointment is still unfinished work, not an empty queue.
@@ -852,7 +852,7 @@ function createWechatWorkflowController(options) {
         log("queue.transition", {
           stage: "task_settled", task_kind: task.type, task_id: task.id, task_status: task.status,
           next_task_kind: following?.type || "", next_task_id: following?.id || "",
-          continue_to_next_task: Boolean(following), reply_eligible: !pendingWork && !touchUnfinished() && store.replyEnabled !== false && accountRecipients().length > 0
+          continue_to_next_task: Boolean(following), reply_eligible: !pendingWork && !touchUnfinished() && store.replyEnabled === true && accountRecipients().length > 0
         }, { level: "info", code: following ? "next_finite_task_ready" : pendingWork ? "finite_tasks_waiting" : "finite_tasks_drained" });
       }
       emit();
@@ -1260,7 +1260,7 @@ function createWechatWorkflowController(options) {
     }),
     preflightStart,
     start: async () => {
-      const operation = beginLog("start", { stage: "start_preflight", previous_phase: phase, pending_count: store.tasks.filter((task) => task.status === "pending").length, reply_enabled: store.replyEnabled !== false }, { trace: true });
+      const operation = beginLog("start", { stage: "start_preflight", previous_phase: phase, pending_count: store.tasks.filter((task) => task.status === "pending").length, reply_enabled: store.replyEnabled === true }, { trace: true });
       try {
         const preflight = preflightStart();
         if (preflight.alreadyActive) {

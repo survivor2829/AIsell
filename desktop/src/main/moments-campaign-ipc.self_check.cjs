@@ -1608,6 +1608,7 @@ async function main() {
       executors: { interact: moments }
     });
     await workflow.addRecipients(["reply-contact"]);
+    await workflow.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
     const payload = { maxPosts: 1, likeEnabled: true, commentEnabled: false };
     const added = await workflow.addTask({ type: "interact", payload });
     const progressDir = path.join(momentsDir, "planned_runs", added.task.id);
@@ -1663,6 +1664,7 @@ async function main() {
     } }
   });
   await forcedGlobal.addRecipients(["reply-contact"]);
+  await forcedGlobal.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await forcedGlobal.addTask({ type: "interact", payload: { maxPosts: 1 } });
   await forcedGlobal.start();
   await forcedGlobal.tick();
@@ -1683,6 +1685,7 @@ async function main() {
       runWorkflowStep: async (task) => ({ status: "needs_attention", reasonCode: "workflow_account_changed", error: "account", progress: task.progress }) } }
   });
   await accountStop.addRecipients(["reply-contact"]);
+  await accountStop.setReplyEnabled(true); // auto reply is off by default (2026-12-03)
   await accountStop.addTask({ type: "interact", payload: { maxPosts: 1 } });
   await accountStop.start();
   await accountStop.tick();
