@@ -358,6 +358,39 @@ function createTouchWorkflow(options = {}) {
   // WeChat may still show the Moments page a Moments task left open; contact search only works
   // from the chat page. The app passes restoreWechatChatSurface; self-checks inject their own.
   const restoreChatSurface = typeof options.restoreChatSurface === "function" ? options.restoreChatSurface : null;
+  // Writing each message ahead (user 2026-12-02: 每个人发得更快). The AI polish took ~14 s per person and WeChat sat idle
+  // meanwhile; now the next DRAFTS_AHEAD contacts are written while the current one is searched and sent. A draft is
+  // kept in memory only, bound to that contact and that script, and used only if both are unchanged; nothing is sent
+  // ahead and nothing is written to the task, so a stop, an edit or a crash just writes it again.
+  const DRAFTS_AHEAD = 2;
+  const draftsAhead = new Map();
+  const draftKey = (taskId, index) => `${taskId}\u0000${index}`;
+  const contactFingerprint = (row, script) => JSON.stringify([row?.contact, script]);
+  const writeDraft = (taskId, task, script, row, index) => generatePersonalizedDraft({ client: options.client, task: { ...task, script, aiPolish: true }, result: row,
+    retry: options.draftRetry,
+    // Silent failure (user decision 2026-10-30): the message still goes out, but without the
+    // salutation the remark may hold, so it is reported as an error and becomes a capsule.
+    onSalutationError: (error) => diagnostics().event("active_touch", "salutation.ai_failed",
+      // `ai_error_code`: a key the log keeps readable (as `ai_error` it was only a hash in the field).
+      { task_id: taskId, current_index: index, ai_error_code: String(error?.code || "unknown") },
+      { trace: true, level: "error", code: "touch_salutation_unavailable" }) });
+  function writeDraftsAhead(taskId, task, script) {
+    if (typeof options.client !== "object" && typeof options.client !== "function") return;
+    for (const [key, entry] of draftsAhead) if (entry.taskId !== taskId || entry.index <= task.current_index) draftsAhead.delete(key);
+    for (let index = task.current_index + 1; index <= task.current_index + DRAFTS_AHEAD && index < task.total; index += 1) {
+      const row = task.results?.[index];
+      if (!row || row.message || COMPLETED_ROW_STATES.has(row.status) || draftsAhead.has(draftKey(taskId, index))) continue;
+      const copy = { ...row };
+      const promise = writeDraft(taskId, task, script, copy, index)
+        .then((draft) => ({ draft, salutation: copy.salutation }), (error) => ({ error, salutation: copy.salutation }));
+      draftsAhead.set(draftKey(taskId, index), { taskId, index, fingerprint: contactFingerprint(row, script), promise });
+    }
+  }
+  function takeDraftAhead(taskId, index, row, script) {
+    const entry = draftsAhead.get(draftKey(taskId, index));
+    draftsAhead.delete(draftKey(taskId, index));
+    return entry && entry.fingerprint === contactFingerprint(row, script) ? entry.promise : null;
+  }
   // Contacts found blocked or deleted are remembered per WeChat account and skipped later.
   const unreachable = contactsDir ? require("./touch-unreachable.cjs").createUnreachableRegistry(contactsDir) : null;
   // A contact that ended with a verified send left WeChat on its chat page: the next contact of
@@ -749,13 +782,15 @@ function createTouchWorkflow(options = {}) {
         reportProgress({ stage: "draft_generation", partKind: "text", partIndex: 1 });
         let draft;
         try {
-          draft = await generatePersonalizedDraft({ client: options.client, task: { ...task, script, aiPolish: true }, result: current, retry: options.draftRetry,
-            // Silent failure (user decision 2026-10-30): the message still goes out, but without the
-            // salutation the remark may hold, so it is reported as an error and becomes a capsule.
-            onSalutationError: (error) => diagnostics().event("active_touch", "salutation.ai_failed",
-              // `ai_error_code`: a key the log keeps readable (as `ai_error` it was only a hash in the field).
-              { task_id: id, current_index: task.current_index, ai_error_code: String(error?.code || "unknown") },
-              { trace: true, level: "error", code: "touch_salutation_unavailable" }) });
+          // Written ahead while the contact before was being sent (2026-12-02: the polish waited ~14 s per person
+          // in the field); otherwise written now. A draft written ahead for another contact or script is not used.
+          const ahead = takeDraftAhead(id, task.current_index, current, script);
+          if (ahead) {
+            const written = await ahead;
+            if (written.salutation !== undefined) current.salutation = written.salutation;
+            if (written.error) throw written.error;
+            draft = written.draft;
+          } else draft = await writeDraft(id, task, script, current, task.current_index);
         } catch (error) {
           // The polish failed: the message still goes out as the original text (user 2026-11-27), counted on the task card and reported.
           try { diagnostics().event("active_touch", "draft.polish_failed", { task_id: id, current_index: task.current_index, ai_error_code: String(error?.code || "unknown") },
@@ -773,6 +808,8 @@ function createTouchWorkflow(options = {}) {
         persist();
       }
       markPrepare("copy_ready");
+      // The next contacts' messages are written now, while this one is searched and sent.
+      writeDraftsAhead(id, task, script);
       if (!enabled()) return response("pending");
       const lock = coordinator?.acquire({ state: "touching", taskId: id, account: task.wechat_account_id, phase: "workflow:touch" });
       if (!lock?.ok || !lock.lock?.owner) return response("pending", {
