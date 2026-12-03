@@ -32,6 +32,12 @@ const cases = {
   // a colon.
   plusOne: [line("长沙骏晴t8杨高见", 1281, 153), line("5", 1281, 180), line("昵称：若", 1281, 212, 16)],
   colon: [line("雅颂居T7刘工", 1281, 153), line(":销售部", 1281, 180), line("昵称：芳成", 1281, 212, 16)],
+  // Second review: a name starting with a word that is a label elsewhere (朋友圈), and a 昵称 value read apart from its
+  // label on the card of 李四.
+  labelWord: [line("朋友圈达人小王", 1281, 153), line("15116497065", 1281, 180), line("昵称：小王", 1281, 212, 16)],
+  nickApart: [line("李四", 1281, 153), line("昵称：", 1281, 180, 16), line("张三", 1340, 180, 16)],
+  // A line under the 微信号 one row further down (a region value read without its label) is not its end.
+  farTail: [line("张三", 1281, 153), line("微信号：abc", 1281, 216, 16), line("22", 1341, 252, 16)],
 };
 const script = [
   take("Fold"), take("Core"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], take("Test-Follows"), take("Test-NameOnCard"),
@@ -57,6 +63,11 @@ const script = [
     colon = Test-NameOnCard $colon (Core '雅颂居T7刘工')
     tailCompletes = & { $wechatId = 'wxid_h09coiiaj8gw22'; $idTail = '22'; Add-IdTail 'wxid_h09coiiaj8gw' }
     tailIgnored = & { $wechatId = 'lk13702070643'; $idTail = 'Andorra'; Add-IdTail 'lkl3702070643' }
+    tailNotExact = & { $wechatId = 'wxid_h09coiiaj8gw22x'; $idTail = '22'; Add-IdTail 'wxid_h09coiiaj8gw' }
+    labelWordWhole = Test-NameOnCard $labelWord (Core '朋友圈达人小王15116497065')
+    labelWordHalf = Test-NameOnCard $labelWord (Core '15116497065')
+    nickApart = Test-NameOnCard $nickApart (Core '张三')
+    farTail = Get-IdTail $farTail ($farTail | Where-Object { $_.text -like '微信号*' })
   }
   $out | ConvertTo-Json -Compress`
 ].join("\n");
@@ -85,9 +96,19 @@ assert.equal(out.plusOne, false, "a name plus a character on the next line is an
 assert.equal(out.colon, false, "a name going on after a colon is another person");
 assert.equal(out.tailCompletes, "wxid_h09coiiaj8gw22", "a tail completing the stored 微信号 is joined");
 assert.equal(out.tailIgnored, "lkl3702070643", "a line below that does not complete it changes nothing");
+assert.equal(out.tailNotExact, "wxid_h09coiiaj8gw", "a tail that does not make exactly the stored 微信号 is not joined");
+assert.equal(out.labelWordWhole, true, "a name starting with 朋友圈 is still one name");
+assert.equal(out.labelWordHalf, false, "its second line is not a name of its own");
+assert.equal(out.nickApart, false, "a 昵称 value elsewhere on the card is not the name");
+assert.equal(out.farTail, "", "a line a row further down is not the 微信号's end");
 // The shape alone never decides: it counts only beside the name on the card.
 // Never where the 微信号 alone must decide (REQUIRE_ID: the title not confirmed, or a row from a near 微信号).
-assert.match(VISUAL_DELETE_SCRIPT, /\$idCheck\.same_shape = \[bool\]\(-not \$requireId -and \$wechatId -and \$shownId -and \$nameShown -and/u);
+// ... and only when the 微信号 search itself opened the chat (second review: by name, friends of one name differ by it).
+assert.match(VISUAL_DELETE_SCRIPT, /\$idCheck\.same_shape = \[bool\]\(\$openedById -and -not \$requireId -and \$wechatId -and \$shownId -and \$nameShown -and/u);
+assert.match(require("node:fs").readFileSync(require("node:path").join(__dirname, "wechat_delete_contact.cjs"), "utf8"), /XIAOXI_DELETE_OPENED_BY_ID: openedType === "wechat_id" \? "1" : "0"/u);
+// A name of symbols with no letter left is never confirmed; its confirm is a window the 删除联系人 press opened.
+assert.match(VISUAL_DELETE_SCRIPT, /if \(\$coreName\.Length -eq 0\) \{ return \$null \}/u);
+assert.match(VISUAL_DELETE_SCRIPT, /\$script:beforeConfirm = @\(Get-Popups\)\r?\nPress \$item\.x \$item\.y "confirm"/u);
 // At commit a name of symbols is pressed only on the confirm prepare checked, and the letter it keeps is in the question.
 assert.match(VISUAL_DELETE_SCRIPT, /if \(\$short -and \$phase -eq "commit" -and \[string\]\$h -ne \[string\]\$env:XIAOXI_VDEL_CONFIRM_HWND\) \{ continue \}/u);
 assert.match(VISUAL_DELETE_SCRIPT, /confirm_hwnd = \[string\]\$dialog\.hwnd/u);

@@ -239,9 +239,12 @@ $coreName = Core $name
 # 1.3.96, 2026-12-03: 145 people skipped as chat_title_mismatch). Lines that follow each other closely, left-aligned,
 # form one block; the whole block must equal the name exactly. A block is never cut: its first half, its second half or
 # the block plus a character are other people (长沙骏晴t8杨高见, 15116497065, 长沙骏晴t8杨高见 / 5). A line starting with a
-# card label (昵称, 微信号, 地区 ...) never belongs to a name's block. Only a name on one line may carry one more
-# character at its end, the card's small person icon read as a letter (as before).
-$script:cardLabel = '^(昵称|微信号|地区|备注|来源|个性签名|标签|朋友圈|共同群聊|添加时间|朋友资料|更多信息)'
+# card label (昵称, 微信号, 地区: the lines right under the name) never belongs to a name's block. The name heads its column:
+# a block starting below other text in the same column (a 昵称 value or a signature read apart, the second line of a
+# longer name) is not it (second review 2026-12-03). The card is read with a margin, so text beside it (the chat's side
+# panel, a desktop icon) does not count. Only a name on one line may carry one more character at its end, the person
+# icon read as a letter.
+$script:cardLabel = '^(昵称|微信号|地区)'
 function Test-Follows($upper, $lower) {
   $height = [Math]::Max(1, $upper.bottom - $upper.top)
   return ($lower.top -gt $upper.top -and $lower.top - $upper.bottom -le $height -and [Math]::Abs($lower.left - $upper.left) -le $height * 1.5 -and
@@ -249,8 +252,13 @@ function Test-Follows($upper, $lower) {
 }
 function Test-NameOnCard($lines, [string]$core) {
   if ($core.Length -lt 2) { return $false }
-  $sorted = @($lines | Where-Object { $_ -and $_.text } | Sort-Object { $_.top })
+  $sorted = @($lines | Where-Object { $_ -and $_.text -and (Core $_.text) } | Sort-Object { $_.top })
   foreach ($start in $sorted) {
+    $startHeight = [Math]::Max(1, $start.bottom - $start.top)
+    # Nothing with letters above it in its column (the "…" beside the name is no letter).
+    $above = @($sorted | Where-Object { -not [object]::ReferenceEquals($_, $start) -and $_.bottom -le $start.top + $startHeight / 2 -and
+      $_.left -lt $start.right -and $_.right -gt $start.left })
+    if ($above.Count) { continue }
     # Only the first line of a block starts one.
     if (@($sorted | Where-Object { -not [object]::ReferenceEquals($_, $start) -and (Test-Follows $_ $start) }).Count) { continue }
     $block = @($start); $last = $start
@@ -271,7 +279,8 @@ function Test-NameOnCard($lines, [string]$core) {
 function Get-IdTail($lines, $idLine) {
   if (-not $idLine) { return "" }
   $height = [Math]::Max(1, $idLine.bottom - $idLine.top)
-  $next = @($lines | Where-Object { $_.top -gt $idLine.top + $height / 2 -and $_.top - $idLine.bottom -le $height -and $_.left -gt $idLine.left + $height } | Sort-Object { $_.top }) | Select-Object -First 1
+  $next = @($lines | Where-Object { $_.top -gt $idLine.top + $height / 2 -and $_.top - $idLine.bottom -le $height * 0.6 -and $_.left -gt $idLine.left + $height -and
+    [Math]::Abs(($_.bottom - $_.top) - $height) -le $height * 0.3 } | Sort-Object { $_.top }) | Select-Object -First 1
   if ($next -and (Fold $next.text) -match '^[A-Za-z0-9_-]{1,20}$') { return (Fold $next.text) }
   return ""
 }
@@ -540,10 +549,13 @@ function Read-Confirm([switch]$Still) {
   # found in the question. Such a person reached the confirm only with the card's 微信号 matched (the card step stops
   # otherwise), so the question is taken from a window this run opened by its shape alone: 删除 then a quote, or a question.
   $short = $coreName.Length -lt 2
+  if ($coreName.Length -eq 0) { return $null }
   foreach ($h in @(Get-Popups) + @($mainHwnd)) {
     if ($short -and $h -eq $mainHwnd) { continue }
     # At commit (a new process) only the very confirm prepare checked: another 删除 question that appeared meanwhile is not it.
     if ($short -and $phase -eq "commit" -and [string]$h -ne [string]$env:XIAOXI_VDEL_CONFIRM_HWND) { continue }
+    # At prepare only a window the 删除联系人 press opened: not the card or the menu (a signature can read 删除"…"?).
+    if ($short -and $phase -ne "commit" -and @($script:beforeConfirm) -contains $h) { continue }
     if (-not $Still) { Uncover $h }
     $r = Rect $h; $lines = @(Read-Lines $r.Left $r.Top ($r.Right - $r.Left) ($r.Bottom - $r.Top) | Sort-Object { $_.top })
     # The question may wrap onto a second line (a long name), so a line with 删除 and the one below are read together.
@@ -700,7 +712,8 @@ $idTail = Get-IdTail $cardLines $idLine
 # 微信号's end (a region read without its label) never changes the reading.
 function Add-IdTail([string]$read) {
   $base = (Fold $read).ToLowerInvariant(); $stored = (Fold $wechatId).ToLowerInvariant()
-  if ($idTail -and $base -and $stored.Length -gt $base.Length -and $stored.StartsWith($base)) { return $read + $idTail }
+  # Only a tail that makes exactly the stored 微信号: never a reading built from another person's 微信号 and a line below.
+  if ($idTail -and $base -and ($base + (Fold $idTail).ToLowerInvariant()) -eq $stored) { return $read + $idTail }
   return $read
 }
 $shownId = if ($idLine) { Add-IdTail ([regex]::Match($idLine.text, '^微信号[:：]?(.+)$').Groups[1].Value) } else { "" }
@@ -736,7 +749,10 @@ $idCheck.id_wrapped = [bool]($idTail -and $shownId.EndsWith($idTail))
 # Same shape (only 1/l/I or 0/o differ) counts only beside the name: two checks that each passed, never one alone.
 # Never where the 微信号 alone must decide ($requireId: the title was not confirmed, or the row came from a 微信号 one or
 # two characters off): two friends may differ by exactly a 1 and an l.
-$idCheck.same_shape = [bool](-not $requireId -and $wechatId -and $shownId -and $nameShown -and (Get-IdShape $shownId) -eq (Get-IdShape $wechatId))
+# And only when the 微信号 search itself opened this chat: opened by name, two friends of one name differ only by the
+# 微信号, perhaps by just a 1 and an l (second review 2026-12-03).
+$openedById = $env:XIAOXI_DELETE_OPENED_BY_ID -eq "1"
+$idCheck.same_shape = [bool]($openedById -and -not $requireId -and $wechatId -and $shownId -and $nameShown -and (Get-IdShape $shownId) -eq (Get-IdShape $wechatId))
 $idCheck.id_check_state = if (-not $wechatId) { "no_stored_id" } elseif ($idCheck.same_ignoring_case -or $idCheck.same_shape) { "matched" } elseif ($shownId) { "mismatch" } elseif ($uniqueName) { "degraded_unread" } else { "unread" }
 # A 微信号 read on the card that differs is another person (or a misreading): always stop, a delete cannot be undone.
 $idCheck.line_reader = [bool]$idCheck_line
@@ -775,6 +791,7 @@ if (-not $item) {
   $item = $ai.points.main
 }
 Save-DeleteFrame "menu"
+$script:beforeConfirm = @(Get-Popups)
 Press $item.x $item.y "confirm"
 
 # 5. The confirm names this person; it is left open for commit (or cancelled on a look-only run).

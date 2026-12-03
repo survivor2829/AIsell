@@ -593,7 +593,7 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
   if (near && !wechatId) return { ok: false, stage: "open", reason: "chat_title_mismatch", visual: true };
   const environment = { XIAOXI_DELETE_NAME: name, XIAOXI_DELETE_WECHAT_ID: wechatId, XIAOXI_EXPECTED_PID: String(window.pid || ""),
     XIAOXI_EXPECTED_HWND: String(window.hWnd || ""), XIAOXI_DELETE_UNIQUE_NAME: uniqueName === true ? "1" : "0",
-    XIAOXI_DELETE_REQUIRE_ID: title?.ok && !near ? "0" : "1", ...(folder ? { XIAOXI_VDEL_ASK_DIR: folder } : {}) };
+    XIAOXI_DELETE_REQUIRE_ID: title?.ok && !near ? "0" : "1", XIAOXI_DELETE_OPENED_BY_ID: openedType === "wechat_id" ? "1" : "0", ...(folder ? { XIAOXI_VDEL_ASK_DIR: folder } : {}) };
   // Longer with the vision model: each look can take up to 40 s.
   const prepared = await Promise.resolve(runner(VISUAL_DELETE_SCRIPT, { ...environment, XIAOXI_VDEL_PHASE: "prepare", XIAOXI_DELETE_CONFIRM: confirm ? "1" : "0" }, { ensure: false, timeout: folder ? 180000 : 60000 }));
   if (!prepared?.ok || prepared.ready !== true) return prepared || { ok: false, stage: "script", reason: "delete_script_failed", visual: true };
