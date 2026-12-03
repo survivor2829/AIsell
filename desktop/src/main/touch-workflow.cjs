@@ -366,6 +366,8 @@ function createTouchWorkflow(options = {}) {
   const draftsAhead = new Map();
   const draftKey = (taskId, index) => `${taskId}\u0000${index}`;
   const contactFingerprint = (row, script) => JSON.stringify([row?.contact, script]);
+  // A message holds a time-of-day greeting (上午好…): one written more than DRAFT_FRESH_MS ago is written again.
+  const DRAFT_FRESH_MS = 10 * 60_000;
   const writeDraft = (taskId, task, script, row, index) => generatePersonalizedDraft({ client: options.client, task: { ...task, script, aiPolish: true }, result: row,
     retry: options.draftRetry,
     // Silent failure (user decision 2026-10-30): the message still goes out, but without the
@@ -376,20 +378,23 @@ function createTouchWorkflow(options = {}) {
       { trace: true, level: "error", code: "touch_salutation_unavailable" }) });
   function writeDraftsAhead(taskId, task, script) {
     if (typeof options.client !== "object" && typeof options.client !== "function") return;
-    for (const [key, entry] of draftsAhead) if (entry.taskId !== taskId || entry.index <= task.current_index) draftsAhead.delete(key);
+    // Only this task's passed contacts are dropped; another task's drafts stay theirs (two accounts take turns), and
+    // anything stale is dropped whatever its task.
+    const nowMs = Date.now();
+    for (const [key, entry] of draftsAhead) if ((entry.taskId === taskId && entry.index <= task.current_index) || nowMs - entry.at > DRAFT_FRESH_MS) draftsAhead.delete(key);
     for (let index = task.current_index + 1; index <= task.current_index + DRAFTS_AHEAD && index < task.total; index += 1) {
       const row = task.results?.[index];
       if (!row || row.message || COMPLETED_ROW_STATES.has(row.status) || draftsAhead.has(draftKey(taskId, index))) continue;
       const copy = { ...row };
       const promise = writeDraft(taskId, task, script, copy, index)
         .then((draft) => ({ draft, salutation: copy.salutation }), (error) => ({ error, salutation: copy.salutation }));
-      draftsAhead.set(draftKey(taskId, index), { taskId, index, fingerprint: contactFingerprint(row, script), promise });
+      draftsAhead.set(draftKey(taskId, index), { taskId, index, at: Date.now(), fingerprint: contactFingerprint(row, script), promise });
     }
   }
   function takeDraftAhead(taskId, index, row, script) {
     const entry = draftsAhead.get(draftKey(taskId, index));
     draftsAhead.delete(draftKey(taskId, index));
-    return entry && entry.fingerprint === contactFingerprint(row, script) ? entry.promise : null;
+    return entry && entry.fingerprint === contactFingerprint(row, script) && Date.now() - entry.at <= DRAFT_FRESH_MS ? entry.promise : null;
   }
   // Contacts found blocked or deleted are remembered per WeChat account and skipped later.
   const unreachable = contactsDir ? require("./touch-unreachable.cjs").createUnreachableRegistry(contactsDir) : null;
@@ -788,8 +793,8 @@ function createTouchWorkflow(options = {}) {
           if (ahead) {
             const written = await ahead;
             if (written.salutation !== undefined) current.salutation = written.salutation;
-            if (written.error) throw written.error;
-            draft = written.draft;
+            // Written ahead but failed (often a rate limit while three were asked at once): tried again now, as without it.
+            draft = written.error ? await writeDraft(id, task, script, current, task.current_index) : written.draft;
           } else draft = await writeDraft(id, task, script, current, task.current_index);
         } catch (error) {
           // The polish failed: the message still goes out as the original text (user 2026-11-27), counted on the task card and reported.
@@ -808,8 +813,6 @@ function createTouchWorkflow(options = {}) {
         persist();
       }
       markPrepare("copy_ready");
-      // The next contacts' messages are written now, while this one is searched and sent.
-      writeDraftsAhead(id, task, script);
       if (!enabled()) return response("pending");
       const lock = coordinator?.acquire({ state: "touching", taskId: id, account: task.wechat_account_id, phase: "workflow:touch" });
       if (!lock?.ok || !lock.lock?.owner) return response("pending", {
@@ -1056,6 +1059,9 @@ function createTouchWorkflow(options = {}) {
       passport?.recordEvent("active_touch", passportTaskId, {
         stage: "workflow_contact_send", direction: "in", status: "started", traceId: sendOperation.traceId
       });
+      // The next contacts' messages are written now, while this one is searched and sent: only once a send has really
+      // started (the task enabled, WeChat's lock held), never for a paused or waiting task (review 2026-12-02).
+      writeDraftsAhead(id, task, script);
       let lastSentWindow = null;
       let earlyNotice = null;
       try {

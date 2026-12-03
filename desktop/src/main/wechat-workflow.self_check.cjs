@@ -118,7 +118,7 @@ async function checkDraftsWrittenAhead() {
   const people = ['张总', '李总', '王总', '赵总'].map((name, index) => ({ id:`ahead-${index}`, name, remark:name, wechatId:`ahead_${index}`, wechatAccountId:'ahead-account' }));
   const asked = [], sentWhileAsked = [];
   let clock = Date.parse('2026-12-02T02:00:00Z');
-  const took = [];
+  const askedBefore = [];
   const touch = createTouchWorkflow({ dataDir:path.join(root,'touch'), readContacts:()=>people, now:()=>new Date(clock),
     coordinator:{acquire:()=>({ok:true,lock:{owner:'test'}}),release(){}},
     passport:{recordEvent(){},bindTrace(){},writeRunBill(){},recordFailure(){}},
@@ -126,10 +126,10 @@ async function checkDraftsWrittenAhead() {
     execute:async input=>{ sentWhileAsked.push([input.message, asked.length]); return {ok:true,state:{real_send_status:'sent_verified'}}; }
   });
   const payload = touch.prepareWorkflowTask({ script:'您好，介绍一下我们的产品。', contactIds:people.map((person) => person.id), aiPolish:true });
-  for (let step = 0; step < people.length; step += 1) { const started = Date.now(); await touch.runWorkflowStep({ id:'ahead', payload }, { isEnabled:()=>true }); took.push(Date.now() - started); clock += 10 * 60_000; await new Promise((resolve) => setTimeout(resolve, 300)); }
+  for (let step = 0; step < people.length; step += 1) { askedBefore.push(asked.map((greeting) => people.findIndex((person) => greeting.includes(person.name)))); await touch.runWorkflowStep({ id:'ahead', payload }, { isEnabled:()=>true }); clock += 60_000; await new Promise((resolve) => setTimeout(resolve, 300)); }
   assert.equal(sentWhileAsked.length, 4, 'everyone is sent');
-  assert.ok(took[0] >= 190, 'the first contact waits for its message');
-  assert.ok(took.slice(1).every((ms) => ms < 150), `the next contacts' messages were written ahead (step times ${took.join('/')} ms)`);
+  // Order, not timing (review 2026-12-02): before each later contact's turn, their message had already been asked for.
+  for (let step = 1; step < people.length; step += 1) assert.ok(askedBefore[step].includes(step), `${people[step].name}'s message was written ahead`);
   assert.equal(asked.length, 4, 'each message is written once, never twice');
   sentWhileAsked.forEach(([message], index) => assert.ok(message.startsWith(people[index].name), `${people[index].name} gets the message written for them`));
 }

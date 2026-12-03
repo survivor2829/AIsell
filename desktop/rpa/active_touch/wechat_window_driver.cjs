@@ -3060,14 +3060,25 @@ const UIA_OPEN_MODE = "uia_exact_name_unique";
 function openWechatSearchResultByUia(query, context = {}) {
   const name = String(context.searchIdentity?.expectedName || "").trim();
   if (!name || process.env.XIAOXI_TOUCH_UIA_OPEN === "0") return null;
+  // Only a 微信号 search (review 2026-12-02): a group chat or a chat-history row can bear a friend's name, and the tree
+  // does not say which section a row is in; a row bearing exactly this name in answer to this friend's 微信号 is them.
+  // A name search keeps the screenshot reading, which tells the sections apart.
+  if (context.searchQueryType !== "wechat_id") return null;
   // Self-checks inject their own runner for the screenshot path; the fast path runs only with a real one or its own.
   const runner = typeof context.uiaRunner === "function" ? context.uiaRunner : typeof context.runner === "function" ? null : runPowerShell;
   if (!runner) return null;
   const { DELETE_SCRIPT } = require("./wechat_delete_contact.cjs");
+  const started = Date.now();
   const opened = runner(DELETE_SCRIPT, { XIAOXI_DELETE_PHASE: "open", XIAOXI_DELETE_QUERY: String(query), XIAOXI_DELETE_NAME: name, XIAOXI_OPEN_REQUIRE_UNIQUE: "1",
+    XIAOXI_WECHAT_MIN_IDLE_MS: String(context.minIdleMs ?? 0),
     XIAOXI_EXPECTED_PID: String(context.pid ?? ""), XIAOXI_EXPECTED_HWND: String(context.hWnd ?? "") }, { ensure: false, timeout: 25000 });
-  if (opened?.ok !== true || opened.opened !== true) return { fellBack: String(opened?.reason || "uia_open_failed") };
-  return { ok: true, pid: Number(context.pid) || undefined, hWnd: String(context.hWnd || "") || undefined, processName: "Weixin", title: name,
+  const ms = Date.now() - started;
+  if (opened?.ok !== true || opened.opened !== true) return { fellBack: String(opened?.reason || "uia_open_failed"), ms };
+  // Done in the window that was asked for, as WeChat itself reports it; another window is not taken.
+  const samePid = !context.pid || Number(opened.pid) === Number(context.pid);
+  const sameWindow = !context.hWnd || Number(opened.hwnd) === Number(context.hWnd);
+  if (!samePid || !sameWindow) return { fellBack: "uia_window_mismatch", ms };
+  return { ok: true, pid: Number(opened.pid) || Number(context.pid) || undefined, hWnd: String(context.hWnd || opened.hwnd || "") || undefined, processName: "Weixin", title: name,
     searchQuery: String(query), exactSearchOpened: true, searchResultMode: UIA_OPEN_MODE,
     searchEvidence: { resolver_mode: UIA_OPEN_MODE, rule_id: "search-uia", evidence_summary: { query_present: true, expected_name_present: true, identity_match: true } } };
 }
@@ -3076,6 +3087,16 @@ function openWechatSearchResult(query, context = {}) {
   if (!String(query ?? "").trim()) return { ok: false };
   const fast = openWechatSearchResultByUia(query, context);
   if (fast?.ok) return fast;
+  // Why the fast way was not taken, and what it cost, goes with whatever the screenshot reading returns.
+  if (fast?.fellBack) {
+    const slow = openWechatSearchResultSlow(query, context);
+    if (slow && typeof slow === "object") slow.diagnostics = { ...(slow.diagnostics || {}), uia_fallback_reason: fast.fellBack, uia_ms: fast.ms };
+    return slow;
+  }
+  return openWechatSearchResultSlow(query, context);
+}
+
+function openWechatSearchResultSlow(query, context = {}) {
   const runner = typeof context.runner === "function" ? context.runner : runPowerShell;
   const clickRunner = typeof context.clickRunner === "function" ? context.clickRunner : runner;
   if (context.searchIdentity) {

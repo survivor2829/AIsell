@@ -270,6 +270,13 @@ function Get-ContactResults($mainWindow) {
 }
 if ($phase -eq "open") {
   $query = [string]$env:XIAOXI_DELETE_QUERY
+  # Touch asks for a quiet moment first (its minIdleMs): someone using the PC now is left alone, nothing is clicked.
+  $minIdle = [int64]([string]$env:XIAOXI_WECHAT_MIN_IDLE_MS -as [int64])
+  if ($minIdle -gt 0) {
+    $nowTick = [int64]([Environment]::TickCount -band 0xFFFFFFFF)
+    $idle = ($nowTick - [int64][XiaoxiDel]::LastInputTick() + 4294967296) % 4294967296
+    if ($idle -lt $minIdle) { Out-Result $false "open" "wechat_user_active" @{ idle_ms = $idle } }
+  }
   Close-Profile
   $main = Get-WxMain
   if (-not $main) { Out-Result $false "open" "wechat_main_window_not_found" @{ window_kind = @(Get-WxWindows | ForEach-Object { $_.Current.ClassName }) } }
@@ -324,7 +331,11 @@ if ($phase -eq "open") {
   # Clicking a search result only opens a chat: a second click on the row found afresh is harmless.
   foreach ($try in 1..2) {
     $rows = @(Get-ContactResults (Get-WxMain) | Where-Object { $_.Current.Name -eq $name })
-    if (-not $rows.Count) { $rows = @($found) }
+    # The second click only on the row found afresh: with the list gone (the chat opening slowly) nothing is clicked,
+    # the open is just waited for a little longer (review 2026-12-02: a stale spot could open another chat).
+    if (-not $rows.Count) {
+      if ($try -eq 1) { $rows = @($found) } else { $opened = Wait-Element $isOpen 3000; break }
+    }
     # Read again once the list stood still: a second same-named row may only have arrived now.
     if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1" -and $rows.Count -gt 1) { Clear-Search $box; Out-Result $false "open" "search_result_ambiguous" @{ result_count = $rows.Count } }
     $target = $rows | Sort-Object { $_.Current.BoundingRectangle.Y } | Select-Object -First 1
@@ -333,7 +344,9 @@ if ($phase -eq "open") {
     if ($opened) { break }
   }
   if (-not $opened) { Out-Result $false "open" "chat_not_opened" }
-  Out-Result $true "open" "" @{ opened = $true }
+  # The window this was done in, as WeChat reports it: the caller compares it with the one it asked for.
+  $acted = Get-WxMain
+  Out-Result $true "open" "" @{ opened = $true; pid = [int]$acted.Current.ProcessId; hwnd = [string]$acted.Current.NativeWindowHandle }
 }
 
 # Second call: the confirm dialog the first call left open must still name exactly this person; only then 删除
