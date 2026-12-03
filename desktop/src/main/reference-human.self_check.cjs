@@ -343,6 +343,15 @@ async function main() {
     await assert.rejects(service.writeScript({ ...scriptInput, referenceSource: viral, generationIntentId: rejectedIntent }), /这条不适合仿写/);
     await assert.rejects(service.writeScript({ ...scriptInput, referenceSource: viral, generationIntentId: rejectedIntent }), { code: 'reference_script_rejected' });
     assert.equal(counts.script, before + 1, 'an unoriginal result is never re-posted');
+    // 润色自己写的稿（用户 2026-12-03）：原稿作为 manual 参考发出，不带时长，不比原创度；没上传视频也能润色；云端没改好的问题带回
+    let polishBody = null;
+    scriptReply = (input) => { polishBody = input.body; return { ok: true, title: '洗地机卖了一千多台', script: '今年夏天我们卖了一千二百八十台洗地机。', emphasisPhrases: [], problems: ['正文里不能有英文字母：ABC'] }; };
+    const own = { platform: 'manual', title: '', body: '今年夏天我们卖了1280台ABC洗地机🎉', url: '' };
+    const polishedScript = await service.writeScript({ ...scriptInput, referenceAssetId: '', mode: 'polish', referenceSource: own, generationIntentId: 'e57a06f7-700d-44ca-8a13-6707c58683c9' });
+    assert.deepEqual([polishBody.mode, polishBody.targetSeconds, polishBody.reference.body], ['polish', undefined, own.body], 'the customer draft goes out whole, without a length target');
+    assert.deepEqual([polishedScript.script, polishedScript.originality, polishedScript.problems], ['今年夏天我们卖了一千二百八十台洗地机。', undefined, ['正文里不能有英文字母：ABC']]);
+    for (const broken of [{ referenceSource: { ...own, body: ' ' } }, { targetSeconds: 45 }, { libraryId: 'abc' }, { avoidTitles: ['标题'] }, { referenceSource: { ...own, url: 'https://example.com/a' } }])
+      await assert.rejects(service.writeScript({ ...scriptInput, mode: 'polish', referenceSource: own, ...broken }), { code: /reference_script_(mode|seconds|library)_invalid/ });
     // 文案库仿写：只发文案库 ID 和时长，原文由云端补；时长不能超过本人视频（留 3 秒）；云端没改好的问题原样带回
     let libraryBody = null;
     scriptReply = (input) => { libraryBody = input.body; return { ok: true, title: '夜班车间没人扫', script: '你敢信吗？夜里车间一个人没有。', emphasisPhrases: [], originality: { overlapRatio: 0.04, limit: 0.15, attempts: 2 }, problems: ['正文只有14个字，太短，需要162—193个字'], estimatedSeconds: 4 }; };
@@ -444,7 +453,10 @@ async function main() {
     fs.writeFileSync(legacyPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(legacyPath)), version: 5 }));
     const movedQuote = await service.quote(legacyDraft.id);
     assert.deepEqual([movedQuote.pipelineVersion, movedQuote.quote.maximumSeconds], [6, 5], 'an unpaid version 5 draft is quoted by the script');
-    // 60 秒稿约 276 字（实测每秒 4.6 字）：真实报价 2.41 + 0.08×秒，要放得进每条 8 元的上限，即不超过 69 秒。
+    // 60 秒稿约 276 字（实测每秒 4.6 字）：真实报价 2.41 + 0.08×秒。
+    // 润色稿最多 420 字（云端 POLISH_MAX_CHARS）：连封面预留一起，报价要放得进一键出片每条 12 元的上限（用户 2026-12-03）。
+    const longest = service.create({ referenceAssetId: automaticAsset.id, script: '好'.repeat(420) });
+    assert.equal((await service.quote(longest.id)).quote.maximumCny, 11.84, 'a 420-character polished script is quoted at 11.84 yuan, inside the 12-yuan cap');
     const sixty = service.create({ referenceAssetId: automaticAsset.id, script: '好'.repeat(276) });
     assert.equal((await service.quote(sixty.id)).quote.maximumSeconds, 69, 'a 276-character script is quoted at 69 seconds');
     // 数字念出来比写出来长（1280 念「一千二百八十」），报价要留够，否则配音花了钱才发现超长。
