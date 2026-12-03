@@ -38,6 +38,7 @@ const checks = [
   "src/main/shortcut-repair.self_check.cjs",
   "rpa/active_touch/wechat_search_input.self_check.cjs",
   "rpa/active_touch/wechat_uia_open.self_check.cjs",
+  "rpa/active_touch/wechat_delete_contact_card.self_check.cjs",
   "rpa/active_touch/wechat_render_surface.self_check.cjs",
   "rpa/active_touch/self_check.cjs",
   "rpa/active_touch/moments_visual.self_check.cjs",

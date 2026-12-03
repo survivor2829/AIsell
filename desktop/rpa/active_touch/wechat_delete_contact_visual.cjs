@@ -235,6 +235,46 @@ $plainName = Fold ($name -replace '\[[^\[\]]{1,12}\]', '')
 # drop them before comparing. A name with fewer than two such characters is never confirmed by its text alone.
 function Core([string]$text) { (Fold ($text -replace '\[[^\[\]]{1,12}\]', '')) -replace '[^\p{L}\p{N}]', '' }
 $coreName = Core $name
+# The card's name as WeChat lays it out: a long name wraps onto two or three lines (长沙骏晴t8杨高见 / 15116497065, 浩阳
+# 1.3.96, 2026-12-03: 145 people skipped as chat_title_mismatch). Lines that follow each other closely, left-aligned,
+# are read together; the joined text must still equal the name exactly (or with the card's small person icon read as
+# one more character at its end).
+function Test-NameOnCard($lines, [string]$core) {
+  if ($core.Length -lt 2) { return $false }
+  $sorted = @($lines | Sort-Object { $_.top })
+  for ($i = 0; $i -lt $sorted.Count; $i++) {
+    $joined = ""
+    for ($j = $i; $j -lt [Math]::Min($sorted.Count, $i + 3); $j++) {
+      if ($j -gt $i) {
+        $prev = $sorted[$j - 1]; $height = [Math]::Max(1, $prev.bottom - $prev.top)
+        if ($sorted[$j].top - $prev.bottom -gt $height -or [Math]::Abs($sorted[$j].left - $sorted[$i].left) -gt $height * 1.5) { break }
+      }
+      $joined += Core $sorted[$j].text
+      if ($joined -eq $core -or ($joined.StartsWith($core) -and $joined.Length -eq $core.Length + 1)) {
+        # The name must end where the block ends: a closely following line without a label (昵称：, 微信号：) goes on
+        # with it, so 长沙骏晴t8杨高见 is not the first half of 长沙骏晴t8杨高见 / 15116497065.
+        $after = if ($j + 1 -lt $sorted.Count) { $sorted[$j + 1] } else { $null }
+        $height = [Math]::Max(1, $sorted[$j].bottom - $sorted[$j].top)
+        $goesOn = $after -and $after.top - $sorted[$j].bottom -le $height -and [Math]::Abs($after.left - $sorted[$i].left) -le $height * 1.5 -and (Fold $after.text) -notmatch '[:：]|^(昵称|微信号|地区|备注)'
+        if (-not $goesOn) { return $true }
+      }
+      if (-not $core.StartsWith($joined)) { break }
+    }
+  }
+  return $false
+}
+# A long 微信号 wraps too (wxid_xflubl4u9c7v / 22): the line right below the 微信号 line, starting under its value and
+# holding only 微信号 characters, is its end.
+function Get-IdTail($lines, $idLine) {
+  if (-not $idLine) { return "" }
+  $height = [Math]::Max(1, $idLine.bottom - $idLine.top)
+  $next = @($lines | Where-Object { $_.top -gt $idLine.top + $height / 2 -and $_.top - $idLine.bottom -le $height -and $_.left -gt $idLine.left + $height } | Sort-Object { $_.top }) | Select-Object -First 1
+  if ($next -and (Fold $next.text) -match '^[A-Za-z0-9_-]{1,20}$') { return (Fold $next.text) }
+  return ""
+}
+# Characters Windows' OCR mistakes for each other in a 微信号 (lk13702070643 read as lkl3702070643, 浩阳 1.3.96): 1, l,
+# I and | are one, 0 and o are one. Used only when the name on the card matched as well.
+function Get-IdShape([string]$text) { ((Fold $text).ToLowerInvariant() -replace '[il|]', '1') -replace 'o', '0' }
 function Rect([int64]$h) { $r = New-Object XiaoxiVisualDelete+RECT; [void][XiaoxiVisualDelete]::GetWindowRect([IntPtr]$h, [ref]$r); $r }
 # OCR lines of a screen rectangle, in screen coordinates: @{ text; left; top; right; bottom; x; y }.
 function Read-Lines([int]$left, [int]$top, [int]$width, [int]$height, [int]$scale = 3) {
@@ -493,8 +533,12 @@ function Wait-For([scriptblock]$probe, [int]$ms = 3000) {
 }
 # The confirm: a line naming this person with 删除, and a separate 删除 button, on any WeChat window.
 function Read-Confirm([switch]$Still) {
+  # A name of symbols (嫔@^_^ keeps one letter, 浩阳 1.3.96: the confirm stood open and was never taken) cannot be
+  # found in the question. Such a person reached the confirm only with the card's 微信号 matched (the card step stops
+  # otherwise), so the question is taken from a window this run opened by its shape alone: 删除 then a quote, or a question.
+  $short = $coreName.Length -lt 2
   foreach ($h in @(Get-Popups) + @($mainHwnd)) {
-    if ($coreName.Length -lt 2) { return $null }
+    if ($short -and $h -eq $mainHwnd) { continue }
     if (-not $Still) { Uncover $h }
     $r = Rect $h; $lines = @(Read-Lines $r.Left $r.Top ($r.Right - $r.Left) ($r.Bottom - $r.Top) | Sort-Object { $_.top })
     # The question may wrap onto a second line (a long name), so a line with 删除 and the one below are read together.
@@ -503,7 +547,8 @@ function Read-Confirm([switch]$Still) {
       $text = $lines[$i].text
       if ($text -notmatch '删除' -or $text -eq '删除联系人' -or $text -eq '删除') { continue }
       $next = if ($i + 1 -lt $lines.Count) { $lines[$i + 1].text } else { "" }
-      if ((Core ($text + $next)).Contains($coreName)) { $question = $lines[$i] }
+      if ($short) { $folded = Fold $text; if ($folded -match '^删除["“”＂]' -or $folded -match '^删除.{1,24}[?？]$') { $question = $lines[$i] } }
+      elseif ((Core ($text + $next)).Contains($coreName)) { $question = $lines[$i] }
     }
     if (-not $question) { continue }
     # The buttons may be read as one line (取消删除).
@@ -638,9 +683,10 @@ Uncover $card
 $cr = Rect $card; $cw = $cr.Right - $cr.Left; $ch = $cr.Bottom - $cr.Top
 $cardLines = @(Read-Lines $cr.Left $cr.Top $cw $ch)
 # The whole line, or the line with one extra character (the card's small person icon read as a character).
-$nameShown = $coreName.Length -ge 2 -and [bool]($cardLines | Where-Object { $t = Core $_.text; $t -eq $coreName -or ($t.StartsWith($coreName) -and $t.Length -eq $coreName.Length + 1) })
+$nameShown = Test-NameOnCard $cardLines $coreName
 $idLine = $cardLines | Where-Object { $_.text -match '^微信号[:：]?(.+)$' } | Select-Object -First 1
-$shownId = if ($idLine) { [regex]::Match($idLine.text, '^微信号[:：]?(.+)$').Groups[1].Value } else { "" }
+$idTail = Get-IdTail $cardLines $idLine
+$shownId = if ($idLine) { [regex]::Match($idLine.text, '^微信号[:：]?(.+)$').Groups[1].Value + $idTail } else { "" }
 $normal = { param($text) ([string]$text -replace '[\s​-‏﻿]', '').ToLowerInvariant() }
 # The 微信号 is small gray text that Windows' OCR can shorten (14 characters read as 12 on the dev machine): its line
 # alone is read again at larger scales, and a reading equal to the stored 微信号 counts. An exact match cannot be
@@ -655,7 +701,7 @@ if ($idLine -and $wechatId -and (& $normal $shownId) -ne (& $normal $wechatId)) 
       $lineReading = Read-SearchLineOcr $bandBitmap 0 0 $bandWidth $bandHeight
       if ($lineReading -and [double]$lineReading.score -ge 0.8) {
         $read = [regex]::Match((Fold ([string]$lineReading.text)), '微信号[:：]?(.+)$').Groups[1].Value
-        if ($read) { $shownId = $read; $idCheck_line = $true }
+        if ($read) { $shownId = $read + $idTail; $idCheck_line = $true }
       }
     }
   } finally { $bandBitmap.Dispose() }
@@ -664,12 +710,15 @@ if ($idLine -and $wechatId -and (& $normal $shownId) -ne (& $normal $wechatId)) 
   foreach ($zoom in 4, 5, 6) {
     $again = @(Read-Lines ([int]$idLine.left - 6) ([int]$idLine.top - 4) ([int]($idLine.right - $idLine.left) + 40) ([int]($idLine.bottom - $idLine.top) + 8) $zoom) |
       Where-Object { $_.text -match '微信号[:：]?(.+)$' } | Select-Object -First 1
-    if ($again) { $read = [regex]::Match($again.text, '微信号[:：]?(.+)$').Groups[1].Value; if ((& $normal $read) -eq (& $normal $wechatId)) { $shownId = $read; break } }
+    if ($again) { $read = [regex]::Match($again.text, '微信号[:：]?(.+)$').Groups[1].Value + $idTail; if ((& $normal $read) -eq (& $normal $wechatId)) { $shownId = $read; break } }
   }
 }
 $idCheck = @{ id_label_kind = $(if ($idLine) { "inline" } else { "none" }); id_value_kind = "ocr"; shown_length = $shownId.Length; stored_length = $wechatId.Length;
   same_ignoring_case = ((& $normal $shownId) -eq (& $normal $wechatId)) }
-$idCheck.id_check_state = if (-not $wechatId) { "no_stored_id" } elseif ($idCheck.same_ignoring_case) { "matched" } elseif ($shownId) { "mismatch" } elseif ($uniqueName) { "degraded_unread" } else { "unread" }
+$idCheck.id_wrapped = [bool]$idTail
+# Same shape (only 1/l/I or 0/o differ) counts only beside the name: two checks that each passed, never one alone.
+$idCheck.same_shape = [bool]($wechatId -and $shownId -and $nameShown -and (Get-IdShape $shownId) -eq (Get-IdShape $wechatId))
+$idCheck.id_check_state = if (-not $wechatId) { "no_stored_id" } elseif ($idCheck.same_ignoring_case -or $idCheck.same_shape) { "matched" } elseif ($shownId) { "mismatch" } elseif ($uniqueName) { "degraded_unread" } else { "unread" }
 # A 微信号 read on the card that differs is another person (or a misreading): always stop, a delete cannot be undone.
 $idCheck.line_reader = [bool]$idCheck_line
 Save-DeleteFrame "card" @{ name_shown = [bool]$nameShown; id_check_state = [string]$idCheck.id_check_state; card_lines = @($cardLines | Select-Object -First 25 | ForEach-Object { [string]$_.text }) }
