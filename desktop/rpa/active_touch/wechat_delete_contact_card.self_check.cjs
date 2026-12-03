@@ -28,9 +28,14 @@ const cases = {
   nickname: [line("雅颂居T7刘工", 1281, 153), line("昵称芳成", 1281, 176, 16)],
   // Two lines far apart are not one name.
   apart: [line("长沙骏晴t8杨高见", 1281, 153), line("15116497065", 1281, 300)],
+  // Review 2026-12-03, each a card of another person: a name plus one character on its own line, a name going on after
+  // a colon.
+  plusOne: [line("长沙骏晴t8杨高见", 1281, 153), line("5", 1281, 180), line("昵称：若", 1281, 212, 16)],
+  colon: [line("雅颂居T7刘工", 1281, 153), line(":销售部", 1281, 180), line("昵称：芳成", 1281, 212, 16)],
 };
 const script = [
-  take("Fold"), take("Core"), take("Test-NameOnCard"), take("Get-IdTail"), take("Get-IdShape"),
+  take("Fold"), take("Core"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], take("Test-Follows"), take("Test-NameOnCard"),
+  take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"),
   ...Object.entries(cases).map(([key, lines]) => `$${key} = @(${lines.join(", ")})`),
   `$out = [ordered]@{
     wrapped = Test-NameOnCard $wrapped (Core '长沙骏晴t8杨高见15116497065')
@@ -47,6 +52,11 @@ const script = [
     shapeOther = (Get-IdShape 'lkl3702070644') -eq (Get-IdShape 'lk13702070643')
     shapeShort = (Get-IdShape 'lk1370207064') -eq (Get-IdShape 'lk13702070643')
     confirmQuote = (Fold '删除"嫔@^_^"?') -match '^删除["“”＂]'
+    secondHalf = Test-NameOnCard $wrapped (Core '15116497065')
+    plusOne = Test-NameOnCard $plusOne (Core '长沙骏晴t8杨高见')
+    colon = Test-NameOnCard $colon (Core '雅颂居T7刘工')
+    tailCompletes = & { $wechatId = 'wxid_h09coiiaj8gw22'; $idTail = '22'; Add-IdTail 'wxid_h09coiiaj8gw' }
+    tailIgnored = & { $wechatId = 'lk13702070643'; $idTail = 'Andorra'; Add-IdTail 'lkl3702070643' }
   }
   $out | ConvertTo-Json -Compress`
 ].join("\n");
@@ -70,8 +80,18 @@ assert.equal(out.shape, true, "1 read as l has the same shape");
 assert.equal(out.shapeOther, false, "another digit is another 微信号");
 assert.equal(out.shapeShort, false, "a 微信号 read short is not the same shape");
 assert.equal(out.confirmQuote, true);
+assert.equal(out.secondHalf, false, "the second line of another person's wrapped name is not a name of its own");
+assert.equal(out.plusOne, false, "a name plus a character on the next line is another person");
+assert.equal(out.colon, false, "a name going on after a colon is another person");
+assert.equal(out.tailCompletes, "wxid_h09coiiaj8gw22", "a tail completing the stored 微信号 is joined");
+assert.equal(out.tailIgnored, "lkl3702070643", "a line below that does not complete it changes nothing");
 // The shape alone never decides: it counts only beside the name on the card.
-assert.match(VISUAL_DELETE_SCRIPT, /\$idCheck\.same_shape = \[bool\]\(\$wechatId -and \$shownId -and \$nameShown -and/u);
+// Never where the 微信号 alone must decide (REQUIRE_ID: the title not confirmed, or a row from a near 微信号).
+assert.match(VISUAL_DELETE_SCRIPT, /\$idCheck\.same_shape = \[bool\]\(-not \$requireId -and \$wechatId -and \$shownId -and \$nameShown -and/u);
+// At commit a name of symbols is pressed only on the confirm prepare checked, and the letter it keeps is in the question.
+assert.match(VISUAL_DELETE_SCRIPT, /if \(\$short -and \$phase -eq "commit" -and \[string\]\$h -ne \[string\]\$env:XIAOXI_VDEL_CONFIRM_HWND\) \{ continue \}/u);
+assert.match(VISUAL_DELETE_SCRIPT, /confirm_hwnd = \[string\]\$dialog\.hwnd/u);
+assert.match(VISUAL_DELETE_SCRIPT, /\$named = \$coreName\.Length -eq 0 -or \(Core \(\$text \+ \$next\)\)\.Contains\(\$coreName\)/u);
 // A name of symbols takes the confirm only from a window this run opened, after the card's 微信号 matched.
 assert.match(VISUAL_DELETE_SCRIPT, /if \(\$short -and \$h -eq \$mainHwnd\) \{ continue \}/u);
 assert.match(VISUAL_DELETE_SCRIPT, /if \(-not \$nameShown -and \$idCheck\.id_check_state -ne "matched"\) \{ Close-Opened; Out-Result \$false "profile" "chat_title_mismatch"/u);

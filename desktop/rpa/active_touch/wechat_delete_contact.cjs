@@ -542,6 +542,8 @@ function searchSeen(opened, type) {
 // The search popup as the search read it, kept in the flight record (internal profile only, XIAOXI_FLIGHT_DIR) when it
 // opened nobody: 153 cleanup misses on 浩阳's computer (1.3.96, 2026-12-03) arrived with counts only, and the picture
 // taken after the failure already showed the next person's search. Lossless, so its recognition can be replayed.
+// The note carries identifiers and counts only; the picture shows the screen (the query, other rows) like every flight
+// frame of the card and confirm does, which is why the flight record is on only in the internal profile.
 let searchFrameSeq = 0;
 function saveSearchFrame(opened, type, { dir = process.env.XIAOXI_FLIGHT_DIR, now = new Date() } = {}) {
   try {
@@ -598,7 +600,9 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
   markCommitting();
   // The windows that were already open before prepare: commit never takes, closes or counts them.
   const committed = await Promise.resolve(runner(VISUAL_DELETE_SCRIPT, { ...environment, XIAOXI_VDEL_PHASE: "commit",
-    XIAOXI_VDEL_HAS_BASELINE: "1", XIAOXI_VDEL_BASELINE: String(prepared.baseline || "") },
+    XIAOXI_VDEL_HAS_BASELINE: "1", XIAOXI_VDEL_BASELINE: String(prepared.baseline || ""),
+    // The confirm prepare checked: a name of symbols is pressed only on that very window.
+    XIAOXI_VDEL_CONFIRM_HWND: /^-?[0-9]{1,20}$/u.test(String(prepared.confirm_hwnd || "")) ? String(prepared.confirm_hwnd) : "" },
     { ensure: false, timeout: folder ? 75000 : 30000 }));
   // After the press: anything short of a clear "deleted" or "not pressed" is unknown, never retried.
   const known = committed?.deleted === true || committed?.notClicked === true;

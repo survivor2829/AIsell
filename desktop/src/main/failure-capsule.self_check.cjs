@@ -286,10 +286,22 @@ async function flightRecordAndPassportTravelWithTheFailure() {
   // A repeat re-sends the capsule; the server holds every file by name. Pictures are not sent again, flight.json is:
   // its steps and notes change with each round (浩阳 1.3.96: the cleanup's notes never arrived).
   serverHolds = attached;
-  const before = t.posts.length;
+  const sentSince = (count) => t.posts.slice(count).filter(post => post.route === "/v1/capsules/attachments").map(post => post.body.name);
+  let before = t.posts.length;
   t.capsules.record({ source: "log", module: "moments", code: "moments_post_not_found", at: Date.now() });
   await t.capsules.flush();
-  assert.deepEqual(t.posts.slice(before).filter(post => post.route === "/v1/capsules/attachments").map(post => post.body.name), ["flight.json"]);
+  assert.deepEqual(sentSince(before), [], "an unchanged flight.json is not sent again");
+  // A later round rewrote it (new steps and notes): sent again, once.
+  const flightFile = path.join(folder, "flight.json");
+  fs.writeFileSync(flightFile, JSON.stringify([...JSON.parse(fs.readFileSync(flightFile, "utf8")), { step: "cleanup.card", note: { name_shown: false } }]));
+  before = t.posts.length;
+  t.capsules.record({ source: "log", module: "moments", code: "moments_post_not_found", at: Date.now() });
+  await t.capsules.flush();
+  assert.deepEqual(sentSince(before), ["flight.json"], "a changed flight.json is sent again");
+  before = t.posts.length;
+  t.capsules.record({ source: "log", module: "moments", code: "moments_post_not_found", at: Date.now() });
+  await t.capsules.flush();
+  assert.deepEqual(sentSince(before), [], "and not a third time unchanged");
   t.capsules.stop();
 }
 

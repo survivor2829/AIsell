@@ -405,13 +405,24 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
       catch (error) { if (!refused(error)) throw error; }
     }
     for (const name of capsule.attachments || []) {
-      // A picture's name is unique, so one the server holds is skipped. flight.json is rewritten each time a repeat of
-      // the day brings its steps (with the notes of what each step read) and is always sent again (other names are unique): skipped by name, the
-      // morning's copy stood for every later failure (浩阳 1.3.96, 2026-12-03: the cleanup's notes never arrived).
-      if (name !== "flight.json" && (result.attachments || []).includes(name)) continue;
+      // Other names are unique, so one the server holds is skipped. flight.json is rewritten when a repeat of the day
+      // brings its steps (with the notes of what each step read): skipped by name, the morning's copy stood for every
+      // later failure (浩阳 1.3.96, 2026-12-03: the cleanup's notes never arrived). It is sent again when it changed.
+      const flight = name === "flight.json";
+      if (!flight && (result.attachments || []).includes(name)) continue;
       let data;
       try { data = fs.readFileSync(path.join(dir, capsuleId, name)); } catch { continue; }
-      try { await network.request("/v1/capsules/attachments", { body: { client, capsuleId, name, data: data.toString("base64") } }); }
+      const sentMark = path.join(dir, capsuleId, ".flight-sent");
+      const digest = flight ? crypto.createHash("sha256").update(data).digest("hex") : "";
+      if (flight && (result.attachments || []).includes(name)) {
+        let sent = "";
+        try { sent = fs.readFileSync(sentMark, "utf8"); } catch { /* never sent from here */ }
+        if (sent === digest) continue;
+      }
+      try {
+        await network.request("/v1/capsules/attachments", { body: { client, capsuleId, name, data: data.toString("base64") } });
+        if (flight) { try { fs.writeFileSync(sentMark, digest); } catch { /* sent again next time */ } }
+      }
       catch (error) { if (!refused(error)) throw error; }
     }
   }
