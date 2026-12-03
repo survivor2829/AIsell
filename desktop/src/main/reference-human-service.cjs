@@ -40,7 +40,7 @@ const EXTENDED_VERSION = 6;
 // 没有指定时长的写稿（爆款链接一键出片、完整页）按 45 秒写。
 const DEFAULT_SCRIPT_SECONDS = 45;
 // 报价按稿子估的最长配音：每秒 4.2 个字再加 3 秒（实测 171 字的稿子配出 37 秒，每秒 4.6 字，2026-11-02），不超过对口型服务的上限。
-// 实际报价约为 2.41 元加每秒 0.08 元，所以 276 字的 60 秒稿报 69 秒、7.93 元，放得进每条 8 元的上限。
+// 实际报价约为 2.41 元加每秒 0.08 元，所以 276 字的 60 秒稿报 69 秒、7.93 元；润色稿最多 420 字报 11.84 元，都放得进一键出片每条 12 元的上限。
 // 数字按一个半字算：1280 念「一千二百八十」，念出来比写出来长。
 const voiceSecondsFor = (script) => { const text = String(script || ''); return Math.min(policy.limits.maxSeconds - 1, Math.ceil(([...text].length + (text.match(/[0-9]/gu) || []).length / 2) / 4.2) + 3); };
 function libraryOriginality(reported) {
@@ -216,8 +216,12 @@ function createReferenceHumanService(options = {}) {
     if (input.generationIntentId && !/^[a-f0-9-]{36}$/u.test(input.generationIntentId)) throw fail('reference_script_intent_invalid', '写稿操作标识无效，请重新进入文案页面。');
     if (input.libraryId !== undefined && (!/^[A-Za-z0-9]{1,64}$/u.test(String(input.libraryId)) || input.referenceSource)) throw fail('reference_script_library_invalid', '请从爆款文案库里选一条。');
     if ((input.targetSeconds !== undefined || input.libraryId !== undefined) && !SCRIPT_SECONDS.includes(input.targetSeconds)) throw fail('reference_script_seconds_invalid', '请选择 30、45 或 60 秒。');
+    // 润色（用户 2026-12-03）：自己写的稿交给云端改成适合数字人念的样子，保留原意；不用文案库、不定时长。
+    const polish = input.mode === 'polish';
+    if (polish && (input.libraryId !== undefined || input.targetSeconds !== undefined || input.avoidTitles !== undefined
+      || typeof input.referenceSource?.body !== 'string' || !input.referenceSource.body.trim() || input.referenceSource.body.length > 1000 || input.referenceSource.url)) throw fail('reference_script_mode_invalid', '先写好要润色的口播稿，1000 字以内。');
     // 换一篇：按这条爆款拆好的结构另写一篇，避开这张卡片上已经写过的标题；只用于文案库。
-    if ((input.mode !== undefined || input.avoidTitles !== undefined) && (input.libraryId === undefined || !['rewrite', 'structure'].includes(input.mode ?? 'rewrite')
+    if (!polish && (input.mode !== undefined || input.avoidTitles !== undefined) && (input.libraryId === undefined || !['rewrite', 'structure'].includes(input.mode ?? 'rewrite')
       || !Array.isArray(input.avoidTitles ?? []) || (input.avoidTitles ?? []).length > 10 || (input.avoidTitles ?? []).some((t) => typeof t !== 'string' || !t.trim() || t.length > 40))) throw fail('reference_script_mode_invalid', '请从爆款文案库里选一条再换一篇。');
     const identity = media.sha256(Buffer.from(JSON.stringify([input.referenceAssetId, input.industry, input.business, input.referenceSource && [input.referenceSource.platform, input.referenceSource.title, input.referenceSource.body, input.referenceSource.url], input.libraryId ?? null, input.targetSeconds ?? null, input.mode ?? null, input.avoidTitles ?? null])));
     const intentKey = input.generationIntentId ? media.sha256(Buffer.from(JSON.stringify(['included_script_v3', input.generationIntentId]))) : null;
@@ -229,11 +233,12 @@ function createReferenceHumanService(options = {}) {
       reference = sources.validateReference(input.referenceSource);
       if (reference && !reference.body && reference.url) reference = sources.validateReference(await sources.read({ platform: reference.platform, url: reference.url }));
       // 文案库仿写可以在上传本人视频之前做：没有视频时按客户选的时长写，出片前再核对视频够不够长。
-      const asset = input.libraryId !== undefined && !input.referenceAssetId ? null : read(input.referenceAssetId, 'assets');
+      const asset = (input.libraryId !== undefined || polish) && !input.referenceAssetId ? null : read(input.referenceAssetId, 'assets');
       if (asset && asset.seconds < policy.limits.narrationMinSeconds) throw fail('reference_video_short', `完整口播需要至少${policy.limits.narrationMinSeconds}秒人物视频，未提交写稿。`);
       const targetSeconds = input.targetSeconds ?? DEFAULT_SCRIPT_SECONDS;
       const library = input.libraryId !== undefined ? { libraryId: String(input.libraryId), ...(input.mode ? { mode: input.mode } : {}), ...(input.avoidTitles?.length ? { avoidTitles: input.avoidTitles.map((t) => t.trim()) } : {}) } : {};
-      body = { targetSeconds, topic: String(input.industry || '').trim(), productFacts: String(input.business || '').trim(), ...library, ...(reference ? { reference: { platform: reference.platform, title: reference.title, body: reference.body, url: reference.url } } : {}) };
+      // 润色保持原稿的长短，不带时长。
+      body = { ...(polish ? { mode: 'polish' } : { targetSeconds }),topic: String(input.industry || '').trim(), productFacts: String(input.business || '').trim(), ...library, ...(reference ? { reference: { platform: reference.platform, title: reference.title, body: reference.body, url: reference.url } } : {}) };
     }
     const key = intentKey || media.sha256(Buffer.from(JSON.stringify(['included_script_v2', body])));
     if (scriptRequests.has(key)) {
@@ -284,11 +289,12 @@ function createReferenceHumanService(options = {}) {
     const currentQuota = await scriptQuota();
     // 有参考时附上原创度（按最终正文在本地复算）和结构拆解；旧版云端没有这两项也照常返回正文。
     // 文案库仿写时原文只在云端，原创度用云端算好的结果；其余情况按最终正文在本地复算。
-    const originality = body.libraryId ? libraryOriginality(response.originality) : scriptOriginality(response.script, reference, response.originality), structure = scriptStructure(response.structure);
+    const polished = body.mode === 'polish';
+    const originality = polished ? null : body.libraryId ? libraryOriginality(response.originality) : scriptOriginality(response.script, reference, response.originality), structure = scriptStructure(response.structure);
     // 云端字数、英文检查重写一次后仍没通过的问题，原样告诉客户，不再自动扣额度重写。
     const problems = (Array.isArray(response.problems) ? response.problems : []).filter((p) => typeof p === 'string' && p.trim()).map((p) => p.trim().slice(0, 80)).slice(0, 4);
     return { title: response.title, script: response.script, emphasisPhrases, quota: currentQuota.quota, industry, business, referenceSource: reference,
-      ...(originality ? { originality } : {}), ...(structure.length ? { structure } : {}), ...(body.libraryId ? { libraryId: body.libraryId, targetSeconds: body.targetSeconds, problems } : {}),
+      ...(originality ? { originality } : {}), ...(structure.length ? { structure } : {}), ...(body.libraryId ? { libraryId: body.libraryId, targetSeconds: body.targetSeconds, problems } : {}), ...(polished ? { problems } : {}),
       // How long the final text reads, when the cloud could not bring a short draft up to length.
       ...(Number.isInteger(response.estimatedSeconds) && response.estimatedSeconds > 0 && response.estimatedSeconds <= 600 ? { estimatedSeconds: response.estimatedSeconds } : {}) };
   }

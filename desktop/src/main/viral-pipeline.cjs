@@ -19,7 +19,7 @@ const STEPS = [
 const VIDEO_STATES = new Set(['video_submitting', 'video_generating']);
 const ASR_SECONDS = 180;
 const MIN_SOURCE_SECONDS = 15;
-const DEFAULT_MAX_CNY = 8; // 用户 2026-11-02 从 6 元提到 8 元
+const DEFAULT_MAX_CNY = 12; // 用户 2026-11-02 从 6 元提到 8 元；2026-12-03 提到 12 元，润色后最多 420 字的稿（报价 11.84 元）都能出
 // 爆款原链接只接受平台作品页。
 function postUrl(value, platform) {
   try { const u = new URL(String(value)); return u.protocol === 'https:' && (platform === 'douyin' ? ['www.douyin.com', 'douyin.com'] : ['www.xiaohongshu.com', 'xiaohongshu.com']).includes(u.hostname); }

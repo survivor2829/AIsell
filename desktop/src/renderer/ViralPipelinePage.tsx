@@ -84,7 +84,7 @@ export function ViralPipelinePage({ onImitate, onManagePerson }: { onImitate: (r
   const [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [person, setPerson] = useState<ReferenceAsset | null | undefined>(undefined);
   const [jobs, setJobs] = useState<ViralJob[]>([]);
-  const [maxCny, setMaxCny] = useState(8);
+  const [maxCny, setMaxCny] = useState(12);
   const scanningRef = useRef(false);
 
   useEffect(() => referenceApi().onViralProgress((event) => { if (scanningRef.current) setScan((current) => applyProgress(current, event)); }), []);

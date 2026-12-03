@@ -17,8 +17,8 @@ const STUCK = new Set(['needs_attention', 'outcome_unknown']);
 async function unwrap<T>(result: Promise<DigitalHumanResult<T>>): Promise<T> {
   const value = await result; if (!value.ok || value.data === undefined) throw new Error(value.error || '操作未完成，请稍后重试。'); return value.data;
 }
-// 每条最多花 8 元（用户 2026-11-02：短素材接长后 45、60 秒都要能出片）；超过仍然拦下。
-const MAX_CNY = 8;
+// 每条最多花 12 元（用户 2026-12-03：从 8 元提到 12 元，润色后最多 420 字的稿报价 11.84 元，都能出片）；超过仍然拦下。
+const MAX_CNY = 12;
 // 主进程 spoken-script.cjs 出片时去掉表情和微信表情码（[月亮] 等）；这里只在有表情符号时提示，免得 [重要] 这类真字也被提示。
 const UNSPOKEN = /\p{Extended_Pictographic}/u;
 const DEVELOPMENT_EDITION = import.meta.env.VITE_XIAOXI_EDITION === 'development';
@@ -59,6 +59,8 @@ export function NarrationSimplePage({ onOpenPending }: { onOpenPending?: () => v
   const [titles, setTitles] = useState<Record<string, string[]>>({});
   const [edits, setEdits] = useState<Record<string, Edit>>({});
   const [business, setBusiness] = useState('');
+  // 自己写的稿润色过的结果；润色后客户还能再改字。
+  const [polished, setPolished] = useState<{ script: string; problems: string[] } | null>(null), [polishFailed, setPolishFailed] = useState(false);
   const [busy, setBusy] = useState(''), [error, setError] = useState('');
   const [cover, setCover] = useState('');
   const [stuck, setStuck] = useState<ReferenceTask[]>([]);
@@ -155,8 +157,19 @@ export function NarrationSimplePage({ onOpenPending }: { onOpenPending?: () => v
     await unwrap(api().viralLibraryRemove({ ids: [pick.id] }));
     setSelected(''); setLibraryTry((n) => n + 1);
   });
+  // 自己写的稿先让 AI 润色（用户 2026-12-03）：保留原意，数字、英文、符号改成念得准的写法，配音逐字核对才对得上。
+  const polish = () => act('polish', async () => {
+    if (!own || !final || !count(final.script) || count(final.script) > SCRIPT_MAX) return;
+    // 云端没润色成（额度用完、服务不可用）：可以不润色直接出片，跟以前一样。
+    const result = await unwrap(api().writeScript({ referenceAssetId: ready ? person!.id : '', industry: '清洁设备渠道商', business, mode: 'polish',
+      referenceSource: { platform: 'manual', title: final.title.trim(), body: final.script.trim(), url: '' }, generationIntentId: crypto.randomUUID() }))
+      .catch((reason) => { setPolishFailed(true); throw reason; });
+    // 客户写了标题就保留，没写才用 AI 起的。
+    setEdits((all) => ({ ...all, [OWN]: { title: final.title.trim() || result.title, script: result.script } }));
+    setPolished({ script: result.script, problems: result.problems || [] });
+  });
   const go = () => act('go', async () => {
-    if (!final || !finalOk || !person) return;
+    if (!final || !finalOk || !person || (own && !polished && !polishFailed)) return;
     const words = { title: final.title.trim(), script: final.script.trim() };
     let libraryItem: Parameters<ReferenceHumanApi['viralStartScript']>[0]['libraryItem'];
     if (own) libraryItem = { own: true, ...words, emphasisPhrases: [] };
@@ -164,6 +177,8 @@ export function NarrationSimplePage({ onOpenPending }: { onOpenPending?: () => v
     else return;
     const job = await unwrap(api().viralStartScript({ libraryItem, assetId: person.id, maxCny: MAX_CNY }));
     lastJob.current = job.id;
+    // 下一篇要重新润色。
+    setPolished(null); setPolishFailed(false);
   });
   const retry = () => act('retry', async () => { if (current) await unwrap(api().viralPipelineRetry({ id: current.id })); });
   const working = status?.tone === 'busy';
@@ -213,6 +228,7 @@ export function NarrationSimplePage({ onOpenPending }: { onOpenPending?: () => v
             <small className={count(final.title) > TITLE_MAX ? 'is-over' : ''}>{count(final.title)}/{TITLE_MAX}</small></label>
           <label><em>正文</em><textarea value={final.script} disabled={working} rows={6} placeholder="把要念的话写在这里，500 字以内。" aria-label="口播稿正文" onChange={(event) => edit({ script: event.target.value })} />
             <small className={count(final.script) > SCRIPT_MAX ? 'is-over' : ''}>{count(final.script)}/{SCRIPT_MAX} 字{count(final.script) > 0 && ` · 念出来约 ${speakSeconds(final.script)} 秒`}{UNSPOKEN.test(final.script) && ' · 表情符号会自动去掉，不会念出来'}</small></label>
+          {own && polished && polished.problems.length > 0 && final.script === polished.script && <p className="ns-warn">{polished.problems.join('；')}</p>}
         </div>}
         <h1 className="ns-h1 is-small">上传本人视频</h1>
         {/* How to film it, in four pictures (user 2026-12-01: pictures before words). */}
@@ -238,8 +254,10 @@ export function NarrationSimplePage({ onOpenPending }: { onOpenPending?: () => v
             {!working && <button type="button" className="ns-go" onClick={() => { lastJob.current = ''; setPage('pick'); }}>再出一条</button>}
           </> : <>
             <div className="ns-sel">{final?.title.trim() || (own ? '先写好口播稿' : '先选一条爆款并仿写')}
-              <small>{`${final && count(final.script) ? `约 ${speakSeconds(final.script)} 秒 · ` : ''}本人出镜、本人声音 · 字幕、配乐、封面自动完成`}</small></div>
-            <button type="button" className="ns-go" data-xiaoxi-digital-human-action="reference-viral-pipeline-start-script" disabled={!finalOk || !ready || !consented || !!busy} onClick={() => void go()}>{busy === 'go' ? '正在开始…' : '一键出片'}</button>
+              <small>{own && !polished ? '先点「AI 润色」，改成数字人念得准的稿' : `${final && count(final.script) ? `约 ${speakSeconds(final.script)} 秒 · ` : ''}本人出镜、本人声音 · 字幕、配乐、封面自动完成`}</small></div>
+            {own && <button type="button" className={`ns-go${polished ? ' is-quiet' : ''}`} data-xiaoxi-digital-human-action="reference-write-script"
+              disabled={!final || !count(final.script) || count(final.script) > SCRIPT_MAX || !!busy} onClick={() => void polish()}>{busy === 'polish' ? '正在润色…' : polished ? '重新润色' : 'AI 润色'}</button>}
+            {(!own || polished || polishFailed) && <button type="button" className={`ns-go${own && !polished ? ' is-quiet' : ''}`} data-xiaoxi-digital-human-action="reference-viral-pipeline-start-script" disabled={!finalOk || !ready || !consented || !!busy} onClick={() => void go()}>{busy === 'go' ? '正在开始…' : own && !polished ? '不润色，直接出片' : '一键出片'}</button>}
           </>}
         </div>{error && <p className="ns-error" role="alert">{error}</p>}</div>
       </>}
