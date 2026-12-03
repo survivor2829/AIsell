@@ -44,3 +44,7 @@
 .fbq-public-note { color: #b45309; font-size: var(--t-body); font-weight: 700; }
 /* A page with its own bar at the bottom: the launcher stands above it, never on its main button. */
 body:has(.ns-bar) .fbq-launcher { bottom: 112px; }
+
+/* The name asked for inside 吐槽中心 itself, the menu still usable (2026-12-02). */
+.nick-gate { display: grid; place-items: center; min-height: 60vh; }
+.nick-gate .fbq { position: static; box-shadow: 0 18px 50px -20px #0f172a59; }

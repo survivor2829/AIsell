@@ -343,6 +343,11 @@ function registerWechatWorkflowIpc(options) {
     }
     if (cleanup().list().wechatRunning) return { ...cleanup().list(), removedNow: result.removedNow, wechatStarted: false, wechatReason: "wechat_delete_running" };
     const plan = cleanup().planWechatDelete(payload.entries, { currentAccount });
+    // People left out before starting are recorded too, each reason once with how many (a friend of another logged-in
+    // account is expected and not a fault).
+    const left = new Map();
+    for (const item of plan.skipped) if (item.reason !== "wechat_account_mismatch") left.set(item.reason, (left.get(item.reason) || 0) + 1);
+    for (const [reason, people] of left) options.logger?.event?.("wechat_workflow", "contact_cleanup.person_failed", { stage: "plan", reason, status: "failed", people }, { level: "error", code: reason });
     if (!plan.wanted.length) return { ...cleanup().list(), removedNow: result.removedNow, wechatStarted: false, wechatReason: "nothing_to_delete", wechatSkipped: plan.skipped.length };
     showFloating().catch(() => undefined);
     cleanupRunning = true;
@@ -381,8 +386,9 @@ function registerWechatWorkflowIpc(options) {
         showCleanup(progress);
       },
       // Each miss is logged (step and reason, no names) so a failure report shows where deleting stops.
-      onFailure: (failure) => options.logger?.event?.("wechat_workflow", failure.retrying ? "contact_cleanup.retry" : failure.degraded ? "contact_cleanup.id_check_degraded" : "contact_cleanup.person_failed", failure,
-        { level: failure.retrying ? "warn" : "error", code: failure.reason || "contact_cleanup_failed" })
+      // A kind's count at the end of a run is information, not one more failure (it must not count twice toward repeats).
+      onFailure: (failure) => options.logger?.event?.("wechat_workflow", failure.summary ? "contact_cleanup.summary" : failure.retrying ? "contact_cleanup.retry" : failure.degraded ? "contact_cleanup.id_check_degraded" : "contact_cleanup.person_failed", failure,
+        { level: failure.summary ? "info" : failure.retrying ? "warn" : "error", code: failure.reason || "contact_cleanup_failed" })
     });
     const ended = () => { cleanupRunning = false; syncSpaceHotkey(controller.status()); };
     run.then(ended, (failure) => {

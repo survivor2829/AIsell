@@ -416,9 +416,15 @@ class FeedbackStoreMixin:
             total = db.execute("SELECT COUNT(*) FROM feedback" + where, parameters).fetchone()[0]
         now = int(time.time())
         bodies = {row["id"]: json.loads(row["body"]) for row in rows}
-        chosen = self.nicknames_for([(body.get("client") or {}).get("installId") for body in bodies.values()])
+        chosen, key = self.nicknames_for([(body.get("client") or {}).get("installId") for body in bodies.values()]), self.persona_key()
+
+        def shown(row):
+            # The same name 大家的声音 shows (user 2026-12-02: the admin list showed none for computers without their own).
+            install_id = (bodies[row["id"]].get("client") or {}).get("installId")
+            return chosen.get(install_id) or feedback_persona(install_id or row["id"], key)["nickname"]
+
         return {"items": [{**bodies[row["id"]], **self.feedback_receipt(row), "imageFiles": self.feedback_image_indexes(row["id"]),
-                           "nickname": chosen.get((bodies[row["id"]].get("client") or {}).get("installId"), ""),
+                           "nickname": shown(row), "nicknameOwn": bool(chosen.get((bodies[row["id"]].get("client") or {}).get("installId"))),
                            "diagnostics": json.loads(row["diagnostics"]) if row["diagnostics"] and row["diagnostics_expires"] > now else [],
                            "diagnosticsExpired": row["diagnostics_expires"] <= now} for row in rows], "total": total}
 

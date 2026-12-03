@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 
 import { ChevronDown, ImageIcon, MessageCircle, RefreshCw, Send, X } from "lucide-react";
 import { FeedbackImages, useFeedbackImages } from "./FeedbackImages";
 import { CartoonAvatar } from "./CartoonAvatar";
-import { NicknameDialog, type NicknameState } from "./NicknameDialog";
+import { NicknameDialog, NicknameGate, type NicknameState } from "./NicknameDialog";
 import { CommunityBoard, type CommunityStats } from "./CommunityBoard";
 import { characterAsset } from "./role-appearance";
 import "./feedback-center.css";
@@ -50,7 +50,12 @@ function itemStatus(item: FeedbackItem) {
   return { pending: "待处理", in_progress: "处理中", resolved: "已解决" }[item.status || "pending"];
 }
 
-export function FeedbackCenter({ appVersion, edition, buildId, context }: {
+// Nobody enters 吐槽中心 without a name (user 2026-12-02).
+export function FeedbackCenter(props: Parameters<typeof FeedbackCenterInner>[0]) {
+  return <NicknameGate inline><FeedbackCenterInner {...props} /></NicknameGate>;
+}
+
+function FeedbackCenterInner({ appVersion, edition, buildId, context }: {
   appVersion: string; edition: string; buildId: string; context?: FeedbackContext | null;
 }) {
   const [state, setState] = useState<FeedbackState>();

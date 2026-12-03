@@ -55,6 +55,7 @@ try {
   assert.equal(wrapped.version, 1);
   assert.deepEqual(wrapped.contacts, []);
   await checkWechatDelete(root);
+  await checkOneRecordPerKind(root);
   console.log("touch cleanup self-check passed: confirmed people leave the list, other accounts untouched, sync keeps them out, restore puts one back, WeChat delete results, lock and account guards, no fixed coordinates");
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
@@ -444,3 +445,29 @@ function checkLabelReading(script) {
   await checkVisualEyes(person, focus);
   console.log("visual delete routing self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });
+
+// 同一个原因只记一次，不同原因都记（用户 2026-12-02）：114 个人同一个原因跳过，是一条记录加一个次数，不是 114 条。
+async function checkOneRecordPerKind(base) {
+  const dir = path.join(base, "kinds");
+  fs.mkdirSync(dir, { recursive: true });
+  const row = (wxid, name) => ({ id: `w-${wxid}`, name, remark: name, wxid, wechatId: `id_${wxid}`, wechatAccountId: "当前号" });
+  const people = ["一", "二", "三", "四"].map((n, i) => row(`k${i}`, `测试客户${n}`));
+  fs.writeFileSync(path.join(dir, "contacts.json"), JSON.stringify(people));
+  const registry = createUnreachableRegistry(dir);
+  for (const person of people) registry.record(person, "deleted");
+  const cleanup = createTouchCleanup(dir);
+  const all = people.map((person) => ({ accountId: person.wechatAccountId, key: person.wxid }));
+  cleanup.remove(all);
+  const plan = cleanup.planWechatDelete(all, { currentAccount: "当前号" });
+  const failures = [];
+  const reasonOf = { 测试客户一: "exact_search_result_not_found", 测试客户二: "exact_search_result_not_found", 测试客户三: "exact_search_result_not_found", 测试客户四: "chat_title_mismatch" };
+  await cleanup.deleteInWechat(plan.wanted, { coordinator: { acquire: () => ({ ok: true, lock: { owner: "o" } }), release: () => {} }, currentAccount: "当前号",
+    verifyLiveAccount: async () => ({ ok: true }), wait: async () => {}, onFailure: (failure) => failures.push(failure),
+    deleteContact: async (contact) => ({ ok: false, stage: "open", reason: reasonOf[contact.name] }) });
+  const first = failures.filter((failure) => !failure.summary && !failure.retrying).map((failure) => failure.reason);
+  assert.deepEqual(first.filter((reason) => reason === "exact_search_result_not_found").length, 1, "同一个原因只记一次");
+  assert.ok(first.includes("chat_title_mismatch"), "不同的原因都要记");
+  const summary = failures.find((failure) => failure.summary && !failure.retrying && failure.reason === "exact_search_result_not_found");
+  assert.equal(summary?.repeated, 3, "结束时说一次一共几个人");
+  assert.ok(!failures.some((failure) => failure.summary && !failure.retrying && failure.reason === "chat_title_mismatch"), "只出现一次的不再补一条");
+}

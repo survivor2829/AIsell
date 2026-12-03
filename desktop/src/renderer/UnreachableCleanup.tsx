@@ -51,11 +51,36 @@ const STOPPED: Record<string, string> = {
   visual_point_invalid: "没找准要点的位置，为免点错已停下",
   wechat_target_changed: "鼠标位置上不是微信窗口，为免点错已停下",
   wechat_window_not_ready: "微信窗口还没准备好，整轮已停下",
-  confirm_text_mismatch: "确认框上的名字对不上，已停下"
+  confirm_text_mismatch: "确认框上的名字对不上，已停下",
+  // Added 2026-12-02 (user: a skipped person must say why): every reason the delete steps can give.
+  exact_search_result_not_found: "在微信里按微信号和名字都没搜到这个人，可能已经不是好友或改了名字",
+  search_result_identity_unverified: "搜到的人跟名单里的对不上，为免删错没有删",
+  wechat_id_no_result: "按微信号没搜到这个人",
+  wechat_id_unverified: "没能核对这个人的微信号，为免删错没有删",
+  wechat_id_name_conflict: "微信号和名字对不上，为免删错没有删",
+  conversation_open_failed: "没能打开这个人的聊天，请稍后再删一次",
+  chat_info_button_not_found: "没找到聊天信息按钮，没有删，请稍后再删一次",
+  chat_member_mismatch: "聊天信息里的人对不上，为免删错没有删",
+  profile_card_not_found: "没打开这个人的资料卡，没有删，请稍后再删一次",
+  profile_card_closed: "资料卡自己关掉了，没有删，请稍后再删一次",
+  delete_menu_item_not_found: "菜单里没找到「删除联系人」，没有删",
+  confirm_button_not_found: "没找到确认删除的按钮，没有删",
+  delete_name_missing: "名单里这个人没有名字，没法在微信里找他",
+  delete_outcome_unknown: "点了删除，但没确认到结果，请到微信看一眼",
+  delete_script_failed: "删除前的准备没做好，没有删，请稍后再删一次",
+  vision_failed: "没能看清屏幕上的内容，没有删，请稍后再删一次",
+  vision_request_invalid: "没能看清屏幕上的内容，没有删，请稍后再删一次",
+  windows_still_covered: "微信被其他窗口挡住了，没有点，可以再删一次",
+  wechat_window_changed: "微信窗口变了，为免点错已停下",
+  wechat_input_lease_unavailable: "微信正被别的功能占着，稍后再试",
+  input_guard_lost: "删除时有人动了鼠标键盘，已停下",
+  delete_failed: "删除中途出错，不知道删没删，请到微信看一眼"
 };
+// Every reason the delete steps can return has words above (checked by unreachable-cleanup.self_check.cjs); a new one
+// still says honestly at which step it stopped and that nothing was deleted, never a guessed cause.
 const wechatText = (result: WechatDelete) => result.status === "deleted" ? "微信里已删"
   : result.status === "unknown" ? "微信里结果不明，请到微信看一眼"
-  : `微信里没删成：${STOPPED[result.reason] || (result.stage === "open" ? "在微信里没找到这个人" : "没找到删除按钮，已停下")}`;
+  : `微信里没删成：${STOPPED[result.reason] || (result.stage === "open" ? "没打开这个人的聊天，没有删" : "没有删，可以稍后再删一次")}`;
 // People removed from the list whose WeChat delete stopped before 删除 and may work on another try.
 // (A friend of another WeChat account is left for when that account is logged in, not counted here.)
 const PERMANENT = new Set(["contact_name_not_unique", "delete_name_missing", "contact_not_saved", "wechat_version_unsupported", "wechat_account_mismatch", "contact_not_friend"]);
