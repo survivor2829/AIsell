@@ -66,14 +66,22 @@ assert.equal(calls.at(-1).XIAOXI_OPEN_CONTACT_SECTION, "0");
     const order = names.filter(() => rand(3) > 0).sort(() => rand(3) - 1);
     layouts.push(order.map((name) => [name, rand(5), name === "聊天记录" ? 88 : 64, rand(2) === 1]));
   }
-  const cases = layouts.map((sections) => {
-    let y = 71; const cells = []; const rows = []; const expected = [];
+  // Each layout also with a named cell wrapped around every row (review 2026-12-03: such a cell is that row, not a
+  // header), which must change nothing; a contact section closed by 查看全部 is reported cut short.
+  const cases = [...layouts.map((l) => [l, false]), ...layouts.map((l) => [l, true])].map(([sections, wrap]) => {
+    let y = 71; const cells = []; const rows = []; const expected = []; let truncated = false;
     for (const [name, count, height = 64, more = false] of sections) {
+      const contact = name === "联系人" || name === "最常使用";
       cells.push({ name, top: y, height: 32 }); y += 32;
-      for (let k = 0; k < count; k++) { const id = rows.length; rows.push({ id, top: y, height }); if (name === "联系人" || name === "最常使用") expected.push(id); y += height; }
-      if (more) { cells.push({ name: `查看全部(${count + 5})`, top: y, height: 34 }); y += 34; }
+      for (let k = 0; k < count; k++) {
+        const id = rows.length; rows.push({ id, top: y, height });
+        if (wrap) cells.push({ name: "颖", top: y, height });
+        if (contact) expected.push(id);
+        y += height;
+      }
+      if (more) { cells.push({ name: `查看全部(${count + 5})`, top: y, height: 34 }); y += 34; if (contact) truncated = true; }
     }
-    return { cells, rows, expected };
+    return { cells, rows, expected, truncated, label: JSON.stringify([sections, wrap]) };
   });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-section-"));
   try {
@@ -88,7 +96,8 @@ $out = @()
 foreach ($c in $cases) {
   $cells = @($c.cells | ForEach-Object { @{ name = [string]$_.name; top = [double]$_.top; height = [double]$_.height } })
   $rows = @($c.rows | ForEach-Object { @{ id = [int]$_.id; top = [double]$_.top; height = [double]$_.height } })
-  $out += ,@(@(Select-ContactSectionRows $rows $cells) | ForEach-Object { $_.id })
+  $r = Select-ContactSectionRows $rows $cells
+  $out += ,@{ ids = @(@($r.rows) | ForEach-Object { $_.id }); truncated = [bool]$r.truncated }
 }
 ${memberCount[0]}
 $counts = @("(3)", "（12）", " (500) ", "测试", "(3)测试", "测试(3)", "()", "(a)") | ForEach-Object { [bool](Test-MemberCount $_) }
@@ -100,7 +109,9 @@ ConvertTo-Json -InputObject @{ rows = $out; counts = $counts } -Compress -Depth 
     const out = answer.rows;
     // A group chat shows its member count as its own text beside the title (测试 then (3)); a name is never one.
     assert.deepEqual(answer.counts, [true, true, true, false, false, false, false, false]);
-    cases.forEach((c, i) => assert.deepEqual([].concat(out[i] ?? []), c.expected, `layout ${i}: ${JSON.stringify(layouts[i])}`));
+    cases.forEach((c, i) => assert.deepEqual({ ids: [].concat(out[i].ids ?? []), truncated: out[i].truncated },
+      { ids: c.expected, truncated: c.truncated }, `layout ${i}: ${c.label}`));
+    assert.ok(cases.some((c) => c.truncated) && cases.some((c) => !c.truncated && c.expected.length), "both kinds occur");
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 // A group of this name that opened (its member count beside the title) is a skip, never handed to the screenshot
@@ -108,9 +119,12 @@ ConvertTo-Json -InputObject @{ rows = $out; counts = $counts } -Compress -Depth 
 for (const type of ["name_fallback", "wechat_id"]) {
   let slow = 0;
   result = openWechatSearchResult("测试客户", { ...identity, searchQueryType: type, uiaRunner: uia({ ok: false, reason: "search_result_is_group" }), runner: () => { slow += 1; return { ok: true }; } });
-  assert.deepEqual([result.ok, result.reason, result.diagnostics?.uia_fallback_reason, slow], [false, "search_result_identity_unverified", "search_result_is_group", 0], type);
+  assert.deepEqual([result.ok, result.reason, result.diagnostics?.uia_fallback_reason, result.diagnostics?.rule_id, slow], [false, "search_result_identity_unverified", "search_result_is_group", "search-uia-group", 0], type);
 }
 assert.ok(DELETE_SCRIPT.includes('if ($count.Count) { Out-Result $false "open" "search_result_is_group" }'));
+// A build writing the title and count as one text (测试(3)) is refused as well; a cut-short contact list is not used.
+assert.ok(DELETE_SCRIPT.includes(String.raw`[regex]::Escape($name) + "\s*[\(（]\d+[\)）]\s*$"`));
+assert.equal(DELETE_SCRIPT.split('Out-Result $false "open" "search_result_truncated"').length - 1, 2, "checked while waiting and before the press");
 // Without the expected name there is nothing to check the row against: not tried.
 calls.length = 0;
 openWechatSearchResult("wx_test", { searchQueryType: "wechat_id", uiaRunner: uia({ ok: true, opened: true }), runner: fallback });
@@ -121,4 +135,4 @@ assert.equal(openWechatSearchResult("wx_test", { ...identity, runner: fallback }
 // The script refuses a second same-named row, also one that arrives once the list stands still.
 // Twice for a second same-named row, once for the group check.
 assert.equal((DELETE_SCRIPT.match(/XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1"/g) || []).length, 3);
-console.log("wechat UI Automation open self-check passed: clean unique opens taken (name searches only under 联系人/最常使用, 154 layouts, groups refused), everything else falls back");
+console.log("wechat UI Automation open self-check passed: clean unique opens taken (name searches only under 联系人/最常使用, 308 layouts with and without wrapped rows, cut-short sections and groups refused), everything else falls back");

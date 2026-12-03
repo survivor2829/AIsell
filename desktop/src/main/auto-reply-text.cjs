@@ -11,27 +11,27 @@ function codedError(code, message) {
   return error;
 }
 
-// Used until the user sets up AI专家 (user 2026-12-03: "内置自动回复的话术……直接设置一个默认通用的就行了"). It knows
-// nothing about the business, so it never states prices, specs or promises: it answers politely, asks what the person
-// needs and says a colleague will follow up with the details.
+// Used for whatever AI专家 leaves empty (user 2026-12-03: "内置自动回复的话术……直接设置一个默认通用的就行了"). It knows
+// nothing about the business, so it never states prices, specs or promises, and it promises no colleague either: such
+// a reply is sent as an answer and nobody is alerted to follow up (review 2026-12-03). The owner reads the chat in
+// WeChat, so "we will reply when we see it" is true.
 const DEFAULT_EXPERT_RULES = [
-  "你是这家公司的客服助理，用微信和客户聊天。",
+  "你是这家公司的微信接待助理。",
   "语气亲切、简短、口语化，每次回复不超过两三句话，不用表格和列表。",
-  "不报价格、不说具体参数和库存、不承诺发货时间、优惠或售后条款；这些问题统一说“这个我让同事稍后给您详细回复”。",
-  "客户问的问题不清楚时，先问清对方想了解什么（比如用在什么场地、大概需要多少台）。",
+  "不报价格、不说具体参数和库存、不承诺时间、优惠或售后条款；遇到这些问题，说明需要核实一下，我们看到消息后会尽快回复您。",
+  "客户的问题不清楚时，先问清对方具体想了解哪方面。",
   "客户只是打招呼或说谢谢，就礼貌回应，不追问。",
   "不确定的事一律不编造。"
 ].join("\n");
-const DEFAULT_BUSINESS_KNOWLEDGE = "暂未提供具体业务资料。涉及产品、价格、参数、合作方式的问题，都请转给同事稍后详细回复。";
+const DEFAULT_BUSINESS_KNOWLEDGE = "暂未提供具体业务资料。产品、价格、参数、合作方式都需要核实后再回复，不要自行回答。";
 
 function expertDocuments(store) {
   const expert = store?.read?.();
   const expertRules = String(expert?.expertRules?.text || "").trim();
   const businessKnowledge = String(expert?.businessKnowledge?.text || "").trim();
-  if (expert?.ready !== true || !expertRules || !businessKnowledge) {
-    return { expertRules: DEFAULT_EXPERT_RULES, businessKnowledge: DEFAULT_BUSINESS_KNOWLEDGE, builtIn: true };
-  }
-  return { expertRules, businessKnowledge };
+  if (expert?.ready === true && expertRules && businessKnowledge) return { expertRules, businessKnowledge };
+  // A part already written is kept; only what is missing comes from the built-in wording.
+  return { expertRules: expertRules || DEFAULT_EXPERT_RULES, businessKnowledge: businessKnowledge || DEFAULT_BUSINESS_KNOWLEDGE, builtIn: true };
 }
 
 function replyLooksLikeAnotherQuestion(reply) {

@@ -202,8 +202,13 @@ async function main() {
     const builtIn = expertDocuments({ read: () => ({ ready: false, expertRules: { text: "礼貌回答。" }, businessKnowledge: { text: "" } }) });
     assert.equal(builtIn.builtIn, true);
     // The built-in wording knows no business facts, so it must never quote prices or promise anything itself.
-    assert.match(builtIn.expertRules, /不报价格/);
-    assert.match(builtIn.businessKnowledge, /同事稍后详细回复/);
+    // What the user wrote is kept (their rules here); only the missing knowledge is built in.
+    assert.equal(builtIn.expertRules, "礼貌回答。");
+    assert.match(builtIn.businessKnowledge, /核实后再回复/);
+    const blank = expertDocuments({ read: () => null });
+    assert.match(blank.expertRules, /不报价格/);
+    // No colleague is promised: such a reply alerts nobody (review 2026-12-03); nor a trade-specific question.
+    assert.doesNotMatch(blank.expertRules + blank.businessKnowledge, /同事|转给|场地|多少台/);
     const own = expertDocuments({ read: () => ({ ready: true, expertRules: { text: "规则" }, businessKnowledge: { text: "知识" } }) });
     assert.deepEqual(own, { expertRules: "规则", businessKnowledge: "知识" }, "a set-up AI专家 is used as it is");
   }

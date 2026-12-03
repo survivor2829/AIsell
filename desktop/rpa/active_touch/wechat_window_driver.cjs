@@ -3093,7 +3093,8 @@ function openWechatSearchResult(query, context = {}) {
   // A group of this name opened: not a friend, and the screenshot reading could open the same group again.
   if (fast?.fellBack === "search_result_is_group") {
     // Skipped as an identity not confirmed (the reason touch already explains and retries); the detail says why.
-    return { ok: false, reason: "search_result_identity_unverified", diagnostics: { uia_fallback_reason: fast.fellBack, uia_ms: fast.ms },
+    // With a rule id, so it is counted, retried and reported like every other identity skip (review 2026-12-03).
+    return { ok: false, reason: "search_result_identity_unverified", rule_id: "search-uia-group", diagnostics: { uia_fallback_reason: fast.fellBack, uia_ms: fast.ms, rule_id: "search-uia-group" },
       searchQueryType: String(context.searchQueryType || "unknown"), searchFallbackReason: String(context.searchFallbackReason || "") };
   }
   // Why the fast way was not taken, and what it cost, goes with whatever the screenshot reading returns.

@@ -277,17 +277,31 @@ function Get-ContactResults($mainWindow) {
     Where-Object { -not $_.Current.IsOffscreen -and [string]$_.Current.Name } |
     ForEach-Object { @{ name = [string]$_.Current.Name; top = [double]$_.Current.BoundingRectangle.Y; height = [double]$_.Current.BoundingRectangle.Height } })
   $places = @($rows | ForEach-Object { @{ top = [double]$_.Current.BoundingRectangle.Y; height = [double]$_.Current.BoundingRectangle.Height; element = $_ } })
-  @(Select-ContactSectionRows $places $cells | ForEach-Object { $_.element })
+  $section = Select-ContactSectionRows $places $cells
+  $script:contactSectionTruncated = [bool]$section.truncated
+  @($section.rows | ForEach-Object { $_.element })
 }
 # A group chat's member count as WeChat writes it beside the title: (3), also with full-width brackets.
 function Test-MemberCount([string]$text) { return $text -match '^\s*[\(（]\d+[\)）]\s*$' }
 # A row counts when the nearest header cell above it is 联系人 or 最常使用 (a 查看全部 or 群聊 cell ends the section).
+# Only cells clear of every row are headers: a named cell wrapped around a row is that row, not a section (review
+# 2026-12-03). A contact section cut short by 查看全部(n) hides friends, a second of this name among them: nothing is
+# taken then (truncated), the screenshot reading decides as before.
 function Select-ContactSectionRows($rows, $cells) {
-  @($rows | Where-Object {
+  $middles = @($rows | ForEach-Object { $_.top + ($_.height / 2) })
+  $headers = @($cells | Where-Object { $cell = $_; -not @($middles | Where-Object { $_ -gt $cell.top -and $_ -lt ($cell.top + $cell.height) }).Count } | Sort-Object { $_.top })
+  $contact = @("联系人", "最常使用")
+  $truncated = $false
+  foreach ($more in @($headers | Where-Object { $_.name -like "查看全部*" })) {
+    $owner = @($headers | Where-Object { $_.top -lt $more.top -and $_.name -notlike "查看全部*" } | Select-Object -Last 1)
+    if ($owner.Count -and $contact -contains $owner[0].name) { $truncated = $true }
+  }
+  $taken = @($rows | Where-Object {
     $middle = $_.top + ($_.height / 2)
-    $header = @($cells | Where-Object { ($_.top + $_.height) -le $middle } | Sort-Object { $_.top } | Select-Object -Last 1)
-    $header.Count -eq 1 -and @("联系人", "最常使用") -contains $header[0].name
+    $header = @($headers | Where-Object { ($_.top + $_.height) -le $middle } | Select-Object -Last 1)
+    $header.Count -eq 1 -and $contact -contains $header[0].name
   })
+  return @{ rows = $taken; truncated = $truncated }
 }
 if ($phase -eq "open") {
   $query = [string]$env:XIAOXI_DELETE_QUERY
@@ -323,8 +337,9 @@ if ($phase -eq "open") {
     $rows = @(Get-ContactResults (Get-WxMain))
     $state.rows = $rows.Count
     $same = @($rows | Where-Object { $_.Current.Name -eq $name })
-    if ($same.Count) { ,$same }
+    if ($script:contactSectionTruncated) { ,@("truncated") } elseif ($same.Count) { ,$same }
   } 6000
+  if ($script:contactSectionTruncated) { Clear-Search $box; Out-Result $false "open" "search_result_truncated" }
   # No rows at all: WeChat had not answered yet (worth another try). Rows without this name: not found.
   if (-not $found) { Clear-Search $box; Out-Result $false "open" $(if ($state.rows) { "search_result_not_found" } else { "search_results_not_loaded" }) @{ result_count = $state.rows } }
   # Touch opens a chat only when one row bears this exact name (two same-named friends: not this way).
@@ -358,6 +373,7 @@ if ($phase -eq "open") {
       if ($try -eq 1) { $rows = @($found) } else { $opened = Wait-Element $isOpen 3000; break }
     }
     # Read again once the list stood still: a second same-named row may only have arrived now.
+    if ($script:contactSectionTruncated) { Clear-Search $box; Out-Result $false "open" "search_result_truncated" }
     if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1" -and $rows.Count -gt 1) { Clear-Search $box; Out-Result $false "open" "search_result_ambiguous" @{ result_count = $rows.Count } }
     $target = $rows | Sort-Object { $_.Current.BoundingRectangle.Y } | Select-Object -First 1
     Press-Element $target "open"
@@ -366,14 +382,15 @@ if ($phase -eq "open") {
   }
   if (-not $opened) { Out-Result $false "open" "chat_not_opened" }
   # A group bearing this name opens with the same title text, plus its member count beside it (WeChat 4.2, dev test
-  # account 2026-12-03: 测试 then (3); a friend's chat has none). Touch never takes a group for a friend.
+  # account 2026-12-03: 测试 then (3); a friend's chat has none; a build that writes 测试(3) as one text is caught too).
+  # Touch never takes a group for a friend.
   if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1") {
     $m = Get-WxMain
     $infoButton = Find-Elements $m "Button" "聊天信息" "" | Select-Object -First 1
     if (-not $infoButton) { Out-Result $false "open" "chat_not_opened" }
     $ib = $infoButton.Current.BoundingRectangle
     $count = @(Find-Elements $m "Text" $null "" | Where-Object { $b = $_.Current.BoundingRectangle
-      $b.X -lt $ib.X -and [Math]::Abs(($b.Y + $b.Height / 2) - ($ib.Y + $ib.Height / 2)) -le $ib.Height -and (Test-MemberCount ([string]$_.Current.Name)) })
+      $b.X -lt $ib.X -and [Math]::Abs(($b.Y + $b.Height / 2) - ($ib.Y + $ib.Height / 2)) -le $ib.Height -and ((Test-MemberCount ([string]$_.Current.Name)) -or ([string]$_.Current.Name -match ("^" + [regex]::Escape($name) + "\s*[\(（]\d+[\)）]\s*$"))) })
     if ($count.Count) { Out-Result $false "open" "search_result_is_group" }
   }
   # The window this was done in, as WeChat reports it: the caller compares it with the one it asked for.
