@@ -18,7 +18,7 @@ function fixture(name, options = {}) {
   const network = { async request(route, { body }) {
     if (failing) throw Object.assign(new Error("offline"), { code: "cloud_network_failed" });
     posts.push({ route, body });
-    return route === "/v1/capsules" ? { id: body.capsule.id, evidence: [] } : { ok: true };
+    return route === "/v1/capsules" ? { id: body.capsule.id, evidence: [], ...(options.serverAttachments ? { attachments: options.serverAttachments() } : {}) } : { ok: true };
   } };
   const screens = [];
   const capsules = createFailureCapsules({ rootDir: root, logger, engineLogsDir, network, settleMs: 5,
@@ -251,7 +251,8 @@ async function appReportTravelsWithItsFailure() {
 }
 
 async function flightRecordAndPassportTravelWithTheFailure() {
-  const t = fixture("flight");
+  let serverHolds = [];
+  const t = fixture("flight", { serverAttachments: () => serverHolds });
   t.setEnabled(false);
   const now = Date.now();
   flightStep(t.root, now - 30 * 60_000, 1, "moments.frame", { image: "jpg" });
@@ -282,6 +283,13 @@ async function flightRecordAndPassportTravelWithTheFailure() {
   await t.capsules.flush();
   const uploaded = t.posts.filter(post => post.route === "/v1/capsules/attachments").map(post => post.body.name).sort();
   assert.deepEqual(uploaded, attached, "every attachment is uploaded once");
+  // A repeat re-sends the capsule; the server holds every file by name. Pictures are not sent again, flight.json is:
+  // its steps and notes change with each round (浩阳 1.3.96: the cleanup's notes never arrived).
+  serverHolds = attached;
+  const before = t.posts.length;
+  t.capsules.record({ source: "log", module: "moments", code: "moments_post_not_found", at: Date.now() });
+  await t.capsules.flush();
+  assert.deepEqual(t.posts.slice(before).filter(post => post.route === "/v1/capsules/attachments").map(post => post.body.name), ["flight.json"]);
   t.capsules.stop();
 }
 
@@ -345,11 +353,22 @@ async function aNewVersionTakesItsOwnEvidence() {
   await new Promise(resolve => setTimeout(resolve, 150));
   const morning = passportCount();
   assert.ok(morning >= 1, "the first occurrence takes its passport: " + JSON.stringify(t.files()[0].attachments));
+  // The same version adds evidence in up to three rounds (浩阳 1.3.96: one round showed 5 of 145 people), then no more.
   const later = Date.now() - 10_000;
   fs.writeFileSync(path.join(passports, `${stamp(later)}-bb22cc33-screen.png`), PNG);
   assert.equal(t.capsules.record({ source: "log", module: "active_touch", code: "touch_skipped_search_result_not_opened", at: later }), id);
+  await waitFor("bb22cc33");
+  assert.ok(passportCount() > morning, "a second round on the same version adds its evidence");
+  const third = Date.now() - 8_000;
+  fs.writeFileSync(path.join(passports, `${stamp(third)}-dd44ee55-screen.png`), PNG);
+  assert.equal(t.capsules.record({ source: "log", module: "active_touch", code: "touch_skipped_search_result_not_opened", at: third }), id);
+  await waitFor("dd44ee55");
+  assert.ok(t.files()[0].attachments.some(name => name.includes("dd44ee55")), "a third round adds its evidence");
+  const fourth = Date.now() - 6_000;
+  fs.writeFileSync(path.join(passports, `${stamp(fourth)}-ee55ff66-screen.png`), PNG);
+  assert.equal(t.capsules.record({ source: "log", module: "active_touch", code: "touch_skipped_search_result_not_opened", at: fourth }), id);
   await new Promise(resolve => setTimeout(resolve, 300));
-  assert.equal(passportCount(), morning, "the same version adds no evidence again");
+  assert.ok(!t.files()[0].attachments.some(name => name.includes("ee55ff66")), "a fourth round on the same version adds nothing");
   version = "1.3.34";
   const now = Date.now();
   fs.writeFileSync(path.join(passports, `${stamp(now)}-cc33dd44-screen.png`), PNG);

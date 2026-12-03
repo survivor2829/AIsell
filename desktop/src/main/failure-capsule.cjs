@@ -21,6 +21,8 @@ const IGNORED_MODULES = new Set(["maintenance", "feedback"]);
 const LATE_ATTACH_MS = 15_000;
 // A 400-contact touch run can skip dozens; 40 a day left the rest without evidence (2026-11-07).
 const DAILY_LIMIT = 200;
+// Rounds of screenshots a repeat may add to the day's capsule, per app version.
+const LATE_ROUNDS = 3;
 const KEEP_FILES = 100;
 const KEEP_DAYS = 30;
 const MAX_CAPSULE_BYTES = 240 * 1024;
@@ -259,8 +261,14 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
         // 1.3.27 in the morning showed nothing of 70 later failures on 1.3.34 (2026-11-17).
         const version = capsule.latest.appVersion;
         const evidenced = Array.isArray(capsule.evidencedVersions) ? capsule.evidencedVersions : [capsule.environment?.version || version];
-        const fresh = version && !evidenced.includes(version);
-        if (fresh) capsule.evidencedVersions = [...evidenced, version].slice(-5);
+        // Up to LATE_ROUNDS rounds per version: one round showed 5 people of 145 skipped the same way (浩阳 1.3.96,
+        // 2026-12-03), too few to tell one cause from several. The server keeps at most 60 files per capsule.
+        const rounds = Number(capsule.evidenceRounds?.[version]) || (evidenced.includes(version) ? 1 : 0);
+        const fresh = version && rounds < LATE_ROUNDS;
+        if (fresh) {
+          if (!evidenced.includes(version)) capsule.evidencedVersions = [...evidenced, version].slice(-5);
+          capsule.evidenceRounds = { [version]: rounds + 1 };
+        }
         if (fresh || !(capsule.attachments || []).length && !(capsule.evidence || []).length) {
           try { write(capsule); } catch {}
           lateAttach(prior.id, at, failure.traceId || "");
@@ -397,7 +405,10 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
       catch (error) { if (!refused(error)) throw error; }
     }
     for (const name of capsule.attachments || []) {
-      if ((result.attachments || []).includes(name)) continue;
+      // A picture's name is unique, so one the server holds is skipped. flight.json is rewritten each time a repeat of
+      // the day brings its steps (with the notes of what each step read) and is always sent again (other names are unique): skipped by name, the
+      // morning's copy stood for every later failure (浩阳 1.3.96, 2026-12-03: the cleanup's notes never arrived).
+      if (name !== "flight.json" && (result.attachments || []).includes(name)) continue;
       let data;
       try { data = fs.readFileSync(path.join(dir, capsuleId, name)); } catch { continue; }
       try { await network.request("/v1/capsules/attachments", { body: { client, capsuleId, name, data: data.toString("base64") } }); }

@@ -39,7 +39,8 @@ while True:
                 detail["images"][evidence] = base64.b64encode(get(f"/api/capsules/{item['id']}/evidence/{evidence}.png", True)).decode()
         detail["files"] = {}
         for name in detail.get("attachments", []):
-            if name not in known.get(item["id"] + ":attachments", []):
+            # flight.json changes when a repeat of the day brings new steps: always fetched again.
+            if name == "flight.json" or name not in known.get(item["id"] + ":attachments", []):
                 detail["files"][name] = base64.b64encode(get(f"/api/capsules/{item['id']}/attachments/{name}", True)).decode()
         result["capsules"].append(detail)
     offset += len(page["items"])
