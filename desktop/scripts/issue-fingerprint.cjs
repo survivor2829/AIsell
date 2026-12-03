@@ -16,10 +16,13 @@ function plain(value, limit = 60) {
   return /^[\w.:\-/]{1,120}$/u.test(text) ? text.slice(0, limit) : "";
 }
 
+// rule_id as the drivers log it; search_rule_kind as 清理无效好友 logs touch's search rule (a *_kind key stays
+// readable in the diagnostics log, where rule_id under other names is hashed).
+const RULE_KEYS = new Set(["rule_id", "search_rule_kind"]);
 function firstRule(value, depth = 0) {
   if (!value || typeof value !== "object" || depth > 4) return "";
   for (const [key, child] of Object.entries(value)) {
-    if (key === "rule_id" && plain(child)) return plain(child);
+    if (RULE_KEYS.has(key) && plain(child)) return plain(child);
   }
   for (const child of Object.values(value)) {
     const found = firstRule(child, depth + 1);

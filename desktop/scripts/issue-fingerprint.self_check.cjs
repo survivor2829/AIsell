@@ -22,6 +22,8 @@ assert.equal(parts({ code: "x", details: { rule_id: { present: true, length: 11,
 assert.equal(parts({ code: "x", details: { stage: "unknown" } }).stage, "");
 // A reason that repeats the code adds nothing.
 assert.equal(parts({ code: "touch_failed", details: { reason_code: "touch_failed" } }).reason, "");
+// 清理无效好友 logs touch's search rule as search_rule_kind (1.3.96): the same rule, the same fingerprint part.
+assert.equal(parts({ code: "exact_search_result_not_found", details: { stage: "open", search_rule_kind: "search-r015" } }).rule, "search-r015");
 
 // Details cut at the upload limit: the rule comes back from the same run's records only.
 const truncated = { code: "search_result_not_opened", phase: "finish", traceId: "t-1", details: { truncated: true, details_ref: "abc" },
