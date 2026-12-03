@@ -522,6 +522,19 @@ async function deleteVisually(options, markCommitting) {
   finally { stop(); if (folder) fs.rmSync(folder, { recursive: true, force: true }); }
 }
 
+// The search's own reading, as plain identifiers and counts only (never the query, a name or a 微信号).
+function searchSeen(opened) {
+  const seen = opened?.diagnostics && typeof opened.diagnostics === "object" ? opened.diagnostics : {};
+  const rule = String(seen.rule_id || "");
+  return {
+    ...(/^[a-z0-9]+(?:-[a-z0-9]+)*-[a-z0-9]+$/u.test(rule) && rule.length <= 40 ? { searchRule: rule } : {}),
+    ...(Number.isFinite(seen.candidate_count) ? { searchCandidates: seen.candidate_count } : {}),
+    ...(Number.isFinite(seen.visual_candidate_count) ? { searchVisualCandidates: seen.visual_candidate_count } : {}),
+    ...(typeof seen.ocr_ok === "boolean" ? { searchOcrOk: seen.ocr_ok } : {}),
+    ...(/^[a-z_]{1,30}$/u.test(String(opened?.searchQueryType || "")) ? { searchQueryType: opened.searchQueryType } : {})
+  };
+}
+
 // A count from both runs, only when there is one.
 const counted = (key, ...runs) => { const sum = runs.reduce((total, run) => total + (Number(run?.[key]) || 0), 0); return sum > 0 ? { [key]: sum } : {}; };
 
@@ -539,7 +552,9 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
     if (opened?.ok) break;
     if (!["exact_search_result_not_found", "search_result_identity_unverified"].includes(String(opened?.reason || ""))) break;
   }
-  if (!opened?.ok) return { ok: false, stage: "open", reason: String(opened?.reason || "chat_not_opened"), visual: true };
+  // What touch's search saw is kept (rule, how many rows it read): a cleanup that could not find a person reported the
+  // reason alone, so 152 misses on one computer could not be told apart (浩阳, 1.3.91, 2026-12-03).
+  if (!opened?.ok) return { ok: false, stage: "open", reason: String(opened?.reason || "chat_not_opened"), visual: true, ...searchSeen(opened) };
   const title = await Promise.resolve(titleCheck(name, { pid: window.pid, hWnd: window.hWnd, verificationMode: "conversation_title" }));
   // The title is read from the screen too and can lose a character (a 1 read as l, dev machine 2026-11-26). The
   // card's 微信号 then decides alone: it must match exactly; without one to compare, stop.
@@ -609,7 +624,12 @@ async function deleteOnce(contact, { confirm = false, uniqueName = false, runner
     // Where the script broke (line and error type only: an error's text can quote the contact's name).
     ...(Number.isFinite(result?.script_line) ? { scriptLine: result.script_line } : {}),
     ...(typeof result?.error_type === "string" && result.error_type ? { errorType: result.error_type.slice(0, 60) } : {}),
-    ...(result?.id_check && typeof result.id_check === "object" ? { idCheck: result.id_check } : {}) });
+    ...(result?.id_check && typeof result.id_check === "object" ? { idCheck: result.id_check } : {}),
+    ...(typeof result?.searchRule === "string" ? { searchRule: result.searchRule } : {}),
+    ...(Number.isFinite(result?.searchCandidates) ? { searchCandidates: result.searchCandidates } : {}),
+    ...(Number.isFinite(result?.searchVisualCandidates) ? { searchVisualCandidates: result.searchVisualCandidates } : {}),
+    ...(typeof result?.searchOcrOk === "boolean" ? { searchOcrOk: result.searchOcrOk } : {}),
+    ...(typeof result?.searchQueryType === "string" ? { searchQueryType: result.searchQueryType } : {}) });
   const visually = async () => shapeVisual(await deleteVisually({ name, wechatId, plan, uniqueName, confirm, window, runner, opener, titleCheck, stopped, eyes, onAi }, markCommitting));
   if (visualOnly) return visually();
   // Open the chat: by 微信号 first, then by name, each time clicking the search result named exactly this person.

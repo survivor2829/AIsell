@@ -25,7 +25,13 @@ const evidenceOf = (result) => ({
   ...(Number.isFinite(result?.windowsRaised) ? { windows_raised: result.windowsRaised } : {}),
   ...(Number.isFinite(result?.windowsStillCovered) ? { windows_still_covered: result.windowsStillCovered } : {}),
   ...(Number.isFinite(result?.scriptLine) ? { script_line: result.scriptLine } : {}),
-  ...(typeof result?.errorType === "string" ? { error_type: result.errorType } : {})
+  ...(typeof result?.errorType === "string" ? { error_type: result.errorType } : {}),
+  // Touch's search reading when the chat could not be opened; *_kind / *_type keep the rule readable in the log.
+  ...(typeof result?.searchRule === "string" ? { search_rule_kind: result.searchRule } : {}),
+  ...(Number.isFinite(result?.searchCandidates) ? { search_candidate_count: result.searchCandidates } : {}),
+  ...(Number.isFinite(result?.searchVisualCandidates) ? { search_visual_candidate_count: result.searchVisualCandidates } : {}),
+  ...(typeof result?.searchOcrOk === "boolean" ? { search_ocr_ok: result.searchOcrOk } : {}),
+  ...(typeof result?.searchQueryType === "string" ? { search_query_type: result.searchQueryType } : {})
 });
 // Tries per person when it stopped before 删除: one more only, for a step WeChat was not ready for (no search rows yet,
 // confirm not shown yet, a panel still sliding in); a wrong path is fixed, not retried (user 2026-11-25: "错误的方法再重试
@@ -207,4 +213,4 @@ function createTouchCleanup(activeTouchDir) {
   };
 }
 
-module.exports = { createTouchCleanup };
+module.exports = { createTouchCleanup, evidenceOf };
