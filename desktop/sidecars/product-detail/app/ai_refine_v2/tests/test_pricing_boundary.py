@@ -408,3 +408,31 @@ def test_a_slow_screen_through_the_journal_lets_every_other_screen_be_generated(
     assert raised.value.slow_submitted_task is False
     assert len(called) <= 3, "screens after an uncertain purchase are not bought"
     assert runner._only_slow_screens_unknown(tmp_path / "uncertain", raised.value) is False
+
+
+def test_journal_write_waits_out_a_reader_holding_the_file(tmp_path, monkeypatch):
+    # CI 2026-12-03: Windows refused the replace while the status poll read _costs.json,
+    # and a paid screen became "outcome unknown". A brief hold is waited out; a lasting one still fails.
+    import os
+    real_replace = os.replace
+    refusals = {"left": 2}
+
+    def busy_replace(source, target):
+        if refusals["left"] > 0:
+            refusals["left"] -= 1
+            raise PermissionError(5, "Access is denied")
+        return real_replace(source, target)
+
+    monkeypatch.setattr(pricing.os, "replace", busy_replace)
+    monkeypatch.setattr(pricing.time, "sleep", lambda _seconds: None)
+    target = tmp_path / "_costs.json"
+    pricing._write(target, {"version": 1, "operations": {}})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"version": 1, "operations": {}}
+    assert refusals["left"] == 0
+    assert not list(tmp_path.glob(".*.tmp")), "no temporary file is left behind"
+
+    refusals["left"] = 10_000
+    with pytest.raises(PermissionError):
+        pricing._write(target, {"version": 1, "operations": {"x": 1}})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"version": 1, "operations": {}}
+    assert not list(tmp_path.glob(".*.tmp"))

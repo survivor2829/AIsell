@@ -217,6 +217,10 @@ const visualGreenClassifierFunction = MOMENTS_VISUAL_ACTION_POWERSHELL.match(
   /function Test-VisualWechatGreenPixel\(\$pixel\) \{[\s\S]*?\n\}/u,
 )?.[0] ?? "";
 assert.ok(visualGreenClassifierFunction, "the production green classifier should be extractable");
+const visualGreenComponentsFunction = MOMENTS_VISUAL_ACTION_POWERSHELL.match(
+  /function Get-VisualGreenComponents\([\s\S]*?\n\}/u,
+)?.[0] ?? "";
+assert.ok(visualGreenComponentsFunction, "the shared green block finder should be extractable");
 const visualSendButtonProgram = `
 $ErrorActionPreference = "Stop"
 function Write-XiaoxiFailure { param($ruleId, $reason) return $ruleId }
@@ -243,6 +247,7 @@ function Add-GreenInsetBorder($frame, [int]$width, [int]$height) {
   Add-GreenRect $frame 6 6 6 ($height - 12)
   Add-GreenRect $frame ($width - 12) 6 6 ($height - 12)
 }
+${visualGreenComponentsFunction}
 ${visualSendButtonFunction}
 $script:momentsVisualViewportBounds = @{ left = 0.0; top = 0.0; width = 420.0; height = 140.0 }
 $composer = @{ ok = $true; bounds = @{ left = 0.0; top = 0.0; width = 420.0; height = 140.0 } }
@@ -286,15 +291,26 @@ $outsideViewport = Get-VisualSendButton $singleFrame $outsideComposer
   outsideViewportReason = [string]$outsideViewport.reason
 } | ConvertTo-Json -Compress
 `;
-const visualSendButtonHarness = spawnSync("powershell.exe", [
-  "-NoProfile",
-  "-NonInteractive",
-  "-EncodedCommand",
-  Buffer.from(visualSendButtonProgram, "utf16le").toString("base64"),
-], {
-  encoding: "utf8",
-  windowsHide: true,
-});
+// A script file: with the shared green block finder the program is past the command-line length limit.
+const visualSendButtonDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-send-button-"));
+let visualSendButtonHarness;
+try {
+  const programPath = path.join(visualSendButtonDirectory, "send-button.ps1");
+  fs.writeFileSync(programPath, `﻿${visualSendButtonProgram}`, "utf8");
+  visualSendButtonHarness = spawnSync("powershell.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    programPath,
+  ], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+} finally {
+  fs.rmSync(visualSendButtonDirectory, { recursive: true, force: true });
+}
 assert.equal(
   visualSendButtonHarness.status,
   0,
@@ -1759,6 +1775,7 @@ ${openMenuReader}
 $script:menuScenario = ""
 $script:menuReadCount = 0
 function Start-Sleep { param([int]$Milliseconds) }
+function Read-UiaTimelineMenu($lock, $menu) { return @{ ok = $false; reason = "moments_uia_menu_missing" } }
 function Read-OpenVisualMenuOnce($lock, $menu, [string]$requestedAction, [string]$proofPurpose = "authorize_action") {
   $script:menuReadCount += 1
   if ($script:menuScenario -ceq "retry_success" -and $script:menuReadCount -eq 1) {
@@ -1914,6 +1931,7 @@ function New-OutcomeFrame(
     }
   }
 }
+function Read-UiaTimelineMenu($lock, $menu) { return @{ ok = $false; reason = "moments_uia_menu_missing" } }
 function Read-OpenVisualMenuOnce($lock, $menu, [string]$requestedAction, [string]$proofPurpose = "authorize_action") {
   $frame = $script:outcomeFrames[$script:outcomeReadCount]
   $script:outcomeReadCount += 1
@@ -2017,6 +2035,7 @@ const menuLabelDiagnosticsProbeSource = `
 ${openMenuReader}
 $script:menuReadCount = 0
 function Start-Sleep { param([int]$Milliseconds) }
+function Read-UiaTimelineMenu($lock, $menu) { return @{ ok = $false; reason = "moments_uia_menu_missing" } }
 function Read-OpenVisualMenuOnce($lock, $menu, [string]$requestedAction, [string]$proofPurpose = "authorize_action") {
   $script:menuReadCount += 1
   if ($script:menuReadCount -eq 1) {
@@ -3252,9 +3271,13 @@ assert.ok(visualCommentComposerSource, "visual comment composer detector should 
 assert.match(visualCommentComposerSource, /\$viewport = \$script:momentsVisualViewportBounds/u);
 assert.match(visualCommentComposerSource, /\$scanBottom = \[int\]\[Math\]::Max\(\$scanTop, \$viewportBottom - 12\.0\)/u);
 assert.doesNotMatch(visualCommentComposerSource, /\$frame\.height \* 0\.19/u);
-assert.match(visualCommentComposerSource, /\$mask = New-Object bool\[\]/u);
-assert.match(visualCommentComposerSource, /System\.Collections\.Generic\.Queue\[int\]/u);
-assert.match(visualCommentComposerSource, /for \(\$deltaY = -1; \$deltaY -le 1; \$deltaY\+\+\)[\s\S]*for \(\$deltaX = -1; \$deltaX -le 1; \$deltaX\+\+\)/u);
+// The 8-connected block scan is shared with the send button (compiled on real frames, 2026-12-03).
+assert.match(visualCommentComposerSource, /\$green = Get-VisualGreenComponents \$frame \$scanLeft \$scanTop \$scanWidth \$scanHeight/u);
+assert.match(visualCommentComposerSource, /foreach \(\$component in \$green\.components\)/u);
+assert.match(visualCommentComposerSource, /\$edges = Get-VisualGreenEdgeCounts \$frame \$bounds 3/u);
+assert.match(visualGreenComponentsFunction, /\$mask = New-Object bool\[\]/u);
+assert.match(visualGreenComponentsFunction, /System\.Collections\.Generic\.Queue\[int\]/u);
+assert.match(visualGreenComponentsFunction, /for \(\$deltaY = -1; \$deltaY -le 1; \$deltaY\+\+\)[\s\S]*for \(\$deltaX = -1; \$deltaX -le 1; \$deltaX\+\+\)/u);
 assert.match(visualCommentComposerSource, /\$componentPixelCount -lt 180/u);
 assert.match(visualCommentComposerSource, /\$potentialCandidateCount \+= 1/u);
 assert.match(visualCommentComposerSource, /Test-VisualBounds \$bounds 120 40/u);

@@ -111,6 +111,29 @@ async function checkLiveAccountGate() {
   for (const item of [control, switched, unreadable]) await item.pause?.();
 }
 
+// 2026-12-02 (每个人发得更快): the next contacts' messages are written while the current one is sent, and each
+// contact still gets the message written for them.
+async function checkDraftsWrittenAhead() {
+  const root = trackedMkdtemp(path.join(os.tmpdir(), 'xiaoxi-draft-ahead-'));
+  const people = ['张总', '李总', '王总', '赵总'].map((name, index) => ({ id:`ahead-${index}`, name, remark:name, wechatId:`ahead_${index}`, wechatAccountId:'ahead-account' }));
+  const asked = [], sentWhileAsked = [];
+  let clock = Date.parse('2026-12-02T02:00:00Z');
+  const askedBefore = [];
+  const touch = createTouchWorkflow({ dataDir:path.join(root,'touch'), readContacts:()=>people, now:()=>new Date(clock),
+    coordinator:{acquire:()=>({ok:true,lock:{owner:'test'}}),release(){}},
+    passport:{recordEvent(){},bindTrace(){},writeRunBill(){},recordFailure(){}},
+    client:{async draft({result}) { asked.push(result.greeting); await new Promise((resolve) => setTimeout(resolve, 200)); return {draft:result.greeting+'，润色好的话。'}; }},
+    execute:async input=>{ sentWhileAsked.push([input.message, asked.length]); return {ok:true,state:{real_send_status:'sent_verified'}}; }
+  });
+  const payload = touch.prepareWorkflowTask({ script:'您好，介绍一下我们的产品。', contactIds:people.map((person) => person.id), aiPolish:true });
+  for (let step = 0; step < people.length; step += 1) { askedBefore.push(asked.map((greeting) => people.findIndex((person) => greeting.includes(person.name)))); await touch.runWorkflowStep({ id:'ahead', payload }, { isEnabled:()=>true }); clock += 60_000; await new Promise((resolve) => setTimeout(resolve, 300)); }
+  assert.equal(sentWhileAsked.length, 4, 'everyone is sent');
+  // Order, not timing (review 2026-12-02): before each later contact's turn, their message had already been asked for.
+  for (let step = 1; step < people.length; step += 1) assert.ok(askedBefore[step].includes(step), `${people[step].name}'s message was written ahead`);
+  assert.equal(asked.length, 4, 'each message is written once, never twice');
+  sentWhileAsked.forEach(([message], index) => assert.ok(message.startsWith(people[index].name), `${people[index].name} gets the message written for them`));
+}
+
 async function checkTouchCopyModes() {
   const root = trackedMkdtemp(path.join(os.tmpdir(), 'xiaoxi-copy-mode-'));
   const contact = { id:'copy-contact', name:'黄总', remark:'湛江港濠酒店黄总', wechatId:'copy_fixture', wechatAccountId:'copy-account' };
@@ -3628,6 +3651,7 @@ async function main() {
   await checkWechatWindowPause();
   await checkLoginWaitRetryRoundAndPreparing();
   await checkTouchCopyModes();
+  await checkDraftsWrittenAhead();
   await checkLiveAccountGate();
   await checkRecipientsFollowContactSync();
   await checkR008PassportAttachmentCount();

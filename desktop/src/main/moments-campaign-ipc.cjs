@@ -105,7 +105,7 @@ function sanitizeMomentsMenuDiagnostics(value) {
   if (["authorize_action", "verify_outcome"].includes(value.proof_purpose)) {
     sanitized.proof_purpose = value.proof_purpose;
   }
-  for (const key of ["first_reason", "second_reason"]) {
+  for (const key of ["first_reason", "second_reason", "uia_reason"]) {
     const reason = String(value[key] || "");
     if (/^moments_[a-z0-9_:-]{1,91}$/u.test(reason)) sanitized[key] = reason;
   }
@@ -147,7 +147,7 @@ function sanitizeMomentsMenuDiagnostics(value) {
     if (typeof value[key] === "boolean") sanitized[key] = value[key];
   }
   for (const key of ["first_like_resolution_mode", "second_like_resolution_mode"]) {
-    if (["ocr", "targeted_ocr", "visual_signature", "ambiguous"].includes(value[key])) {
+    if (["ocr", "targeted_ocr", "visual_signature", "ambiguous", "uia_name"].includes(value[key])) {
       sanitized[key] = value[key];
     }
   }

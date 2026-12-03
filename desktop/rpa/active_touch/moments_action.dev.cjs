@@ -310,7 +310,7 @@ function sanitizeVisualMenuDiagnostics(raw) {
   if (["authorize_action", "verify_outcome"].includes(raw.proofPurpose)) {
     sanitized.proof_purpose = raw.proofPurpose;
   }
-  for (const [source, target] of [["firstReason", "first_reason"], ["secondReason", "second_reason"]]) {
+  for (const [source, target] of [["firstReason", "first_reason"], ["secondReason", "second_reason"], ["uiaReason", "uia_reason"]]) {
     const code = safeDiagnosticCode(raw[source]);
     if (code.startsWith("moments_")) sanitized[target] = code;
   }
@@ -356,7 +356,7 @@ function sanitizeVisualMenuDiagnostics(raw) {
     ["firstLikeResolutionMode", "first_like_resolution_mode"],
     ["secondLikeResolutionMode", "second_like_resolution_mode"]
   ]) {
-    if (["ocr", "targeted_ocr", "visual_signature", "ambiguous"].includes(raw[source])) {
+    if (["ocr", "targeted_ocr", "visual_signature", "ambiguous", "uia_name"].includes(raw[source])) {
       sanitized[target] = raw[source];
     }
   }
@@ -1428,7 +1428,12 @@ async function executeMomentsLikeOnScreen(options = {}) {
   if (typeof driver.like !== "function") {
     return persistBlocked(baseDir, context.state, action, context.observationId, "moments_like_driver_unavailable", { attempt_key: attemptKey });
   }
-  const inspected = await inspectWithDriver(driver, context, "like", attemptKey);
+  // A driver whose like reads the menu before it taps 赞 (and returns the liked state without a tap) needs no
+  // separate look first: on WeChat 4.2 that look was its own PowerShell run, 2.6 of a 5.8 s like (2026-12-03).
+  const readsMenuFirst = driver.likeReadsMenuFirst === true;
+  const inspected = readsMenuFirst
+    ? { ok: true, menuState: "" }
+    : await inspectWithDriver(driver, context, "like", attemptKey);
   if (!inspected.ok) {
     return persistBlocked(baseDir, context.state, action, context.observationId, inspected.reason, {
       attempt_key: attemptKey,
@@ -1469,7 +1474,7 @@ async function executeMomentsLikeOnScreen(options = {}) {
 
   try {
     persistAttempt(baseDir, context.state, details, "prepared", {
-      menu_state_before: "赞",
+      menu_state_before: readsMenuFirst ? "unknown" : "赞",
       real_action_attempted: false
     });
   } catch {
@@ -1506,8 +1511,11 @@ async function executeMomentsLikeOnScreen(options = {}) {
   }
   if (result?.ok === false && attempted === false) {
     const reason = safeDriverReason(result) || "moments_like_blocked_before_click";
+    // With no separate look, the like itself meets what the look used to stop at (menu unclear, the user moving the
+    // mouse): it stopped before any tap, so the post stays open for a later try, as a failed look left it.
+    const status = readsMenuFirst ? "blocked_before_tap" : "prepared";
     try {
-      persistAttempt(baseDir, persistedState, details, "prepared", {
+      persistAttempt(baseDir, persistedState, details, status, {
         reason,
         primary_reason: reason,
         real_action_attempted: false,
@@ -1520,8 +1528,8 @@ async function executeMomentsLikeOnScreen(options = {}) {
     return blockedResult(action, reason, {
       observation_id: context.observationId,
       attempt_key: attemptKey,
-      previous_status: "prepared",
-      retry_locked: true,
+      previous_status: status,
+      retry_locked: !readsMenuFirst,
       primary_reason: reason,
       ...(cleanupReason ? { cleanup_reason: cleanupReason } : {}),
       ...(likeDiagnostics ? { diagnostics: likeDiagnostics } : {})

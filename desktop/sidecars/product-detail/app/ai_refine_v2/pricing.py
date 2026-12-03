@@ -140,6 +140,19 @@ def read_quote(*, include_planner=True, image_profile=None):
     return quote
 
 
+def _replace(temporary, path, attempts=20, pause=0.05):
+    # Windows refuses the replace while a reader (the task status poll) has the file open
+    # (CI 2026-12-03: a paid screen became "outcome unknown"); the reader closes within moments.
+    for attempt in range(attempts):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(pause)
+
+
 def _write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
@@ -148,7 +161,7 @@ def _write(path, data):
             json.dump(data, handle, ensure_ascii=False, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

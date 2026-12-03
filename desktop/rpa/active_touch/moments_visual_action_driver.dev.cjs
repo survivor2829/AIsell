@@ -262,6 +262,71 @@ function validVisualContext(context = {}) {
     && Number(context.deadlineMs) > 0;
 }
 
+// WeChat green pixels (the comment box border, the 发送 button) grouped into 8-connected blocks, compiled: the same
+// scan written as a PowerShell loop took ~0.84 s per comment box read and ~0.56 s per send button read, about five
+// reads per comment (dev PC 2026-12-03). Frames are BGRA rows; a pixel outside the frame is not green. Blocks come
+// out in row-major order of their first pixel, as five numbers each: minX, minY, maxX, maxY (scan-local), count.
+const MOMENTS_GREEN_COMPONENTS_CSHARP = String.raw`
+using System.Collections.Generic;
+public static class XiaoxiGreenComponents {
+  public static bool IsGreen(byte[] bytes, int stride, int frameWidth, int frameHeight, int x, int y) {
+    if (x < 0 || y < 0 || x >= frameWidth || y >= frameHeight) return false;
+    int offset = (y * stride) + (x * 4);
+    int b = bytes[offset], g = bytes[offset + 1], r = bytes[offset + 2];
+    return g >= 130 && g >= r + 45 && g >= b + 20;
+  }
+  public static int[] Find(byte[] bytes, int stride, int frameWidth, int frameHeight, int left, int top, int width, int height) {
+    var result = new List<int>();
+    if (width < 1 || height < 1) return result.ToArray();
+    var mask = new bool[width * height];
+    for (int ly = 0; ly < height; ly++)
+      for (int lx = 0; lx < width; lx++)
+        mask[(ly * width) + lx] = IsGreen(bytes, stride, frameWidth, frameHeight, left + lx, top + ly);
+    var seen = new bool[mask.Length];
+    var queue = new Queue<int>();
+    for (int seedY = 0; seedY < height; seedY++) {
+      for (int seedX = 0; seedX < width; seedX++) {
+        int seed = (seedY * width) + seedX;
+        if (!mask[seed] || seen[seed]) continue;
+        seen[seed] = true;
+        queue.Enqueue(seed);
+        int minX = seedX, minY = seedY, maxX = seedX, maxY = seedY, count = 0;
+        while (queue.Count > 0) {
+          int current = queue.Dequeue();
+          int cy = current / width, cx = current - (cy * width);
+          if (cx < minX) minX = cx; if (cy < minY) minY = cy; if (cx > maxX) maxX = cx; if (cy > maxY) maxY = cy;
+          count++;
+          for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+              if (dx == 0 && dy == 0) continue;
+              int nx = cx + dx, ny = cy + dy;
+              if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+              int next = (ny * width) + nx;
+              if (mask[next] && !seen[next]) { seen[next] = true; queue.Enqueue(next); }
+            }
+          }
+        }
+        result.Add(minX); result.Add(minY); result.Add(maxX); result.Add(maxY); result.Add(count);
+      }
+    }
+    return result.ToArray();
+  }
+  // Per column (top, bottom) and per row (left, right): whether any of the first edge pixels inward is green.
+  public static int[] EdgeCounts(byte[] bytes, int stride, int frameWidth, int frameHeight, int left, int top, int width, int height, int edge) {
+    int topEdge = 0, bottomEdge = 0, leftEdge = 0, rightEdge = 0;
+    for (int x = left; x < left + width; x++) {
+      for (int o = 0; o < edge; o++) if (IsGreen(bytes, stride, frameWidth, frameHeight, x, top + o)) { topEdge++; break; }
+      for (int o = 1; o <= edge; o++) if (IsGreen(bytes, stride, frameWidth, frameHeight, x, top + height - o)) { bottomEdge++; break; }
+    }
+    for (int y = top; y < top + height; y++) {
+      for (int o = 0; o < edge; o++) if (IsGreen(bytes, stride, frameWidth, frameHeight, left + o, y)) { leftEdge++; break; }
+      for (int o = 1; o <= edge; o++) if (IsGreen(bytes, stride, frameWidth, frameHeight, left + width - o, y)) { rightEdge++; break; }
+    }
+    return new int[] { topEdge, bottomEdge, leftEdge, rightEdge };
+  }
+}
+`;
+
 const MOMENTS_VISUAL_ACTION_POWERSHELL = String.raw`
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = "Stop"
@@ -688,6 +753,9 @@ public static class Win32WechatMomentsVisualAction {
 
 }
 "@
+Add-Type -TypeDefinition @"
+${MOMENTS_GREEN_COMPONENTS_CSHARP}
+"@
 
 [void][Win32WechatMomentsVisualAction]::SetThreadDpiAwarenessContext([IntPtr](-4))
 
@@ -700,15 +768,21 @@ $script:visualActionStage = "initialized"
 $script:visualSendClickedAt = ""
 $script:visualIrreversibleMarkerReason = ""
 
+# How long each stage took from the script start (diagnostics only).
+$script:visualClock = [System.Diagnostics.Stopwatch]::StartNew()
+$script:visualStageMs = [ordered]@{}
+
 function Set-VisualActionStage([string]$stage) {
   if (-not [string]::IsNullOrWhiteSpace($stage)) {
     $script:visualActionStage = $stage
+    try { $script:visualStageMs[$stage] = [int64]$script:visualClock.ElapsedMilliseconds } catch {}
   }
 }
 
 function Write-VisualResult($value) {
   if ($value -is [System.Collections.IDictionary]) {
     if (-not $value.Contains("stage")) { $value.stage = $script:visualActionStage }
+    if (-not $value.Contains("stageMs")) { try { $value.stageMs = $script:visualStageMs; $value.totalMs = [int64]$script:visualClock.ElapsedMilliseconds } catch {} }
     if (-not $value.Contains("sendClickedAt")) { $value.sendClickedAt = $script:visualSendClickedAt }
     if (-not $value.Contains("primaryReason")) { $value.primaryReason = [string]$value.reason }
     if (-not $value.Contains("cleanupReason")) { $value.cleanupReason = "" }
@@ -2462,6 +2536,139 @@ function Read-OpenVisualMenuOnce(
   }
 }
 
+# WeChat 4.2 draws the "··" menu as a UI Automation element, mmui::TimelineFloatMenu, whose buttons are named
+# 赞 (取消 once liked) and 评论 (measured on 4.2.0.53, 2026-12-02). Reading those names replaces reading the screen,
+# whose OCR could not read 赞 there (moments_menu_ambiguous on every like). The tree read is split from the check so
+# the check can be tested without WeChat.
+function Get-UiaTimelineMenuSnapshot($lock) {
+  try {
+    $ui = [System.Windows.Automation.AutomationElement]
+    $menus = @($lock.root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+      (New-Object System.Windows.Automation.PropertyCondition($ui::ClassNameProperty, "mmui::TimelineFloatMenu"))))
+    $snapshot = @{ ok = $true; menuCount = $menus.Count; menuBounds = $null; menuOffscreen = $false; buttons = @() }
+    if ($menus.Count -ne 1) { return $snapshot }
+    $rect = $menus[0].Current.BoundingRectangle
+    $snapshot.menuOffscreen = [bool]$menus[0].Current.IsOffscreen
+    $snapshot.menuBounds = @{ left = [double]$rect.X; top = [double]$rect.Y; width = [double]$rect.Width; height = [double]$rect.Height }
+    $buttonCondition = New-Object System.Windows.Automation.PropertyCondition($ui::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+    $snapshot.buttons = @($menus[0].FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition) | ForEach-Object {
+      $buttonRect = $_.Current.BoundingRectangle
+      @{
+        name = [string]$_.Current.Name
+        bounds = @{ left = [double]$buttonRect.X; top = [double]$buttonRect.Y; width = [double]$buttonRect.Width; height = [double]$buttonRect.Height }
+        enabled = [bool]$_.Current.IsEnabled
+        offscreen = [bool]$_.Current.IsOffscreen
+      }
+    })
+    return $snapshot
+  } catch {
+    return @{ ok = $false; reason = "moments_uia_menu_unreadable" }
+  }
+}
+
+# The menu counts only when it is the one menu in the locked window, lies inside the render pane, sits against the
+# dots this run clicked (its right edge at their left, their middle inside its height), and holds exactly one like
+# button and one comment button side by side. Screen coordinates come in; window-relative entries go out, the same
+# shape the screen reading returns.
+function Resolve-UiaTimelineMenu($snapshot, $lock, $menu) {
+  if (-not $snapshot.ok) { return @{ ok = $false; reason = [string]$snapshot.reason } }
+  if ([int]$snapshot.menuCount -eq 0) { return @{ ok = $false; reason = "moments_uia_menu_missing" } }
+  if ([int]$snapshot.menuCount -ne 1) { return @{ ok = $false; reason = "moments_uia_menu_ambiguous" } }
+  if ([bool]$snapshot.menuOffscreen) { return @{ ok = $false; reason = "moments_uia_menu_offscreen" } }
+  $scale = [Math]::Max(1.0, [double]$lock.scale)
+  $originX = [double]$lock.windowRect.Left
+  $originY = [double]$lock.windowRect.Top
+  $menuBounds = @{
+    left = [double]$snapshot.menuBounds.left - $originX
+    top = [double]$snapshot.menuBounds.top - $originY
+    width = [double]$snapshot.menuBounds.width
+    height = [double]$snapshot.menuBounds.height
+  }
+  if (-not (Test-VisualBounds $menuBounds (40.0 * $scale) (16.0 * $scale)) -or
+    -not (Test-VisualBoundsInside $menuBounds $lock.relativeRenderPaneBounds)) {
+    return @{ ok = $false; reason = "moments_uia_menu_outside_pane" }
+  }
+  if (-not (Test-VisualBounds $menu.bounds)) { return @{ ok = $false; reason = "moments_uia_menu_not_at_dots" } }
+  $menuRight = [double]$menuBounds.left + [double]$menuBounds.width
+  $dotsLeft = [double]$menu.bounds.left
+  $dotsMiddle = [double]$menu.centerY
+  if ($menuRight -lt ($dotsLeft - 24.0 * $scale) -or $menuRight -gt ($dotsLeft + 8.0 * $scale) -or
+    $dotsMiddle -lt ([double]$menuBounds.top - 2.0 * $scale) -or
+    $dotsMiddle -gt ([double]$menuBounds.top + [double]$menuBounds.height + 2.0 * $scale)) {
+    return @{ ok = $false; reason = "moments_uia_menu_not_at_dots" }
+  }
+  $likes = @()
+  $comments = @()
+  foreach ($button in @($snapshot.buttons)) {
+    $name = [string]$button.name
+    $isLike = @("赞", "取消", "取消赞") -ccontains $name
+    if (-not $isLike -and $name -cne "评论") { continue }
+    $bounds = @{
+      left = [double]$button.bounds.left - $originX
+      top = [double]$button.bounds.top - $originY
+      width = [double]$button.bounds.width
+      height = [double]$button.bounds.height
+    }
+    if (-not [bool]$button.enabled -or [bool]$button.offscreen -or -not (Test-VisualBounds $bounds 4.0 4.0) -or
+      -not (Test-VisualBoundsInsideWithTolerance $bounds $menuBounds (2.0 * $scale))) {
+      return @{ ok = $false; reason = "moments_uia_menu_entry_invalid" }
+    }
+    $entry = @{
+      text = $name
+      bounds = $bounds
+      centerX = [double]$bounds.left + ([double]$bounds.width / 2.0)
+      centerY = [double]$bounds.top + ([double]$bounds.height / 2.0)
+    }
+    if ($isLike) { $likes += ,$entry } else { $comments += ,$entry }
+  }
+  if ($likes.Count -ne 1 -or $comments.Count -ne 1) { return @{ ok = $false; reason = "moments_uia_menu_entries_ambiguous" } }
+  $like = $likes[0]
+  $comment = $comments[0]
+  if (([double]$like.bounds.left + [double]$like.bounds.width) -gt ([double]$comment.bounds.left + 2.0 * $scale)) {
+    return @{ ok = $false; reason = "moments_uia_menu_entries_ambiguous" }
+  }
+  return @{
+    ok = $true
+    like = $like
+    comment = $comment
+    menuState = [string]$like.text
+    menuSurface = $menuBounds
+    diagnostics = @{ likeResolutionMode = "uia_name"; requiresStability = $false }
+  }
+}
+
+# WeChat 4.2 keeps some hidden panels in its tree, so the menu also has to be drawn: its dark grey (about
+# RGB 77,81,84) covers most of its place on screen (92 % measured; the feed there: 0 %).
+function Test-UiaTimelineMenuDrawn($frame, $bounds) {
+  $dark = 0
+  $total = 0
+  for ($y = [int]$bounds.top + 2; $y -lt [int]([double]$bounds.top + [double]$bounds.height) - 2; $y += 2) {
+    for ($x = [int]$bounds.left + 2; $x -lt [int]([double]$bounds.left + [double]$bounds.width) - 2; $x += 2) {
+      $total += 1
+      if ($x -lt 0 -or $y -lt 0 -or $x -ge $frame.width -or $y -ge $frame.height) { continue }
+      $offset = ($y * $frame.stride) + ($x * 4)
+      $blue = [int]$frame.bytes[$offset]; $green = [int]$frame.bytes[$offset + 1]; $red = [int]$frame.bytes[$offset + 2]
+      $maximum = [Math]::Max($red, [Math]::Max($green, $blue))
+      $minimum = [Math]::Min($red, [Math]::Min($green, $blue))
+      if ($minimum -ge 35 -and $maximum -le 120 -and ($maximum - $minimum) -le 25) { $dark += 1 }
+    }
+  }
+  return $total -gt 0 -and $dark -ge ($total * 0.6)
+}
+
+function Read-UiaTimelineMenu($lock, $menu) {
+  $read = Resolve-UiaTimelineMenu (Get-UiaTimelineMenuSnapshot $lock) $lock $menu
+  if (-not $read.ok) { return $read }
+  $frame = Get-MomentsVisualFrame $lock.hWnd $lock.windowRect $lock.pid $false
+  if (-not $frame.ok) { return @{ ok = $false; reason = "moments_uia_menu_unreadable" } }
+  try {
+    if (-not (Test-UiaTimelineMenuDrawn $frame $read.menuSurface)) { return @{ ok = $false; reason = "moments_uia_menu_not_drawn" } }
+  } finally {
+    Close-MomentsVisualFrame $frame
+  }
+  return $read
+}
+
 function Read-OpenVisualMenu(
   $lock,
   $menu,
@@ -2469,6 +2676,24 @@ function Read-OpenVisualMenu(
   [string]$proofPurpose = "authorize_action"
 ) {
   $normalizedProofPurpose = $(if ($proofPurpose -ceq "verify_outcome") { "verify_outcome" } else { "authorize_action" })
+  $uiaRead = Read-UiaTimelineMenu $lock $menu
+  # As proof that a like went through, the named menu has to read the same twice, like the screen reading did.
+  $uiaObservations = 1
+  if ($uiaRead.ok -and $normalizedProofPurpose -ceq "verify_outcome") {
+    Start-Sleep -Milliseconds 160
+    $uiaAgain = Read-UiaTimelineMenu $lock $menu
+    if (-not $uiaAgain.ok -or [string]$uiaAgain.menuState -cne [string]$uiaRead.menuState -or
+      -not (Test-VisualBoundsNear $uiaAgain.like.bounds $uiaRead.like.bounds 3.0)) {
+      $uiaRead = @{ ok = $false; reason = $(if ($uiaAgain.ok) { "moments_uia_menu_changed" } else { [string]$uiaAgain.reason }) }
+    } else {
+      $uiaObservations = 2
+    }
+  }
+  if ($uiaRead.ok) {
+    $uiaRead.diagnostics = @{ menuReadRetryCount = 0; requestedAction = [string]$requestedAction; proofPurpose = $normalizedProofPurpose; outcomeObservationCount = $uiaObservations; firstLikeResolutionMode = "uia_name"; firstRequiresStability = $false; secondRequiresStability = $false }
+    return $uiaRead
+  }
+  $uiaReason = [string]$uiaRead.reason
   $first = Read-OpenVisualMenuOnce $lock $menu $requestedAction $normalizedProofPurpose
   $firstReason = $(if ($first.ok) { "" } else { [string]$first.reason })
   $firstRequiresStability = [bool]$first.diagnostics.requiresStability
@@ -2477,6 +2702,7 @@ function Read-OpenVisualMenu(
     (-not $first.ok -and [string]$first.reason -notin @("moments_menu_surface_ambiguous", "moments_menu_ambiguous"))) {
     $first.diagnostics = @{
       menuReadRetryCount = 0
+      uiaReason = $uiaReason
       firstReason = $firstReason
       secondReason = ""
       requestedAction = [string]$requestedAction
@@ -2543,6 +2769,7 @@ function Read-OpenVisualMenu(
   }
   $second.diagnostics = @{
     menuReadRetryCount = 1
+    uiaReason = $uiaReason
     firstReason = $firstReason
     secondReason = $(if ($second.ok) { "" } else { [string]$second.reason })
     requestedAction = [string]$requestedAction
@@ -2647,6 +2874,88 @@ function Test-VisualWechatGreenPixel($pixel) {
     $pixel.g -ge ($pixel.r + 45) -and $pixel.g -ge ($pixel.b + 20)
 }
 
+# WeChat green pixels in a scan rectangle as 8-connected blocks, in row-major order of their first pixel:
+# @{ minX; minY; maxX; maxY; count } in scan-local coordinates. A real screenshot goes to the compiled
+# XiaoxiGreenComponents; a frame without bytes (the self-checks' drawn frames) is scanned here with the same rule.
+function Get-VisualGreenComponents($frame, [int]$scanLeft, [int]$scanTop, [int]$scanWidth, [int]$scanHeight) {
+  $components = New-Object System.Collections.Generic.List[object]
+  $pixelCount = 0
+  if ($scanWidth -lt 1 -or $scanHeight -lt 1) { return @{ pixelCount = 0; components = $components } }
+  if ($frame.bytes -is [byte[]] -and ("XiaoxiGreenComponents" -as [type])) {
+    $flat = [XiaoxiGreenComponents]::Find($frame.bytes, [int]$frame.stride, [int]$frame.width, [int]$frame.height, $scanLeft, $scanTop, $scanWidth, $scanHeight)
+    for ($index = 0; $index -lt $flat.Length; $index += 5) {
+      [void]$components.Add(@{ minX = $flat[$index]; minY = $flat[$index + 1]; maxX = $flat[$index + 2]; maxY = $flat[$index + 3]; count = $flat[$index + 4] })
+      $pixelCount += $flat[$index + 4]
+    }
+    return @{ pixelCount = $pixelCount; components = $components }
+  }
+  $mask = New-Object bool[] ($scanWidth * $scanHeight)
+  for ($localY = 0; $localY -lt $scanHeight; $localY++) {
+    for ($localX = 0; $localX -lt $scanWidth; $localX++) {
+      if (Test-VisualWechatGreenPixel (Get-MomentsPixel $frame ($scanLeft + $localX) ($scanTop + $localY))) {
+        $mask[($localY * $scanWidth) + $localX] = $true
+      }
+    }
+  }
+  $seen = New-Object bool[] $mask.Length
+  for ($seedY = 0; $seedY -lt $scanHeight; $seedY++) {
+    for ($seedX = 0; $seedX -lt $scanWidth; $seedX++) {
+      $seedIndex = ($seedY * $scanWidth) + $seedX
+      if (-not $mask[$seedIndex] -or $seen[$seedIndex]) { continue }
+      $queue = New-Object System.Collections.Generic.Queue[int]
+      $queue.Enqueue($seedIndex)
+      $seen[$seedIndex] = $true
+      $minimumX = $seedX; $minimumY = $seedY; $maximumX = $seedX; $maximumY = $seedY
+      $count = 0
+      while ($queue.Count -gt 0) {
+        $current = $queue.Dequeue()
+        $currentY = [int][Math]::Floor($current / $scanWidth)
+        $currentX = $current - ($currentY * $scanWidth)
+        $minimumX = [Math]::Min($minimumX, $currentX); $minimumY = [Math]::Min($minimumY, $currentY)
+        $maximumX = [Math]::Max($maximumX, $currentX); $maximumY = [Math]::Max($maximumY, $currentY)
+        $count += 1
+        for ($deltaY = -1; $deltaY -le 1; $deltaY++) {
+          for ($deltaX = -1; $deltaX -le 1; $deltaX++) {
+            if ($deltaX -eq 0 -and $deltaY -eq 0) { continue }
+            $nextX = $currentX + $deltaX
+            $nextY = $currentY + $deltaY
+            if ($nextX -lt 0 -or $nextY -lt 0 -or $nextX -ge $scanWidth -or $nextY -ge $scanHeight) { continue }
+            $nextIndex = ($nextY * $scanWidth) + $nextX
+            if ($mask[$nextIndex] -and -not $seen[$nextIndex]) { $seen[$nextIndex] = $true; $queue.Enqueue($nextIndex) }
+          }
+        }
+      }
+      [void]$components.Add(@{ minX = $minimumX; minY = $minimumY; maxX = $maximumX; maxY = $maximumY; count = $count })
+      $pixelCount += $count
+    }
+  }
+  return @{ pixelCount = $pixelCount; components = $components }
+}
+
+# Green pixels found within the first $edge pixels inward from each side of $bounds, counted per column (top,
+# bottom) and per row (left, right): the comment box's four-edge proof.
+function Get-VisualGreenEdgeCounts($frame, $bounds, [int]$edge) {
+  $left = [int]$bounds.left
+  $top = [int]$bounds.top
+  $right = [int]([double]$bounds.left + [double]$bounds.width)
+  $bottom = [int]([double]$bounds.top + [double]$bounds.height)
+  if ($frame.bytes -is [byte[]] -and ("XiaoxiGreenComponents" -as [type])) {
+    $counts = [XiaoxiGreenComponents]::EdgeCounts($frame.bytes, [int]$frame.stride, [int]$frame.width, [int]$frame.height, $left, $top, ($right - $left), ($bottom - $top), $edge)
+    return @{ top = $counts[0]; bottom = $counts[1]; left = $counts[2]; right = $counts[3] }
+  }
+  $topEdge = 0; $bottomEdge = 0; $leftEdge = 0; $rightEdge = 0
+  for ($x = $left; $x -lt $right; $x++) {
+    for ($offset = 0; $offset -lt $edge; $offset++) { if (Test-VisualWechatGreenPixel (Get-MomentsPixel $frame $x ($top + $offset))) { $topEdge += 1; break } }
+    for ($offset = 1; $offset -le $edge; $offset++) { if (Test-VisualWechatGreenPixel (Get-MomentsPixel $frame $x ($bottom - $offset))) { $bottomEdge += 1; break } }
+  }
+  for ($y = $top; $y -lt $bottom; $y++) {
+    for ($offset = 0; $offset -lt $edge; $offset++) { if (Test-VisualWechatGreenPixel (Get-MomentsPixel $frame ($left + $offset) $y)) { $leftEdge += 1; break } }
+    for ($offset = 1; $offset -le $edge; $offset++) { if (Test-VisualWechatGreenPixel (Get-MomentsPixel $frame ($right - $offset) $y)) { $rightEdge += 1; break } }
+  }
+  return @{ top = $topEdge; bottom = $bottomEdge; left = $leftEdge; right = $rightEdge }
+}
+
+
 function Get-VisualCommentComposer($frame, $menu) {
   $viewport = $script:momentsVisualViewportBounds
   if (-not (Test-VisualBounds $viewport 120 120)) {
@@ -2668,71 +2977,27 @@ function Get-VisualCommentComposer($frame, $menu) {
   if ($scanWidth -lt 1 -or $scanHeight -lt 1) {
     return @{ ok = $false; reason = "moments_comment_composer_not_found"; rule_id = (Write-XiaoxiFailure "wx5-r056" "moments_comment_composer_not_found") }
   }
-  $mask = New-Object bool[] ($scanWidth * $scanHeight)
-  $pixelCount = 0
-  for ($localY = 0; $localY -lt $scanHeight; $localY++) {
-    $y = $scanTop + $localY
-    for ($localX = 0; $localX -lt $scanWidth; $localX++) {
-      $x = $scanLeft + $localX
-      # Avoid two PowerShell function calls and a hashtable allocation per pixel.
-      $offset = ($y * $frame.stride) + ($x * 4)
-      $green = [int]$frame.bytes[$offset + 1]
-      if ($green -lt 130 -or $green -lt ([int]$frame.bytes[$offset + 2] + 45) -or
-        $green -lt ([int]$frame.bytes[$offset] + 20)) { continue }
-      $mask[($localY * $scanWidth) + $localX] = $true
-      $pixelCount += 1
-    }
-  }
-  if ($pixelCount -lt 180) {
+  $green = Get-VisualGreenComponents $frame $scanLeft $scanTop $scanWidth $scanHeight
+  if ([int]$green.pixelCount -lt 180) {
     return @{ ok = $false; reason = "moments_comment_composer_not_found"; rule_id = (Write-XiaoxiFailure "wx5-r057" "moments_comment_composer_not_found") }
   }
   # Reactions added after a successful like live in the same scan band as the
   # comment composer. Keep their green pixels isolated instead of merging all
   # pixels into one global box. Every connected component must still pass the
   # original composer geometry and four-edge proof, and exactly one may pass.
-  $seen = New-Object bool[] $mask.Length
   $validCandidates = New-Object System.Collections.Generic.List[object]
   $componentCount = 0
   $potentialCandidateCount = 0
   $geometryRejectedCount = 0
   $edgeRejectedCount = 0
   $candidateBounds = $null
-  for ($seedY = 0; $seedY -lt $scanHeight; $seedY++) {
-    for ($seedX = 0; $seedX -lt $scanWidth; $seedX++) {
-      $seedIndex = ($seedY * $scanWidth) + $seedX
-      if (-not $mask[$seedIndex] -or $seen[$seedIndex]) { continue }
+  foreach ($component in $green.components) {
       $componentCount += 1
-      $queue = New-Object System.Collections.Generic.Queue[int]
-      $queue.Enqueue($seedIndex)
-      $seen[$seedIndex] = $true
-      $minimumX = $seedX
-      $minimumY = $seedY
-      $maximumX = $seedX
-      $maximumY = $seedY
-      $componentPixelCount = 0
-      while ($queue.Count -gt 0) {
-        $current = $queue.Dequeue()
-        $currentY = [int][Math]::Floor($current / $scanWidth)
-        $currentX = $current - ($currentY * $scanWidth)
-        $minimumX = [Math]::Min($minimumX, $currentX)
-        $minimumY = [Math]::Min($minimumY, $currentY)
-        $maximumX = [Math]::Max($maximumX, $currentX)
-        $maximumY = [Math]::Max($maximumY, $currentY)
-        $componentPixelCount += 1
-        for ($deltaY = -1; $deltaY -le 1; $deltaY++) {
-          for ($deltaX = -1; $deltaX -le 1; $deltaX++) {
-            if ($deltaX -eq 0 -and $deltaY -eq 0) { continue }
-            $nextX = $currentX + $deltaX
-            $nextY = $currentY + $deltaY
-            if ($nextX -lt 0 -or $nextY -lt 0 -or $nextX -ge $scanWidth -or $nextY -ge $scanHeight) { continue }
-            $nextIndex = ($nextY * $scanWidth) + $nextX
-            if ($mask[$nextIndex] -and -not $seen[$nextIndex]) {
-              $seen[$nextIndex] = $true
-              $queue.Enqueue($nextIndex)
-            }
-          }
-        }
-      }
+      $componentPixelCount = [int]$component.count
+      $minimumX = [int]$component.minX
+      $minimumY = [int]$component.minY
+      $maximumX = [int]$component.maxX
+      $maximumY = [int]$component.maxY
       $bounds = @{
         left = [double]($scanLeft + $minimumX)
         top = [double]($scanTop + $minimumY)
@@ -2751,27 +3016,11 @@ function Get-VisualCommentComposer($frame, $menu) {
         $geometryRejectedCount += 1
         continue
       }
-      $topEdge = 0
-      $bottomEdge = 0
-      $leftEdge = 0
-      $rightEdge = 0
-      $edge = 3
-      for ($x = [int]$bounds.left; $x -lt [int]([double]$bounds.left + [double]$bounds.width); $x++) {
-        for ($offset = 0; $offset -lt $edge; $offset++) {
-          if (Test-VisualWechatGreenPixel (Get-MomentsPixel $frame $x ([int]$bounds.top + $offset))) { $topEdge += 1; break }
-        }
-        for ($offset = 1; $offset -le $edge; $offset++) {
-          if (Test-VisualWechatGreenPixel (Get-MomentsPixel $frame $x ([int]([double]$bounds.top + [double]$bounds.height) - $offset))) { $bottomEdge += 1; break }
-        }
-      }
-      for ($y = [int]$bounds.top; $y -lt [int]([double]$bounds.top + [double]$bounds.height); $y++) {
-        for ($offset = 0; $offset -lt $edge; $offset++) {
-          if (Test-VisualWechatGreenPixel (Get-MomentsPixel $frame ([int]$bounds.left + $offset) $y)) { $leftEdge += 1; break }
-        }
-        for ($offset = 1; $offset -le $edge; $offset++) {
-          if (Test-VisualWechatGreenPixel (Get-MomentsPixel $frame ([int]([double]$bounds.left + [double]$bounds.width) - $offset) $y)) { $rightEdge += 1; break }
-        }
-      }
+      $edges = Get-VisualGreenEdgeCounts $frame $bounds 3
+      $topEdge = [int]$edges.top
+      $bottomEdge = [int]$edges.bottom
+      $leftEdge = [int]$edges.left
+      $rightEdge = [int]$edges.right
       if ($topEdge -lt ([double]$bounds.width * 0.42) -or $bottomEdge -lt ([double]$bounds.width * 0.42) -or
         $leftEdge -lt ([double]$bounds.height * 0.35) -or $rightEdge -lt ([double]$bounds.height * 0.35)) {
         $edgeRejectedCount += 1
@@ -2785,7 +3034,6 @@ function Get-VisualCommentComposer($frame, $menu) {
         leftEdge = $leftEdge
         rightEdge = $rightEdge
       })
-    }
   }
   if ($validCandidates.Count -ne 1) {
     return @{
@@ -2826,62 +3074,22 @@ function Get-VisualSendButton($frame, $composer, [bool]$includeOcr = $true) {
   if ($scanWidth -lt 1 -or $scanHeight -lt 1) {
     return @{ ok = $false; reason = "moments_comment_send_button_not_found"; rule_id = (Write-XiaoxiFailure "wx5-r060" "moments_comment_send_button_not_found"); candidateCount = 0 }
   }
-  $mask = New-Object bool[] ($scanWidth * $scanHeight)
-  $pixelCount = 0
-  for ($localY = 0; $localY -lt $scanHeight; $localY++) {
-    $y = $scanTop + $localY
-    for ($localX = 0; $localX -lt $scanWidth; $localX++) {
-      $x = $scanLeft + $localX
-      if (-not (Test-VisualWechatGreenPixel (Get-MomentsPixel $frame $x $y))) { continue }
-      $mask[($localY * $scanWidth) + $localX] = $true
-      $pixelCount += 1
-    }
-  }
-  if ($pixelCount -lt 80) {
+  $green = Get-VisualGreenComponents $frame $scanLeft $scanTop $scanWidth $scanHeight
+  if ([int]$green.pixelCount -lt 80) {
     return @{ ok = $false; reason = "moments_comment_send_button_not_found"; rule_id = (Write-XiaoxiFailure "wx5-r061" "moments_comment_send_button_not_found"); candidateCount = 0; componentCount = 0 }
   }
-  $seen = New-Object bool[] $mask.Length
   $validCandidates = New-Object System.Collections.Generic.List[object]
   $componentCount = 0
   $potentialCandidateCount = 0
   $borderRejectedCount = 0
   $borderInset = 3.0
-  for ($seedY = 0; $seedY -lt $scanHeight; $seedY++) {
-    for ($seedX = 0; $seedX -lt $scanWidth; $seedX++) {
-      $seedIndex = ($seedY * $scanWidth) + $seedX
-      if (-not $mask[$seedIndex] -or $seen[$seedIndex]) { continue }
+  foreach ($component in $green.components) {
       $componentCount += 1
-      $queue = New-Object System.Collections.Generic.Queue[int]
-      $queue.Enqueue($seedIndex)
-      $seen[$seedIndex] = $true
-      $minimumX = $seedX
-      $minimumY = $seedY
-      $maximumX = $seedX
-      $maximumY = $seedY
-      $componentPixelCount = 0
-      while ($queue.Count -gt 0) {
-        $current = $queue.Dequeue()
-        $currentY = [int][Math]::Floor($current / $scanWidth)
-        $currentX = $current - ($currentY * $scanWidth)
-        $minimumX = [Math]::Min($minimumX, $currentX)
-        $minimumY = [Math]::Min($minimumY, $currentY)
-        $maximumX = [Math]::Max($maximumX, $currentX)
-        $maximumY = [Math]::Max($maximumY, $currentY)
-        $componentPixelCount += 1
-        for ($deltaY = -1; $deltaY -le 1; $deltaY++) {
-          for ($deltaX = -1; $deltaX -le 1; $deltaX++) {
-            if ($deltaX -eq 0 -and $deltaY -eq 0) { continue }
-            $nextX = $currentX + $deltaX
-            $nextY = $currentY + $deltaY
-            if ($nextX -lt 0 -or $nextY -lt 0 -or $nextX -ge $scanWidth -or $nextY -ge $scanHeight) { continue }
-            $nextIndex = ($nextY * $scanWidth) + $nextX
-            if ($mask[$nextIndex] -and -not $seen[$nextIndex]) {
-              $seen[$nextIndex] = $true
-              $queue.Enqueue($nextIndex)
-            }
-          }
-        }
-      }
+      $componentPixelCount = [int]$component.count
+      $minimumX = [int]$component.minX
+      $minimumY = [int]$component.minY
+      $maximumX = [int]$component.maxX
+      $maximumY = [int]$component.maxY
       $componentBounds = @{
         left = [double]($scanLeft + $minimumX)
         top = [double]($scanTop + $minimumY)
@@ -2924,7 +3132,6 @@ function Get-VisualSendButton($frame, $composer, [bool]$includeOcr = $true) {
         pixelCount = $componentPixelCount
         fillRatio = $fillRatio
       })
-    }
   }
   if ($validCandidates.Count -ne 1) {
     return @{
@@ -5794,8 +6001,13 @@ function inspectCommentDraft(context = {}) {
   };
 }
 
+// like() opens the menu and reads 赞 / 取消 before it taps; an already liked post comes back as already_liked_verified.
+const likeReadsMenuFirst = true;
+
 module.exports = {
+  likeReadsMenuFirst,
   MOMENTS_VISUAL_POST_RELOCK_TOLERANCE_PX,
+  MOMENTS_GREEN_COMPONENTS_CSHARP,
   MOMENTS_VISUAL_ACTION_POWERSHELL,
   comment,
   expandFullText,
