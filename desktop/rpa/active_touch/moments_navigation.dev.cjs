@@ -292,6 +292,45 @@ function Test-MomentsBoundsInside($inner, $outer) {
     ([double]$inner.top + [double]$inner.height) -le ([double]$outer.top + [double]$outer.height)
 }
 
+# The side bar's 发现 button by its UI Automation name (field 2026-12-02, 朱鑫水 1.3.93: a red badge on the icon made
+# the pixel reading see it twice and the run stopped before any like or comment; the dev test account's 4.2.0.53 names
+# its rail buttons 微信/通讯录/收藏/发现). Exactly one named 发现 is taken; none or several leave the pixel reading as before.
+function Get-UiaDiscoverEntry($root, $window) {
+  try {
+    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "发现")
+    $found = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) | Where-Object {
+      $_.Current.ControlType.ProgrammaticName -eq "ControlType.Button" -and [string]$_.Current.ClassName -like "*TabBarItem*" -and -not $_.Current.IsOffscreen })
+    if ($found.Count -ne 1) { return $null }
+    $b = $found[0].Current.BoundingRectangle
+    if ($b.Width -lt 8 -or $b.Height -lt 8) { return $null }
+    $selected = $false
+    try { $selected = [bool]$found[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected } catch { }
+    $bounds = @{ left = [double]$b.X - [double]$window.left; top = [double]$b.Y - [double]$window.top; width = [double]$b.Width; height = [double]$b.Height }
+    return @{ bounds = $bounds; selected = $selected; source = "uia" }
+  } catch { return $null }
+}
+
+# Only right after this run clicked 发现 itself (dev test account 4.2.0.53, 2026-12-02: the tree keeps the Discover
+# panel's cells, at the same place and "on screen", while the chat list is showing; trusting them then would click a chat).
+$script:discoverClickedThisRun = $false
+function Get-UiaMomentsEntry($root, $window) {
+  if (-not $script:discoverClickedThisRun) { return $null }
+  try {
+    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, "朋友圈")
+    $seen = @{}
+    $found = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) | Where-Object {
+      $_.Current.ControlType.ProgrammaticName -eq "ControlType.Button" -and [string]$_.Current.ClassName -like "*DiscoverContentCell*" -and -not $_.Current.IsOffscreen -and
+      $_.Current.BoundingRectangle.Width -ge 8 -and $_.Current.BoundingRectangle.Height -ge 8 } | Where-Object {
+      # The tree can list the same cell more than once: one place is one button.
+      $b = $_.Current.BoundingRectangle; $key = "{0:0},{1:0},{2:0},{3:0}" -f $b.X, $b.Y, $b.Width, $b.Height
+      if ($seen.ContainsKey($key)) { $false } else { $seen[$key] = $true; $true } })
+    if ($found.Count -ne 1) { return $null }
+    $b = $found[0].Current.BoundingRectangle
+    $bounds = @{ left = [double]$b.X - [double]$window.left; top = [double]$b.Y - [double]$window.top; width = [double]$b.Width; height = [double]$b.Height }
+    return @{ bounds = $bounds; textBounds = $bounds; selected = $false; contentBoundaryProven = $false; source = "uia" }
+  } catch { return $null }
+}
+
 function Get-IntegratedMomentsEntryState($window, [bool]$requireDiscoverEvidence = $true) {
   [Console]::Error.WriteLine("moments_navigation_stage:window_identity")
   try { $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$window.hWnd) } catch { $root = $null }
@@ -326,6 +365,18 @@ function Get-IntegratedMomentsEntryState($window, [bool]$requireDiscoverEvidence
     $surfaceScanBounds = @{ left = 0.0; top = 0.0; width = [double]$window.width; height = [double]$window.height }
     [Console]::Error.WriteLine("moments_navigation_stage:moments_entry")
     $entryEvidence = Get-IntegratedMomentsEntryEvidence $frame $surfaceScanBounds ([double]$dpi / 96.0)
+    # The 朋友圈 button of the Discover panel by its UI Automation name (dev test account 4.2.0.53, 2026-12-02: the pixel
+    # reading found it ambiguous; WeChat names it 朋友圈, class ExtensionDiscoverContentCell).
+    $uiaMoments = Get-UiaMomentsEntry $root $window
+    # The name says where to click; whether Moments is open is still read from the screen (its row turned green and
+    # the feed showing): a reading that already sees it open is kept.
+    $pixelSeesOpen = $entryEvidence.ok -and [int]$entryEvidence.exactMatchCount -eq 1 -and
+      @($entryEvidence.entries | Where-Object { [bool]$_.selected -and [bool]$_.contentBoundaryProven }).Count -eq 1
+    if ($uiaMoments -and -not $pixelSeesOpen) {
+      [Console]::Error.WriteLine("moments_entry_scan:uia=1")
+      $entryEvidence = @{ ok = $true; entries = @($uiaMoments); exactMatchCount = 1; observedLabels = @("朋友圈")
+        region = @{ left = $uiaMoments.bounds.left - 2; top = $uiaMoments.bounds.top - 2; width = $uiaMoments.bounds.width + 4; height = $uiaMoments.bounds.height + 4 } }
+    }
     if (-not $entryEvidence.ok) { return $entryEvidence }
     # Opening an already-selected Moments page needs no primary-rail search.
     # Other callers (notably return-to-chat) still require that rail evidence.
@@ -336,6 +387,13 @@ function Get-IntegratedMomentsEntryState($window, [bool]$requireDiscoverEvidence
       $discoverEvidence = Get-IntegratedDiscoverEntryEvidence $frame $surfaceScanBounds ([double]$dpi / 96.0)
       [Console]::Error.WriteLine(("moments_discover_scan:elapsed_ms={0},candidates={1},matches={2}" -f $discoverTimer.ElapsedMilliseconds, [int]$discoverEvidence.candidateCount, [int]$discoverEvidence.exactMatchCount))
       if (-not $discoverEvidence.ok) { return $discoverEvidence }
+      # The named button beats the pixels whenever WeChat names exactly one.
+      $uiaDiscover = Get-UiaDiscoverEntry $root $window
+      if ($uiaDiscover) {
+        [Console]::Error.WriteLine("moments_discover_scan:uia=1")
+        $discoverEvidence = @{ ok = $true; entries = @($uiaDiscover); exactMatchCount = 1; candidateCount = 1; candidateDiagnostics = @(); activePixelCount = 0
+          region = @{ left = $uiaDiscover.bounds.left - 2; top = $uiaDiscover.bounds.top - 2; width = $uiaDiscover.bounds.width + 4; height = $uiaDiscover.bounds.height + 4 } }
+      }
     }
     $selectedDiscoverMatches = @($discoverEvidence.entries | Where-Object { [bool]$_.selected })
     # Pixel recognition runs against the frozen bitmap above. Mouse activity while
@@ -783,6 +841,7 @@ function Open-Moments {
     if ($selectedDiscoverEntries.Count -ne 1) {
       $discoverClick = Invoke-IntegratedDiscoverEntry $main $integratedEntry $integratedInputTick
       if (-not $discoverClick.ok) { Write-Result $discoverClick }
+      $script:discoverClickedThisRun = $true
       [uint32]$integratedInputTick = [uint32]$discoverClick.inputTick
       $integratedEntryMode = "integrated_discover_then_moments"
       $integratedNavigationStarted = $true
@@ -969,12 +1028,19 @@ function Open-Moments {
   )
   $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCondition)
   $entries = New-Object System.Collections.Generic.List[object]
+  # WeChat 4.2 lists the same 朋友圈 cell many times, each with a 朋友圈 text inside (dev test account 2026-12-02: 122
+  # elements, one button): only buttons count, and one place is one button.
+  $seenPlaces = @{}
   for ($index = 0; $index -lt $elements.Count; $index++) {
     $element = $elements.Item($index)
     try {
       if ([int]$element.Current.ProcessId -ne [int]$main.pid -or $element.Current.IsOffscreen) { continue }
+      if ([string]$element.Current.ControlType.ProgrammaticName -ne "ControlType.Button") { continue }
       $bounds = $element.Current.BoundingRectangle
       if ($bounds.Width -le 0 -or $bounds.Height -le 0) { continue }
+      $place = "{0:0},{1:0},{2:0},{3:0}" -f $bounds.Left, $bounds.Top, $bounds.Width, $bounds.Height
+      if ($seenPlaces.ContainsKey($place)) { continue }
+      $seenPlaces[$place] = $true
       $centerX = [double]$bounds.Left + ([double]$bounds.Width / 2.0)
       $centerY = [double]$bounds.Top + ([double]$bounds.Height / 2.0)
       if ($centerX -lt [double]$main.left -or
@@ -1005,6 +1071,9 @@ function Open-Moments {
       } else { $invokeGuardFailed = $true }
     } catch {}
     if ($invokeGuardFailed) { Write-Result @{ ok = $false; reason = "moments_user_input_detected"; rule_id = (Write-XiaoxiFailure "wx3-r050" "moments_user_input_detected") } }
+    # Clicking its place is only safe when this run opened the Discover panel itself: the tree keeps the cell while the
+    # chat list is showing, and its place is then a chat.
+    if (-not $invoked -and -not $script:discoverClickedThisRun) { Write-Result @{ ok = $false; reason = "moments_entry_not_invokable"; rule_id = (Write-XiaoxiFailure "wx3-r088" "moments_entry_not_invokable") } }
     if (-not $invoked) {
       $x = [int][Math]::Round($entry.bounds.Left + ($entry.bounds.Width / 2))
       $y = [int][Math]::Round($entry.bounds.Top + ($entry.bounds.Height / 2))

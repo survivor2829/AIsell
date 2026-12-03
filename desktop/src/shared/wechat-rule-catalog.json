@@ -1285,6 +1285,13 @@
     "classification": "blocker"
   },
   {
+    "id": "wx3-r088",
+    "file": "desktop/rpa/active_touch/moments_navigation.dev.cjs",
+    "reason": "moments_entry_not_invokable",
+    "line": 1072,
+    "classification": "recoverable"
+  },
+  {
     "id": "wx4-r001",
     "file": "desktop/rpa/active_touch/moments_publish_driver.dev.cjs",
     "reason": "moments_publish_media_manifest_invalid",
