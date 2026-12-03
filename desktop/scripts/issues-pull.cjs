@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { fingerprints, fingerprintLines, wechatByInstall, population } = require("./issue-fingerprint.cjs");
 
 const DEFAULT_OUT = process.env.XIAOXI_FIELD_REPORTS || "D:/OpenAI/field-reports";
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -234,7 +235,9 @@ function cluster(capsules, feedback, fresh = new Set(), health = [], nicknames =
     }
   }
   const members = id => capsules.filter(item => item.capsule.id === id);
+  const wechatOf = wechatByInstall(capsules), shares = population(capsules, wechatOf);
   return [...groups.values()].map(group => ({ ...group, closure: closure(group.capsules.flatMap(members), health), installs: group.installs.size, nicknames: [...group.nicknames], versions: [...group.versions].sort(compareVersions),
+    fingerprints: fingerprints(group.capsules.flatMap(members), { compareVersions, wechatOf, shares }),
     inLatest: group.versions.has(latest), origins: [...group.origins].sort((a, b) => b[1] - a[1]), messages: [...group.messages] }))
     .sort((a, b) => b.fresh - a.fresh || b.installs - a.installs || b.occurrences - a.occurrences || (b.lastSeen > a.lastSeen ? 1 : -1));
 }
@@ -333,13 +336,30 @@ function usageAlertLines(alerts) {
   return lines;
 }
 
+// One error code can hide several failures; the fingerprints say how many, and which keep
+// coming back on the same computer after an update (a fix that did not reach them).
+function fingerprintSummary(groups) {
+  const all = groups.flatMap(group => (group.fingerprints || []).map(item => ({ ...item, module: group.module, code: group.code })));
+  if (!all.length) return [];
+  const recurring = all.filter(item => item.recurring).sort((a, b) => b.recurring - a.recurring || b.occurrences - a.occurrences);
+  const lines = [`错误码 ${groups.length} 类，按指纹（错误码 + 阶段 + 原因 + 规则）实际 ${all.length} 种；更新后在同一台电脑复发的 ${recurring.length} 种。`, ""];
+  if (!recurring.length) return lines;
+  lines.push("## 🔁 更新后仍复发最多的指纹", "");
+  for (const item of recurring.slice(0, 10)) {
+    lines.push(`- ${item.module} · ${item.code} · ${item.label}：复发 ${item.recurring} 台 / 共 ${item.installs} 台，${item.occurrences} 次${item.tiedTo.length ? `，只在 ${item.tiedTo.join("、")}` : ""}`);
+  }
+  lines.push("- 同一台电脑在两个软件版本里都出现同一指纹，说明修复没到这台电脑的这个问题；判定仍以 issues:show 的证据为准。", "");
+  return lines;
+}
+
 function report(groups, feedback, { now = new Date(), latest = "", health = null, apimartRoute, usageAlerts } = {}) {
   const pending = feedback.filter(item => item.status !== "resolved");
   const lines = [`# 现场问题日报 ${now.toISOString().slice(0, 10)}`, "",
     `问题类别 ${groups.length} 个，本次新增现场包的类别 ${groups.filter(group => group.fresh).length} 个；未解决反馈 ${pending.length} 条。最新版本 ${latest || "—"}。`, "",
     ...(apimartRoute === undefined ? [] : apimartRouteLines(apimartRoute, now)),
     ...(usageAlerts === undefined ? [] : usageAlertLines(usageAlerts)),
-    ...(health ? healthLines(health) : [])];
+    ...(health ? healthLines(health) : []),
+    ...fingerprintSummary(groups)];
   for (const group of groups) {
     lines.push(`## ${group.fresh ? "🆕 " : ""}${group.module} · ${group.code}`, "",
       `- 现场包 ${group.capsules.length} 个，共发生 ${group.occurrences} 次，影响 ${group.installs} 台电脑；版本 ${group.versions.join("、")}${group.inLatest ? "（最新版本仍出现）" : ""}`,
@@ -349,6 +369,7 @@ function report(groups, feedback, { now = new Date(), latest = "", health = null
     const mapped = require("./error-code-map.cjs").lookup(group.code);
     if (mapped) lines.push(`- 错误码地图：${mapped.kindLabel}；抛出于 ${mapped.sites.slice(0, 3).map(site => `${site.file}:${site.line}`).join("、")}${mapped.sites.length > 3 ? " …" : ""}`);
     for (const message of group.messages.slice(0, 2)) lines.push(`- 客户看到：${line(message, 160)}`);
+    lines.push(...fingerprintLines(group.fingerprints));
     if (group.closure) lines.push(`- 闭环：更新后同类任务已跑通 ${group.closure.fixed} 台，更新后仍复发 ${group.closure.recurring} 台，还没有更新后的记录 ${group.closure.waiting} 台`);
     for (const item of group.feedback.slice(0, 3)) lines.push(`- 关联反馈（${item.status}）：${line(item.text, 120)}`);
     lines.push(`- 查看：\`npm.cmd run issues:show -- ${group.capsules.at(-1)}\``, "");

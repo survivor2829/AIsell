@@ -123,6 +123,7 @@ const checks = [
   "src/main/phone-screens.self_check.cjs",
   "src/main/component-service-rollback.self_check.cjs",
   "scripts/issues-pull.self_check.cjs",
+  "scripts/issue-fingerprint.self_check.cjs",
   "scripts/error-code-map.self_check.cjs",
   "src/main/role-preferences.self_check.cjs",
   "src/main/diagnostics-ipc.self_check.cjs",
