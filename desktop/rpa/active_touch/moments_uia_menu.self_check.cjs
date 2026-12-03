@@ -13,13 +13,15 @@ function extract(name) {
   assert.ok(match, `${name} should be present`);
   return match[0];
 }
-const functions = ["Test-VisualBounds", "Test-VisualBoundsInside", "Test-VisualBoundsInsideWithTolerance", "Resolve-UiaTimelineMenu"]
+const functions = ["Test-VisualBounds", "Test-VisualBoundsInside", "Test-VisualBoundsInsideWithTolerance", "Resolve-UiaTimelineMenu", "Test-UiaTimelineMenuDrawn"]
   .map(extract).join("\n\n");
 
 // The read stays read-only and the action never trusts a tree menu without the check.
 assert.doesNotMatch(extract("Get-UiaTimelineMenuSnapshot"), /SetCursorPos|mouse_event|Invoke-Visual|SendKeys|Keyboard|Clipboard/u);
 assert.match(extract("Read-UiaTimelineMenu"), /Resolve-UiaTimelineMenu \(Get-UiaTimelineMenuSnapshot \$lock\) \$lock \$menu/u);
-assert.match(extract("Read-OpenVisualMenu"), /\$uiaRead = Read-UiaTimelineMenu \$lock \$menu\s+if \(\$uiaRead\.ok\)/u);
+assert.match(extract("Read-OpenVisualMenu"), /\$uiaRead = Read-UiaTimelineMenu \$lock \$menu[\s\S]*verify_outcome[\s\S]*\$uiaAgain = Read-UiaTimelineMenu \$lock \$menu[\s\S]*if \(\$uiaRead\.ok\) \{/u);
+// Review 2026-12-03: the named menu must also be drawn on screen.
+assert.match(extract("Read-UiaTimelineMenu"), /Test-UiaTimelineMenuDrawn \$frame \$read\.menuSurface/u);
 
 // Measured on WeChat 4.2.0.53 at 100 %, window at (0, 0): menu 747,675 181x36; 赞 747,675 90x36; 评论 838,675 90x36;
 // the dots the probe found: left 929.5, middle 692.5.
@@ -66,7 +68,9 @@ const cases = {
   otherPost: measured({ shift: [0, -300] }),
   farLeft: measured({ shift: [-60, 0] }),
   overDots: measured({ shift: [20, 0] }),
-  outsidePane: measured({ edit: (x) => { x.menuBounds.top = 10; } })
+  outsidePane: measured({ edit: (x) => { x.menuBounds.top = 10; } }),
+  // Review 2026-12-03: a menu the tree marks off screen is not the one showing.
+  menuOffscreen: measured({ edit: (x) => { x.menuOffscreen = true; } })
 };
 
 // Generated: the menu moved by (dx, dy) against the dots, the window anywhere, at 100 %, 125 %, 150 % or 200 %.
@@ -100,6 +104,24 @@ $data = ConvertTo-Hash (Get-Content -Raw -Encoding UTF8 "${input.replace(/\\/gu,
 $out = @{ cases = @{}; generated = @() }
 foreach ($name in $data.cases.Keys) { $c = $data.cases[$name]; $out.cases[$name] = Resolve-UiaTimelineMenu $c.snapshot $c.lock $c.menu }
 foreach ($c in $data.generated) { $out.generated += ,(Resolve-UiaTimelineMenu $c.snapshot $c.lock $c.menu) }
+# Drawn: the measured menu grey (77,81,84) with white text strokes; the feed (white, a photo); a menu half drawn.
+function New-DrawnFrame([int[]]$fill, [double]$share) {
+  $width = 200; $height = 40; $stride = $width * 4; $bytes = New-Object byte[] ($stride * $height)
+  for ($y = 0; $y -lt $height; $y++) { for ($x = 0; $x -lt $width; $x++) {
+    $o = ($y * $stride) + ($x * 4)
+    $colour = $(if ($x -lt $width * $share) { $fill } else { @(250, 250, 250) })
+    if (($x % 23) -eq 0 -or ($y % 17) -eq 0) { $colour = @(255, 255, 255) }
+    $bytes[$o] = $colour[2]; $bytes[$o + 1] = $colour[1]; $bytes[$o + 2] = $colour[0]; $bytes[$o + 3] = 255 } }
+  return @{ bytes = $bytes; stride = $stride; width = $width; height = $height }
+}
+$box = @{ left = 0.0; top = 0.0; width = 200.0; height = 40.0 }
+$out.drawn = @{
+  menu = Test-UiaTimelineMenuDrawn (New-DrawnFrame @(77, 81, 84) 1.0) $box
+  feed = Test-UiaTimelineMenuDrawn (New-DrawnFrame @(250, 250, 250) 1.0) $box
+  greenPhoto = Test-UiaTimelineMenuDrawn (New-DrawnFrame @(40, 120, 60) 1.0) $box
+  halfDrawn = Test-UiaTimelineMenuDrawn (New-DrawnFrame @(77, 81, 84) 0.45) $box
+  offFrame = Test-UiaTimelineMenuDrawn (New-DrawnFrame @(77, 81, 84) 1.0) @{ left = 150.0; top = 0.0; width = 200.0; height = 40.0 }
+}
 $out | ConvertTo-Json -Compress -Depth 8
 `, "utf8");
   run = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], { encoding: "utf8", timeout: 120000 });
@@ -120,6 +142,7 @@ assert.deepEqual(m.menuSurface, { left: 747, top: 675, width: 181, height: 36 })
 assert.equal(m.diagnostics.likeResolutionMode, "uia_name");
 assert.equal(out.cases.liked.menuState, "取消", "an already liked post reads 取消");
 assert.equal(out.cases.ignoresOtherButtons.ok, true, "other buttons are not entries");
+assert.deepEqual(out.drawn, { menu: true, feed: false, greenPhoto: false, halfDrawn: false, offFrame: false }, "the menu counts only where its grey is drawn");
 
 // Window-relative results do not depend on where the window is; at 200 % they are twice the 100 % ones.
 for (const key of ["like", "comment"]) {
@@ -140,7 +163,8 @@ for (const [name, reason] of Object.entries({
   otherPost: "moments_uia_menu_not_at_dots",
   farLeft: "moments_uia_menu_not_at_dots",
   overDots: "moments_uia_menu_not_at_dots",
-  outsidePane: "moments_uia_menu_outside_pane"
+  outsidePane: "moments_uia_menu_outside_pane",
+  menuOffscreen: "moments_uia_menu_offscreen"
 })) {
   assert.equal(out.cases[name].ok, false, `${name} must not be trusted`);
   assert.equal(out.cases[name].reason, reason, `${name}: ${JSON.stringify(out.cases[name])}`);

@@ -769,20 +769,20 @@ $script:visualSendClickedAt = ""
 $script:visualIrreversibleMarkerReason = ""
 
 # How long each stage took from the script start (diagnostics only).
-$script:visualStartTick = [Environment]::TickCount
+$script:visualClock = [System.Diagnostics.Stopwatch]::StartNew()
 $script:visualStageMs = [ordered]@{}
 
 function Set-VisualActionStage([string]$stage) {
   if (-not [string]::IsNullOrWhiteSpace($stage)) {
     $script:visualActionStage = $stage
-    $script:visualStageMs[$stage] = [int]([Environment]::TickCount - $script:visualStartTick)
+    try { $script:visualStageMs[$stage] = [int64]$script:visualClock.ElapsedMilliseconds } catch {}
   }
 }
 
 function Write-VisualResult($value) {
   if ($value -is [System.Collections.IDictionary]) {
     if (-not $value.Contains("stage")) { $value.stage = $script:visualActionStage }
-    if (-not $value.Contains("stageMs")) { $value.stageMs = $script:visualStageMs; $value.totalMs = [int]([Environment]::TickCount - $script:visualStartTick) }
+    if (-not $value.Contains("stageMs")) { try { $value.stageMs = $script:visualStageMs; $value.totalMs = [int64]$script:visualClock.ElapsedMilliseconds } catch {} }
     if (-not $value.Contains("sendClickedAt")) { $value.sendClickedAt = $script:visualSendClickedAt }
     if (-not $value.Contains("primaryReason")) { $value.primaryReason = [string]$value.reason }
     if (-not $value.Contains("cleanupReason")) { $value.cleanupReason = "" }
@@ -2545,9 +2545,10 @@ function Get-UiaTimelineMenuSnapshot($lock) {
     $ui = [System.Windows.Automation.AutomationElement]
     $menus = @($lock.root.FindAll([System.Windows.Automation.TreeScope]::Descendants,
       (New-Object System.Windows.Automation.PropertyCondition($ui::ClassNameProperty, "mmui::TimelineFloatMenu"))))
-    $snapshot = @{ ok = $true; menuCount = $menus.Count; menuBounds = $null; buttons = @() }
+    $snapshot = @{ ok = $true; menuCount = $menus.Count; menuBounds = $null; menuOffscreen = $false; buttons = @() }
     if ($menus.Count -ne 1) { return $snapshot }
     $rect = $menus[0].Current.BoundingRectangle
+    $snapshot.menuOffscreen = [bool]$menus[0].Current.IsOffscreen
     $snapshot.menuBounds = @{ left = [double]$rect.X; top = [double]$rect.Y; width = [double]$rect.Width; height = [double]$rect.Height }
     $buttonCondition = New-Object System.Windows.Automation.PropertyCondition($ui::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
     $snapshot.buttons = @($menus[0].FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition) | ForEach-Object {
@@ -2573,6 +2574,7 @@ function Resolve-UiaTimelineMenu($snapshot, $lock, $menu) {
   if (-not $snapshot.ok) { return @{ ok = $false; reason = [string]$snapshot.reason } }
   if ([int]$snapshot.menuCount -eq 0) { return @{ ok = $false; reason = "moments_uia_menu_missing" } }
   if ([int]$snapshot.menuCount -ne 1) { return @{ ok = $false; reason = "moments_uia_menu_ambiguous" } }
+  if ([bool]$snapshot.menuOffscreen) { return @{ ok = $false; reason = "moments_uia_menu_offscreen" } }
   $scale = [Math]::Max(1.0, [double]$lock.scale)
   $originX = [double]$lock.windowRect.Left
   $originY = [double]$lock.windowRect.Top
@@ -2635,8 +2637,36 @@ function Resolve-UiaTimelineMenu($snapshot, $lock, $menu) {
   }
 }
 
+# WeChat 4.2 keeps some hidden panels in its tree, so the menu also has to be drawn: its dark grey (about
+# RGB 77,81,84) covers most of its place on screen (92 % measured; the feed there: 0 %).
+function Test-UiaTimelineMenuDrawn($frame, $bounds) {
+  $dark = 0
+  $total = 0
+  for ($y = [int]$bounds.top + 2; $y -lt [int]([double]$bounds.top + [double]$bounds.height) - 2; $y += 2) {
+    for ($x = [int]$bounds.left + 2; $x -lt [int]([double]$bounds.left + [double]$bounds.width) - 2; $x += 2) {
+      $total += 1
+      if ($x -lt 0 -or $y -lt 0 -or $x -ge $frame.width -or $y -ge $frame.height) { continue }
+      $offset = ($y * $frame.stride) + ($x * 4)
+      $blue = [int]$frame.bytes[$offset]; $green = [int]$frame.bytes[$offset + 1]; $red = [int]$frame.bytes[$offset + 2]
+      $maximum = [Math]::Max($red, [Math]::Max($green, $blue))
+      $minimum = [Math]::Min($red, [Math]::Min($green, $blue))
+      if ($minimum -ge 35 -and $maximum -le 120 -and ($maximum - $minimum) -le 25) { $dark += 1 }
+    }
+  }
+  return $total -gt 0 -and $dark -ge ($total * 0.6)
+}
+
 function Read-UiaTimelineMenu($lock, $menu) {
-  return Resolve-UiaTimelineMenu (Get-UiaTimelineMenuSnapshot $lock) $lock $menu
+  $read = Resolve-UiaTimelineMenu (Get-UiaTimelineMenuSnapshot $lock) $lock $menu
+  if (-not $read.ok) { return $read }
+  $frame = Get-MomentsVisualFrame $lock.hWnd $lock.windowRect $lock.pid $false
+  if (-not $frame.ok) { return @{ ok = $false; reason = "moments_uia_menu_unreadable" } }
+  try {
+    if (-not (Test-UiaTimelineMenuDrawn $frame $read.menuSurface)) { return @{ ok = $false; reason = "moments_uia_menu_not_drawn" } }
+  } finally {
+    Close-MomentsVisualFrame $frame
+  }
+  return $read
 }
 
 function Read-OpenVisualMenu(
@@ -2647,8 +2677,20 @@ function Read-OpenVisualMenu(
 ) {
   $normalizedProofPurpose = $(if ($proofPurpose -ceq "verify_outcome") { "verify_outcome" } else { "authorize_action" })
   $uiaRead = Read-UiaTimelineMenu $lock $menu
+  # As proof that a like went through, the named menu has to read the same twice, like the screen reading did.
+  $uiaObservations = 1
+  if ($uiaRead.ok -and $normalizedProofPurpose -ceq "verify_outcome") {
+    Start-Sleep -Milliseconds 160
+    $uiaAgain = Read-UiaTimelineMenu $lock $menu
+    if (-not $uiaAgain.ok -or [string]$uiaAgain.menuState -cne [string]$uiaRead.menuState -or
+      -not (Test-VisualBoundsNear $uiaAgain.like.bounds $uiaRead.like.bounds 3.0)) {
+      $uiaRead = @{ ok = $false; reason = $(if ($uiaAgain.ok) { "moments_uia_menu_changed" } else { [string]$uiaAgain.reason }) }
+    } else {
+      $uiaObservations = 2
+    }
+  }
   if ($uiaRead.ok) {
-    $uiaRead.diagnostics = @{ menuReadRetryCount = 0; requestedAction = [string]$requestedAction; proofPurpose = $normalizedProofPurpose; outcomeObservationCount = 1; firstLikeResolutionMode = "uia_name"; firstRequiresStability = $false; secondRequiresStability = $false }
+    $uiaRead.diagnostics = @{ menuReadRetryCount = 0; requestedAction = [string]$requestedAction; proofPurpose = $normalizedProofPurpose; outcomeObservationCount = $uiaObservations; firstLikeResolutionMode = "uia_name"; firstRequiresStability = $false; secondRequiresStability = $false }
     return $uiaRead
   }
   $uiaReason = [string]$uiaRead.reason

@@ -650,7 +650,7 @@
     "id": "wx2-r031",
     "file": "desktop/rpa/active_touch/wechat_window_driver.dev.cjs",
     "reason": "message_verify_phase_invalid",
-    "line": 1072,
+    "line": 1085,
     "classification": "blocker"
   },
   {
@@ -1288,7 +1288,7 @@
     "id": "wx3-r088",
     "file": "desktop/rpa/active_touch/moments_navigation.dev.cjs",
     "reason": "moments_entry_not_invokable",
-    "line": 1072,
+    "line": 1085,
     "classification": "recoverable"
   },
   {

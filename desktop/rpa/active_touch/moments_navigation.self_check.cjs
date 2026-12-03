@@ -222,6 +222,13 @@ assert.equal(MOMENTS_INTEGRATED_TRANSITION_VISUAL_CHECKS, 6,
   "the integrated Discover transition needs a bounded multi-frame window for slower WeChat rendering");
 assert.match(MOMENTS_NAVIGATION_POWERSHELL, /NameProperty,\s*"朋友圈"/u);
 assert.match(MOMENTS_NAVIGATION_POWERSHELL, /GetClassName/u);
+// Review 2026-12-03 (older WeChat versions keep working):
+// - the "no click on the 朋友圈 place unless this run clicked 发现" stop is for the integrated 4.x window only;
+assert.match(MOMENTS_NAVIGATION_POWERSHELL, /if \(\$allowIntegrated -and -not \$invoked -and -not \$script:discoverClickedThisRun\)/u);
+// - only-buttons applies when some 朋友圈 element is a button (versions with a list item or text entry read as before);
+assert.match(MOMENTS_NAVIGATION_POWERSHELL, /if \(\$buttonsOnly -and \[string\]\$element\.Current\.ControlType\.ProgrammaticName -ne "ControlType\.Button"\)/u);
+// - the named 发现 is asked before a failed pixel reading returns, and keeps the pixel selection when it has none.
+assert.match(MOMENTS_NAVIGATION_POWERSHELL, /\$uiaDiscover = Get-UiaDiscoverEntry \$root \$window[\s\S]{0,1200}selectionKnown[\s\S]{0,1200}if \(-not \$discoverEvidence\.ok\) \{ return \$discoverEvidence \}/u);
 assert.match(MOMENTS_NAVIGATION_POWERSHELL, /className = \$classText\.ToString\(\)\.Trim\(\)/u);
 assert.match(MOMENTS_NAVIGATION_POWERSHELL, /\$hit = \[Win32WechatMomentsNavigation\]::WindowFromPoint\(\$point\)[\s\S]*GetAncestor\(\$hit, 2\)/u);
 assert.match(MOMENTS_NAVIGATION_POWERSHELL, /function Invoke-MomentsGuardedClick[\s\S]*\$hitRoot -ne \[IntPtr\]\$window\.hWnd -or \[int\]\$hitPid -ne \[int\]\$window\.pid/u);

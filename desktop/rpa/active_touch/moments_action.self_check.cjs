@@ -1110,7 +1110,7 @@ async function main() {
     for (const [name, likeResult, expected] of [
       ["reads-first-fresh", (id) => ({ ok: true, actionAttempted: true, observationId: id, menuState: "取消" }), { ok: true, status: "verified", no_op: false, real_action_attempted: true }],
       ["reads-first-already", (id) => ({ ok: true, actionAttempted: false, observationId: id, menuState: "取消", status: "already_liked_verified" }), { ok: true, status: "verified", no_op: true, real_action_attempted: false }],
-      ["reads-first-blocked", () => ({ ok: false, actionAttempted: false, reason: "moments_menu_ambiguous" }), { ok: false, blocked_reason: "moments_menu_ambiguous", retry_locked: true }],
+      ["reads-first-blocked", () => ({ ok: false, actionAttempted: false, reason: "moments_menu_ambiguous" }), { ok: false, blocked_reason: "moments_menu_ambiguous", retry_locked: false, previous_status: "blocked_before_tap" }],
       ["reads-first-unknown", () => ({ ok: false, actionAttempted: true, reason: "moments_like_verification_failed" }), { ok: false, status: "outcome_unknown" }]
     ]) {
       const directory = path.join(root, name);
@@ -1124,6 +1124,28 @@ async function main() {
       });
       assert.equal(looks, 0, `${name}: no separate menu look`);
       for (const [key, value] of Object.entries(expected)) assert.equal(result[key], value, `${name}: ${key} in ${JSON.stringify(result)}`);
+      if (name === "reads-first-blocked") {
+        // Review 2026-12-03: a stop before any tap must not lock the post; the next run reaches the like again.
+        let likes = 0;
+        const retried = await executeMomentsLike({
+          baseDir: directory,
+          observationId: id,
+          driver: verifiedDriver(id, { likeReadsMenuFirst: true, like: () => { likes += 1; return { ok: true, actionAttempted: true, observationId: id, menuState: "取消" }; } })
+        });
+        assert.equal(likes, 1, "the retry reaches the like");
+        assert.equal(retried.status, "verified");
+      }
+      if (name === "reads-first-unknown") {
+        // An unknown outcome stays locked: never tapped again.
+        let likes = 0;
+        const again = await executeMomentsLike({
+          baseDir: directory,
+          observationId: id,
+          driver: verifiedDriver(id, { likeReadsMenuFirst: true, like: () => { likes += 1; return {}; } })
+        });
+        assert.equal(likes, 0, "an unknown like is never retried");
+        assert.equal(again.ok, false);
+      }
     }
     {
       const directory = path.join(root, "looks-first");

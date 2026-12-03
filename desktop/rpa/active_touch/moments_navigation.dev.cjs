@@ -304,9 +304,10 @@ function Get-UiaDiscoverEntry($root, $window) {
     $b = $found[0].Current.BoundingRectangle
     if ($b.Width -lt 8 -or $b.Height -lt 8) { return $null }
     $selected = $false
-    try { $selected = [bool]$found[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected } catch { }
+    $selectionKnown = $false
+    try { $selected = [bool]$found[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected; $selectionKnown = $true } catch { }
     $bounds = @{ left = [double]$b.X - [double]$window.left; top = [double]$b.Y - [double]$window.top; width = [double]$b.Width; height = [double]$b.Height }
-    return @{ bounds = $bounds; selected = $selected; source = "uia" }
+    return @{ bounds = $bounds; selected = $selected; selectionKnown = $selectionKnown; source = "uia" }
   } catch { return $null }
 }
 
@@ -386,14 +387,17 @@ function Get-IntegratedMomentsEntryState($window, [bool]$requireDiscoverEvidence
       $discoverTimer = [System.Diagnostics.Stopwatch]::StartNew()
       $discoverEvidence = Get-IntegratedDiscoverEntryEvidence $frame $surfaceScanBounds ([double]$dpi / 96.0)
       [Console]::Error.WriteLine(("moments_discover_scan:elapsed_ms={0},candidates={1},matches={2}" -f $discoverTimer.ElapsedMilliseconds, [int]$discoverEvidence.candidateCount, [int]$discoverEvidence.exactMatchCount))
-      if (-not $discoverEvidence.ok) { return $discoverEvidence }
-      # The named button beats the pixels whenever WeChat names exactly one.
+      # The named button beats the pixels whenever WeChat names exactly one, also when the pixels found none.
       $uiaDiscover = Get-UiaDiscoverEntry $root $window
       if ($uiaDiscover) {
+        # 4.2 gives the tab no selection state: keep what the pixels saw when they saw exactly one.
+        $pixelDiscover = @($(if ($discoverEvidence.ok) { $discoverEvidence.entries } else { @() }))
+        if (-not [bool]$uiaDiscover.selectionKnown -and $pixelDiscover.Count -eq 1) { $uiaDiscover.selected = [bool]$pixelDiscover[0].selected }
         [Console]::Error.WriteLine("moments_discover_scan:uia=1")
         $discoverEvidence = @{ ok = $true; entries = @($uiaDiscover); exactMatchCount = 1; candidateCount = 1; candidateDiagnostics = @(); activePixelCount = 0
           region = @{ left = $uiaDiscover.bounds.left - 2; top = $uiaDiscover.bounds.top - 2; width = $uiaDiscover.bounds.width + 4; height = $uiaDiscover.bounds.height + 4 } }
       }
+      if (-not $discoverEvidence.ok) { return $discoverEvidence }
     }
     $selectedDiscoverMatches = @($discoverEvidence.entries | Where-Object { [bool]$_.selected })
     # Pixel recognition runs against the frozen bitmap above. Mouse activity while
@@ -1029,13 +1033,18 @@ function Open-Moments {
   $elements = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $nameCondition)
   $entries = New-Object System.Collections.Generic.List[object]
   # WeChat 4.2 lists the same 朋友圈 cell many times, each with a 朋友圈 text inside (dev test account 2026-12-02: 122
-  # elements, one button): only buttons count, and one place is one button.
+  # elements, one button): when any is a button only buttons count, and one place is one button. Versions whose entry
+  # is a list item or text (no button named 朋友圈) are read as before.
+  $buttonsOnly = $false
+  for ($index = 0; $index -lt $elements.Count; $index++) {
+    try { if ([string]$elements.Item($index).Current.ControlType.ProgrammaticName -eq "ControlType.Button") { $buttonsOnly = $true; break } } catch {}
+  }
   $seenPlaces = @{}
   for ($index = 0; $index -lt $elements.Count; $index++) {
     $element = $elements.Item($index)
     try {
       if ([int]$element.Current.ProcessId -ne [int]$main.pid -or $element.Current.IsOffscreen) { continue }
-      if ([string]$element.Current.ControlType.ProgrammaticName -ne "ControlType.Button") { continue }
+      if ($buttonsOnly -and [string]$element.Current.ControlType.ProgrammaticName -ne "ControlType.Button") { continue }
       $bounds = $element.Current.BoundingRectangle
       if ($bounds.Width -le 0 -or $bounds.Height -le 0) { continue }
       $place = "{0:0},{1:0},{2:0},{3:0}" -f $bounds.Left, $bounds.Top, $bounds.Width, $bounds.Height
@@ -1071,9 +1080,9 @@ function Open-Moments {
       } else { $invokeGuardFailed = $true }
     } catch {}
     if ($invokeGuardFailed) { Write-Result @{ ok = $false; reason = "moments_user_input_detected"; rule_id = (Write-XiaoxiFailure "wx3-r050" "moments_user_input_detected") } }
-    # Clicking its place is only safe when this run opened the Discover panel itself: the tree keeps the cell while the
-    # chat list is showing, and its place is then a chat.
-    if (-not $invoked -and -not $script:discoverClickedThisRun) { Write-Result @{ ok = $false; reason = "moments_entry_not_invokable"; rule_id = (Write-XiaoxiFailure "wx3-r088" "moments_entry_not_invokable") } }
+    # In the integrated 4.x window, clicking its place is only safe when this run opened the Discover panel itself: the
+    # tree keeps the cell while the chat list is showing, and its place is then a chat. Other surfaces click as before.
+    if ($allowIntegrated -and -not $invoked -and -not $script:discoverClickedThisRun) { Write-Result @{ ok = $false; reason = "moments_entry_not_invokable"; rule_id = (Write-XiaoxiFailure "wx3-r088" "moments_entry_not_invokable") } }
     if (-not $invoked) {
       $x = [int][Math]::Round($entry.bounds.Left + ($entry.bounds.Width / 2))
       $y = [int][Math]::Round($entry.bounds.Top + ($entry.bounds.Height / 2))
