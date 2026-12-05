@@ -1,0 +1,29 @@
+name: Root instruction budget
+
+on:
+  pull_request:
+    paths:
+      - 'AGENTS.md'
+      - '.github/workflows/agent-context.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'AGENTS.md'
+      - '.github/workflows/agent-context.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  context:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Check root instruction budget
+        shell: python
+        run: |
+          from pathlib import Path
+          text = Path("AGENTS.md").read_text(encoding="utf-8")
+          lines, chars = len(text.splitlines()), len(text)
+          if lines > 60 or chars > 3500:
+              raise SystemExit(f"AGENTS.md uses {lines}/60 lines and {chars}/3500 characters")

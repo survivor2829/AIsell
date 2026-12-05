@@ -56,9 +56,13 @@ assert.equal(sanitizeDownloadFilename("../../private.txt"), "");
 
 const session = new EventEmitter();
 const sent = [];
+const renderer = new EventEmitter();
+const received = [];
+const unsubscribe = require("./preload-api.cjs").createPreloadApis(renderer).productDetail.onDownloadUpdate(
+  payload => received.push(payload));
 const diagnosticEvents = [];
 const mainWebContents = {
-  send: (channel, payload) => sent.push({ channel, payload })
+  send: (channel, payload) => { sent.push({ channel, payload }); renderer.emit(channel, {}, payload); }
 };
 const mainWindow = {
   isDestroyed: () => false,
@@ -118,6 +122,8 @@ const item = createItem({
 });
 session.emit("will-download", {}, item, mainWebContents);
 assert.equal(item.savePath, path.join(desktopDir, "设备类_详情图 (1).png"));
+assert.deepEqual(received.at(-1), sent[0].payload);
+unsubscribe();
 assert.deepEqual(sent[0], {
   channel: PRODUCT_DETAIL_DOWNLOAD_CHANNEL,
   payload: { state: "started", filename: "设备类_详情图 (1).png" }
@@ -133,6 +139,11 @@ assert.deepEqual(sent[1], {
 // 主页统计“做好几套详情图”：每张保存成功的图只记时间，不记文件名。
 assert.deepEqual(readProductDetailHistory(historyFile), [{ at: "2026-10-29T08:00:00.000Z" }]);
 assert.equal(require("node:fs").readFileSync(historyFile, "utf8").includes("详情图"), false);
+require("node:fs").writeFileSync(historyFile, JSON.stringify({ completed: [
+  { at: "2026-10-29T10:00:00+02:00", localPath: desktopDir, token: "fixture-only" },
+  { at: "fixture-only" },
+] }));
+assert.deepEqual(readProductDetailHistory(historyFile), [{ at: "2026-10-29T08:00:00.000Z" }]);
 
 const failed = createItem({
   url: "blob:http://localhost:43123/failed",

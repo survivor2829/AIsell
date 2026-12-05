@@ -13,6 +13,8 @@
     "check:deepseek-api": "node src/main/deepseek-api.self_check.cjs",
     "check:provider-gateway": "node src/main/provider-gateway-client.self_check.cjs",
     "check:self": "node scripts/run-self-checks.cjs",
+    "check:local": "node scripts/local-checks.cjs",
+    "check:handoff": "node scripts/handoff-scope.cjs",
     "issues:pull": "node scripts/issues-pull.cjs",
     "issues:show": "node scripts/issues-show.cjs",
     "issues:replay": "node scripts/issues-replay.cjs",

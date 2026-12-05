@@ -3,6 +3,7 @@
 // 不重放平台接口、不读取 Cookie 或请求头、不发送任何内容。
 // 一键成片需要爆款原口播时，才按页面数据里给出的官方 CDN 地址下载那一条视频。
 const fs = require('node:fs');
+const { cleanMessage } = require('./digital-human-provider.cjs');
 const { rankCandidates, searchKeywords } = require('./viral-ranking.cjs');
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -313,7 +314,7 @@ function createViralScout({ BrowserWindow, session, net, onProgress = () => {} }
       const platformResults = [];
       for (const platform of chosen) { // 依次扒，避免两个平台同时开窗口
         try { platformResults.push({ platform, name: PLATFORMS[platform].name, status: 'ok', items: await scanPlatform(platform, keywords, emit, { industryIds, days }) }); }
-        catch (error) { platformResults.push({ platform, name: PLATFORMS[platform].name, status: 'blocked', message: error.message, items: [] }); emit({ stage: 'blocked', platform, message: error.message }); }
+        catch (error) { platformResults.push({ platform, name: PLATFORMS[platform].name, status: 'blocked', message: cleanMessage(error.message), items: [] }); emit({ stage: 'blocked', platform, message: cleanMessage(error.message) }); }
       }
       const ranked = rankCandidates(platformResults.flatMap((r) => r.items), { industryIds, days });
       emit({ stage: 'done', message: `扒完了：${ranked.stats.collected} 条里挑出 ${ranked.stats.final} 条爆款`, stats: ranked.stats });

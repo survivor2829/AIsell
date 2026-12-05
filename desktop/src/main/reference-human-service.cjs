@@ -14,7 +14,7 @@ const planned = (id) => templates.templates.some((item) => item.id === id && ite
 const { round } = require('./product-video-pricing.cjs');
 const { createAutomaticVoiceClient } = require('./automatic-voice-client.cjs');
 const { withBillingJob } = require('./provider-gateway-client.cjs');
-const { createNarrationSources } = require('./narration-sources.cjs');
+const { createNarrationSources, publicSourceUrl } = require('./narration-sources.cjs');
 const costs = require('./reference-human-costs.cjs');
 const packaging = require('../../remotion-packaging/narration-plan.cjs');
 const vision = require('./narration-vision.cjs');
@@ -129,9 +129,31 @@ function createReferenceHumanService(options = {}) {
     }
     return items;
   }
-  const publicTask = (task) => ({ ...Object.fromEntries(['id', 'title', 'script', 'referenceAssetId', 'captionStyleId', 'musicTrackId', 'status', 'error', 'errorCode',
-    'createdAt', 'updatedAt', 'progress', 'generatedVideoId', 'actualDurationSeconds', 'quote', 'quoteRevision', 'previewRevision', 'voiceName', 'industry', 'business', 'voiceStyleId', 'emphasisPhrases', 'sourceTaskId', 'remakeOfTaskId', 'referenceSource', 'includeCover', 'coverStyle', 'autoCoverState', 'coverError', 'audioSampleRate', 'videoFailure', 'packagingMode', 'soundEffects', 'packagingPlan'].map((key) => [key, task[key]])),
-    costUsage: costs.usage(task), coverQuote: task.coverQuote, coverRequest: task.coverRequest ? { submitted: true, design: task.coverRequest.design } : undefined,
+  const strings = value => Array.isArray(value) ? value.filter(item => typeof item === 'string') : [];
+  function fields(record, names) {
+    if (!record || typeof record !== 'object') return undefined;
+    return Object.fromEntries(names.split(' ').filter(key => {
+      const value = record[key];
+      return ['string', 'number', 'boolean'].includes(typeof value) || Array.isArray(value) && value.every(item => typeof item === 'string');
+    }).map(key => [key, record[key]]));
+  }
+  const designFields = design => fields(design, 'mode aspect title style frame_seconds');
+  function publicReference(source) {
+    if (!source) return source;
+    const visible = fields(source, 'platform title body url author publishedAt collectedAt provenance') ?? {};
+    if (visible.url !== undefined) visible.url = (sources.publicLink ?? publicSourceUrl)(visible.url);
+    return { ...visible, metrics: fields(source.metrics, 'likes') };
+  }
+  const publicTask = (task) => ({ ...fields(task, 'id title script referenceAssetId captionStyleId musicTrackId status error errorCode createdAt updatedAt progress generatedVideoId actualDurationSeconds quoteRevision previewRevision voiceName industry business voiceStyleId emphasisPhrases sourceTaskId remakeOfTaskId includeCover coverStyle autoCoverState coverError audioSampleRate packagingMode soundEffects'),
+    referenceSource: publicReference(task.referenceSource),
+    videoFailure: fields(task.videoFailure, 'taskId requestId code message observedAt'),
+    quote: task.quote && { ...fields(task.quote, 'schemaVersion maximumSeconds coverReserveCny coverStyle voiceProvider voiceModel enrollmentReserveCny maximumCny videoCny voiceReserveCny asrReserveCny videoCnyPerSecond note source checkedAt priceFallback priceCheckedOn'),
+      estimate: fields(task.quote.estimate, 'minimumCny maximumCny minimumSeconds maximumSeconds characters voiceCny coverCny voiceCnyPer10kChars asrCnyPerHour voiceSource asrSource ratesCheckedOn coverConditional fxCnyPerUsd') },
+    packagingPlan: task.packagingPlan && { templateId: task.packagingPlan.templateId, reasons: strings(task.packagingPlan.reasons),
+      warnings: strings(task.packagingPlan.warnings), variant: fields(task.packagingPlan.variant, 'palette accent transition rhythm') },
+    costUsage: costs.usage(task),
+    coverQuote: task.coverQuote && { ...fields(task.coverQuote, 'revision maximumCny estimatedCny checkedAt note'), design: designFields(task.coverQuote.design) },
+    coverRequest: task.coverRequest ? { submitted: true, design: designFields(task.coverRequest.design) } : undefined,
     pipelineVersion: task.version || 3, statusLabel: LABELS[task.status], canRefresh: task.status !== 'completed' || ['planned', 'submitted'].includes(task.autoCoverState),
     canResume: task.status === 'needs_attention' && !needsNewNarration(task) && !Object.values(task.operations || {}).some((op) => op.rejected),
     audioPrepared: Boolean(task.audioPreparedAt), audioAvailable: Boolean(task.audioFile), referenceName: referenceName(task.referenceAssetId) });
@@ -140,19 +162,34 @@ function createReferenceHumanService(options = {}) {
   function workspace() {
     const location = file('workspace.json');
     if (!fs.existsSync(location)) return { preferences: {} };
-    try { return JSON.parse(fs.readFileSync(location, 'utf8')); }
+    try {
+      const saved = JSON.parse(fs.readFileSync(location, 'utf8'));
+      validateWorkspace(saved);
+      return publicWorkspace(saved);
+    }
     catch { throw fail('reference_workspace_invalid', '上次编辑记录无法读取，原文件已保留，请从制作记录打开任务。'); }
   }
-  function saveWorkspace(input) {
-    assertOpen(); assertKeys(input, ['preferences', 'draft', 'taskId', 'pendingScript', 'suggestion']);
+  function publicWorkspace(input) {
+    const visible = { ...input };
+    for (const key of ['draft', 'pendingScript', 'suggestion']) {
+      if (input[key]?.referenceSource) visible[key] = { ...input[key], referenceSource: publicReference(input[key].referenceSource) };
+    }
+    return visible;
+  }
+  function validateWorkspace(input) {
+    assertKeys(input, ['preferences', 'draft', 'taskId', 'pendingScript', 'suggestion']);
     if (JSON.stringify(input).length > 40000) throw fail('reference_workspace_invalid', '编辑内容过长，请缩短参考文案。');
     assertKeys(input.preferences || {}, ['referenceAssetId', 'captionStyleId', 'musicTrackId', 'includeCover', 'coverStyle', 'packagingMode', 'soundEffects']);
     if (input.draft) assertKeys(input.draft, DRAFT_KEYS);
-    if (input.taskId) read(input.taskId);
     if (input.pendingScript) assertKeys(input.pendingScript, ['generationIntentId', 'referenceAssetId', 'industry', 'business', 'referenceSource']);
     if (input.suggestion) assertKeys(input.suggestion, ['title', 'script', 'emphasisPhrases', 'referenceSource']);
+  }
+  function saveWorkspace(input) {
+    assertOpen();
+    validateWorkspace(input);
+    if (input.taskId) read(input.taskId);
     writeJsonAtomic(file('workspace.json'), input);
-    return input;
+    return publicWorkspace(input);
   }
   async function capabilities() {
     try {
@@ -223,10 +260,15 @@ function createReferenceHumanService(options = {}) {
     // 换一篇：按这条爆款拆好的结构另写一篇，避开这张卡片上已经写过的标题；只用于文案库。
     if (!polish && (input.mode !== undefined || input.avoidTitles !== undefined) && (input.libraryId === undefined || !['rewrite', 'structure'].includes(input.mode ?? 'rewrite')
       || !Array.isArray(input.avoidTitles ?? []) || (input.avoidTitles ?? []).length > 10 || (input.avoidTitles ?? []).some((t) => typeof t !== 'string' || !t.trim() || t.length > 40))) throw fail('reference_script_mode_invalid', '请从爆款文案库里选一条再换一篇。');
-    const identity = media.sha256(Buffer.from(JSON.stringify([input.referenceAssetId, input.industry, input.business, input.referenceSource && [input.referenceSource.platform, input.referenceSource.title, input.referenceSource.body, input.referenceSource.url], input.libraryId ?? null, input.targetSeconds ?? null, input.mode ?? null, input.avoidTitles ?? null])));
+    const identityFor = url => media.sha256(Buffer.from(JSON.stringify([input.referenceAssetId, input.industry, input.business, input.referenceSource && [input.referenceSource.platform, input.referenceSource.title, input.referenceSource.body, url], input.libraryId ?? null, input.targetSeconds ?? null, input.mode ?? null, input.avoidTitles ?? null])));
+    const inputUrl = input.referenceSource?.url;
+    const visibleUrl = publicSourceUrl(inputUrl);
+    const identity = identityFor(visibleUrl);
     const intentKey = input.generationIntentId ? media.sha256(Buffer.from(JSON.stringify(['included_script_v3', input.generationIntentId]))) : null;
     const receipt = intentKey && fs.existsSync(file(`scripts/${intentKey}.json`)) ? JSON.parse(fs.readFileSync(file(`scripts/${intentKey}.json`), 'utf8')) : null;
-    if (receipt?.identity && !input.recoverOnly && receipt.identity !== identity) throw fail('reference_script_intent_changed', '这次写稿资料已变更，请查询原稿或明确选择重新写稿。');
+    const sameLegacyIdentity = receipt?.reference?.url && publicSourceUrl(receipt.reference.url) === visibleUrl &&
+      receipt.identity === identityFor(receipt.reference.url);
+    if (receipt?.identity && !input.recoverOnly && receipt.identity !== identity && !sameLegacyIdentity) throw fail('reference_script_intent_changed', '这次写稿资料已变更，请查询原稿或明确选择重新写稿。');
     if (intentKey && input.recoverOnly && !receipt) throw fail('reference_script_not_submitted', '这次写稿没有已提交回执，未产生新的调用。可结束等待后重新确认写稿。');
     let reference = receipt?.reference, body = receipt?.body;
     if (!body) {
@@ -240,7 +282,23 @@ function createReferenceHumanService(options = {}) {
       // 润色保持原稿的长短，不带时长。
       body = { ...(polish ? { mode: 'polish' } : { targetSeconds }),topic: String(input.industry || '').trim(), productFacts: String(input.business || '').trim(), ...library, ...(reference ? { reference: { platform: reference.platform, title: reference.title, body: reference.body, url: reference.url } } : {}) };
     }
-    const key = intentKey || media.sha256(Buffer.from(JSON.stringify(['included_script_v2', body])));
+    let key = intentKey;
+    if (!key) {
+      const fingerprint = payload => media.sha256(Buffer.from(JSON.stringify(['included_script_v2', payload])));
+      if (body.reference) {
+        const rawUrl = body.reference.url;
+        const url = publicSourceUrl(rawUrl);
+        const signed = rawUrl !== url ? rawUrl : sources.navigationLink?.(url);
+        body.reference = { ...body.reference, url };
+        // Reuse the pre-upgrade receipt when a reopened task supplies its public URL.
+        if (signed && signed !== url) {
+          const oldBody = { ...body, reference: { ...body.reference, url: signed } };
+          const oldKey = fingerprint(oldBody);
+          if (fs.existsSync(file(`scripts/${oldKey}.json`))) { key = oldKey; body = oldBody; }
+        }
+      }
+      key ??= fingerprint(body);
+    }
     if (scriptRequests.has(key)) {
       const current = scriptRequests.get(key);
       if (intentKey && !input.recoverOnly && current.identity !== identity) throw fail('reference_script_intent_changed', '写稿资料已变更，请先核对正在进行的原请求。');
@@ -266,9 +324,17 @@ function createReferenceHumanService(options = {}) {
     const journal = file(`scripts/${fingerprint}.json`);
     let record = fs.existsSync(journal) ? JSON.parse(fs.readFileSync(journal, 'utf8')) : null;
     if (!record && input.recoverOnly) throw fail('reference_script_not_submitted', '这次写稿没有已提交回执，未产生新的调用。可结束等待后重新确认写稿。');
+    const originalBody = body;
+    if (body.reference) {
+      const url = publicSourceUrl(body.reference.url);
+      if (url !== body.reference.url) body = { ...body, reference: { ...body.reference, url } };
+    }
     const requestHash = media.sha256(Buffer.from(JSON.stringify(body)));
-    if (record?.requestHash && record.requestHash !== requestHash) throw fail('reference_script_intent_changed', '这次写稿资料已变更，请查询原稿或明确选择重新写稿。');
+    // Old journals hashed the signed URL. Preserve replay without issuing a second POST.
+    if (record?.requestHash && record.requestHash !== requestHash &&
+        (body === originalBody || record.requestHash !== media.sha256(Buffer.from(JSON.stringify(originalBody))))) throw fail('reference_script_intent_changed', '这次写稿资料已变更，请查询原稿或明确选择重新写稿。');
     if (record?.rejected) throw fail('reference_script_rejected', '原写稿请求未完成，请调整资料后重新生成，或直接填写文案。不会重发原请求。');
+    reference = publicReference(reference);
     let response = record?.response;
     if (!response && record) {
       response = await provider.request(`/operations/${record.id}`);
@@ -653,7 +719,7 @@ function createReferenceHumanService(options = {}) {
     if (task.status !== 'completed') throw fail('reference_cover_not_ready', '请先完成口播。');
     if (!recover) {
       const quote = task.coverQuote;
-      if (!quote || revision !== quote.revision || Date.now() - Date.parse(quote.checkedAt) > 3600000) throw fail('reference_cover_confirmation_required', '请重新查看当前封面费用后确认。');
+      if (!quote || revision !== quote.revision || !Number.isFinite(Date.parse(quote.checkedAt)) || Date.now() - Date.parse(quote.checkedAt) > 3600000) throw fail('reference_cover_confirmation_required', '请重新查看当前封面费用后确认。');
       if (task.coverRequest?.revision !== revision) {
         task.coverRequest = { revision, requestId: quote.resumeRequestId || randomUUID(), design: quote.design }; save(task);
       }

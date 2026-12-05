@@ -2,6 +2,7 @@
 // 付费环节全部复用已有的写稿回执和本人口播任务（同一操作只提交一次，失败重试不重复扣费）；
 // 本模块只负责排队、把每一步的进度记到磁盘、在重启后从断点继续。
 const fs = require('node:fs');
+const { cleanMessage } = require('./digital-human-provider.cjs');
 const { cleanSpokenScript } = require('./spoken-script.cjs');
 const { normalize } = require('./narration-transcript.cjs');
 const { withBillingFeature } = require('./provider-gateway-client.cjs');
@@ -70,11 +71,16 @@ function createViralPipeline(options) {
 
   function publicJob(job) {
     const index = STEPS.findIndex((s) => s.id === job.step);
+    const original = job.script?.originality;
+    const originality = original ? {
+      overlapRatio: original.overlapRatio, limit: original.limit, attempts: original.attempts,
+      passed: original.passed, fragments: Array.isArray(original.fragments) ? original.fragments.filter(s => typeof s === 'string') : []
+    } : null;
     return { id: job.id, mode: job.mode || 'post', itemId: job.item.id, title: job.item.title, platform: job.item.platform, url: job.item.url, status: job.status, step: job.step,
       steps: STEPS.map((s, i) => ({ ...s, state: job.status === 'done' || i < index ? 'done' : i === index ? (job.status === 'failed' ? 'failed' : job.status === 'running' ? 'active' : 'waiting') : 'waiting' })),
-      progress: job.progress || 0, message: job.message || '', error: job.error || '', retryable: job.status === 'failed' && !job.final,
-      transcriptSource: job.transcriptSource || null, script: job.script ? { title: job.script.title, originality: job.script.originality || null } : null,
-      taskId: job.taskId || null, generatedVideoId: job.generatedVideoId || null, coverReady: Boolean(job.coverFile && fs.existsSync(job.coverFile)), coverError: job.coverError || '',
+      progress: job.progress || 0, message: cleanMessage(job.message), error: cleanMessage(job.error), retryable: job.status === 'failed' && !job.final,
+      transcriptSource: job.transcriptSource || null, script: job.script ? { title: job.script.title, originality } : null,
+      taskId: job.taskId || null, generatedVideoId: job.generatedVideoId || null, coverReady: Boolean(job.coverFile && fs.existsSync(job.coverFile)), coverError: cleanMessage(job.coverError),
       quoteMaximumCny: job.quoteMaximumCny ?? null, maxCny: job.maxCny, holdsItem: holdsItem(job), createdAt: job.createdAt, updatedAt: job.updatedAt };
   }
   const list = () => ({ items: all().map(publicJob).reverse() });

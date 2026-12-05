@@ -17,7 +17,7 @@ export type ScriptOriginality = { overlapRatio: number; limit: number; attempts:
 export type ScriptStructurePart = { part: '钩子' | '痛点' | '方案' | '证据' | '行动号召'; method: string };
 export type ReferenceWorkspace = { preferences: Partial<Pick<ReferenceDraft, 'referenceAssetId' | 'captionStyleId' | 'musicTrackId' | 'includeCover' | 'coverStyle' | 'packagingMode' | 'soundEffects'>>; draft?: ReferenceDraft; taskId?: string; pendingScript?: ScriptInput; suggestion?: ScriptSuggestion };
 export type ReferenceTask = ReferenceDraft & {
-  packagingPlan?: NarrationPlan;
+  packagingPlan?: Pick<NarrationPlan, 'templateId' | 'reasons' | 'warnings' | 'variant'>;
   id: string; pipelineVersion?: number; title: string; status: string; statusLabel: string; error?: string; progress: number; updatedAt: string;
   generatedVideoId?: string; quoteRevision?: string; previewRevision?: string; actualDurationSeconds?: number;
   videoFailure?: { taskId: string; requestId: string; code: string; message: string };

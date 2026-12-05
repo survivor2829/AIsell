@@ -247,15 +247,9 @@ declare global {
     };
     xiaoxiDeepSeekApi?: {
       status: () => Promise<DeepSeekApiResult>;
-      save: (payload: { apiKey: string }) => Promise<DeepSeekApiResult>;
-      test: (payload?: { apiKey?: string }) => Promise<DeepSeekApiResult>;
-      remove: () => Promise<DeepSeekApiResult>;
     };
     xiaoxiProductDetailAiSettings?: {
       status: () => Promise<ProductDetailAiSettingsResult>;
-      save: (payload: { apiKey: string }) => Promise<ProductDetailAiSettingsResult>;
-      delete: () => Promise<ProductDetailAiSettingsResult>;
-      validate: (payload?: { apiKey?: string }) => Promise<ProductDetailAiSettingsResult>;
     };
   }
 }

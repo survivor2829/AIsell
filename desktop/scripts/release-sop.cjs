@@ -52,9 +52,15 @@ function fullInstallerFiles(worktree) {
   return files;
 }
 
+function checkReleaseMode(version, full) {
+  if (!full && /^\d+\.\d+\.0$/.test(version)) {
+    throw new Error(`版本 ${version} 需要完整安装包，请使用 --full。`);
+  }
+}
+
 function main(argv) {
   if (!fs.existsSync(CONFIG)) fail("缺少 " + CONFIG + "，参考 build/release-sop.example.json 创建。");
-  const { worktree, python } = JSON.parse(fs.readFileSync(CONFIG, "utf8"));
+  const { worktree, python, authorizationFile } = JSON.parse(fs.readFileSync(CONFIG, "utf8"));
   for (const target of [worktree, python]) if (!target || !fs.existsSync(target)) fail("配置里的路径不存在：" + target);
   const buildOnly = argv.includes("--build-only"), publishOnly = argv.includes("--publish-only"), full = argv.includes("--full");
   if (buildOnly && publishOnly) fail("--build-only 和 --publish-only 只能选一个。");
@@ -65,12 +71,18 @@ function main(argv) {
   if (!publishOnly) {
     run("git", ["fetch", "origin", "main"], { cwd: worktree });
     run("git", ["checkout", "--detach", "origin/main"], { cwd: worktree });
+  }
+  checkReleaseMode(JSON.parse(fs.readFileSync(path.join(desktop, "package.json"), "utf8")).version, full);
+  if (!publishOnly) {
     run("npm.cmd", ["ls", "--depth=0", "--silent"], { cwd: desktop, stdio: ["ignore", "ignore", "inherit"] });
     run("npm.cmd", ["run", "release:internal", ...(full ? ["--", "--full"] : [])], { cwd: desktop, env });
   }
-  if (!buildOnly) run("npm.cmd", ["run", "publish:internal", ...(full ? ["--", "--full", ...fullInstallerFiles(worktree)] : [])], { cwd: desktop, env });
+  if (!buildOnly) {
+    if (authorizationFile !== undefined) env.XIAOXI_RELEASE_AUTHORIZATION_FILE = authorizationFile;
+    run("npm.cmd", ["run", "publish:internal", ...(full ? ["--", "--full", ...fullInstallerFiles(worktree)] : [])], { cwd: desktop, env });
+  }
   console.log("[release:sop] 完成，提交 " + capture(["rev-parse", "--short", "HEAD"], worktree));
 }
 
 if (require.main === module) main(process.argv.slice(2));
-module.exports = { releaseEnv, shellArgs, fullInstallerFiles };
+module.exports = { releaseEnv, shellArgs, fullInstallerFiles, checkReleaseMode };

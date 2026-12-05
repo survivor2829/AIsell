@@ -400,7 +400,7 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
     return keyStore.read();
   };
 
-  async function request({ key, messages, maxTokens = 180, responseFormat, disableThinking = false, temperature = 0.4, billingFeature = "wechat" }) {
+  async function request({ key, messages, maxTokens = 180, responseFormat, disableThinking = false, temperature = 0.4, billingFeature = "wechat", operationId }) {
     if (managedGateway && !gatewayReady()) throw gatewayUnavailable();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), effectiveRequestTimeoutMs);
@@ -409,7 +409,7 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
       ? gatewayClient.url("/deepseek/chat/completions")
       : `${DEEPSEEK_ORIGIN}/chat/completions`;
     const requestHeaders = useGateway
-      ? { ...gatewayClient.requestHeaders(), "X-Xiaoxi-Billing-Feature": billingFeature }
+      ? { ...gatewayClient.requestHeaders(), "X-Xiaoxi-Billing-Feature": billingFeature, ...(operationId ? { "X-Xiaoxi-Operation-Id": operationId } : {}) }
       : { authorization: `Bearer ${key}` };
     const requestFetch = useGateway ? gatewayClient.fetch : fetchImpl;
     const operation = diagnostics().begin("deepseek", "chat_completion", {
@@ -439,7 +439,12 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
           ...(disableThinking ? { thinking: { type: "disabled" } } : {})
         })
       });
-      if (!response.ok) throw await responseError(response);
+      if (!response.ok) {
+        const failure = await responseError(response);
+        if (useGateway && operationId && (response.status === 409 || response.status >= 500))
+          failure.outcomeUnknown = true;
+        throw failure;
+      }
       try {
         const payload = await response.json();
         const metrics = responseOutputMetrics(payload);
@@ -686,9 +691,9 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
       return { content: completion.content, model: DEEPSEEK_MODEL, usage: { promptTokens: metric('prompt_tokens'), completionTokens: metric('completion_tokens') } };
     },
     // 场景效果视频 · 剧情版: a short story as JSON; the facts arrive as data inside the user message.
-    async videoStory({ system, user }) {
+    async videoStory({ system, user, operationId }) {
       if (typeof system !== 'string' || typeof user !== 'string' || !user.trim() || user.length > 30000) throw new DeepSeekApiError('AI_INPUT_INVALID', '产品资料无效，请检查后重试。');
-      const payload = await request({ key: readCredential(), maxTokens: 8000, responseFormat: { type: 'json_object' }, disableThinking: true, temperature: 0.8, billingFeature: 'product_video',
+      const payload = await request({ key: readCredential(), maxTokens: 8000, responseFormat: { type: 'json_object' }, disableThinking: true, temperature: 0.8, billingFeature: 'product_video', operationId,
         messages: [{ role: 'system', content: system }, { role: 'user', content: user }] });
       const completion = completionChoice(payload);
       if (completion.finishReason !== 'stop') throw new DeepSeekApiError('AI_RESPONSE_INCOMPLETE', '故事没有写完整，请重试。');

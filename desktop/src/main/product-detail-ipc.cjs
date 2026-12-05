@@ -85,25 +85,29 @@ function registerProductDetailIpc(options = {}) {
     ? options.getMainWindow
     : () => null;
 
+  function handle(channel, handler) {
+    ipcMain.handle(channel, async (event, ...args) => {
+      const window = getMainWindow();
+      const contents = window && !window.isDestroyed() && window.webContents;
+      if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame)
+        return { ok: false, code: "PRODUCT_DETAIL_FORBIDDEN", error: "请在主窗口操作。" };
+      try { return await handler(...args); }
+      catch (error) { return publicError(error); }
+    });
+  }
   function invoke(method) {
-    return async () => {
-      try {
-        return { ok: true, data: publicStatus(await controller[method]()) };
-      } catch (error) {
-        return publicError(error);
-      }
-    };
+    return async () => ({ ok: true, data: publicStatus(await controller[method]()) });
   }
 
-  ipcMain.handle(PRODUCT_DETAIL_CHANNELS.status, invoke("status"));
-  ipcMain.handle(PRODUCT_DETAIL_CHANNELS.start, invoke("start"));
-  ipcMain.handle(PRODUCT_DETAIL_CHANNELS.restart, invoke("restart"));
-  ipcMain.handle(PRODUCT_DETAIL_CHANNELS.stop, invoke("stop"));
+  handle(PRODUCT_DETAIL_CHANNELS.status, invoke("status"));
+  handle(PRODUCT_DETAIL_CHANNELS.start, invoke("start"));
+  handle(PRODUCT_DETAIL_CHANNELS.restart, invoke("restart"));
+  handle(PRODUCT_DETAIL_CHANNELS.stop, invoke("stop"));
   // Times of saved detail images (see product-detail-download.cjs); nothing else leaves the main process.
-  ipcMain.handle(PRODUCT_DETAIL_CHANNELS.history, async () => ({ ok: true, data: { completed: options.readHistory ? options.readHistory() : [] } }));
+  handle(PRODUCT_DETAIL_CHANNELS.history, async () => ({ ok: true, data: { completed: options.readHistory ? options.readHistory() : [] } }));
 
   // Opens the folder of the last image saved here; the page never names a path.
-  ipcMain.handle(PRODUCT_DETAIL_CHANNELS.openFolder, async (_event, filename) => {
+  handle(PRODUCT_DETAIL_CHANNELS.openFolder, async (filename) => {
     const error = options.openFolder ? await options.openFolder(String(filename || "").slice(0, 200)) : "unavailable";
     return error ? { ok: false, error: "文件夹打不开，可能已被移动或删除。" } : { ok: true };
   });

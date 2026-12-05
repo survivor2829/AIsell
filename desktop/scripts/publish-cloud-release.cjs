@@ -36,6 +36,7 @@ async function publish({ installer, manifestFile, notesFile, smoke = false }) {
     if (state.status !== 0 || head.status !== 0 || state.stdout.trim()) throw Error("Publish from the clean, reviewed release commit");
     if (metadata.installerBuildCommit !== head.stdout.trim()) throw Error("Installer build commit differs from the current release commit");
   }
+  require("./handoff-scope.cjs").checkPublication(smoke ? "smoke" : config.channel, metadata.version, metadata.installerBuildCommit);
   const sha256 = await fileHash(installer), size = fs.statSync(installer).size;
   if (metadata.sha256 !== sha256 || metadata.size !== size) throw Error("Installer does not match its version manifest");
   const keyFile = path.join(os.homedir(), ".ssh", "ai-release-signing.pem");

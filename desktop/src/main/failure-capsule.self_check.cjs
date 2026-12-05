@@ -60,11 +60,20 @@ async function logFailureBecomesOneCapsuleWithItsSteps() {
   t.capsules.stop();
 }
 
+async function assertJournalUpload(t, capsule) {
+  await t.capsules.flush();
+  const uploaded = t.posts.find(post => post.body.capsule?.id === capsule.id);
+  assert.ok(uploaded);
+  const text = JSON.stringify(uploaded.body.capsule);
+  assert.ok(!text.includes(JSON.stringify(t.root).slice(1, -1)));
+  assert.ok(!text.includes("fixture-token-to-remove"));
+}
+
 async function engineJournalAndTaskLogMergeIntoOneCapsule() {
   const t = fixture("engine");
   t.capsules.start();
   journal(t.engineLogsDir, { where: "narrated_production", code: "auto_mix_music_not_audible", type: "ContentEngineError",
-    message: `背景音乐在大部分口播中听不到（2/3 句） ${path.join(t.root, "content-engine", "music.mp3")}`,
+    message: `Bearer fixture-token-to-remove 背景音乐在大部分口播中听不到（2/3 句） ${path.join(t.root, "content-engine", "music.mp3")}`,
     details: { quiet: [{ captionId: "c2", startMs: 700, endMs: 1100, musicLufs: null }] }, task_id: "task_7", context: { batch_id: "batch_7" },
     traceback: `Traceback (most recent call last):\n  File "${path.join(t.root, "x.py")}", line 1\nContentEngineError` });
   t.logger.event("content_engine", "task_terminal", { task_id: "task_7", error_code: "auto_mix_music_not_audible" }, { level: "error", code: "auto_mix_music_not_audible" });
@@ -78,6 +87,7 @@ async function engineJournalAndTaskLogMergeIntoOneCapsule() {
   const serialized = JSON.stringify(capsule);
   assert.ok(!serialized.includes(JSON.stringify(t.root).slice(1, -1)), "the Windows profile path, which names the user, never leaves the computer");
   assert.ok(serialized.includes("~"));
+  await assertJournalUpload(t, capsule);
   assert.deepEqual(t.capsules.related({ module: "content_engine", taskId: "batch_7" }), [capsule.id], "feedback on the batch finds its capsule");
   assert.deepEqual(t.capsules.related({ module: "active_touch" }), []);
   t.capsules.stop();
@@ -263,7 +273,7 @@ async function flightRecordAndPassportTravelWithTheFailure() {
   const passports = path.join(t.root, "task-passports", "moments", "task_1");
   fs.mkdirSync(passports, { recursive: true });
   for (const name of ["2026-10-29-07-41-06-580Z-ab12cd34-screen.png", "2026-10-29-07-41-06-580Z-ab12cd34-raw-reading.json", "2026-10-29-07-41-06-580Z-ab12cd34-expected.json"]) {
-    fs.writeFileSync(path.join(passports, name), name.endsWith(".png") ? PNG : JSON.stringify({ at: path.join(t.root, "data") }));
+    fs.writeFileSync(path.join(passports, name), name.endsWith(".png") ? PNG : JSON.stringify({ at: path.join(t.root, "data"), nested: { password: "fixture-credential", note: "Bearer fixture-auth" } }));
   }
   const id = t.capsules.record({ source: "log", module: "moments", code: "moments_post_not_found", at: now });
   const [capsule] = t.files();
@@ -279,10 +289,21 @@ async function flightRecordAndPassportTravelWithTheFailure() {
   for (const name of ["flight.json", "passport-2026-10-29-07-41-06-580z-ab12cd34-raw-reading.json"]) {
     assert.ok(!fs.readFileSync(path.join(folder, name), "utf8").includes(JSON.stringify(t.root).slice(1, -1)), `${name} carries no profile path`);
   }
+  // A passport queued by an older version is scrubbed again at the network boundary.
+  const rawName = attached.find(name => name.endsWith("raw-reading.json"));
+  const rawPath = path.join(folder, rawName);
+  const queued = JSON.parse(fs.readFileSync(rawPath, "utf8"));
+  assert.doesNotMatch(JSON.stringify(queued), /fixture-credential|fixture-auth/);
+  queued.nested.authorization = "Basic fixture-old";
+  fs.writeFileSync(rawPath, JSON.stringify(queued));
   t.setEnabled(true);
   await t.capsules.flush();
   const uploaded = t.posts.filter(post => post.route === "/v1/capsules/attachments").map(post => post.body.name).sort();
   assert.deepEqual(uploaded, attached, "every attachment is uploaded once");
+  const passport = t.posts.find(post => post.body.name?.endsWith("raw-reading.json"));
+  const transmitted = JSON.parse(Buffer.from(passport.body.data, "base64"));
+  assert.ok(transmitted.nested);
+  assert.doesNotMatch(JSON.stringify(transmitted), /fixture-credential|fixture-auth|fixture-old/);
   // A repeat re-sends the capsule; the server holds every file by name. Pictures are not sent again, flight.json is:
   // its steps and notes change with each round (浩阳 1.3.96: the cleanup's notes never arrived).
   serverHolds = attached;
@@ -433,13 +454,14 @@ async function productDetailJournalOpensItsOwnCapsule() {
   const file = path.join(productLogs, "failures.jsonl");
   t.capsules.pollJournal();
   journal(productLogs, { where: "refine:pipeline_v2", code: "reference_upload", type: "APIMartNotSubmitted",
-    message: "生图通道未连通，未购买策划。", task_id: "refine_9", context: { status: "failed", stage: "reference_upload" } });
+    message: `生图通道未连通 ${t.root} Bearer fixture-token-to-remove`, task_id: "refine_9", context: { status: "failed", stage: "reference_upload" } });
   t.capsules.pollJournal();
   const [capsule, ...extra] = t.files();
   assert.equal(extra.length, 0);
   assert.equal(capsule.module, "product_detail", "a failed detail picture is reported, not only shown on its own page");
   assert.equal(capsule.code, "reference_upload");
   assert.equal(capsule.context.stage, "reference_upload");
+  await assertJournalUpload(t, capsule);
   // The service rotates a full journal; the shorter new file must still be read.
   fs.writeFileSync(file, "");
   journal(productLogs, { where: "request:ai_refine_v2_execute", code: "http_500" });

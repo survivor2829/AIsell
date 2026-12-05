@@ -66,7 +66,11 @@ const HISTORY_LIMIT = 2000;
 function readProductDetailHistory(file) {
   try {
     const state = JSON.parse(fs.readFileSync(file, "utf8"));
-    return Array.isArray(state?.completed) ? state.completed.filter((entry) => typeof entry?.at === "string") : [];
+    if (!Array.isArray(state?.completed)) return [];
+    return state.completed.flatMap((entry) => {
+      const timestamp = typeof entry?.at === "string" ? Date.parse(entry.at) : NaN;
+      return Number.isFinite(timestamp) ? [{ at: new Date(timestamp).toISOString() }] : [];
+    });
   } catch { return []; }
 }
 function rememberProductDetailDownload(file, at) {

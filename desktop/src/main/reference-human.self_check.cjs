@@ -71,7 +71,13 @@ async function main() {
       capabilities: async () => ({ ready: true }), taskIdOf, normalizePoll,
       download: async (_, file) => fs.writeFileSync(file, 'video-result'),
       request: async (route, input) => {
-        if (route.startsWith('/operations/')) { counts.recover++; return enrollmentReceipts.get(route.split('/').at(-1)) || { output: { task_id: 'original-task' } }; }
+        if (route.startsWith('/operations/')) {
+          counts.recover++;
+          const id = route.split('/').at(-1);
+          if (enrollmentReceipts.has(id)) return enrollmentReceipts.get(id);
+          assert.ok(videoOperations.has(id), 'recovery must request the submitted operation ID');
+          return { output: { task_id: 'original-task' } };
+        }
         if (route.endsWith('/customization')) {
           if (input.body.input.action === 'query_voice') return { output: { status: ++voiceStatusQueries === 1 ? 'DEPLOYING' : 'OK', target_model: 'cosyvoice-v3.5-flash' } };
           counts.enroll++;
@@ -151,6 +157,12 @@ async function main() {
     options.analyzeNarration = analyzer;
     await service.trainVoice({ assetId: asset.id, speakerId: 'S_owned', customerConsent: true });
     const quoted = await service.quote(draft.id);
+    const beforeExpired = { ...counts }, nowForQuote = Date.now;
+    try {
+      Date.now = () => nowForQuote() + 2 * 86400000;
+      await assert.rejects(service.prepare(draft.id, quoted.quoteRevision), { code: 'reference_price_unavailable' });
+      assert.deepEqual(counts, beforeExpired);
+    } finally { Date.now = nowForQuote; }
     musicAvailable = false;
     await assert.rejects(service.prepare(draft.id, quoted.quoteRevision), { code: 'reference_music_not_ready' });
     const staleMusicDraft = service.create({ referenceAssetId: asset.id, script: '测试口播。', musicTrackId: 'music_track_removed' });
@@ -238,6 +250,21 @@ async function main() {
     const fresh = await service.repackageVideo(finishedVideo);
     while (service.isBusy()) await new Promise(resolve => setTimeout(resolve, 5));
     const freshTask = service.get(fresh.id);
+    const taskFile = path.join(root, 'reference/tasks', fresh.id + '.json');
+    const stored = JSON.parse(fs.readFileSync(taskFile));
+    stored.quote.extra = { token: 'fixture-private' };
+    stored.packagingPlan.variant.extra = 'fixture-private';
+    stored.referenceSource = { platform: 'manual', title: '参考', metrics: { likes: 2, extra: 'fixture-private' } };
+    stored.coverQuote = { revision: 'saved', design: { title: '封面', extra: 'fixture-private' } };
+    stored.coverRequest = { design: stored.coverQuote.design };
+    fs.writeFileSync(taskFile, JSON.stringify(stored));
+    const visible = service.get(fresh.id);
+    assert.doesNotMatch(JSON.stringify(visible), /fixture-private/);
+    assert.equal(visible.referenceSource.metrics.likes, 2);
+    assert.equal(visible.coverRequest.design.title, '封面');
+    assert.deepEqual(visible.quote, freshTask.quote);
+    assert.deepEqual(visible.packagingPlan, freshTask.packagingPlan);
+    assert.equal(JSON.parse(fs.readFileSync(taskFile)).packagingPlan.variant.extra, 'fixture-private');
     assert.equal(freshTask.status, 'completed'); assert.notEqual(freshTask.captionStyleId, cycled.captionStyleId);
     assert.notDeepEqual(freshTask.packagingPlan.variant, service.get(cycled.id).packagingPlan.variant, '新包装和上一条组合不同');
     assert.deepEqual({ voice: counts.voice, asr: counts.asr, video: counts.video }, paidBeforeRepackage);
@@ -275,6 +302,12 @@ async function main() {
     const coverDesign = { title: '测试口播', style: 'paper', frameSeconds: 1 };
     const coverQuote = await service.coverQuote(nextDraft.id, coverDesign);
     await assert.rejects(service.generateCover(nextDraft.id, 'stale-quote'), { code: 'reference_cover_confirmation_required' });
+    const realNow = Date.now;
+    try {
+      Date.now = () => realNow() + 2 * 86400000;
+      await assert.rejects(service.generateCover(nextDraft.id, coverQuote.coverQuote.revision), { code: 'reference_cover_confirmation_required' });
+      assert.equal(coverCalls.length, 0);
+    } finally { Date.now = realNow; }
     await service.generateCover(nextDraft.id, coverQuote.coverQuote.revision);
     await service.generateCover(nextDraft.id, undefined, true);
     assert.equal(coverCalls[1].control.recoverOnly, true, 'query must pass the non-purchasing boundary to the sidecar');
@@ -325,6 +358,12 @@ async function main() {
     service.saveWorkspace(workspace);
     const reopened = createReferenceHumanService(options);
     assert.deepEqual(reopened.workspace(), workspace, 'preferences and input survive service restart');
+    const workspaceFile = path.join(root, 'reference', 'workspace.json');
+    const stale = JSON.stringify({ ...workspace, draft: { ...workspace.draft, providerToken: 'fixture-private' } });
+    fs.writeFileSync(workspaceFile, stale);
+    assert.throws(() => reopened.workspace(), error => error.code === 'reference_workspace_invalid');
+    assert.equal(fs.readFileSync(workspaceFile, 'utf8'), stale);
+    service.saveWorkspace(workspace);
     await reopened.writeScript({ ...scriptInput, generationIntentId: intent, recoverOnly: true });
     assert.equal(counts.script, 4, 'restart recovery reuses original receipt');
     await reopened.close();
@@ -340,6 +379,50 @@ async function main() {
       await new Promise((resolve) => setTimeout(resolve, 50));
       assert.equal(fs.readFileSync(broken, 'utf8').includes('\u0001'), true, 'the damaged file is left as it was');
       await tolerant.close(); fs.rmSync(broken);
+    }
+    // Upgrade fixture: reopening the task and reusing its pre-upgrade source are independent boundaries.
+    {
+      const taskPath = path.join(root, 'reference/tasks', nextDraft.id + '.json');
+      const legacy = JSON.parse(fs.readFileSync(taskPath, 'utf8'));
+      const url = 'https://www.xiaohongshu.com/explore/old?xsec_source=pc_search';
+      const body = '升级前已取得的正文，选型时先看地面。';
+      legacy.referenceSource = { platform: 'xiaohongshu', title: '旧参考', body, url: url + '&xsec_token=legacy-signature' };
+      fs.writeFileSync(taskPath, JSON.stringify(legacy));
+      fs.writeFileSync(workspaceFile, JSON.stringify({ ...workspace, taskId: legacy.id, draft: { referenceSource: legacy.referenceSource } }));
+      const restored = service.workspace();
+      const opened = service.get(legacy.id);
+      let posted;
+      scriptReply = request => {
+        posted = request.body;
+        return { ok: true, title: '选型', script: '先了解设备的使用环境。' };
+      };
+      const written = await service.writeScript({ ...scriptInput, referenceSource: legacy.referenceSource });
+      assert.equal(opened.referenceSource.body, body);
+      assert.equal(posted.reference.body, body);
+      assert.equal(restored.draft.referenceSource.url, url);
+      assert.equal(opened.referenceSource.url, url);
+      assert.equal(posted.reference.url, url);
+      assert.equal(written.referenceSource.body, body);
+      assert.doesNotMatch(JSON.stringify([opened, posted, written]), /xsec_token|legacy-signature/);
+      // The pre-upgrade content-keyed journal used the signed URL in both hashes.
+      const hash = value => sha256(Buffer.from(JSON.stringify(value)));
+      const oldBody = { ...posted, reference: { ...posted.reference, url: legacy.referenceSource.url } };
+      const scripts = path.join(root, 'reference/scripts');
+      const oldKey = hash(['included_script_v2', oldBody]);
+      const journal = { id: 'legacy-operation', body: oldBody, requestHash: hash(oldBody), reference: legacy.referenceSource,
+        response: { ok: true, title: '旧回执', script: '之前已经生成的稿件。' } };
+      fs.writeFileSync(path.join(scripts, oldKey + '.json'), JSON.stringify(journal));
+      scriptReply = () => assert.fail('reopening an old receipt must not post again');
+      const replay = await service.writeScript({ ...scriptInput, referenceSource: opened.referenceSource });
+      assert.equal(replay.script, journal.response.script);
+      assert.equal(replay.referenceSource.url, url);
+      const oldIntent = 'bf28f667-2a2a-4a9a-b9f8-030740b0fb22';
+      const ref = legacy.referenceSource;
+      journal.identity = hash([scriptInput.referenceAssetId, scriptInput.industry, scriptInput.business,
+        [ref.platform, ref.title, ref.body, ref.url], null, null, null, null]);
+      fs.writeFileSync(path.join(scripts, hash(['included_script_v3', oldIntent]) + '.json'), JSON.stringify(journal));
+      assert.equal((await service.writeScript({ ...scriptInput, generationIntentId: oldIntent, referenceSource: opened.referenceSource })).script,
+        journal.response.script);
     }
     // 仿写稿原创度：旧版云端照抄也能标出来；云端两次都不达标时停下，不重发、不再扣额度
     const viral = { platform: 'douyin', title: '物业经理别再招保洁了', body: '物业经理千万别再招保洁了，一台洗地机顶六个人，一年省下二十万人工', url: '' };
@@ -427,8 +510,17 @@ async function main() {
     assert.equal((await service.quote(longDraft.id)).quote.maximumSeconds, 42, 'a 160-character script may run 42 seconds, longer than the 21.6-second recording');
     // A price page that times out (slow network to help.aliyun.com or apimart.ai) must not stop the video.
     const liveReference = options.readReferencePrices, liveCover = options.readCoverPrices;
-    options.readReferencePrices = async () => { throw new Error('price_timeout'); };
     options.readCoverPrices = async () => { throw new Error('price_timeout'); };
+    options.readReferencePrices = async () => ({ ...price, checkedAt: '2000-01-01T00:00:00Z' });
+    const beforeStaleQuote = { ...counts };
+    const clock = Date.now;
+    try {
+      Date.now = () => Date.parse(price.checkedOn) + 366 * 86400000;
+      await assert.rejects(service.quote(shortDraft.id), { code: 'reference_price_unavailable' });
+    } finally { Date.now = clock; }
+    assert.equal(service.get(shortDraft.id).id, shortDraft.id);
+    assert.deepEqual(counts, beforeStaleQuote);
+    options.readReferencePrices = async () => { throw new Error('price_timeout'); };
     const offlineDraft = service.create({ referenceAssetId: automaticAsset.id, script: '测试口播。' });
     const offlineQuote = await service.quote(offlineDraft.id);
     assert.ok(offlineQuote.quoteRevision, 'the quote falls back to the published prices');

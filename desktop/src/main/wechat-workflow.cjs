@@ -52,6 +52,15 @@ function localDate(value) {
 const RUN_HISTORY_LIMIT = 120;
 // One rule for "can be retried in bulk", used by 全部重试 and by the touch-first hold on reply.
 const bulkRetryable = (row) => (row?.bulk_retryable ?? row?.retryable) === true;
+// Executors keep their detailed results in the owning module.
+function workflowProgressSummary(progress) {
+  const summary = {};
+  for (const field of ["done", "total", "liked", "alreadyLiked", "commented", "skipped", "scanned", "scrolled", "polishFallback"]) {
+    if (Number.isSafeInteger(progress?.[field]) && progress[field] >= 0) summary[field] = progress[field];
+  }
+  return summary;
+}
+
 function recordRun(task) {
   const occurrence = String(task.occurrenceDate || localDate(task.completedAt));
   const run = { occurrence, completedAt: task.completedAt, done: Number(task.progress?.done) || 0, total: Number(task.progress?.total) || 0 };
@@ -78,6 +87,7 @@ function createWechatWorkflowController(options) {
   const executors = options.executors || {};
   const stateFile = path.join(options.rootDir, "wechat_workflow", "state.json");
   const recipientsFile = path.join(options.autoReplyDir, "workflow-recipients.json");
+  const savedErrors = new Map();
   const directories = { touch: options.activeTouchDir, publish: options.momentsDir, interact: options.momentsDir };
   const buildIdentity = {
     buildVersion: String(options.appVersion || "unknown"),
@@ -148,10 +158,18 @@ function createWechatWorkflowController(options) {
     if (store.version !== 1 || !Array.isArray(store.tasks) || recipients.version !== 1 || !recipients.accounts) {
       throw new Error("计划数据版本无法识别，请保留数据并查看日志诊断。");
     }
+    const original = JSON.stringify(store);
     for (const task of store.tasks) {
       if (!TASK_TYPES.has(task.type) || !/^[a-f0-9-]{36}$/.test(task.id)) throw new Error("计划数据格式异常，请查看日志诊断。");
+      if (task.hasError && !task.error) {
+        task.error = readJson(errorFile(task), null)?.message || "任务需要处理，请查看任务详情。";
+        savedErrors.set(task.id, task.error);
+      }
+      if (task.progress) task.progress = workflowProgressSummary(task.progress);
       if (task.status === "running") task.status = task.cancelRequested ? "cancelled" : "pending";
     }
+    const clean = persistedStore();
+    if (original !== JSON.stringify(clean)) writeJsonAtomic(stateFile, clean);
     replyEnrollExcludedCount = [...store.tasks].reverse().find((task) => Number.isSafeInteger(task.replyEnrollExcluded))?.replyEnrollExcluded || 0;
     replyEnrollAmbiguousCount = [...store.tasks].reverse().find((task) => Number.isSafeInteger(task.replyEnrollAmbiguous))?.replyEnrollAmbiguous || 0;
     lastTaskId = store.tasks.find((task) => task.id === store.lastTaskId)?.id
@@ -162,7 +180,21 @@ function createWechatWorkflowController(options) {
   }
 
   function assertHealthy() { if (loadError) throw new Error(loadError); }
-  function persist() { assertHealthy(); queueRevision += 1; store.lastTaskId = lastTaskId; writeJsonAtomic(stateFile, store); }
+  function errorFile(task) {
+    return path.join(directories[task.type], "planned_tasks", task.id + ".error.json");
+  }
+  function persistedStore() {
+    return { ...store, tasks: store.tasks.map(task => {
+      const { error, hasError, ...summary } = task;
+      if (!error) return summary;
+      if (savedErrors.get(task.id) !== error) {
+        writeJsonAtomic(errorFile(task), { message: error });
+        savedErrors.set(task.id, error);
+      }
+      return { ...summary, hasError: true };
+    }) };
+  }
+  function persist() { assertHealthy(); queueRevision += 1; store.lastTaskId = lastTaskId; writeJsonAtomic(stateFile, persistedStore()); }
   function qualitySummary() { return qualityLedger.summary(); }
   function recordUnknownReason(task, reasonCode) {
     const reason = normalizeFailureReasonCode(reasonCode || "task_attention_reason_missing");
@@ -475,7 +507,7 @@ function createWechatWorkflowController(options) {
       const receipt = executors.publish?.workflowOutcome?.(task.id);
       if (receipt?.status === "completed") {
         task.status = "completed";
-        task.progress = receipt.progress;
+        task.progress = workflowProgressSummary(receipt.progress);
         task.error = "";
         task.completedAt = new Date(now()).toISOString();
         task.lastCompletedDate = localDate(now());
@@ -776,7 +808,7 @@ function createWechatWorkflowController(options) {
       }
       cycleStage = "task_result";
       if (!result || !["pending", "completed", "needs_attention"].includes(result.status)) throw new Error("任务返回结果无法确认，请查看任务详情。");
-      task.progress = result.progress || task.progress;
+      if (result.progress) task.progress = workflowProgressSummary(result.progress);
       if (task.progress.done > 0) task.startedAt ||= new Date(now()).toISOString();
       task.error = result.error || "";
       task.status = result.status;

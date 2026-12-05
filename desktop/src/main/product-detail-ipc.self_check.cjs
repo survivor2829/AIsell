@@ -39,6 +39,7 @@ async function main() {
   const mainWindow = {
     isDestroyed: () => false,
     webContents: {
+      mainFrame: {},
       send: (channel, payload) => sent.push({ channel, payload })
     }
   };
@@ -46,6 +47,8 @@ async function main() {
   const registration = registerProductDetailIpc({
     controller,
     ipcMain,
+    readHistory: () => [{ at: "2026-12-01T00:00:00.000Z" }],
+    openFolder: async name => name === "known.png" ? "" : "unknown",
     getMainWindow: () => mainWindow
   });
 
@@ -58,13 +61,28 @@ async function main() {
     PRODUCT_DETAIL_CHANNELS.stop
   ].sort());
 
+  const event = { sender: mainWindow.webContents, senderFrame: mainWindow.webContents.mainFrame };
+  const listeners = new Map();
+  const api = require("./preload-api.cjs").createPreloadApis({
+    invoke: (name, ...args) => handlers.get(name)(event, ...args),
+    on: (name, fn) => listeners.set(name, fn),
+    removeListener: name => listeners.delete(name),
+  }).productDetail;
+  for (const handler of handlers.values()) {
+    for (const untrusted of [{ ...event, senderFrame: {} }, { ...event, sender: {} }]) {
+      assert.equal((await handler(untrusted)).code, "PRODUCT_DETAIL_FORBIDDEN");
+    }
+  }
+  assert.deepEqual((await api.history()).data.completed, [{ at: "2026-12-01T00:00:00.000Z" }]);
+  assert.equal((await api.openFolder("unknown.png")).ok, false);
+  assert.deepEqual(await api.openFolder("known.png"), { ok: true });
   for (const channel of [
     PRODUCT_DETAIL_CHANNELS.status,
     PRODUCT_DETAIL_CHANNELS.start,
     PRODUCT_DETAIL_CHANNELS.restart,
     PRODUCT_DETAIL_CHANNELS.stop
   ]) {
-    const response = await handlers.get(channel)();
+    const response = await api[channel.split(":")[1]]();
     assert.equal(response.ok, true);
     const serialized = JSON.stringify(response);
     assert.equal(serialized.includes("must-not-leak"), false);
@@ -72,7 +90,12 @@ async function main() {
     assert.equal(serialized.includes("customer private content"), false);
   }
 
+  let updated;
+  const unsubscribe = api.onUpdate(value => { updated = value; });
   updateListener(controllerStatus);
+  listeners.get(sent[0].channel)({}, sent[0].payload);
+  assert.deepEqual(updated, (await api.status()).data);
+  unsubscribe();
   assert.equal(sent.length, 1);
   assert.equal(sent[0].channel, PRODUCT_DETAIL_CHANNELS.update);
   assert.equal(sent[0].payload.state, "ready");
@@ -83,7 +106,7 @@ async function main() {
     error.code = "PRODUCT_DETAIL_START_TIMEOUT";
     throw error;
   };
-  const knownFailure = await handlers.get(PRODUCT_DETAIL_CHANNELS.start)();
+  const knownFailure = await api.start();
   assert.deepEqual(knownFailure, {
     ok: false,
     code: "PRODUCT_DETAIL_START_TIMEOUT",
@@ -95,7 +118,7 @@ async function main() {
     error.code = "UNEXPECTED_PRIVATE_ERROR";
     throw error;
   };
-  const unknownFailure = await handlers.get(PRODUCT_DETAIL_CHANNELS.restart)();
+  const unknownFailure = await api.restart();
   assert.deepEqual(unknownFailure, {
     ok: false,
     code: "PRODUCT_DETAIL_FAILED",

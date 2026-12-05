@@ -5,6 +5,7 @@ const https = require('node:https');
 const dns = require('node:dns');
 const net = require('node:net');
 const { randomUUID } = require('node:crypto');
+const { scrubSecretText } = require('../shared/internal-diagnostics.cjs');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { humanDirection } = require('./skills/cleaning-video-director/rules.cjs');
@@ -28,7 +29,7 @@ const VOICES = Object.freeze([
 const { API_BALANCE_MESSAGE, supplierBalanceRefused } = require('./provider-balance.cjs');
 function fail(code, message, extra = {}) { return Object.assign(new Error(message), { code, ...extra }); }
 function cleanMessage(value) {
-  return String(value || '').replace(/Bearer\s+\S+|sk-[A-Za-z0-9_-]+/giu, '[已隐藏]')
+  return scrubSecretText(value)
     .replace(/https?:\/\/\S+/giu, '[服务地址]').replace(/[A-Za-z]:[\\/][^\s"<>]+/gu, '[本地文件]').slice(0, 500);
 }
 function remoteUrl(value) {

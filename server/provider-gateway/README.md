@@ -18,8 +18,8 @@
   `account_rate_limited`，`X-Xiaoxi-Error-Origin: gateway_rate_limit`，客户端按原有限流退避。
 - `POST /v1/provider-gateway/session`：提交当前软件的已签名授权码和安装元数据，
   返回短期会话令牌及能力布尔值。授权码只在内存中校验，不写日志或数据库；
-  为跨重启读取回执，仅保存会话令牌摘要、过期时间和授权主体，不保存令牌原文。
-- `GET /v1/provider-gateway/capabilities`：需要会话令牌，只返回能力布尔值。
+  为跨重启读取回执，保存令牌摘要、过期时间、授权主体与安装标识，不保存令牌原文。
+- `GET /v1/provider-gateway/capabilities`：需要会话令牌。默认返回状态、协议版本和能力表；指定受支持的 `price_model` 时另附报价，报价不可用时该次查询返回 503。
 - 需要会话令牌的固定供应商路由：
   - DeepSeek：`/deepseek/chat/completions`、`/deepseek/v1/chat/completions`
   - 百炼：`/bailian/*`
@@ -30,7 +30,7 @@
     `/apimart/tasks/<task-id>`、`/apimart/videos/generations`、
     `/apimart/seedance2/private-avatar/assets`（人物素材登记与列表，按授权主体隔离）
 
-`apimart_video` 与 `apimart_avatar_assets` 能力表示路由及服务端凭据已配置，不代表上游网络、模型权限、人物审核或真实生成已验收。视频入口只接受 POST；人物素材入口只接受 GET/POST，GET 仅允许当前授权主体下的 `group=dh_<任务 UUID>` 定向查询，POST 拒绝查询参数及不符合约定的登记数据。
+`apimart_video` 与 `apimart_avatar_assets` 能力表示路由及服务端凭据已配置，不代表上游网络、模型权限、人物审核或真实生成已验收。视频入口只接受 POST；人物素材入口只接受 GET/POST，GET 可不带参数列出本主体的素材，也可按单个 `group=dh_<任务标识>` 查询本主体的组，POST 拒绝查询参数及不符合约定的登记数据。
 
 网关只接受上述固定路径，绝不把客户端提供的 URL 当作上游地址。客户端的
 `Authorization`、`X-Api-Key` 等凭据不会转发；服务端从
@@ -70,7 +70,7 @@ APIMart 请求内容仍在 CONNECT 内通过 TLS 加密。`https://` 代理需�
 
 相同 operation ID 只在同一认证主体、目标、请求正文及相关请求头都一致时
 共用持久回执；`GET /v1/provider-gateway/operations/<operation-id>` 可在断线后
-查询原结果（处理中返回 202）。没有回执或回执状态不明时仍禁止自动重提；
+查询原结果。仍有在途请求返回 202；已落盘但无法确认仍在执行时返回 409，找不到回执返回 404。没有回执或回执状态不明时仍禁止自动重提；
 网关升级前发生的请求无法追溯。已确认的 429 限流不保留回执，允许原有的有界重试。
 
 火山方舟和火山语音的鉴权凭据不能按名称混用。`XIAOXI_GATEWAY_VOLCENGINE_API_KEY`
@@ -88,19 +88,16 @@ APIMart 请求内容仍在 CONNECT 内通过 TLS 加密。`https://` 代理需�
 
 ## 初次部署和更新
 
-### 数字人口播套餐写稿额度（默认关闭）
+### 数字人口播写稿额度
 
-`XIAOXI_GATEWAY_NARRATION_SCRIPT_QUOTAS_JSON` 只在服务器配置，按已验证的 license ID 分配
-一个当前额度周期。例如 `{"license-example":{"periodId":"2026-10","startsAt":"2026-10-01T00:00:00Z","endsAt":"2026-11-01T00:00:00Z","limit":20}}`。
-未配置、周期未开始或已结束、额度耗尽都拒绝生成，没有客户端额度覆盖和付费兜底。
-更新额度或续期由运营明确配置；同一周期 ID 下调额度不清空已使用量，周期 ID 不应重复使用。
+写稿按已认证主体统计最近 24 小时的使用量。运营可用 `XIAOXI_GATEWAY_NARRATION_SCRIPT_DAILY_LIMIT` 调整服务端上限；达到上限时停止新写稿，客户端不能覆盖额度。
 
 两个固定路由均要求现有 Bearer 会话：
 
-- `GET /v1/provider-gateway/narration/script-quota` 返回 `{ok,quota:{status,periodId,startsAt,endsAt,limit,used,remaining}}`。
-  `status` 为 `available / exhausted / disabled / inactive / unavailable`；未配置时没有时间字段。
+- `GET /v1/provider-gateway/narration/script-quota` 返回 `{ok,quota:{status,periodId,windowSeconds,limit,used,remaining}}`。
+  `status` 为 `available / exhausted / unavailable`，分别表示可用、额度耗尽和服务不可用。
 - `POST /v1/provider-gateway/narration/script` 必须带 `X-Xiaoxi-Operation-Id`。
-  JSON 输入为 `{topic,productFacts,reference?:{platform,title,body,url}}`，只接受这些有界资料字段；
+  JSON 输入以 `topic`、`productFacts` 提供主题和产品资料；参考内容可由 `reference` 提供，也可用 `libraryId` 选择素材库条目。两者互斥，库条目不存在时在预占额度前返回 404。写稿模式与可选字段组合见 `service.py` 的 `_narration_script_input`；
   模型、提示词、受众和输出格式由服务端固定。返回 `{ok,operationId,title,script,emphasisPhrases,quota}`。
   文案长度仅作目标估计，用户确认后再配音，以实际音频时长为准。
 - 原操作通过现有 `GET /v1/provider-gateway/operations/{operationId}` 查询。

@@ -13,7 +13,8 @@ ENTRY = APP_ROOT / "desktop_entry.py"
 
 def test_workspace_automatically_recovers_original_task_without_new_purchase():
     template = (APP_ROOT / 'templates/workspace.html').read_text(encoding='utf-8')
-    poll = template[template.index('  async function pollAiRefineTask('):template.index('  async function generateAiHtmlV2(')]
+    words = template[template.index('  function plainWords('):template.index('  function showError(')]
+    poll = words + template[template.index('  async function pollAiRefineTask('):template.index('  async function generateAiHtmlV2(')]
     run = template[template.index('  async function runAiHtmlV2('):template.index('  async function handleAiRefineRunError(')]
     script = r'''
 const assert = require('node:assert/strict');
@@ -23,6 +24,7 @@ const vm = require('node:vm');
     let queries = 0, recoveries = 0, rendered = '', saved = 0;
     const context = {
       setTimeout: callback => callback(),
+      window: {}, renderAiRefineProgressBlocks() {},
       aiRefineModeBadge: () => 'test',
       AI_REFINE_NON_RETRYABLE_POLL_STATUSES: new Set([400,401,403,409]),
       AI_REFINE_TERMINAL_STATUSES: new Set(['success','failed','recovery_required','pricing_required']),
@@ -138,6 +140,12 @@ if phase == "archive":
         (task_dir / "_costs.json").write_text(json.dumps({"operations": {
             "image:1": {"status": "outcome_unknown", "reserved_cny": 0.14}}}), encoding="utf-8")
     ledger.write_text(json.dumps({"state": "outcome_unknown", "task_id": task_id}), encoding="utf-8")
+history_dir = pipeline_runner._OUTPUT_BASE / "v2_1700000000000_abcd"
+history_dir.mkdir(exist_ok=True)
+Image.effect_noise((420, 420), 80).convert("RGB").save(history_dir / "assembled.png")
+(history_dir / "_summary.json").write_text(json.dumps({"user_id": uid, "product": "历史样品",
+    "terminal_status": "success", "assembled_url": "/saved.png", "blocks": [
+        {"block_id": "detail", "success": True, "image_url": "/saved.png"}]}), encoding="utf-8")
 before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in task_dir.iterdir()}
 starts = []
 pipeline_runner._apply_safety_valve = lambda a, b: (a, b)
@@ -163,6 +171,18 @@ with sync_playwright() as pw:
         context.add_init_script("localStorage.setItem('xiaoxi.ai-refine-v2.active-task.v1', "
             "JSON.stringify({task_id:'old-unknown',status:'outcome_unknown'}));")
     page = context.new_page()
+    writes = []
+    def observe_write(req):
+        if req.method in ("GET", "HEAD", "OPTIONS"):
+            return
+        route = urlsplit(req.url).path
+        if route == "/api/ai-refine-v2/recover/" + task_id and req.post_data_json == {"query_only": True}:
+            return
+        writes.append((req.method, route))
+    page.on("request", observe_write)
+    purchase_requests = []
+    page.on("request", lambda req: purchase_requests.append(req.url) if req.method == "POST"
+            and urlsplit(req.url).path == "/api/ai-refine-v2/execute" else None)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(origin + "/")
@@ -171,6 +191,19 @@ with sync_playwright() as pw:
         assert "new-confirmed-task" not in page.locator("#ai_img_results").inner_text()
         assert page.evaluate("loadPersistedAiRefineTask()") is None
     assert not page.get_by_role("button", name="核对后归档并解除阻塞").count()
+    page.wait_for_function("!aiRefineBusy", timeout=45000)
+    page.locator(".workspace-menu summary").click()
+    page.get_by_text("我做过的详情图", exact=True).click()
+    row = page.locator("[data-history-open]").first
+    with page.expect_response(lambda r: r.url.endswith("/status/" + history_dir.name)) as hist:
+        row.click()
+    assert hist.value.ok
+    expect(page.locator("#detail_history_overlay")).to_be_hidden()
+    page.get_by_role("button", name="选择模板").click()
+    page.locator(".theme-card").last.click()
+    assert page.locator(".theme-card").last.evaluate("(card) => card.classList.contains('selected')")
+    page.get_by_role("button", name="编辑资料").click()
+    assert writes == [] and starts == [], (writes, starts)
     page.locator("#product_title_input").fill("全新产品")
     page.locator("#text_input").fill("全新产品资料，清洁宽度500mm")
     image = root / "new-product.png"
@@ -179,14 +212,59 @@ with sync_playwright() as pw:
     page.wait_for_function("productImageUrl !== ''")
     image_url = page.evaluate("productImageUrl")
     page.locator("#btn_ai_html_v2").click()
-    page.get_by_role("button", name="开始生成", exact=True).click()
+    assert not starts, "Opening or restoring the workspace must not start a purchase"
+    with page.expect_response(lambda response: response.url.endswith("/api/ai-refine-v2/execute")) as submitted:
+        page.get_by_role("button", name="开始生成", exact=True).click()
+    assert submitted.value.ok, submitted.value.text()
     # The customer's click starts the new task straight away, in both phases.
-    expect(page.locator("#ai_img_results")).to_contain_text("AI 精修没有完成", timeout=30000)
-    assert len(starts) == 1
+    expect(page.locator("#ai_img_results [data-ai-refine-retry]")).to_be_visible(timeout=30000)
+    assert len(purchase_requests) == len(starts) == 1, (phase, purchase_requests, starts, errors)
     assert starts[0]["product_title"] == "全新产品"
     assert starts[0]["product_text"] == "全新产品资料，清洁宽度500mm"
     assert page.evaluate("productImageUrl") == image_url
     assert not errors, errors
+    if phase == "restart":
+        from ai_refine_v2 import pricing
+        from ai_refine_v2.tests.test_pricing_boundary import quote
+        import app as application
+        application._get_gpt_image_key = lambda user: ("fixture", "test")
+        original = history_dir.name
+        (history_dir / "_summary.json").unlink()
+        (history_dir / "assembled.png").unlink()
+        pipeline_runner._atomic_write_json(history_dir / "_input.json", {"user_id": uid, "schema_mode": "v2"})
+        pipeline_runner._TASKS[original] = pipeline_runner.TaskState(task_id=original, user_id=uid, mode="real")
+        checkpoint = pipeline_runner._make_provider_checkpoint(history_dir, [{"block_id": "hero", "is_hero": True}], 1, schema_mode="v2")
+        journal = pricing.CostJournal(history_dir)
+        journal.set_plan(quote(), 1)
+        paid, downloads = [], []
+        url = "https://fixture.invalid/paid.png"
+        def generate(*args, lifecycle_callback, **kwargs):
+            paid.append("original")
+            lifecycle_callback({"event": "submitted", "provider_task_id": "original"})
+            return url
+        journal.image_call(quote(), generate, block_id="hero", lifecycle_callback=lambda event: checkpoint("hero", event))
+        def download(result_url, destination, **kwargs):
+            downloads.append(result_url)
+            if len(downloads) == 1:
+                raise OSError("fixture disconnected")
+            Image.effect_noise((600, 800), 40).convert("RGB").save(destination)
+            return "system"
+        pipeline_runner._download_image = download
+        def assemble(directory, blocks):
+            Image.effect_noise((600, 800), 40).convert("RGB").save(directory / "assembled.png")
+            return "/static/assembled.png"
+        pipeline_runner._run_assembler_v2 = assemble
+        pipeline_runner._TASKS.pop(original, None)
+        assert pipeline_runner._recover_task(original, "fixture")["status"] == "recovery_required"
+        pipeline_runner._TASKS.pop(original, None)
+        ledger.write_text(json.dumps({"state": "recovery_required", "task_id": original}), encoding="utf-8")
+        assert page.evaluate("id => openDetailHistoryTask({task_id:id})", original)
+        with page.expect_response(lambda r: r.url.endswith("/recover/" + original) and r.request.method == "POST") as recovery:
+            page.locator("#ai_img_results [data-ai-refine-retry]").click()
+        assert recovery.value.ok, recovery.value.text()
+        page.wait_for_function("!aiRefineBusy", timeout=30000)
+        assert original_status(original)["status"] == "success"
+        assert downloads == [url, url] and paid == ["original"] and len(starts) == 1
     browser.close()
 server.shutdown()
 assert before == {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in task_dir.iterdir()}

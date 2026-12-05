@@ -61,9 +61,4 @@ CONSTRAINTS.no_text        ← 永远加
 STYLE                      ← scene_pack.style (风格包)
 ```
 
-## 踩过的坑 (写进下版 prompt 前要修)
-
-1. **"transparent dome"** AI 会具象成金属圆柱 — 需加 `with glass reflection, NOT opaque metal`
-2. **"golden hour"** 水面会过度泛黄 — 加 `soft sunset, not over-saturated amber`
-3. **机器前端被水遮挡** — 加 `product fully visible above waterline, not submerged`
-4. **1024×1024** 边缘略糊 — 试 `2048×2048` 或 `16:9` (淘宝主图比例)
+样片的四处瑕疵和下一版拟试的提示词见[相似度评分记录](similarity_scoring.md)。

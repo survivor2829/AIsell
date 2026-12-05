@@ -412,7 +412,12 @@ def test_restart_finds_gateway_receipt_without_reupload_or_resubmit(task, monkey
     monkeypatch.setattr(adapter, "_open_apimart", receipt)
     poll = Mock(return_value="https://example.invalid/paid.jpg")
     monkeypatch.setattr(adapter, "poll_image_task", poll)
+    downloads = []
     def download(url, destination, **kwargs):
+        if url:
+            downloads.append(url)
+            if len(downloads) == 1:
+                raise OSError("fixture: first download disconnected")
         Image.effect_noise((600, 800), 40).convert("RGB").save(destination)
         return "system"
     monkeypatch.setattr(runner, "_download_image", download)
@@ -421,6 +426,11 @@ def test_restart_finds_gateway_receipt_without_reupload_or_resubmit(task, monkey
         return "/static/assembled.png"
     monkeypatch.setattr(runner, "_run_assembler_v2", assemble)
     state = runner._recover_task(task.name, "secret")
+    if receipt_status == 200:
+        assert state["status"] == "recovery_required"
+        runner._TASKS.clear()
+        state = runner._recover_task(task.name, "secret")
+        assert downloads == ["https://example.invalid/paid.jpg"] * 2
     if receipt_status == "missing":
         # The gateway never had it: nothing was bought, no new purchase happens by itself, and the screen can be made again.
         operation = ledger.load()["operations"]["image:1"]

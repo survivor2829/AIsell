@@ -499,15 +499,40 @@ class NarratedProductionTests(unittest.TestCase):
         self.assertEqual(2, sum(kind == 'render' for kind, _ in self.events))
 
     def test_unknown_outcome_is_retained_without_automatic_resubmission(self):
+        from hashlib import sha256
         self.failure = 'auto_mix_tts_outcome_unknown'
-        result = self.run_selection(self.request(first_count=1))
+        request = self.request(first_count=1)
+        request['selections'].reverse()
+        source = self.domain.d.data_dir / 'generated' / 'finished.mp4'
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(b'completed local media fixture')
+        with patch.object(self.domain.d, '_generated_row', return_value={'status': 'completed', 'output_path': str(source)}), \
+                patch.object(NarratedBatchDomain, '_export_completed_candidates', export_completed):
+            result = self.run_selection(request)
         self.assertEqual('outcome_unknown', result['status'])
-        self.assertEqual('outcome_unknown', result['production_jobs'][0]['status'])
-        self.assertEqual(1, sum(kind == 'render' for kind, _ in self.events))
+        self.assertCountEqual(['outcome_unknown', 'completed'], [job['status'] for job in result['production_jobs']])
+        batch_id = self.batch['batch_id']
+        state = self.domain._load(batch_id)
+        completed_id = self.options[1]['candidate_id']
+        saved = state['_exported_candidates'][completed_id]
+        target = output_folder(self.domain, state) / saved['file']
+        digest = sha256(source.read_bytes()).digest()
+        self.assertEqual(digest, sha256(target.read_bytes()).digest())
+        calls = self.events.copy()
+        self.assertEqual(2, sum(kind == 'render' for kind, _ in calls))
+        owner = self.fixture.fixture
+        service_class = type(owner.service)
+        owner.service.close()
+        owner.service = service_class(owner.root, creative_analyzer=self.fixture.analyzer,
+                                      creative_renderer=self.fixture.renderer, start_background_jobs=False)
         with self.assertRaises(ContentEngineError) as error:
-            self.s.continue_narrated_batch(self.batch['batch_id'])
+            owner.service.continue_narrated_batch(batch_id)
         self.assertEqual('narrated_planning_outcome_unknown', error.exception.code)
-        self.assertEqual(1, sum(kind == 'render' for kind, _ in self.events))
+        recovered = owner.service._narrated_batches()._load(batch_id)
+        self.assertEqual(saved, recovered['_exported_candidates'][completed_id])
+        self.assertEqual(state['production_jobs'], recovered['production_jobs'])
+        self.assertEqual(digest, sha256(target.read_bytes()).digest())
+        self.assertEqual(calls, self.events)
 
     def test_explicit_voice_recovery_invalidates_only_unresolved_voice_steps(self):
         queued = self.s.confirm_narrated_script(self.request(first_count=1))

@@ -10,7 +10,7 @@ const { verifyManifest, compareVersions } = require("../shared/cloud-contract.cj
 const { registerCloudMaintenanceIpc } = require("./cloud-maintenance-ipc.cjs");
 const { createPreloadApis } = require("./preload-api.cjs");
 const { LEGACY_COMPONENTS: COMPONENTS } = require("../shared/component-contract.cjs");
-const { releaseNotes, matchingReleaseNotes, bundledAnnouncements, releaseHistory } = require("../shared/customer-release-notes.cjs");
+const { releaseNotes, matchingReleaseNotes, bundledAnnouncements, releaseHistory, isReleaseMinute } = require("../shared/customer-release-notes.cjs");
 
 async function checkBundledAnnouncements(rootDir, config, manifest, sign) {
   const dir = path.join(rootDir, "bundled-announcements");
@@ -18,18 +18,21 @@ async function checkBundledAnnouncements(rootDir, config, manifest, sign) {
   assert.throws(() => releaseNotes("999.999.999"), /缺少具体更新公告/);
   assert.throws(() => matchingReleaseNotes(version, "修复与体验改进"), /不一致/);
   assert.equal(matchingReleaseNotes(version, releaseNotes(version).replace(/\n/g, "\r\n")), releaseNotes(version));
-  let controller = createCloudMaintenance({ rootDir: dir, config: { ...config, enabled: false }, version });
+  let controller = createCloudMaintenance({ rootDir: dir, config: { ...config, enabled: false }, version, canInstall: () => true });
   assert.equal(controller.status().announcements[0].notes, releaseNotes(version));
   assert.equal(controller.status().stage, "disabled");
+  assert.equal(await controller.prepareInstall(), null, "bundled notes alone cannot authorize installation");
   const bundledVersions = bundledAnnouncements(version).map(entry => entry.version);
   const previousVersion = Object.keys(require("../shared/customer-release-notes.json"))
     .filter(candidate => compareVersions(candidate, version) < 0).sort((a, b) => compareVersions(b, a))[0];
   assert.ok(previousVersion && bundledVersions.includes(previousVersion), "A skipped recent release is still explained after a full upgrade");
   assert.deepEqual(bundledAnnouncements("1.1.0").map(entry => entry.version), ["1.1.0"], "Do not show future bundled releases");
-  const packageVersion = require("../../package.json").version;
-  assert.match(String(require("../shared/customer-release-dates.json")[packageVersion]), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/, "add the release date and time to customer-release-dates.json when bumping the version");
-  const history = releaseHistory(packageVersion);
-  assert.equal(history[0].version, packageVersion, "the history starts at the installed version");
+  assert.ok(isReleaseMinute(require("../shared/customer-release-dates.json")[version]), "the current release needs a valid Beijing calendar date and minute");
+  assert.equal(isReleaseMinute("2100-02-29 09:00"), false);
+  assert.equal(isReleaseMinute("2026-12-05 24:00"), false);
+  assert.equal(isReleaseMinute("2000-02-29 09:00"), true);
+  const history = releaseHistory(version);
+  assert.equal(history[0].version, version, "the history starts at the installed version");
   assert.equal(history.at(-1).version, "0.1.0", "and reaches back to the very first one");
   const bundledUnread = controller.status().unreadAnnouncements;
   assert.ok(bundledUnread > 1, "the bundled history fixture must include multiple unread versions");
@@ -162,6 +165,8 @@ async function checkAnnouncements(rootDir, config, manifest, sign, bytes) {
     latest = { ...sign({ ...manifest, sequence: 12 }), signature: "invalid" };
     await controller.refreshAnnouncements();
     assert.equal(controller.status().announcements.length, 2, "Invalid signatures cannot enter the cache");
+    assert.equal(await controller.prepareInstall(), null, "announcement history alone cannot authorize installation");
+    assert.equal(downloads, 0);
     const rename = fs.renameSync;
     try {
       fs.renameSync = (source, destination) => {
@@ -518,11 +523,11 @@ async function main() {
     }
     controller.setConsent(true);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    logger.event("auto_reply", "send.failed", { code: "visual_send_outcome_unknown", message: "private customer", apiKey: ["sk", "PRIVATEKEY123"].join("-"), filePath: "C:/Users/private", receipt_code: "outcome_unknown" }, { level: "error", code: "visual_send_outcome_unknown" });
+    logger.event("auto_reply", "send.failed", { code: "visual_send_outcome_unknown", message: "private customer", apiKey: ["sk", "PRIVATEKEY123"].join("-"), filePath: "C:/Users/private", stack: "stack-fixture", contacts: ["contact-fixture"], screenshot: "image-fixture", asset: "asset-fixture", receipt_code: "outcome_unknown" }, { level: "error", code: "visual_send_outcome_unknown" });
     await controller.flush();
     const serialized = JSON.stringify(posts);
     assert.ok(serialized.includes("visual_send_outcome_unknown"));
-    for (const forbidden of ["private customer", "PRIVATEKEY", "C:/Users", "message_ref", "filePath"]) assert.ok(!serialized.includes(forbidden), forbidden);
+    for (const forbidden of ["private customer", "PRIVATEKEY", "C:/Users", "message_ref", "filePath", "stack-fixture", "contact-fixture", "image-fixture", "asset-fixture"]) assert.ok(!serialized.includes(forbidden), forbidden);
     offline = true;
     logger.event("app", "network.failed", {}, { level: "error", code: "network_failed" });
     await controller.flush();

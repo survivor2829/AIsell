@@ -300,6 +300,7 @@ async function run() {
   const CREW_SYSTEM = /^你是(?:商用清洁设备的产品分析师|拍摄前的场地勘察|视频开拍前的风险审查)/u;
   const isDirect = (p) => p.route === ai.DIRECTOR_ROUTE && !/视频质检员/u.test(p.body.messages[0].content) && !CREW_SYSTEM.test(p.body.messages[0].content);
   const imageTasks = new Map();
+  let directorReceipt, directorRecovered = false;
   const running = () => [...videoTasks.values()].filter((task) => task.status === 'running').length;
   const provider = {
     imageUploadBody: (file) => ({ body: Buffer.from(path.basename(file)), headers: {} }), nodeOf: (p) => p?.output || p, taskIdOf,
@@ -327,7 +328,12 @@ async function run() {
           const count = (text.match(/第\d+镜｜/gu) || []).length, plan = { shots: Array.from({ length: count }, (_, i) => ({ index: i, title: `镜${i + 1}`, caption: '', pointId: i === 1 ? 'lift' : 'x' })) };
           const answer = JSON.parse(direction(plan));
           if (!/上一次的结果不合格/u.test(text)) answer.shots[0].prompt += '地上的污水被吸走。';
-          return { choices: [{ message: { content: JSON.stringify(answer) } }] };
+          const response = { choices: [{ message: { content: JSON.stringify(answer) } }] };
+          if (!directorReceipt) {
+            directorReceipt = { id: request.operationId, response };
+            throw Object.assign(new Error('director reply lost'), { outcomeUnknown: true });
+          }
+          return response;
         }
         if (route.endsWith('/uploads/images')) return { url: 'https://fixture.example/product.png' };
         if (route.includes('/images/')) { const task_id = `img_${posts.length}`; imageTasks.set(task_id, request.body.prompt); return { task_id }; }
@@ -335,6 +341,9 @@ async function run() {
         videoTasks.set(task_id, { status: 'running', polls: 0, prompt: request.body.input.prompt, fail: failNextVideo }); failNextVideo = false;
         maxRunning = Math.max(maxRunning, running());
         return { output: { task_id } };
+      }
+      if (directorReceipt && route === `/operations/${directorReceipt.id}`) {
+        directorRecovered = true; return directorReceipt.response;
       }
       const task_id = route.split('/').pop().split('?')[0];
       if (route.startsWith('/bailian/')) {
@@ -352,7 +361,8 @@ async function run() {
   };
   let rendered = null;
     const settled = []; let openRuns = [];
-  const service = createProductVideoService({ rootDir: root, provider, pollMs: 1, readPrices: async () => prices(),
+  let priceOffline = false;
+  const service = createProductVideoService({ rootDir: root, provider, pollMs: 1, readPrices: async () => { if (priceOffline) throw new Error('fixture-price-offline'); return prices(); },
     gatewayClient: { settleBillingJob: (job, outcome) => settled.push(`${job} ${outcome}`), unsettledBillingJobs: () => openRuns, isEnabled: () => true, initialize: async () => ({ ready: true, capabilities: { apimart: true, bailian: true, bailian_video: true } }) },
     mediaTools: {
       referenceJpeg: async ({ source, destination }) => fs.writeFileSync(destination, fs.readFileSync(source)),
@@ -393,6 +403,12 @@ async function run() {
     assert.equal(draft.realPipeline, true); assert.equal(draft.plan.shots.length, 4);
     assert.equal(draft.etaSeconds, null, 'a draft has no countdown');
     failVideo = '自己乘电梯'; throttleOnce = true; failSheetOnce = true;
+    priceOffline = true;
+    const beforeOffline = posts.length;
+    await assert.rejects(service.start(draft.id));
+    assert.equal(service.get(draft.id).status, 'draft');
+    assert.equal(posts.length, beforeOffline);
+    priceOffline = false;
     await service.start(draft.id);
     let failed = await until(draft.id, (t) => t.status === 'needs_attention');
     assert.equal(failed.errorCode, 'product_video_image_failed'); assert.match(failed.error, /定妆照没有画成/u);
@@ -447,9 +463,14 @@ async function run() {
     videoTasks.set('v_recovered', { status: 'running', polls: 0, prompt: '' });
     paused = await until(second.id, (t) => t.status === 'needs_attention');
     assert.equal(paused.errorCode, 'product_video_caption_too_long'); assert.equal(paused.retryLabel, '重新合成');
+    const savedShots = () => JSON.parse(fs.readFileSync(fixedFile)).shots.map(
+      shot => [shot.providerTaskId, fs.readFileSync(path.join(root, shot.file)).toString('base64')]);
+    const originals = savedShots(), paidCount = posts.length;
     await service.retryShot(second.id);
     const done = await until(second.id, (t) => t.status === 'completed');
     assert.equal(posts.filter((p) => p.route.includes('/asr/')).length, 0, 'no speech recognition is ever bought');
+    assert.deepEqual(savedShots(), originals);
+    assert.equal(posts.length, paidCount);
     assert.ok(done.canExport);
     // A video planned before the 定妆照 step (no plan.sheet) runs as it did: no 定妆照, no waiting.
     const legacy = await legacyCreate({ ...base, durationSeconds: 15, style: 'real', imageId: front.id, pointIds: ['wide'] });
@@ -671,6 +692,7 @@ async function run() {
     riskCalls = 0; await service.start(r4.id);
     await until(r4.id, (t) => t.status === 'awaiting_sheet'); await service.confirmSheet(r4.id);
     let r4Task = await until(r4.id, (t) => t.status === 'awaiting_scene');
+    assert.equal(directorRecovered, true);
     const plates = () => r4Posts().filter((p) => p.route.includes('/images/generations') && /人眼高度用手机随手拍的真实现场照片，竖版9:16，不是效果图/u.test(p.body.prompt));
     assert.equal(r4Task.statusLabel, '请确认场景'); assert.equal(r4Task.sceneRedosLeft, 2); assert.equal(r4Task.etaSeconds, null);
     assert.equal(plates().length, 1); assert.ok(r4Posts().filter(isDirect).every((p) => /用手机随手拍下的真实作业片段/u.test(p.body.messages[0].content)));

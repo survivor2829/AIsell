@@ -1,5 +1,5 @@
 const { randomUUID } = require('node:crypto');
-const { assertKeys, fail } = require('./digital-human-provider.cjs');
+const { assertKeys, cleanMessage, fail } = require('./digital-human-provider.cjs');
 const { createNarrationBrowser } = require('./narration-browser.cjs');
 
 // Fixed, read-only browser bridge protocol (OpenCLI 1.8.8). No CLI execution,
@@ -11,6 +11,14 @@ const PLATFORMS = {
 function sourceUrl(value, platform) {
   const url = new URL(value);
   if (url.protocol !== 'https:' || url.username || url.password || url.port || !PLATFORMS[platform]?.hosts.includes(url.hostname)) throw fail('reference_source_url', '请选择抖音或小红书的官方内容链接，解析不了时可以直接粘贴文案。');
+  return url.href;
+}
+function publicSourceUrl(value) {
+  if (!value) return value;
+  if (typeof value !== 'string' || !URL.canParse(value)) return '';
+  const url = new URL(value);
+  if (!url.searchParams.has('xsec_token')) return value;
+  url.searchParams.delete('xsec_token');
   return url.href;
 }
 function validateReference(value) {
@@ -52,6 +60,18 @@ function extractPage(detail) {
 function createNarrationSources({ fetchImpl = global.fetch } = {}) {
   const browser = createNarrationBrowser(PLATFORMS);
   const sessions = Object.fromEntries(Object.keys(PLATFORMS).map((key) => [key, `xiaoxi-narration-${key}-${randomUUID()}`]));
+  // Keep navigation credentials in this source session, indexed by the URL the renderer sees.
+  const signedLinks = new Map();
+  function publicLink(original) {
+    const visible = publicSourceUrl(original);
+    if (visible && visible !== original) {
+      signedLinks.delete(visible);
+      signedLinks.set(visible, original);
+      if (signedLinks.size > 300) signedLinks.delete(signedLinks.keys().next().value);
+    }
+    return visible;
+  }
+  const navigationLink = url => signedLinks.get(url) ?? url;
   let busy = false;
   async function request(route, body) {
     const response = await fetchImpl(`http://127.0.0.1:19825${route}`, { method: body ? 'POST' : 'GET', headers: { 'X-OpenCLI': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(body ? 25000 : 2000) });
@@ -83,7 +103,7 @@ function createNarrationSources({ fetchImpl = global.fetch } = {}) {
     } else data = await browser.visit(platform, url, code);
     if (data?.blocked) throw Error(data.blocked);
     if (!Array.isArray(data?.items)) throw Error('平台页面结构未识别，可粘贴文案继续。');
-    return data.items.map((item) => validateReference({ ...item, url: sourceUrl(item.url, platform), platform, collectedAt: new Date().toISOString(), provenance: detail ? '平台笔记正文或视频说明，非完整语音转写' : '平台页面可见内容' }));
+    return data.items.map((item) => validateReference({ ...item, url: publicLink(sourceUrl(item.url, platform)), platform, collectedAt: new Date().toISOString(), provenance: detail ? '平台笔记正文或视频说明，非完整语音转写' : '平台页面可见内容' }));
   }
   async function connect(input) {
     assertKeys(input, ['platform']); if (!PLATFORMS[input.platform]) throw Error('请选择平台。');
@@ -106,7 +126,7 @@ function createNarrationSources({ fetchImpl = global.fetch } = {}) {
           const recent = relevant.filter((r) => r.publishedAt && Date.parse(r.publishedAt) <= Date.now() && Date.now() - Date.parse(r.publishedAt) <= days * 86400000);
           recent.sort((a, b) => (b.metrics.likes ?? -1) - (a.metrics.likes ?? -1));
           return { platform, name: p.name, status: rows.length ? '已读取' : '未读到内容，可能需要登录或页面适配', items: recent, unverified: relevant.filter((r) => !r.publishedAt), message: '同平台、同时间范围按已取得的点赞数比较；未知指标不计入排名。' };
-        } catch (error) { return { platform, name: p.name, status: '待连接或核实', message: error.message, items: [], unverified: [] }; }
+        } catch (error) { return { platform, name: p.name, status: '待连接或核实', message: cleanMessage(error.message), items: [], unverified: [] }; }
       }));
       return { days, groups, suggest90Days: days === 30 && groups.every((group) => !group.items.length) };
     } finally { busy = false; }
@@ -114,8 +134,8 @@ function createNarrationSources({ fetchImpl = global.fetch } = {}) {
   async function read(input) {
     assertKeys(input, ['platform', 'url']); const url = sourceUrl(input.url, input.platform);
     if (busy) throw Error('正在查询，请稍后读取正文。'); busy = true;
-    try { const rows = await visit(input.platform, url, true); if (!rows[0]?.body) throw Error('未读到笔记正文或视频说明，可以直接粘贴参考文案。'); return rows[0]; } finally { busy = false; }
+    try { const rows = await visit(input.platform, sourceUrl(navigationLink(url), input.platform), true); if (!rows[0]?.body) throw Error('未读到笔记正文或视频说明，可以直接粘贴参考文案。'); return rows[0]; } finally { busy = false; }
   }
-  return { status, connect, search, read, validateReference, close: browser.close };
+  return { status, connect, search, read, validateReference, publicLink, navigationLink, close() { signedLinks.clear(); return browser.close(); } };
 }
-module.exports = { createNarrationSources, validateReference };
+module.exports = { createNarrationSources, validateReference, publicSourceUrl };

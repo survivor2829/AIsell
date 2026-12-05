@@ -141,14 +141,17 @@ function createBailianPriceReader({ fetchText, fetch: fetchImpl } = {}) {
     return pending;
   };
 }
-function parsePrices(video, image, now = Date.now()) {
+function legacyResolution(plan) {
+  return plan.sourceResolution || ((plan.pipelineVersion ?? 1) === 1 ? '1080p' : '480p');
+}
+function parsePrices(video, image, now = Date.now(), resolution = '480p') {
   const v = video?.data, i = image?.data;
-  const videoUsdPerSecond = Number(v?.resolution_prices?.['480P']);
+  const videoUsdPerSecond = Number(v?.resolution_prices?.[resolution.toUpperCase()]);
   const imageUsd = Number(i?.resolution_prices?.['1K']);
   if (!video?.success || !image?.success || !(videoUsdPerSecond > 0) || !(imageUsd > 0)) throw fail('product_video_price_unavailable', '未取得完整生成报价，暂不提交付费请求。');
   const advertised = (value, maximum) => Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) <= maximum ? Number(value) : maximum;
-  return { ready: true, videoUsdPerSecond, imageUsd,
-    estimatedVideoUsdPerSecond: advertised(v.resolution_paid_prices?.['480P'], videoUsdPerSecond),
+  return { ready: true, resolution, videoUsdPerSecond, imageUsd,
+    estimatedVideoUsdPerSecond: advertised(v.resolution_paid_prices?.[resolution.toUpperCase()], videoUsdPerSecond),
     estimatedImageUsd: advertised(i.resolution_paid_prices?.['1K'], imageUsd),
     fxCnyPerUsd: 8, fxNote: '预算折算汇率，非实时外汇或人民币账单',
     // ASR provider does not return a per-request bill. Retain this whole conservative
@@ -212,7 +215,7 @@ function createPriceReader({ fetchJson, fetchText, fetch: fetchImpl, gatewayClie
   return async function prices(plan = { pipelineVersion: 3 }) {
     // 无人实拍 (6) uses the same Wan3 sound video and picture prices as the 剧情版.
     const story = plan.pipelineVersion === 5 || plan.pipelineVersion === 6, direct = plan.pipelineVersion === 4, official = plan.pipelineVersion >= 3;
-    const key = story ? 'story' : direct ? DIRECT_MODEL : official ? MODEL : 'legacy';
+    const key = story ? 'story' : direct ? DIRECT_MODEL : official ? MODEL : legacyResolution(plan);
     if (validPrices(cache.get(key))) return cache.get(key);
     if (!pending.has(key)) pending.set(key, (story
       ? Promise.all([text(DIRECT_PRICE_SOURCE), readImagePrice(STORY_IMAGE_MODEL)]).then(([videoDocument, image]) => {
@@ -242,7 +245,7 @@ function createPriceReader({ fetchJson, fetchText, fetch: fetchImpl, gatewayClie
           audioReserveCny: 2, asrReserveCny: 1, asrCnyPerMinute: ASR_REFERENCE.cnyPerHour / 60, asrReference: ASR_REFERENCE,
           source: [...video.source, PRICE_ORIGIN + 'gpt-image-2', ASR_REFERENCE.source] };
       })
-      : Promise.all([read(PRICE_ORIGIN + 'seedance-2.5'), readImagePrice()]).then(([video, image]) => parsePrices(video, image)))
+      : Promise.all([read(PRICE_ORIGIN + 'seedance-2.5'), readImagePrice()]).then(([video, image]) => parsePrices(video, image, Date.now(), key)))
       .then((value) => { cache.set(key, value); return value; }).finally(() => { pending.delete(key); }));
     return pending.get(key);
   };
@@ -302,7 +305,7 @@ function quotePlan(plan, prices, budgetCny) {
       source: prices.source, checkedAt: prices.checkedAt, fxCnyPerUsd: prices.fxCnyPerUsd,
       note: `${plan.pipelineVersion === 4 ? '原图直出，不另收场景首帧生成费用。' : '首帧美元费用保守折算。'}视频按官方标价；声音准备与识别为预留，实际账单另行核对。` };
   }
-  if (prices.provider === 'bailian') return { ready: false, budgetCny, message: '旧任务须沿用原供应商报价，不能替换为阿里单价。' };
+  if (prices.provider === 'bailian' || (prices.resolution || '480p') !== legacyResolution(plan)) return { ready: false, budgetCny, message: '旧任务须沿用原供应商报价，不能替换为阿里单价。' };
   const estimatedCny = round((seconds * prices.estimatedVideoUsdPerSecond + count * prices.estimatedImageUsd) * prices.fxCnyPerUsd + (count ? prices.asrReserveCny : 0));
   const maximumCny = round(plan.shots.reduce((sum, shot) => sum + round(shot.seconds * prices.videoUsdPerSecond * prices.fxCnyPerUsd), 0) + count * round(prices.imageUsd * prices.fxCnyPerUsd) + (count ? prices.asrReserveCny : 0));
   return { ready: true, estimatedCny, maximumCny, reservedCny: 0, actualCny: 0, pendingCny: 0, budgetCny,
@@ -346,4 +349,4 @@ function createCoverPriceReader({ fetchJson, fetch: fetchImpl, gatewayClient } =
     return pending;
   };
 }
-module.exports = { KEYFRAME_REDRAWS, DIRECTOR_RESERVE_CNY, CREW_RESERVE_CALLS, crewReserveCalls, readText, parseDirectVideoPrices, STORY_IMAGE_MODEL, storyImagePrice, validStoryPrices, createCoverPriceReader, parseCoverPrice, createPriceReader, parsePrices, validPrices, quotePlan, round, createBailianPriceReader, parseBailianPrices, parseDirectPrices, validBailianPrices, createReferencePriceReader };
+module.exports = { legacyResolution, KEYFRAME_REDRAWS, DIRECTOR_RESERVE_CNY, CREW_RESERVE_CALLS, crewReserveCalls, readText, parseDirectVideoPrices, STORY_IMAGE_MODEL, storyImagePrice, validStoryPrices, createCoverPriceReader, parseCoverPrice, createPriceReader, parsePrices, validPrices, quotePlan, round, createBailianPriceReader, parseBailianPrices, parseDirectPrices, validBailianPrices, createReferencePriceReader };

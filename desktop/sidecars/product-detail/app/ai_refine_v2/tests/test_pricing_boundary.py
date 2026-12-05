@@ -59,7 +59,11 @@ def test_planner_usage_and_images_are_estimates_not_bills(tmp_path, monkeypatch)
     ledger = pricing.CostJournal(tmp_path)
     ledger.planner_call(quote(), {"messages": [], "max_tokens": 600}, "key")
     ledger.set_plan(quote(), 2)
-    ledger.image_call(quote(), lambda *a, **kw: "https://result.invalid/image", "prompt")
+    def submit(*args, **kwargs):
+        assert ledger.load()["image_count"] == 2
+        assert ledger.summary()["reserved_cny"] == quote()["image_unit_cny"]
+        return "https://result.invalid/image"
+    ledger.image_call(quote(), submit, "prompt")
     summary = ledger.summary()
     assert summary["pending_bill_cny"] > 1.6872
     assert summary["actual_cny"] is None and summary["reserved_cny"] == 0

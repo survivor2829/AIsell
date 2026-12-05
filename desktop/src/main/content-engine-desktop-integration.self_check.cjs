@@ -531,14 +531,42 @@ async function assertPreloadContract() {
 }
 
 function assertPreloadExposure() {
-  for (const filename of ["src/main/preload.cjs", "src/main/preload.dev.cjs"]) {
-    const source = read(filename);
-    assert.match(
-      source,
-      /exposeInMainWorld\("xiaoxiContent", apis\.content\)/,
-      `${filename} must expose the same content bridge`
-    );
+  const invoked = [];
+  function loadBridge(filename) {
+    const bridge = new Map();
+    const preload = path.join(__dirname, filename);
+    const localRequire = require("node:module").createRequire(preload);
+    const electron = {
+      contextBridge: { exposeInMainWorld: (name, api) => bridge.set(name, api) },
+      ipcRenderer: { invoke: channel => { invoked.push(channel); } }
+    };
+    require("node:vm").runInNewContext(fs.readFileSync(preload, "utf8"), {
+      require: id => id === "electron" ? electron : localRequire(id)
+    }, { filename: preload });
+    return bridge;
   }
+  const customer = loadBridge("preload.cjs"), development = loadBridge("preload.dev.cjs");
+  const content = customer.get("xiaoxiContent"), devContent = development.get("xiaoxiContent");
+  assert.deepEqual(Object.keys(content).sort(), Object.keys(devContent).sort());
+  for (const [name, group] of Object.entries(devContent)) {
+    if (name !== "settings" && typeof group === "object")
+      assert.deepEqual(Object.keys(content[name]).sort(), Object.keys(group).sort(), name);
+  }
+  for (const key of ["xiaoxiDeepSeekApi", "xiaoxiProductDetailAiSettings"])
+    assert.deepEqual(Object.keys(customer.get(key)), ["status"]);
+  assert.deepEqual(Object.keys(content.settings).sort(), ["status", "volcengineTtsStatus", "volcengineArkStatus",
+    "volcengineAsrStatus", "bailianKeyStatus", "chooseCacheDirectory", "updateCacheLimit"].sort());
+  function checkSurface(api, owner) {
+    for (const [key, value] of Object.entries(api)) {
+      if (key === "invoke") {
+        value("fixture-invalid-action");
+        assert.ok(["geo:invoke", "map-acquisition:invoke"].includes(invoked.pop()), owner);
+      }
+      assert.ok(!["ipcRenderer", "sendSync", "require", "readFileSync", "writeFileSync", "execFile", "spawn"].includes(key), owner + "." + key);
+      if (value && typeof value === "object") checkSurface(value, owner + "." + key);
+    }
+  }
+  for (const [name, api] of customer) checkSurface(api, name);
 }
 
 function assertRendererWorkflow() {

@@ -567,6 +567,15 @@ async function main() {
     const temporaryClient = createDeepSeekClient({ keyStore: store, fetchImpl: async () => ({ ok: false, status: temporaryResponse.status, json: async () => temporaryResponse.body }) });
     await assert.rejects(() => temporaryClient.reply(retryInput), (error) => error.code === temporaryResponse.code);
   }
+  for (const status of [409, 503]) {
+    const gatewayClient = { isReady: () => true, status: () => ({ capabilities: { deepseek: true } }),
+      requestHeaders: () => ({}), url: route => route, fetch: async (_, request) => {
+        assert.equal(request.headers["X-Xiaoxi-Operation-Id"], "paid-story");
+        return { ok: false, status, json: async () => ({ error: "operation_outcome_unknown" }) };
+      } };
+    await assert.rejects(createDeepSeekClient({ gatewayClient }).videoStory({ system: "fixture", user: "fixture", operationId: "paid-story" }),
+      error => error.outcomeUnknown === true);
+  }
   const rejectedRequestClient = createDeepSeekClient({ keyStore: store, fetchImpl: async () => ({ ok: false, status: 400, json: async () => ({ error: "invalid request" }) }) });
   await assert.rejects(() => rejectedRequestClient.reply(retryInput), (error) => error.code === "AI_REQUEST_REJECTED");
   const balanceClient = createDeepSeekClient({ keyStore: store, fetchImpl: async () => ({ ok: false, status: 402, json: async () => ({}) }) });

@@ -69,7 +69,7 @@
 | 1 | 透明圆顶 → 金属圆柱 | `CRITICAL: transparent acrylic dome must stay transparent with glass reflection, NOT opaque metal` |
 | 2 | 水面过度泛黄 | `soft sunset, not over-saturated amber` |
 | 3 | 机器前端被水遮挡 | `product fully visible above waterline, not submerged` |
-| 4 | 边缘略糊 | 试 `size=2048x2048` 或 `16:9` |
+| 4 | 1024×1024 样片边缘略糊 | 试 `size=2048x2048` 或淘宝主图比例 `16:9` |
 
 ## 诚实度自检
 
