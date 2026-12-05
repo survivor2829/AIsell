@@ -638,8 +638,8 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
 // delete is refused without it. Never throws. Returns { ok, deleted, outcomeUnknown, stage, reason }.
 async function deleteWechatContact(contact, options = {}) {
   let committing = false;
-  const readFriendState = async () => {
-    try { return await options.readFriendState?.(); } catch { return null; }
+  const readFriendState = async deadline => {
+    try { return await options.readFriendState?.(deadline); } catch { return null; }
   };
   try {
     const before = options.confirm ? await readFriendState() : null;
@@ -648,16 +648,15 @@ async function deleteWechatContact(contact, options = {}) {
     // The confirm can close before WeChat commits the contact change to its database.
     const deadline = performance.now() + 3000;
     const wait = options.waitForFriendReadback || (ms => new Promise(resolve => setTimeout(resolve, ms)));
-    let after = await readFriendState();
-    if (!after) return result;
+    let after = await readFriendState(deadline);
     while (after === "friend" && !options.stopped?.()) {
       const remaining = deadline - performance.now();
       if (remaining <= 0) break;
       await wait(Math.min(250, remaining));
-      if (options.stopped?.()) break;
-      after = await readFriendState();
+      if (options.stopped?.() || performance.now() >= deadline) break;
+      after = await readFriendState(deadline);
     }
-    if (after === "not_friend") return { ...result, ok: true, deleted: true, outcomeUnknown: false, stage: "verify", reason: "", verificationMode: "wechat_contact_db" };
+    if (after === "not_friend" && performance.now() <= deadline) return { ...result, ok: true, deleted: true, outcomeUnknown: false, stage: "verify", reason: "", verificationMode: "wechat_contact_db" };
     return { ...result, ok: false, deleted: false, outcomeUnknown: true, stage: "verify", reason: "delete_outcome_unknown" };
   }
   catch (error) {

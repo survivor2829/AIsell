@@ -467,6 +467,9 @@ function checkLabelReading(script) {
   assert.equal(delayedReceipt.calls.filter(call => call === "visual:commit").length, 1, "only the readback, never the click, is repeated");
   const unchanged = await run({ options: { visualOnly: true, readFriendState: states("friend", "friend") } });
   assert.equal(unchanged.result.outcomeUnknown, true, "a visible success cannot override a fresh exact friend record");
+  const unavailable = await run({ options: { visualOnly: true, readFriendState: states("friend", null) } });
+  assert.deepEqual([unavailable.result.deleted, unavailable.result.outcomeUnknown], [false, true],
+    "losing the account-bound readback after the click must not confirm deletion");
   const noTransition = await run({ commit: { outcomeUnknown: true, confirm_handled: true, stage: "verify" },
     options: { visualOnly: true, readFriendState: states("not_friend", "not_friend") } });
   assert.equal(noTransition.result.outcomeUnknown, true, "an already absent friendship cannot confirm this click");

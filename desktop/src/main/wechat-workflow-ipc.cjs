@@ -388,10 +388,12 @@ function registerWechatWorkflowIpc(options) {
         } catch { /* optional */ }
         const [contact, deleteOptions = {}] = args;
         const eyes = options.wechatEyes && typeof options.wechatEyes.deleteStep === "function" ? options.wechatEyes : null;
-        const readFriendState = typeof options.readCleanupFriendState === "function" ? async () => {
+        const readFriendState = typeof options.readCleanupFriendState === "function" ? async (deadline) => {
           const state = await options.readCleanupFriendState(contact);
           if (!state) return null;
-          const live = await options.verifyLiveAccount(currentAccount);
+          const timeout = deadline === undefined ? undefined : Math.floor(deadline - performance.now());
+          if (timeout !== undefined && timeout <= 0) return null;
+          const live = await options.verifyLiveAccount(currentAccount, timeout);
           return live?.ok === true ? state : null;
         } : undefined;
         return options.deleteWechatContact(contact, { ...deleteOptions, eyes, readFriendState, onAi: (kind) => {

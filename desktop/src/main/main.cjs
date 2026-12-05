@@ -1106,10 +1106,10 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       readCleanupFriendState: internalRealSend ? (contact) =>
         require("../../rpa/wechat_db/wechat-db.cjs").receiptsForDataRoot(path.dirname(runtime.contactSyncDir))?.contactFriendState(contact) : undefined,
       wechatEyes,
-      verifyLiveAccount: internalRealSend ? (accountId) => {
+      verifyLiveAccount: internalRealSend ? (accountId, timeout) => {
         let wechatRoot = "";
         try { wechatRoot = String(JSON.parse(fs.readFileSync(path.join(runtime.contactSyncDir, "state.json"), "utf8")).wechat_root || ""); } catch {}
-        return require("../../rpa/active_touch/wechat_window_driver.dev.cjs").verifyLoggedInWechatAccountAsync(accountId, wechatRoot);
+        return require("../../rpa/active_touch/wechat_window_driver.dev.cjs").verifyLoggedInWechatAccountAsync(accountId, wechatRoot, timeout);
       } : undefined,
       executors: {
         touch: {
