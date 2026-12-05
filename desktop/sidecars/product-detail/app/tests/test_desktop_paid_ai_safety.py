@@ -185,7 +185,13 @@ with sync_playwright() as pw:
             and urlsplit(req.url).path == "/api/ai-refine-v2/execute" else None)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.goto(origin + "/")
+    if phase == "archive":
+        # The page can report idle before its asynchronous startup resumes the old task.
+        with page.expect_response(f"{origin}/api/ai-refine-v2/status/{task_id}") as resumed:
+            page.goto(origin + "/")
+        assert resumed.value.ok
+    else:
+        page.goto(origin + "/")
     # An unknown earlier task never asks the customer to unblock anything.
     if phase == "restart":
         assert "new-confirmed-task" not in page.locator("#ai_img_results").inner_text()
