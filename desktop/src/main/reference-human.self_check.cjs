@@ -371,6 +371,50 @@ async function main() {
       assert.equal(fs.readFileSync(broken, 'utf8').includes('\u0001'), true, 'the damaged file is left as it was');
       await tolerant.close(); fs.rmSync(broken);
     }
+    // Upgrade fixture: reopening the task and reusing its pre-upgrade source are independent boundaries.
+    {
+      const taskPath = path.join(root, 'reference/tasks', nextDraft.id + '.json');
+      const legacy = JSON.parse(fs.readFileSync(taskPath, 'utf8'));
+      const url = 'https://www.xiaohongshu.com/explore/old?xsec_source=pc_search';
+      const body = '升级前已取得的正文，选型时先看地面。';
+      legacy.referenceSource = { platform: 'xiaohongshu', title: '旧参考', body, url: url + '&xsec_token=legacy-signature' };
+      fs.writeFileSync(taskPath, JSON.stringify(legacy));
+      fs.writeFileSync(workspaceFile, JSON.stringify({ ...workspace, taskId: legacy.id, draft: { referenceSource: legacy.referenceSource } }));
+      const restored = service.workspace();
+      const opened = service.get(legacy.id);
+      let posted;
+      scriptReply = request => {
+        posted = request.body;
+        return { ok: true, title: '选型', script: '先了解设备的使用环境。' };
+      };
+      const written = await service.writeScript({ ...scriptInput, referenceSource: legacy.referenceSource });
+      assert.equal(opened.referenceSource.body, body);
+      assert.equal(posted.reference.body, body);
+      assert.equal(restored.draft.referenceSource.url, url);
+      assert.equal(opened.referenceSource.url, url);
+      assert.equal(posted.reference.url, url);
+      assert.equal(written.referenceSource.body, body);
+      assert.doesNotMatch(JSON.stringify([opened, posted, written]), /xsec_token|legacy-signature/);
+      // The pre-upgrade content-keyed journal used the signed URL in both hashes.
+      const hash = value => sha256(Buffer.from(JSON.stringify(value)));
+      const oldBody = { ...posted, reference: { ...posted.reference, url: legacy.referenceSource.url } };
+      const scripts = path.join(root, 'reference/scripts');
+      const oldKey = hash(['included_script_v2', oldBody]);
+      const journal = { id: 'legacy-operation', body: oldBody, requestHash: hash(oldBody), reference: legacy.referenceSource,
+        response: { ok: true, title: '旧回执', script: '之前已经生成的稿件。' } };
+      fs.writeFileSync(path.join(scripts, oldKey + '.json'), JSON.stringify(journal));
+      scriptReply = () => assert.fail('reopening an old receipt must not post again');
+      const replay = await service.writeScript({ ...scriptInput, referenceSource: opened.referenceSource });
+      assert.equal(replay.script, journal.response.script);
+      assert.equal(replay.referenceSource.url, url);
+      const oldIntent = 'bf28f667-2a2a-4a9a-b9f8-030740b0fb22';
+      const ref = legacy.referenceSource;
+      journal.identity = hash([scriptInput.referenceAssetId, scriptInput.industry, scriptInput.business,
+        [ref.platform, ref.title, ref.body, ref.url], null, null, null, null]);
+      fs.writeFileSync(path.join(scripts, hash(['included_script_v3', oldIntent]) + '.json'), JSON.stringify(journal));
+      assert.equal((await service.writeScript({ ...scriptInput, generationIntentId: oldIntent, referenceSource: opened.referenceSource })).script,
+        journal.response.script);
+    }
     // 仿写稿原创度：旧版云端照抄也能标出来；云端两次都不达标时停下，不重发、不再扣额度
     const viral = { platform: 'douyin', title: '物业经理别再招保洁了', body: '物业经理千万别再招保洁了，一台洗地机顶六个人，一年省下二十万人工', url: '' };
     scriptReply = () => ({ ok: true, title: '照抄', script: '物业经理千万别再招保洁了，一台洗地机顶六个人。', emphasisPhrases: [], structure: [{ part: '钩子', method: '反常识开头' }] });

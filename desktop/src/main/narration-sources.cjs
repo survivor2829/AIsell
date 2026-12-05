@@ -13,6 +13,14 @@ function sourceUrl(value, platform) {
   if (url.protocol !== 'https:' || url.username || url.password || url.port || !PLATFORMS[platform]?.hosts.includes(url.hostname)) throw fail('reference_source_url', '请选择抖音或小红书的官方内容链接，解析不了时可以直接粘贴文案。');
   return url.href;
 }
+function publicSourceUrl(value) {
+  if (!value) return value;
+  if (typeof value !== 'string' || !URL.canParse(value)) return '';
+  const url = new URL(value);
+  if (!url.searchParams.has('xsec_token')) return value;
+  url.searchParams.delete('xsec_token');
+  return url.href;
+}
 function validateReference(value) {
   if (value == null) return undefined;
   if (typeof value !== 'object' || Array.isArray(value)) throw fail('reference_source_invalid', '参考资料格式无效。');
@@ -54,17 +62,16 @@ function createNarrationSources({ fetchImpl = global.fetch } = {}) {
   const sessions = Object.fromEntries(Object.keys(PLATFORMS).map((key) => [key, `xiaoxi-narration-${key}-${randomUUID()}`]));
   // Keep navigation credentials in this source session, indexed by the URL the renderer sees.
   const signedLinks = new Map();
-  function publicLink(value, platform) {
-    const original = sourceUrl(value, platform);
-    if (platform !== 'xiaohongshu') return original;
-    const url = new URL(original);
-    if (!url.searchParams.has('xsec_token')) return original;
-    url.searchParams.delete('xsec_token');
-    signedLinks.delete(url.href);
-    signedLinks.set(url.href, original);
-    if (signedLinks.size > 300) signedLinks.delete(signedLinks.keys().next().value);
-    return url.href;
+  function publicLink(original) {
+    const visible = publicSourceUrl(original);
+    if (visible && visible !== original) {
+      signedLinks.delete(visible);
+      signedLinks.set(visible, original);
+      if (signedLinks.size > 300) signedLinks.delete(signedLinks.keys().next().value);
+    }
+    return visible;
   }
+  const navigationLink = url => signedLinks.get(url) ?? url;
   let busy = false;
   async function request(route, body) {
     const response = await fetchImpl(`http://127.0.0.1:19825${route}`, { method: body ? 'POST' : 'GET', headers: { 'X-OpenCLI': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(body ? 25000 : 2000) });
@@ -96,7 +103,7 @@ function createNarrationSources({ fetchImpl = global.fetch } = {}) {
     } else data = await browser.visit(platform, url, code);
     if (data?.blocked) throw Error(data.blocked);
     if (!Array.isArray(data?.items)) throw Error('平台页面结构未识别，可粘贴文案继续。');
-    return data.items.map((item) => validateReference({ ...item, url: publicLink(item.url, platform), platform, collectedAt: new Date().toISOString(), provenance: detail ? '平台笔记正文或视频说明，非完整语音转写' : '平台页面可见内容' }));
+    return data.items.map((item) => validateReference({ ...item, url: publicLink(sourceUrl(item.url, platform)), platform, collectedAt: new Date().toISOString(), provenance: detail ? '平台笔记正文或视频说明，非完整语音转写' : '平台页面可见内容' }));
   }
   async function connect(input) {
     assertKeys(input, ['platform']); if (!PLATFORMS[input.platform]) throw Error('请选择平台。');
@@ -127,8 +134,8 @@ function createNarrationSources({ fetchImpl = global.fetch } = {}) {
   async function read(input) {
     assertKeys(input, ['platform', 'url']); const url = sourceUrl(input.url, input.platform);
     if (busy) throw Error('正在查询，请稍后读取正文。'); busy = true;
-    try { const rows = await visit(input.platform, signedLinks.get(url) ?? url, true); if (!rows[0]?.body) throw Error('未读到笔记正文或视频说明，可以直接粘贴参考文案。'); return rows[0]; } finally { busy = false; }
+    try { const rows = await visit(input.platform, sourceUrl(navigationLink(url), input.platform), true); if (!rows[0]?.body) throw Error('未读到笔记正文或视频说明，可以直接粘贴参考文案。'); return rows[0]; } finally { busy = false; }
   }
-  return { status, connect, search, read, validateReference, close() { signedLinks.clear(); return browser.close(); } };
+  return { status, connect, search, read, validateReference, publicLink, navigationLink, close() { signedLinks.clear(); return browser.close(); } };
 }
-module.exports = { createNarrationSources, validateReference };
+module.exports = { createNarrationSources, validateReference, publicSourceUrl };
