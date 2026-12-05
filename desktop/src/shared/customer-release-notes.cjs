@@ -2,6 +2,14 @@ const catalog = require("./customer-release-notes.json");
 const dates = require("./customer-release-dates.json");
 const { VERSION, compareVersions } = require("./cloud-contract.cjs");
 
+function isReleaseMinute(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(value)) return false;
+  // Compare civil calendar fields without interpreting them in the build machine's time zone.
+  const iso = value.replace(" ", "T") + ":00.000Z";
+  const date = new Date(iso);
+  return Number.isFinite(date.getTime()) && date.toISOString() === iso;
+}
+
 function releaseNotes(version, entries = catalog) {
   const entry = entries[version];
   if (!VERSION.test(version) || !entry || !Array.isArray(entry.changes) || !entry.changes.length
@@ -38,4 +46,4 @@ function releaseHistory(version) {
     .sort((left, right) => compareVersions(right, left))
     .map(candidate => ({ version: candidate, date: dates[candidate] || "", notes: catalog[candidate].changes.map(line => `• ${String(line).trim()}`).join("\n") }));
 }
-module.exports = { releaseNotes, matchingReleaseNotes, bundledAnnouncements, releaseHistory };
+module.exports = { releaseNotes, matchingReleaseNotes, bundledAnnouncements, releaseHistory, isReleaseMinute };

@@ -1,7 +1,11 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { releaseEnv, shellArgs, fullInstallerFiles } = require("./release-sop.cjs");
+const { releaseEnv, shellArgs, fullInstallerFiles, checkReleaseMode } = require("./release-sop.cjs");
+
+assert.throws(() => checkReleaseMode("1.4.0", false), /--full/);
+checkReleaseMode("1.4.0", true);
+checkReleaseMode("1.4.10", false);
 
 assert.deepEqual(shellArgs(["run", "publish:internal", "--", "--full", "D:/w/release/AI短视频获客 V1.0版本-测试版-安装程序.exe"]),
   ["run", "publish:internal", "--", "--full", '"D:/w/release/AI短视频获客 V1.0版本-测试版-安装程序.exe"'], "the installer path stays one argument");

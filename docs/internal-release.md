@@ -8,7 +8,7 @@
 
 ## 每次更新的固定顺序
 
-**一条路走到底（用户 2026-11-09）。** agent 执行时按项目 Skill `release-internal` 的顺序；构建和发布统一用 `npm.cmd run release:sop`：把 `.build/release-sop.json` 指定的干净发布工作区切到 `origin/main`，设好固定 Python、去掉会污染构建的 JDK/poppler、IPv4 优先，再依次执行下面的 `release:internal` 和 `publish:internal`。`-- --build-only` 只构建，`-- --publish-only` 发布已构建的同一提交。任何一步失败就停下，不改走其他命令。
+**一条路走到底（用户 2026-11-09）。** agent 执行时按项目 Skill `release-internal` 的顺序；构建和发布统一用 `npm.cmd run release:sop`：把 `.build/release-sop.json` 指定的干净发布工作区切到 `origin/main`，设好固定 Python、去掉会污染构建的 JDK/poppler、IPv4 优先，再依次执行下面的 `release:internal` 和 `publish:internal`。`-- --build-only` 只构建，`-- --publish-only` 发布已构建的同一提交。先用 `--build-only` 构建并验收，再用 `--publish-only` 发布同一制品；整包两步均加 `--full`。发布时本机配置用绝对路径 `authorizationFile` 引用操作者提供的授权文件；直接发布命令使用 `XIAOXI_RELEASE_AUTHORIZATION_FILE`。文件是 JSON 数组，每条发布授权包含 `kind="publish"`、`channel`、`version` 和完整 Git 提交号 `commit`。组件和整包在签名及远端操作之前核对制品。任何一步失败就停下，不改走其他命令。
 
 用户 2026-10-11 确认：采用本机定向验收 → CI → 合并 main → 内部 CD。虚拟机、另一台电脑及新增候选频道不作为每次发布前提；微信或 Windows 适配变更按实际风险补兼容验证，未验证范围单独记录。正式客户频道和付费搜索仍关闭。历史验收记录保留当时结论，不构成当前额外发布门槛。
 
@@ -139,7 +139,7 @@ CI/CD 不会自动证明所有微信场景、任意素材的视频质量或跨�
 
 ## 发布规则（2026-09-24 从 AGENTS.md 原样挪入）
 
-- 日常内部更新统一优先走组件增量：`npm.cmd run release:internal` 构建增量候选，验收后 `npm.cmd run publish:internal` 发布；原 `release:components`／`publish:components` 入口继续兼容。首次安装、已核实的底座／数据模式不兼容或明确要求离线安装器时才用 `--full`，不能因改动多、普通构建失败或习惯操作就改成整包。先核对基础文件差异；相同内容的压缩包排列变化不能当作依赖升级。增量仍需同提交检查、组合目录与实际切换验收，详细命令和例外见 [内部更新标准](docs/internal-release.md)。
+- 日常内部更新统一优先走组件增量：`npm.cmd run release:internal` 构建增量候选，验收后 `npm.cmd run publish:internal` 发布；原 `release:components`／`publish:components` 入口继续兼容。首次安装、已核实的底座／数据模式不兼容或明确要求离线安装器时才用 `--full`，不能因改动多、普通构建失败或习惯操作就改成整包。先核对基础文件差异；相同内容的压缩包排列变化不能当作依赖升级。增量仍需同提交检查、组合目录与实际切换验收，详细命令和例外见 [内部更新标准](internal-release.md)。
 - 公告写给客户看（吉祥物会直接念给客户）：用客户听得懂的话，第一条写这次最大的亮点；同时在 `customer-release-dates.json` 写上该版本的日期和时分（北京时间）。
 - 每次发布须在 `desktop/src/shared/customer-release-notes.json` 为该版本写明客户可感知的功能新增、问题修复及未验证项，不用“修复与体验改进”等空泛概括。整包与增量发布共用同一份内容，随安装包内置，确保离线或手动安装后也能查看；已发布版本不原地替换程序内容，新修复递增版本并补新公告。发布前核对公告、版本、构建及验证证据一致，真实微信待测项不能写成已解决。
 

@@ -10,7 +10,7 @@ const { verifyManifest, compareVersions } = require("../shared/cloud-contract.cj
 const { registerCloudMaintenanceIpc } = require("./cloud-maintenance-ipc.cjs");
 const { createPreloadApis } = require("./preload-api.cjs");
 const { LEGACY_COMPONENTS: COMPONENTS } = require("../shared/component-contract.cjs");
-const { releaseNotes, matchingReleaseNotes, bundledAnnouncements, releaseHistory } = require("../shared/customer-release-notes.cjs");
+const { releaseNotes, matchingReleaseNotes, bundledAnnouncements, releaseHistory, isReleaseMinute } = require("../shared/customer-release-notes.cjs");
 
 async function checkBundledAnnouncements(rootDir, config, manifest, sign) {
   const dir = path.join(rootDir, "bundled-announcements");
@@ -26,10 +26,12 @@ async function checkBundledAnnouncements(rootDir, config, manifest, sign) {
     .filter(candidate => compareVersions(candidate, version) < 0).sort((a, b) => compareVersions(b, a))[0];
   assert.ok(previousVersion && bundledVersions.includes(previousVersion), "A skipped recent release is still explained after a full upgrade");
   assert.deepEqual(bundledAnnouncements("1.1.0").map(entry => entry.version), ["1.1.0"], "Do not show future bundled releases");
-  const packageVersion = require("../../package.json").version;
-  assert.match(String(require("../shared/customer-release-dates.json")[packageVersion]), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/, "add the release date and time to customer-release-dates.json when bumping the version");
-  const history = releaseHistory(packageVersion);
-  assert.equal(history[0].version, packageVersion, "the history starts at the installed version");
+  assert.ok(isReleaseMinute(require("../shared/customer-release-dates.json")[version]), "the current release needs a valid Beijing calendar date and minute");
+  assert.equal(isReleaseMinute("2100-02-29 09:00"), false);
+  assert.equal(isReleaseMinute("2026-12-05 24:00"), false);
+  assert.equal(isReleaseMinute("2000-02-29 09:00"), true);
+  const history = releaseHistory(version);
+  assert.equal(history[0].version, version, "the history starts at the installed version");
   assert.equal(history.at(-1).version, "0.1.0", "and reaches back to the very first one");
   const bundledUnread = controller.status().unreadAnnouncements;
   assert.ok(bundledUnread > 1, "the bundled history fixture must include multiple unread versions");

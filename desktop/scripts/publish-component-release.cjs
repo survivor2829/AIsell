@@ -32,6 +32,7 @@ async function publishComponentRelease({ metadataFile, notesFile }) {
       || metadata.sourceManifest?.version !== manifest.version) throw Error("Publish requires a clean checkout at the matching component build commit.");
   if (metadata.validation?.gate !== "packaged-application" || metadata.validation.commit !== metadata.buildCommit
       || metadata.validation.version !== manifest.version || !Number.isFinite(Date.parse(metadata.validation.completedAt))) throw Error("Component publish requires the completed packaged application release gate.");
+  require("./handoff-scope.cjs").checkPublication(manifest.channel, manifest.version, metadata.buildCommit);
   const archives = [];
   for (const name of componentsFor(manifest)) {
     const component = manifest.components[name];

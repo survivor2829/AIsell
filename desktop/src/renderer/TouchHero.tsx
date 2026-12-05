@@ -24,7 +24,6 @@ const ranBefore = (tasks: Loose[], type: string) => taskRuns(tasks, type).length
 
 // 微信拓客各页的页头（用户 2026-10-29：页面放大后太空，要饱满、大气）：和主页同一套浅色大卡片，
 // 左边标题、按钮和数字，右边是真实操作录屏，点一下弹出大窗播放（用户 2026-11-13）。
-// No breadcrumb chip: the sidebar and the top bar already say where the page is (AGENTS.md 界面设计).
 export function PageHero({ label, title, lead, actions, kpis, video, seconds, compact = false }: {
   label: string; title: ReactNode; lead: string; actions: ReactNode;
   kpis: { value: ReactNode; unit: string; label: string }[]; video: string; seconds: number; compact?: boolean;

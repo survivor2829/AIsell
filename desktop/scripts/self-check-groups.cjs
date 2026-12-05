@@ -1,6 +1,7 @@
 const checks = [
   "scripts/run-self-checks.self_check.cjs",
   "scripts/release-sop.self_check.cjs",
+  "scripts/handoff-scope.self_check.cjs",
   "scripts/minify-app-source.self_check.cjs",
   "scripts/media-tools-capabilities.self_check.cjs",
   "scripts/artifact-retention.self_check.cjs",
@@ -67,7 +68,8 @@ const checks = [
   "src/main/real-shoot.self_check.cjs",
   "src/main/utf8-streams.self_check.cjs",
   "src/main/bailian-video-provider.self_check.cjs",
-  "src/main/product-video-media.self_check.cjs",  "src/main/reference-human.self_check.cjs", "src/main/narration-plan.self_check.cjs",
+  "src/main/product-video-media.self_check.cjs",
+  "src/main/reference-human.self_check.cjs", "src/main/narration-plan.self_check.cjs",
   "src/main/viral-ranking.self_check.cjs",
   "src/main/viral-scout.self_check.cjs",
   "src/main/narration-originality.self_check.cjs",

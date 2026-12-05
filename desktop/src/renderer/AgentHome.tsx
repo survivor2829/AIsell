@@ -175,7 +175,7 @@ type Metric = {
   value: string;
   unit?: string;
   detail: string;
-  // Shown even with a number: the customer has something to act on (AGENTS.md 界面设计).
+  // A count can still need an action.
   actionable?: boolean;
   icon: ComponentType<{ size?: number; strokeWidth?: number }>;
   // 没有数字的入口：只留大字，整块可点（用户 2026-11-11：不要「可进入」这种废话）。
