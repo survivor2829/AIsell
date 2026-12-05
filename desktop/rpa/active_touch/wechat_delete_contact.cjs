@@ -539,6 +539,29 @@ function searchSeen(opened, type) {
   };
 }
 
+// The search popup as the search read it, kept in the flight record (internal profile only, XIAOXI_FLIGHT_DIR) when it
+// opened nobody: 153 cleanup misses on 浩阳's computer (1.3.96, 2026-12-03) arrived with counts only, and the picture
+// taken after the failure already showed the next person's search. Lossless, so its recognition can be replayed.
+// The note carries identifiers and counts only; the picture shows the screen (the query, other rows) like every flight
+// frame of the card and confirm does, which is why the flight record is on only in the internal profile.
+let searchFrameSeq = 0;
+function saveSearchFrame(opened, type, { dir = process.env.XIAOXI_FLIGHT_DIR, now = new Date() } = {}) {
+  try {
+    const png = typeof opened?.searchCapturePng === "string" ? Buffer.from(opened.searchCapturePng, "base64") : null;
+    if (!dir || !png || png.length < 8 || !png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return false;
+    fs.mkdirSync(dir, { recursive: true });
+    // 2026-12-03T10:15:27.222Z → 20261203T101527222, the stamp the flight collector reads.
+    const stamp = now.toISOString().replace(/[-:Z]/g, "").replace(".", "");
+    searchFrameSeq += 1;
+    const name = `${stamp}-${process.pid}-${String(searchFrameSeq % 10000).padStart(4, "0")}-cleanup.search`;
+    fs.writeFileSync(path.join(dir, name + ".png"), png);
+    const note = { reason: String(opened?.reason || ""), ...searchSeen(opened, type) };
+    fs.writeFileSync(path.join(dir, name + ".json"), JSON.stringify({ v: 1, ts: now.toISOString(), step: "cleanup.search", pid: process.pid, trace: "",
+      image: name + ".png", scale: 1, lossless: true, note }));
+    return true;
+  } catch { return false; }
+}
+
 // A count from both runs, only when there is one.
 const counted = (key, ...runs) => { const sum = runs.reduce((total, run) => total + (Number(run?.[key]) || 0), 0); return sum > 0 ? { [key]: sum } : {}; };
 
@@ -555,6 +578,7 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
       searchFallbackReason: fallbackReason, searchIdentity: { expectedName: name } }));
     openedType = type;
     if (opened?.ok) break;
+    saveSearchFrame(opened, type);
     if (!["exact_search_result_not_found", "search_result_identity_unverified"].includes(String(opened?.reason || ""))) break;
   }
   // What touch's search saw is kept (rule, how many rows it read): a cleanup that could not find a person reported the
@@ -569,14 +593,16 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
   if (near && !wechatId) return { ok: false, stage: "open", reason: "chat_title_mismatch", visual: true };
   const environment = { XIAOXI_DELETE_NAME: name, XIAOXI_DELETE_WECHAT_ID: wechatId, XIAOXI_EXPECTED_PID: String(window.pid || ""),
     XIAOXI_EXPECTED_HWND: String(window.hWnd || ""), XIAOXI_DELETE_UNIQUE_NAME: uniqueName === true ? "1" : "0",
-    XIAOXI_DELETE_REQUIRE_ID: title?.ok && !near ? "0" : "1", ...(folder ? { XIAOXI_VDEL_ASK_DIR: folder } : {}) };
+    XIAOXI_DELETE_REQUIRE_ID: title?.ok && !near ? "0" : "1", XIAOXI_DELETE_OPENED_BY_ID: openedType === "wechat_id" ? "1" : "0", ...(folder ? { XIAOXI_VDEL_ASK_DIR: folder } : {}) };
   // Longer with the vision model: each look can take up to 40 s.
   const prepared = await Promise.resolve(runner(VISUAL_DELETE_SCRIPT, { ...environment, XIAOXI_VDEL_PHASE: "prepare", XIAOXI_DELETE_CONFIRM: confirm ? "1" : "0" }, { ensure: false, timeout: folder ? 180000 : 60000 }));
   if (!prepared?.ok || prepared.ready !== true) return prepared || { ok: false, stage: "script", reason: "delete_script_failed", visual: true };
   markCommitting();
   // The windows that were already open before prepare: commit never takes, closes or counts them.
   const committed = await Promise.resolve(runner(VISUAL_DELETE_SCRIPT, { ...environment, XIAOXI_VDEL_PHASE: "commit",
-    XIAOXI_VDEL_HAS_BASELINE: "1", XIAOXI_VDEL_BASELINE: String(prepared.baseline || "") },
+    XIAOXI_VDEL_HAS_BASELINE: "1", XIAOXI_VDEL_BASELINE: String(prepared.baseline || ""),
+    // The confirm prepare checked: a name of symbols is pressed only on that very window.
+    XIAOXI_VDEL_CONFIRM_HWND: /^-?[0-9]{1,20}$/u.test(String(prepared.confirm_hwnd || "")) ? String(prepared.confirm_hwnd) : "" },
     { ensure: false, timeout: folder ? 75000 : 30000 }));
   // After the press: anything short of a clear "deleted" or "not pressed" is unknown, never retried.
   const known = committed?.deleted === true || committed?.notClicked === true;
@@ -671,4 +697,4 @@ async function deleteOnce(contact, { confirm = false, uniqueName = false, runner
   return { ...shape(committed, "delete_outcome_unknown"), ok: false, deleted: false, outcomeUnknown: true, stage: String(committed?.stage || "commit") };
 }
 
-module.exports = { deleteWechatContact, DELETE_SCRIPT };
+module.exports = { deleteWechatContact, DELETE_SCRIPT, saveSearchFrame };

@@ -1,0 +1,162 @@
+"use strict";
+// The profile card as 浩阳's computer showed it (1.3.96, 2026-12-03; frames of 清理无效好友): long names and 微信号
+// wrap, and Windows' OCR reads 1 as l. Runs the script's own card functions in PowerShell on those layouts.
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs"); const os = require("node:os"); const path = require("node:path");
+const { VISUAL_DELETE_SCRIPT } = require("./wechat_delete_contact_visual.cjs");
+
+const take = (name) => {
+  const source = VISUAL_DELETE_SCRIPT.replace(/\r\n/g, "\n");
+  const start = source.indexOf(`\nfunction ${name}(`);
+  assert.ok(start >= 0, `${name} is present`);
+  const lineEnd = source.indexOf("\n", start + 1);
+  // A one-line function ends on its own line; a longer one at the first "}" alone at the start of a line.
+  const end = source.slice(start + 1, lineEnd).trimEnd().endsWith("}") ? lineEnd : source.indexOf("\n}", start + 1) + 2;
+  return source.slice(start + 1, end);
+};
+// Width as the card shows it: about one line height per character (third review: fixed 200 px boxes hid a case).
+const line = (text, left, top, height = 20, width = Math.max(height, [...text].length * height)) => `@{ text = '${text.replace(/'/g, "''")}'; left = ${left}; top = ${top}; bottom = ${top + height}; right = ${left + width} }`;
+const cases = {
+  // 长沙骏晴t8杨高见15116497065: the name on two lines, the 微信号 wxid_h09coiiaj8gw22 with its 22 below.
+  wrapped: [line("长沙骏晴t8杨高见", 1281, 153), line("15116497065", 1281, 180), line("昵称：杨高见15116497065", 1281, 212, 16),
+    line("微信号：wxid_h09coiiaj8gw", 1281, 234, 16), line("22", 1341, 254, 16), line("地区：湖南长沙", 1281, 275, 16)],
+  // 连云港港口集团LT590吴 with the person icon read as one more character at its end.
+  icon: [line("连云港港口集团LT", 1281, 154), line("590吴&", 1283, 183), line("昵称：月满西", 1282, 215, 14), line("微信号：wxid_v6e5u25ycfn", 1281, 236, 16)],
+  // 浩阳's frames as read: the chat list left of the card on the name's row, 昵称 misread as 坭称 / 日尼称.
+  fieldWrapped: [line("长沙骏晴t8杨高见", 1281, 155, 19), line("长沙捘,」", 1097, 172, 15), line("15116497065", 1283, 183, 15),
+    line("日尼称:杨见15116497065", 1282, 215, 14), line("找聊天「", 1107, 236, 16), line("微信号:wxidh09coiiaj8gw", 1281, 236, 16)],
+  fieldMisread: [line("雅颂居T7刘工", 1281, 154, 18), line("坭称:芳成", 1282, 188, 14), line("微信号:lkl3702070643", 1281, 210, 14)],
+  // A card read without any label row: nothing to place the name by.
+  noLabels: [line("雅颂居T7刘工", 1281, 153)],
+  // The name on one line (雅颂居T7刘工), and a card of somebody else.
+  single: [line("雅颂居T7刘工", 1281, 153), line("微信号：lkl3702070643", 1281, 216, 16)],
+  // The nickname line right below the name, its colon not read.
+  nickname: [line("雅颂居T7刘工", 1281, 153), line("昵称芳成", 1281, 176, 16)],
+  // Two lines far apart are not one name.
+  apart: [line("长沙骏晴t8杨高见", 1281, 153), line("微信号：abc", 1281, 216, 16), line("15116497065", 1281, 300)],
+  // Review 2026-12-03, each a card of another person: a name plus one character on its own line, a name going on after
+  // a colon.
+  plusOne: [line("长沙骏晴t8杨高见", 1281, 153), line("5", 1281, 180), line("昵称：若", 1281, 212, 16)],
+  colon: [line("雅颂居T7刘工", 1281, 153), line(":销售部", 1281, 180), line("昵称：芳成", 1281, 212, 16)],
+  // Second review: a name starting with a word that is a label elsewhere (朋友圈), and a 昵称 value read apart from its
+  // label on the card of 李四.
+  labelWord: [line("朋友圈达人小王", 1281, 153), line("15116497065", 1281, 180), line("昵称：小王", 1281, 212, 16)],
+  nickApart: [line("李四", 1281, 153), line("昵称：", 1281, 180, 16), line("张三", 1326, 180, 16)],
+  // Fourth review: the label misread (呢称), and another label (个性签名) lower down with nothing above the value.
+  nickMisread: [line("李四", 1281, 153), line("呢称：", 1281, 180, 16), line("张三", 1326, 180, 16)],
+  signApart: [line("李四", 1281, 153), line("微信号：abc", 1281, 180, 16), line("个性签名", 1281, 260, 16), line("张三", 1400, 260, 16)],
+  // A line under the 微信号 one row further down (a region value read without its label) is not its end.
+  farTail: [line("张三", 1281, 153), line("微信号：abc", 1281, 216, 16), line("22", 1341, 252, 16)],
+};
+const script = [
+  take("Fold"), take("Core"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], take("Test-Follows"), take("Test-NameOnCard"),
+  take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"),
+  ...Object.entries(cases).map(([key, lines]) => `$${key} = @(${lines.join(", ")})`),
+  `$out = [ordered]@{
+    wrapped = Test-NameOnCard $wrapped (Core '长沙骏晴t8杨高见15116497065')
+    wrappedHalf = Test-NameOnCard $wrapped (Core '长沙骏晴t8杨高见')
+    icon = Test-NameOnCard $icon (Core '连云港港口集团LT590吴')
+    single = Test-NameOnCard $single (Core '雅颂居T7刘工')
+    nickname = Test-NameOnCard $nickname (Core '雅颂居T7刘工')
+    other = Test-NameOnCard $single (Core '雅颂居T7王工')
+    apart = Test-NameOnCard $apart (Core '长沙骏晴t8杨高见15116497065')
+    short = Test-NameOnCard $single (Core '嫔@^_^')
+    tail = Get-IdTail $wrapped ($wrapped | Where-Object { $_.text -like '微信号*' })
+    noTail = Get-IdTail $single ($single | Where-Object { $_.text -like '微信号*' })
+    shape = (Get-IdShape 'lkl3702070643') -eq (Get-IdShape 'lk13702070643')
+    shapeOther = (Get-IdShape 'lkl3702070644') -eq (Get-IdShape 'lk13702070643')
+    shapeShort = (Get-IdShape 'lk1370207064') -eq (Get-IdShape 'lk13702070643')
+    confirmQuote = (Fold '删除"嫔@^_^"?') -match '^删除["“”＂]'
+    secondHalf = Test-NameOnCard $wrapped (Core '15116497065')
+    plusOne = Test-NameOnCard $plusOne (Core '长沙骏晴t8杨高见')
+    colon = Test-NameOnCard $colon (Core '雅颂居T7刘工')
+    tailCompletes = & { $wechatId = 'wxid_h09coiiaj8gw22'; $idTail = '22'; Add-IdTail 'wxid_h09coiiaj8gw' }
+    tailIgnored = & { $wechatId = 'lk13702070643'; $idTail = 'Andorra'; Add-IdTail 'lkl3702070643' }
+    tailNotExact = & { $wechatId = 'wxid_h09coiiaj8gw22x'; $idTail = '22'; Add-IdTail 'wxid_h09coiiaj8gw' }
+    labelWordWhole = Test-NameOnCard $labelWord (Core '朋友圈达人小王15116497065')
+    labelWordHalf = Test-NameOnCard $labelWord (Core '15116497065')
+    nickApart = Test-NameOnCard $nickApart (Core '张三')
+    fieldWrapped = Test-NameOnCard $fieldWrapped (Core '长沙骏晴t8杨高见15116497065')
+    fieldMisread = Test-NameOnCard $fieldMisread (Core '雅颂居T7刘工')
+    noLabels = Test-NameOnCard $noLabels (Core '雅颂居T7刘工')
+    nickMisread = Test-NameOnCard $nickMisread (Core '张三')
+    signApart = Test-NameOnCard $signApart (Core '张三')
+    farTail = Get-IdTail $farTail ($farTail | Where-Object { $_.text -like '微信号*' })
+  }
+  $out | ConvertTo-Json -Compress`
+].join("\n");
+const file = path.join(os.tmpdir(), `card-check-${process.pid}.ps1`);
+fs.writeFileSync(file, "\ufeff" + script, "utf8");
+const run = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { encoding: "utf8" });
+fs.rmSync(file, { force: true });
+assert.equal(run.status, 0, run.stderr);
+const out = JSON.parse(run.stdout.trim().split(/\r?\n/).pop());
+assert.equal(out.wrapped, true, "a name wrapped onto two lines is read as one");
+assert.equal(out.wrappedHalf, false, "half of a wrapped name is not the name");
+assert.equal(out.icon, true, "the person icon read at the end of a wrapped name is allowed, as on one line");
+assert.equal(out.single, true);
+assert.equal(out.nickname, true, "a label line below the name (colon not read) does not continue it");
+assert.equal(out.other, false, "another name is never taken");
+assert.equal(out.apart, false, "lines far apart are not joined");
+assert.equal(out.short, false, "a name of symbols is never confirmed by its text");
+assert.equal(out.tail, "22", "the end of a wrapped 微信号 is joined");
+assert.equal(out.noTail, "", "nothing below the 微信号 line: nothing joined");
+assert.equal(out.shape, true, "1 read as l has the same shape");
+assert.equal(out.shapeOther, false, "another digit is another 微信号");
+assert.equal(out.shapeShort, false, "a 微信号 read short is not the same shape");
+assert.equal(out.confirmQuote, true);
+assert.equal(out.secondHalf, false, "the second line of another person's wrapped name is not a name of its own");
+assert.equal(out.plusOne, false, "a name plus a character on the next line is another person");
+assert.equal(out.colon, false, "a name going on after a colon is another person");
+assert.equal(out.tailCompletes, "wxid_h09coiiaj8gw22", "a tail completing the stored 微信号 is joined");
+assert.equal(out.tailIgnored, "lkl3702070643", "a line below that does not complete it changes nothing");
+assert.equal(out.tailNotExact, "wxid_h09coiiaj8gw", "a tail that does not make exactly the stored 微信号 is not joined");
+assert.equal(out.labelWordWhole, true, "a name starting with 朋友圈 is still one name");
+assert.equal(out.labelWordHalf, false, "its second line is not a name of its own");
+assert.equal(out.nickApart, false, "a 昵称 value elsewhere on the card is not the name");
+assert.equal(out.fieldWrapped, true, "浩阳's card: the chat list left of the name does not hide it");
+assert.equal(out.fieldMisread, true, "浩阳's card: 昵称 read as 坭称 is a label, not the name's second line");
+assert.equal(out.noLabels, false, "a card read without a label row shows no name");
+assert.equal(out.nickMisread, false, "nor when OCR misreads the label");
+assert.equal(out.signApart, false, "nor a value of another label lower down");
+// At commit the vision model is asked only about the confirm prepare checked.
+assert.match(VISUAL_DELETE_SCRIPT, /if \(\$phase -eq "commit" -and \[string\]\$h -ne \[string\]\$env:XIAOXI_VDEL_CONFIRM_HWND\) \{ return \$dialog \}\r?\n  Uncover \$h/u);
+assert.equal(out.farTail, "", "a line a row further down is not the 微信号's end");
+// The shape alone never decides: it counts only beside the name on the card.
+// Never where the 微信号 alone must decide (REQUIRE_ID: the title not confirmed, or a row from a near 微信号).
+// ... and only when the 微信号 search itself opened the chat (second review: by name, friends of one name differ by it).
+assert.match(VISUAL_DELETE_SCRIPT, /\$idCheck\.same_shape = \[bool\]\(\$openedById -and -not \$requireId -and \$wechatId -and \$shownId -and \$nameShown -and/u);
+assert.match(require("node:fs").readFileSync(require("node:path").join(__dirname, "wechat_delete_contact.cjs"), "utf8"), /XIAOXI_DELETE_OPENED_BY_ID: openedType === "wechat_id" \? "1" : "0"/u);
+// A name of symbols with no letter left is never confirmed; its confirm is a window the 删除联系人 press opened.
+assert.match(VISUAL_DELETE_SCRIPT, /if \(\$coreName\.Length -eq 0\) \{ return \$null \}/u);
+// ... and the vision model is never asked about the confirm of a name of symbols.
+assert.match(VISUAL_DELETE_SCRIPT, /if \(\$coreName\.Length -lt 2\) \{ return \$dialog \}\r?\n  \$h = if \(\$dialog\)/u);
+assert.match(VISUAL_DELETE_SCRIPT, /\$script:beforeConfirm = @\(Get-Popups\)\r?\nPress \$item\.x \$item\.y "confirm"/u);
+// At commit a name of symbols is pressed only on the confirm prepare checked, and the letter it keeps is in the question.
+assert.match(VISUAL_DELETE_SCRIPT, /if \(\$short -and \$phase -eq "commit" -and \[string\]\$h -ne \[string\]\$env:XIAOXI_VDEL_CONFIRM_HWND\) \{ continue \}/u);
+assert.match(VISUAL_DELETE_SCRIPT, /confirm_hwnd = \[string\]\$dialog\.hwnd/u);
+assert.match(VISUAL_DELETE_SCRIPT, /\$named = \$coreName\.Length -eq 0 -or \(Core \(\$text \+ \$next\)\)\.Contains\(\$coreName\)/u);
+// A name of symbols takes the confirm only from a window this run opened, after the card's 微信号 matched.
+assert.match(VISUAL_DELETE_SCRIPT, /if \(\$short -and \$h -eq \$mainHwnd\) \{ continue \}/u);
+assert.match(VISUAL_DELETE_SCRIPT, /if \(-not \$nameShown -and \$idCheck\.id_check_state -ne "matched"\) \{ Close-Opened; Out-Result \$false "profile" "chat_title_mismatch"/u);
+// A search that opened nobody leaves its popup picture in the flight record, where a capsule collects it.
+{
+  const { saveSearchFrame } = require("./wechat_delete_contact.cjs");
+  const { collectFlight, flightDirectory } = require("../../src/main/flight-recorder.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "search-frame-"));
+  const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(32)]).toString("base64");
+  const at = new Date();
+  const opened = { ok: false, reason: "exact_search_result_not_found", searchCapturePng: png, searchQuery: "长沙骏晴t8杨高见15116497065",
+    diagnostics: { rule_id: "search-r015", candidate_count: 0, visual_candidate_count: 18, ocr_ok: true } };
+  assert.equal(saveSearchFrame(opened, "name_fallback", { dir: flightDirectory(root), now: at }), true);
+  const flight = collectFlight(root, { at: at.getTime() + 1000 });
+  assert.deepEqual(flight.steps.map(step => step.step), ["cleanup.search"]);
+  assert.deepEqual(flight.steps[0].note, { reason: "exact_search_result_not_found", searchRule: "search-r015", searchCandidates: 0, searchVisualCandidates: 18, searchOcrOk: true, searchQueryType: "name_fallback" });
+  assert.equal(flight.steps[0].lossless, true);
+  assert.ok(!JSON.stringify(flight.steps).includes("长沙"), "the query never goes into the note");
+  assert.equal(saveSearchFrame({ ok: false }, "name", { dir: flightDirectory(root) }), false, "no picture, nothing written");
+  assert.equal(saveSearchFrame(opened, "name", { dir: "" }), false, "off outside the internal profile");
+  fs.rmSync(root, { recursive: true, force: true });
+}
+console.log("wechat delete card self-check passed: wrapped names and 微信号, the person icon, 1/l shape beside the name, symbol names at the confirm");
