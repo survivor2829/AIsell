@@ -465,7 +465,9 @@ function completeProductDetailReleaseSmoke() {
     controller: productDetailController,
     dataDir: productDetailReleaseSmokeDataDir,
     preloadPath: path.join(__dirname, preloadFile),
-    webPreferences: productDetailWebPreferences()
+    webPreferences: productDetailWebPreferences(),
+    // The existing IPC sender check also applies to the isolated packaged smoke window.
+    onWindow: (window) => { mainWindow = window; }
   }).then(
     () => {
       console.log("product-detail packaged main-process smoke passed");

@@ -63,6 +63,7 @@ async function runProductDetailReleaseSmoke({
   dataDir,
   preloadPath,
   webPreferences,
+  onWindow = () => {},
   requestHealth = requestProductDetailSmokeHealth
 } = {}) {
   if (typeof BrowserWindow !== "function") throw new Error("Product-detail smoke requires BrowserWindow");
@@ -90,6 +91,7 @@ async function runProductDetailReleaseSmoke({
         preload: preloadPath
       }
     });
+    onWindow(smokeWindow);
     await smokeWindow.loadURL("data:text/html,<title>product-detail-release-smoke</title>");
     const initial = await invokeProductDetail(smokeWindow, "status");
     if (!initial?.ok || initial.data?.state !== "stopped" || initial.data?.available !== true) {
