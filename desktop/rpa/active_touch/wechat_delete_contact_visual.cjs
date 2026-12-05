@@ -244,22 +244,43 @@ $coreName = Core $name
 # longer name) is not it (second review 2026-12-03). The card is read with a margin, so text beside it (the chat's side
 # panel, a desktop icon) does not count. Only a name on one line may carry one more character at its end, the person
 # icon read as a letter.
-# OCR misreads the labels on customers' cards (昵称 as 坭称, 日尼称; 微信号 as 信号, 微信号.): a line reading as a word
-# ending in 称/号/区 then a colon or a dot is a label too (浩阳 1.3.96 frames).
-$script:cardLabel = '^(昵称|微信号|地区)|^(.{0,2}称|.{0,3}号|.{0,2}区)\s*[:：.]'
-function Test-Follows($upper, $lower) {
-  $height = [Math]::Max(1, $upper.bottom - $upper.top)
-  return ($lower.top -gt $upper.top -and $lower.top - $upper.bottom -le $height -and [Math]::Abs($lower.left - $upper.left) -le $height * 1.5 -and
-    (Fold $upper.text) -notmatch $script:cardLabel -and (Fold $lower.text) -notmatch $script:cardLabel)
+# The card's label rows are found from its 微信号 row, never from what a line merely looks like: OCR misreads labels on
+# customers' cards (昵称 as 坭称, 日尼称; 微信号 as 信号, 微信号.), while a wrapped name's next line, or a chat preview left
+# of the card, may look like a label (号:王五, 王小区:好的) and must not cut a name or move the column (fifth review
+# 2026-12-03). The 微信号 row: a line reading 信号 then a 微信号 character, the rightmost such (the card lies right of the
+# chat list). Labels are that row, every line in its column from it down, and the 昵称 row above it: going up line by
+# line (at most 3), the first that reads as …称 at the label's text height, including any wrapped value in between.
+$script:cardLabel = '^.{0,2}称\s*[:：.]?'
+$script:labelSet = @()
+function Find-CardLabels($sorted) {
+  $id = @($sorted | Where-Object { (Fold $_.text) -match '^.{0,2}信号\s*[:：.]?\s*[A-Za-z0-9_-]' } | Sort-Object { -$_.left }) | Select-Object -First 1
+  if (-not $id) { return @() }
+  $h = [Math]::Max(1, $id.bottom - $id.top)
+  $labels = @($sorted | Where-Object { $_.top -ge $id.top - $h / 2 -and [Math]::Abs($_.left - $id.left) -le $h * 1.5 })
+  $cur = $id; $between = @()
+  for ($i = 0; $i -lt 3; $i++) {
+    # A wrapped value continues to the right of the label column.
+    $above = @($sorted | Where-Object { $_.bottom -le $cur.top + $h / 2 -and $cur.top - $_.bottom -le $h -and $_.left -ge $id.left - $h * 1.5 -and $_.left -le $id.left + $h * 4 } | Sort-Object { -$_.top }) | Select-Object -First 1
+    if (-not $above) { break }
+    if ((Fold $above.text) -match $script:cardLabel -and [Math]::Abs(($above.bottom - $above.top) - $h) -le $h * 0.25) { $labels += @($between) + @($above); break }
+    $between += $above; $cur = $above
+  }
+  return $labels
 }
+function Test-IsLabel($line) { foreach ($l in $script:labelSet) { if ([object]::ReferenceEquals($l, $line)) { return $true } }; return $false }
+function Test-Under($upper, $lower) {
+  $height = [Math]::Max(1, $upper.bottom - $upper.top)
+  return ($lower.top -gt $upper.top -and $lower.top - $upper.bottom -le $height -and [Math]::Abs($lower.left - $upper.left) -le $height * 1.5)
+}
+function Test-Follows($upper, $lower) { return ((Test-Under $upper $lower) -and -not (Test-IsLabel $upper) -and -not (Test-IsLabel $lower)) }
 function Test-NameOnCard($lines, [string]$core) {
   if ($core.Length -lt 2) { return $false }
   $sorted = @($lines | Where-Object { $_ -and $_.text -and (Core $_.text) } | Sort-Object { $_.top })
-  # The card's labels give its column; a card read without any label shows no name it can be checked by.
-  $labels = @($sorted | Where-Object { (Fold $_.text) -match $script:cardLabel })
-  if (-not $labels.Count) { return $false }
-  $column = @($labels | ForEach-Object { $_.left } | Sort-Object)[0]
-  $firstLabel = @($labels | ForEach-Object { $_.top } | Sort-Object)[0]
+  # A card read without its 微信号 row shows no name it can be checked by.
+  $script:labelSet = @(Find-CardLabels $sorted)
+  if (-not $script:labelSet.Count) { return $false }
+  $column = @($script:labelSet | ForEach-Object { $_.left } | Sort-Object)[0]
+  $firstLabel = @($script:labelSet | ForEach-Object { $_.top } | Sort-Object)[0]
   foreach ($start in $sorted) {
     $startHeight = [Math]::Max(1, $start.bottom - $start.top)
     # Nothing with letters above it in its column (the "…" beside the name is no letter).
@@ -281,7 +302,9 @@ function Test-NameOnCard($lines, [string]$core) {
     if ($block.Count -gt 3) { continue }
     $joined = -join @($block | ForEach-Object { Core $_.text })
     if ($joined -eq $core) { return $true }
-    if ($block.Count -eq 1 -and $joined.StartsWith($core) -and $joined.Length -eq $core.Length + 1) { return $true }
+    # The person icon as one more letter: only on a name of one line with nothing but a label row right under it.
+    $under = @($sorted | Where-Object { -not [object]::ReferenceEquals($_, $start) -and (Test-Under $start $_) -and -not (Test-IsLabel $_) })
+    if ($block.Count -eq 1 -and -not $under.Count -and $joined.StartsWith($core) -and $joined.Length -eq $core.Length + 1) { return $true }
   }
   return $false
 }
@@ -780,7 +803,9 @@ $idCheck.same_shape = [bool]($openedById -and -not $requireId -and $wechatId -an
 $idCheck.id_check_state = if (-not $wechatId) { "no_stored_id" } elseif ($idCheck.same_ignoring_case -or $idCheck.same_shape) { "matched" } elseif ($shownId) { "mismatch" } elseif ($uniqueName) { "degraded_unread" } else { "unread" }
 # A 微信号 read on the card that differs is another person (or a misreading): always stop, a delete cannot be undone.
 $idCheck.line_reader = [bool]$idCheck_line
-Save-DeleteFrame "card" @{ name_shown = [bool]$nameShown; id_check_state = [string]$idCheck.id_check_state; card_lines = @($cardLines | Select-Object -First 25 | ForEach-Object { [string]$_.text }) }
+Save-DeleteFrame "card" @{ name_shown = [bool]$nameShown; id_check_state = [string]$idCheck.id_check_state; card_lines = @($cardLines | Select-Object -First 25 | ForEach-Object { [string]$_.text })
+  # Where each line stood (left, top, height): the name check is by layout, so a skipped card is replayed from these.
+  card_boxes = @($cardLines | Select-Object -First 25 | ForEach-Object { "{0},{1},{2}" -f [int]$_.left, [int]$_.top, [int]($_.bottom - $_.top) }) }
 if (-not $nameShown -and $idCheck.id_check_state -ne "matched") { Close-Opened; Out-Result $false "profile" "chat_title_mismatch" @{ id_check = $idCheck } }
 if ($idCheck.id_check_state -eq "mismatch") { Close-Opened; Out-Result $false "profile" "profile_wechat_id_mismatch" @{ id_check = $idCheck } }
 if ($idCheck.id_check_state -eq "unread") { Close-Opened; Out-Result $false "profile" "profile_wechat_id_unreadable" @{ id_check = $idCheck } }
