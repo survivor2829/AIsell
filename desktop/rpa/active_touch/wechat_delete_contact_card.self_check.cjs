@@ -59,15 +59,19 @@ const cases = {
 const script = [
   take("Fold"), take("Core"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], "$script:labelSet = @()",
   take("Find-CardLabels"), take("Test-IsLabel"), take("Test-Under"), take("Test-Follows"), take("Test-NameOnCard"),
-  take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"), take("Find-WrappedConfirmQuestion"), take("Read-Confirm"),
+  take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"), take("Find-WrappedConfirmQuestion"), take("Read-Confirm"), take("Find-Confirm"),
   String.raw`
   function Get-Popups { 22 }
+  function Wait-For($probe, $ms) { & $probe }
+  function Forced($stage) { $false }
+  function Ask-Eyes { throw "A detected wrapped popup cannot use AI to bypass strict confirmation" }
   function Uncover($h) {}
   function Rect($h) { @{ Left = 0; Top = 0; Right = 100; Bottom = 100 } }
   function Read-Lines($left,$top,$width,$height,$scale) {
     if ($scale -eq 2) { return $script:secondReadLines }
     $script:confirmLines
   }
+  function Read-ShortConfirmText($line,$rect) { $script:shortRead }
   $mainHwnd = 11
   $phase = 'prepare'
   $coreName = Core '嫔@^_^'
@@ -86,29 +90,71 @@ const script = [
   $script:beforeConfirm = @()
   $script:confirmLines[0].text = '删除"嫔@^_^"?'
   $matchedDialog = Read-Confirm
+  $name = 'O®'; $coreName = Core $name
+  $script:confirmLines[0].text = '删除°C@"?'
+  $script:shortRead = @{ text = '删除"O?"?'; score = 0.9 }
+  $script:exactConfirmId = $true
+  $shortPopup = Read-Confirm
+  $script:shortRead.score = 0.5
+  $weakShortRead = Read-Confirm
+  $script:shortRead = @{ text = '删除"0?"?'; score = 0.95 }
+  $differentShortName = Read-Confirm
+  $script:shortRead.text = '删除"O?"?'
+  $name = '0®'; $coreName = Core $name
+  $script:confirmLines = @($script:confirmLines[0], @{ text = '0'; top = 27; bottom = 29 }) + $script:confirmLines[1..2]
+  $characterInAvatar = Read-Confirm
+  $name = 'C®'; $coreName = Core $name
+  $misreadTitle = Read-Confirm
+  $name = 'O®'; $coreName = Core $name
+  $script:exactConfirmId = $false
+  $shortWithoutId = Read-Confirm
+  $script:beforeConfirm = @(22); $script:exactConfirmId = $true
+  $oldShortPopup = Read-Confirm
+  $phase = 'commit'; $env:XIAOXI_VDEL_SHORT_LINE_CONFIRM = '1'; $env:XIAOXI_VDEL_CONFIRM_HWND = '22'
+  $sameShortCommit = Read-Confirm
+  $env:XIAOXI_VDEL_CONFIRM_HWND = '23'
+  $wrongShortCommit = Read-Confirm
+  $env:XIAOXI_VDEL_CONFIRM_HWND = ''; $env:XIAOXI_VDEL_SHORT_LINE_CONFIRM = '0'
+  $phase = 'prepare'; $script:beforeConfirm = @()
+  $script:exactConfirmId = $false
   $name = '客户长备注有限公司。12345678901'
   $coreName = Core $name
   $script:trackSymbolConfirm = $false
   $script:confirmLines = @()
   $script:secondReadLines = @(
-    @{ text = '删除"客户长备注有限公司。'; top = 5; bottom = 23 },
-    @{ text = '12345678901"?'; top = 32; bottom = 50 },
+    @{ text = '删除"客户长备注有限公司。'; left = 35; right = 91; top = 5; bottom = 23 },
+    @{ text = '前景外文字'; left = 2; right = 22; top = 20; bottom = 35 },
+    @{ text = '12345678901"?'; left = 40; right = 86; top = 32; bottom = 50 },
     @{ text = '删除'; top = 80 }
   )
   $noExactId = Read-Confirm
-  $script:allowWrappedConfirm = $true
+  $script:exactConfirmId = $true
   $wrappedDialog = Read-Confirm
   $script:confirmLines = $script:secondReadLines
   $wrappedPrimary = Read-Confirm
+  $script:exactConfirmId = $false
+  $primaryWithoutId = Find-Confirm 0
+  $script:exactConfirmId = $true
   $script:confirmLines = @()
-  $script:secondReadLines[1].text = '123456789010"?'
+  $script:secondReadLines[2].text = '123456789010"?'
   $otherContact = Read-Confirm
-  $script:secondReadLines[1].text = '12345678901"?'
+  $script:confirmLines = @($script:secondReadLines[0], $script:secondReadLines[2], $script:secondReadLines[3])
+  $primaryOtherContact = Find-Confirm 0
+  $script:confirmLines[2].text = '取消删除'
+  $combinedButtons = Find-Confirm 0
+  $script:confirmLines[2].text = '删除'
+  $script:secondReadLines[2].text = '12345678901"?'
   $script:secondReadLines[0].text = '删除"客户长备注有限公司！'
+  $primaryOtherPunctuation = Read-Confirm
+  $script:confirmLines = @()
   $otherPunctuation = Read-Confirm
   $script:secondReadLines[0].text = '删除"客户长备注有限公司。'
+  $script:secondReadLines[1].left = 42; $script:secondReadLines[1].right = 68
+  $interveningInSameColumn = Read-Confirm
+  $script:secondReadLines[1].left = 2; $script:secondReadLines[1].right = 22
   $script:beforeConfirm = @(22)
-  $oldWrappedPopup = Read-Confirm
+  $script:confirmLines = $script:secondReadLines
+  $oldWrappedPopup = Find-Confirm 0
   $phase = 'commit'
   $env:XIAOXI_VDEL_WRAPPED_CONFIRM = '1'
   $env:XIAOXI_VDEL_CONFIRM_HWND = '22'
@@ -122,6 +168,11 @@ const script = [
   ...Object.entries(cases).map(([key, lines]) => `$${key} = @(${lines.join(", ")})`),
   `$out = [ordered]@{
     confirmProof = @([bool]$unreadDialog, [int]$unreadWindow, [bool]$oldDialog, [int]$oldWindow, [bool]$matchedDialog.button)
+    shortReplay = @($shortPopup.by, [bool]$shortPopup.button, [bool]$weakShortRead, [bool]$differentShortName, [bool]$shortWithoutId, [bool]$oldShortPopup, [bool]$sameShortCommit.button, [bool]$wrongShortCommit)
+    characterInAvatar = [bool]$characterInAvatar
+    misreadTitle = [bool]$misreadTitle
+    interveningInSameColumn = [bool]$interveningInSameColumn
+    primaryWrappedMismatch = @([bool]$primaryWithoutId, [bool]$primaryOtherContact, [bool]$combinedButtons, [bool]$primaryOtherPunctuation)
     wrappedConfirmProof = @([bool]$noExactId, $wrappedDialog.by, [bool]$wrappedDialog.button, $wrappedPrimary.by, $wrappedPrimary.scale, [bool]$otherContact, [bool]$otherPunctuation, [bool]$oldWrappedPopup, [bool]$sameCommit.button, [bool]$primaryCommit.button, [bool]$wrongCommit)
     wrapped = Test-NameOnCard $wrapped (Core '长沙骏晴t8杨高见15116497065')
     wrappedHalf = Test-NameOnCard $wrapped (Core '长沙骏晴t8杨高见')
@@ -166,6 +217,12 @@ fs.rmSync(file, { force: true });
 assert.equal(run.status, 0, run.stderr);
 const out = JSON.parse(run.stdout.trim().split(/\r?\n/).pop());
 assert.deepEqual(out.confirmProof, [false, 22, false, 0, true], "the fresh unread dialog is evidence without authorizing a click");
+assert.deepEqual(out.shortReplay, ["short_line_ocr", true, false, false, false, false, true, false],
+  "short-name recovery requires a confident exact letter, verified ID and the same fresh popup");
+assert.equal(out.characterInAvatar, false, "text under the avatar cannot identify the subject of the delete question");
+assert.equal(out.misreadTitle, false, "a malformed quote cannot confirm the OCR's substituted letter");
+assert.equal(out.interveningInSameColumn, false, "another line inside the question column cannot be skipped");
+assert.deepEqual(out.primaryWrappedMismatch, [false, false, false, false], "a wrapped title cannot bypass ID or exact-name checks through a generic confirmation");
 assert.deepEqual(out.wrappedConfirmProof, [false, "wrapped_ocr", true, "wrapped_ocr", 3, false, false, false, true, true, false],
   "wrapped read requires exact profile ID, the whole quoted name and the same fresh window at commit");
 assert.equal(out.wrapped, true, "a name wrapped onto two lines is read as one");
@@ -216,7 +273,6 @@ assert.match(VISUAL_DELETE_SCRIPT, /\$script:beforeConfirm = @\(Get-Popups\)\r?\
 // At commit a name of symbols is pressed only on the confirm prepare checked, and the letter it keeps is in the question.
 assert.match(VISUAL_DELETE_SCRIPT, /if \(\$short -and \$phase -eq "commit" -and \[string\]\$h -ne \[string\]\$env:XIAOXI_VDEL_CONFIRM_HWND\) \{ continue \}/u);
 assert.match(VISUAL_DELETE_SCRIPT, /confirm_hwnd = \[string\]\$dialog\.hwnd/u);
-assert.match(VISUAL_DELETE_SCRIPT, /\$named = \$coreName\.Length -eq 0 -or \(Core \(\$text \+ \$next\)\)\.Contains\(\$coreName\)/u);
 // A name of symbols takes the confirm only from a window this run opened, after the card's 微信号 matched.
 assert.match(VISUAL_DELETE_SCRIPT, /if \(\$short -and \$h -eq \$mainHwnd\) \{ continue \}/u);
 assert.match(VISUAL_DELETE_SCRIPT, /if \(-not \$nameShown -and \$idCheck\.id_check_state -ne "matched"\) \{ Close-Opened; Out-Result \$false "profile" "chat_title_mismatch"/u);
