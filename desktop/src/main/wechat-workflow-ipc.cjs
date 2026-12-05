@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createWechatWorkflowController, workflowFailureReason } = require("./wechat-workflow.cjs");
-const { SPRITE_WINDOW, insideWechatAutomationArea, spriteFitsOutsideWechat, spriteSafePosition, spriteGround, spritePosition, spriteWalkRange, spriteDockX, spriteDockSide, spritePetSpan } = require("./floating-progress-window.cjs");
+const { SPRITE_WINDOW, insideWechatAutomationArea, spriteOverlapsWechat, spriteFitsOutsideWechat, spriteSafePosition, spriteGround, spritePosition, spriteWalkRange, spriteDockX, spriteDockSide, spritePetSpan } = require("./floating-progress-window.cjs");
 const SPRITE_PET_LEFT = spritePetSpan(0).left;
 // Where the automation puts WeChat's main window (wechat_window_driver.cjs WECHAT_RPA_WINDOW_LAYOUTS.main, logical pixels).
 const WECHAT_AUTOMATION_AREA = require("../../rpa/active_touch/wechat_window_driver.cjs").WECHAT_RPA_WINDOW_LAYOUTS.main;
@@ -16,7 +16,7 @@ function registerWechatWorkflowIpc(options) {
   let readContactProgress = null;
   let disposed = false;
   let pausePending = null, openProgressPending = null;
-  let spriteSuppressed = false, progressTray = null, progressTrayState = "";
+  let spriteSuppressed = false, progressTray = null, progressTrayState = "", progressTrayRetryAt = 0;
   // 小玺 hidden from its right-click menu until the next launch, and the screen side it is tucked into (or null).
   let spriteHidden = false, spriteDock = null;
   // Where 小玺 was before tucking away from WeChat for a task, and whether the yield guard (not the
@@ -60,7 +60,7 @@ function registerWechatWorkflowIpc(options) {
     }
   });
   // Deleting invalid friends in WeChat (清理无效好友) stops the same way as a run (user 2026-11-25: "无法暂停").
-  let cleanupRunning = false, cleanupPending = null;
+  let cleanupRunning = false;
   function syncSpaceHotkey(state) {
     if (!disposed && cleanupRunning) {
       spaceHotkey.start();
@@ -407,8 +407,7 @@ function registerWechatWorkflowIpc(options) {
       onFailure: (failure) => options.logger?.event?.("wechat_workflow", failure.summary ? "contact_cleanup.summary" : failure.retrying ? "contact_cleanup.retry" : failure.degraded ? "contact_cleanup.id_check_degraded" : "contact_cleanup.person_failed", failure,
         { level: failure.summary ? "info" : failure.retrying ? "warn" : "error", code: failure.reason || "contact_cleanup_failed" })
     });
-    cleanupPending = run;
-    const ended = () => { cleanupRunning = false; cleanupPending = null; broadcast(controller.status()); };
+    const ended = () => { cleanupRunning = false; broadcast(controller.status()); };
     run.then(ended, (failure) => {
       ended();
       options.logger?.event?.("wechat_workflow", "contact_cleanup.failed", { error: failure }, { level: "warn", code: "contact_cleanup_failed" });
@@ -432,11 +431,9 @@ function registerWechatWorkflowIpc(options) {
       });
     }
     if (contactSync?.running) throw new Error("正在同步微信联系人，完成后可查看详情。");
+    if (cleanupRunning) throw new Error("正在清理无效好友，完成后可查看详情。");
     openProgressPending = (async () => {
-      if (cleanupRunning) cleanup().stopWechatDelete();
-      const state = controller.status();
-      const paused = state.enabled || state.phase === "pausing" || pausePending ? pauseRun("view_progress") : null;
-      await Promise.all([paused, cleanupPending]);
+      await pauseRun("view_progress");
       if (disposed || active()) throw new Error("微信仍在使用中，请稍后再查看进度。");
       return showMain({ view: "tasks" });
     })().finally(() => { openProgressPending = null; });
@@ -446,6 +443,7 @@ function registerWechatWorkflowIpc(options) {
   function clearTaskbarProgress() {
     if (!progressTrayState) return;
     progressTrayState = "";
+    progressTrayRetryAt = 0;
     progressTray?.destroy();
     progressTray = null;
     const target = main();
@@ -463,7 +461,7 @@ function registerWechatWorkflowIpc(options) {
     const title = waiting ? "正在等待当前操作结束" : sync ? "正在同步微信联系人"
       : cleanupRunning ? "正在清理无效好友" : "微信拓客运行中";
     const key = JSON.stringify([title, done, total]);
-    if (key === progressTrayState) return;
+    if (key === progressTrayState && (!progressTrayRetryAt || Date.now() < progressTrayRetryAt)) return;
     progressTrayState = key;
     const target = main();
     if (target && !target.isDestroyed()) target.setProgressBar?.(total > 0 ? done / total : 2);
@@ -473,13 +471,15 @@ function registerWechatWorkflowIpc(options) {
       progressTray.setToolTip(`${title}${total > 0 ? ` ${done}/${total}` : ""}`);
       progressTray.setContextMenu(Menu.buildFromTemplate([
         { label: `${title}${total > 0 ? ` · ${done}/${total}` : ""}`, enabled: false },
-        { label: "暂停并查看进度", enabled: !sync && !waiting, click: () => {
+        { label: sync || cleanupRunning ? "完成后可查看详情" : "暂停并查看进度", enabled: !sync && !cleanupRunning && !waiting, click: () => {
           void Promise.resolve().then(showProgress).catch((failure) => {
             progressTray?.setToolTip(failure.message || "暂时无法打开任务进度");
           });
         } }
       ]));
+      progressTrayRetryAt = 0;
     } catch (failure) {
+      progressTrayRetryAt = Date.now() + 3000;
       options.logger?.event?.("wechat_workflow", "progress.tray_unavailable", { error: failure }, { level: "warn" });
     }
   }
@@ -660,7 +660,7 @@ function registerWechatWorkflowIpc(options) {
       const safe = safeSpritePosition(), display = petDisplay(x, y);
       const same = spriteDock ? safe?.x === spriteDockX(display.workArea, spriteDock, true) && safe?.y === spriteGround(display)
         : safe?.x === x && safe?.y === y;
-      if (same && !wasSuppressed) return;
+      if (same && !wasSuppressed && !displays().some((other) => spriteOverlapsWechat({ x, y }, other, WECHAT_AUTOMATION_AREA))) return;
       spriteParked ||= { x, y, dock: spriteDock, displayId: display.id };
       stopSpriteWalk(); clearTimeout(spritePeekTimer); clearInterval(spriteSlide);
       spriteSuppressed = !safe;
@@ -773,14 +773,22 @@ function registerWechatWorkflowIpc(options) {
       const point = screen.getCursorScreenPoint();
       if (!drag.moved && Math.hypot(point.x - drag.from.x, point.y - drag.from.y) < 4) return;
       const undockOffset = !drag.moved && spriteDock === "left" ? SPRITE_PET_LEFT : 0;
-      const position = { x: Math.round(point.x - drag.dx - undockOffset), y: Math.round(point.y - drag.dy) };
-      if (active() && (spriteSuppressed || !spritePositionIsSafe(position))) return;
+      let position = { x: Math.round(point.x - drag.dx - undockOffset), y: Math.round(point.y - drag.dy) };
+      if (active()) {
+        if (spriteSuppressed) return;
+        if (!spritePositionIsSafe(position)) {
+          const pullingIn = spriteDock === "left" ? point.x > drag.from.x : point.x < drag.from.x;
+          if (drag.moved || !spriteDock || !pullingIn) return;
+          position = safeSpritePosition();
+          if (!position) return;
+        }
+      }
       if (!drag.moved && spriteDock) {
         // Pulled out of its hiding place (a press without moving, such as a double-click, leaves it tucked).
         clearInterval(spriteSlide);
-        const before = floatingWindow.getPosition()[0];
         setDockSide(null);
-        drag.dx += before - floatingWindow.getPosition()[0];
+        drag.dx = point.x - position.x;
+        drag.dy = point.y - position.y;
       }
       drag.moved = true;
       placeSprite(position.x, position.y);

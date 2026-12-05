@@ -91,14 +91,18 @@ function spriteCoversWechat({ x, y }, dock, revealed, workArea, wechatArea) {
   return x < right && x + SPRITE_WINDOW.width > area.x && y < bottom && y + SPRITE_WINDOW.height > area.y;
 }
 
-function spriteFitsOutsideWechat(position, display, wechatArea) {
-  const { x, y, width, height } = spriteArea(display?.workArea);
+function spriteOverlapsWechat(position, display, wechatArea) {
   // The Win32 adapter allows a few pixels of rounding at each edge of the stable window.
   const protectedArea = { width: wechatArea.width + SPRITE_WINDOW.rightGap, height: wechatArea.height + SPRITE_WINDOW.rightGap };
+  return spriteCoversWechat(position, null, false, display.workArea, protectedArea);
+}
+
+function spriteFitsOutsideWechat(position, display, wechatArea) {
+  const { x, y, width, height } = spriteArea(display.workArea);
   return position.x >= x && position.y >= y
     && position.x + SPRITE_WINDOW.width <= x + width
     && position.y + SPRITE_WINDOW.height <= y + height
-    && !spriteCoversWechat(position, null, false, display.workArea, protectedArea);
+    && !spriteOverlapsWechat(position, display, wechatArea);
 }
 
 function spriteSafePosition(displays, wechatArea, preferred) {
@@ -113,6 +117,7 @@ function spriteSafePosition(displays, wechatArea, preferred) {
 module.exports = {
   insideWechatAutomationArea,
   spriteCoversWechat,
+  spriteOverlapsWechat,
   spriteFitsOutsideWechat,
   spriteSafePosition,
   FLOATING_PROGRESS_WINDOW,
