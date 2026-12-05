@@ -454,6 +454,22 @@ function checkLabelReading(script) {
   const unknown = await run({ prepare: { ok: true, ready: true, symbol_confirm: "passed" }, commit: {},
     options: { visualOnly: true, onSymbolConfirm: (outcome) => observed.push(outcome) } });
   assert.deepEqual([observed, unknown.result.outcomeUnknown], [["passed"], true]);
+  const states = (...reads) => async () => reads.shift();
+  const confirmed = await run({ commit: { outcomeUnknown: true, confirm_handled: true, stage: "verify" },
+    options: { visualOnly: true, readFriendState: states("friend", "not_friend") } });
+  assert.equal(confirmed.result.deleted, true);
+  assert.equal(confirmed.result.verificationMode, "wechat_contact_db");
+  const waits = [];
+  const delayedReceipt = await run({ options: { visualOnly: true, readFriendState: states("friend", "friend", "friend", "not_friend"),
+    waitForFriendReadback: async ms => { waits.push(ms); } } });
+  assert.equal(delayedReceipt.result.verificationMode, "wechat_contact_db");
+  assert.deepEqual(waits, [250, 250]);
+  assert.equal(delayedReceipt.calls.filter(call => call === "visual:commit").length, 1, "only the readback, never the click, is repeated");
+  const unchanged = await run({ options: { visualOnly: true, readFriendState: states("friend", "friend") } });
+  assert.equal(unchanged.result.outcomeUnknown, true, "a visible success cannot override a fresh exact friend record");
+  const noTransition = await run({ commit: { outcomeUnknown: true, confirm_handled: true, stage: "verify" },
+    options: { visualOnly: true, readFriendState: states("not_friend", "not_friend") } });
+  assert.equal(noTransition.result.outcomeUnknown, true, "an already absent friendship cannot confirm this click");
   // The windows already open before prepare reach commit, which never takes, closes or counts them.
   let baselineSeen = null;
   await deleteWechatContact(person, { confirm: true, uniqueName: true, focus, visualOnly: true, opener: async () => ({ ok: true }), titleCheck: async () => ({ ok: true }),
@@ -487,6 +503,32 @@ function checkLabelReading(script) {
   const { evidenceOf: seenBy } = require("./touch-cleanup.cjs");
   assert.deepEqual(Object.fromEntries(Object.entries(seenBy(missed)).filter(([key]) => key.startsWith("search_"))),
     { search_rule_kind: "search-r015", search_candidate_count: 0, search_visual_candidate_count: 3, search_ocr_ok: true, search_query_type: "name_fallback" });
+  const { openWechatSearchResultAsync } = require("../../rpa/active_touch/wechat_window_driver.cjs");
+  const { collectFlight, flightDirectory } = require("./flight-recorder.cjs");
+  const flightRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cleanup-search-miss-"));
+  const priorFlightDir = process.env.XIAOXI_FLIGHT_DIR;
+  const images = [1, 2].map(value => Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from([value])]));
+  let searchCalls = 0;
+  try {
+    process.env.XIAOXI_FLIGHT_DIR = flightDirectory(flightRoot);
+    const refusal = await deleteWechatContact(person, { confirm: true, uniqueName: true, focus, visualOnly: true,
+      runner: async () => { throw new Error("a missed search must never reach prepare or commit"); },
+      opener: (query, context) => openWechatSearchResultAsync(query, {
+        ...context, clickRunner: async () => { throw new Error("a missed search must never click a candidate"); },
+        runner: async () => ({ ok: true, searchCapturePng: images[searchCalls++].toString("base64"),
+          searchResultObservation: { uiaCandidates: [], cellCandidates: [], visualCandidates: [], webSearchCandidates: [], ocrOk: true } }),
+      }) });
+    assert.equal(searchCalls, 2);
+    assert.equal(refusal.reason, "search_result_identity_unverified");
+    assert.match(seenBy(refusal).frame_code, /-cleanup\.search\.png$/u);
+    const flight = collectFlight(flightRoot, { preferredImages: [refusal.frameCode] });
+    const final = flight.files.find(item => item.name.toLowerCase() === refusal.frameCode);
+    assert.deepEqual(fs.readFileSync(final.file), images[1], "the failure links only to the final search read, not a later or prior screen");
+  } finally {
+    if (priorFlightDir === undefined) delete process.env.XIAOXI_FLIGHT_DIR;
+    else process.env.XIAOXI_FLIGHT_DIR = priorFlightDir;
+    fs.rmSync(flightRoot, { recursive: true, force: true });
+  }
   const { VISUAL_DELETE_SCRIPT: framed } = require("../../rpa/active_touch/wechat_delete_contact_visual.cjs");
   for (const step of ["start", "panel", "card", "menu", "confirm", "commit"]) assert.match(framed, new RegExp(`Save-DeleteFrame "${step}"`, "u"), `a frame at ${step}`);
   // Every step frame keeps its picture (the 400 ms throttle dropped the confirm, ~450 ms after the menu frame); a crash
@@ -545,4 +587,15 @@ async function checkOneRecordPerKind(base) {
   const summary = failures.find((failure) => failure.summary && !failure.retrying && failure.reason === "exact_search_result_not_found");
   assert.equal(summary?.repeated, 3, "结束时说一次一共几个人");
   assert.ok(!failures.some((failure) => failure.summary && !failure.retrying && failure.reason === "chat_title_mismatch"), "只出现一次的不再补一条");
+  failures.length = 0;
+  const frames = people.slice(0, 3).map((_, index) => `20261205t14151915${index}-12864-0002-cleanup.stop.jpg`);
+  await cleanup.deleteInWechat(plan.wanted.slice(0, 3), { coordinator: { acquire: () => ({ ok: true, lock: { owner: "o" } }), release() {} },
+    currentAccount: "当前号", verifyLiveAccount: async () => ({ ok: true }), onFailure: failure => failures.push(failure),
+    deleteContact: async (contact, { onLongConfirm }) => {
+      onLongConfirm("passed");
+      return { outcomeUnknown: true, stage: "verify", reason: "delete_outcome_unknown", frameCode: frames[Number(contact.wxid.slice(1))] };
+    } });
+  assert.deepEqual(failures.filter(failure => !failure.summary).map(failure => failure.frame_code), [frames[0], frames[2]],
+    "same-kind failures preserve the first and latest exact evidence without reporting every frame");
+  assert.equal(failures.find(failure => failure.summary)?.repeated, 3);
 }

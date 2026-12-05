@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -172,6 +173,30 @@ class CapsuleServiceTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(self.origin + f"/api/capsules/{CAPSULE_ID}/attachments/flight.json")
         self.assertEqual(404, caught.exception.code, "attachments are not public")
+
+    def test_full_cleanup_capsule_keeps_history_and_accepts_its_latest_failure_frame(self):
+        route = "/v1/capsules/attachments"
+        detail = f"/api/capsules/{CAPSULE_ID}"
+        event = "contact_cleanup.retry"
+        frames = [f"20261205t14140{i}343-35756-0005-cleanup.confirm_unread.jpg" for i in range(3)]
+        failure = capsule(module="wechat_workflow", event=event, details={"frame_code": frames[0]})
+        self.post("/v1/capsules", {"client": CLIENT, "capsule": failure})
+
+        def send(name, client=CLIENT):
+            return {"client": client, "capsuleId": CAPSULE_ID, "name": name,
+                    "data": base64.b64encode(capsules.JPEG + name.encode()).decode()}
+
+        with mock.patch.object(capsules, "MAX_ATTACHMENTS_PER_CAPSULE", 1):
+            self.post(route, send(frames[0]))
+            self.assertEqual(400, self.rejected(route, send(frames[1])))
+            for count, frame in enumerate(frames[1:], start=2):
+                updated = {**failure, "occurrences": count, "latest": {"event": event, "details": {"frame_code": frame}}}
+                self.post("/v1/capsules", {"client": CLIENT, "capsule": updated})
+                self.assertEqual(400, self.rejected(route, send(frame, OTHER)))
+                self.post(route, send(frame))
+                self.assertEqual([frames[0], frame], self.get(detail)["attachments"])
+                self.assertEqual(frame, self.get("/api/capsules")["items"][0]["latestCleanupAttachment"])
+                self.assertEqual(capsules.JPEG + frame.encode(), self.get(f"{detail}/attachments/{frame}", raw=True))
 
     def test_task_successes_per_computer_and_version(self):
         def report(entry_id, event, kind, client=CLIENT):

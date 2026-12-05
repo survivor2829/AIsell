@@ -57,7 +57,7 @@ const cases = {
   farTail: [line("张三", 1281, 153), line("微信号：abc", 1281, 216, 16), line("22", 1341, 252, 16)],
 };
 const script = [
-  take("Fold"), take("Core"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], "$script:labelSet = @()",
+  take("Fold"), take("Core"), take("Like"), take("Test-ReadbackTitle"), take("Get-DeleteReadbackKind"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], "$script:labelSet = @()",
   take("Find-CardLabels"), take("Test-IsLabel"), take("Test-Under"), take("Test-Follows"), take("Test-NameOnCard"),
   take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"), take("Find-WrappedConfirmQuestion"), take("Read-Confirm"), take("Find-Confirm"),
   String.raw`
@@ -71,7 +71,7 @@ const script = [
     if ($scale -eq 2) { return $script:secondReadLines }
     $script:confirmLines
   }
-  function Read-ShortConfirmText($line,$rect) { $script:shortRead }
+  function Read-ConfirmLineText($line,$rect) { $script:shortRead }
   $mainHwnd = 11
   $phase = 'prepare'
   $coreName = Core '嫔@^_^'
@@ -164,6 +164,24 @@ const script = [
   $primaryCommit = Read-Confirm
   $env:XIAOXI_VDEL_CONFIRM_HWND = '23'
   $wrongCommit = Read-Confirm
+  $phase = 'prepare'; $script:beforeConfirm = @()
+  $name = '客户-长备注有限公司。12345678901'; $coreName = Core $name
+  $script:shortRead = @{ text = '删除"客户-长备注有限公司。'; score = 0.95 }
+  $dashRecheck = Read-Confirm
+  $script:shortRead.score = 0.6
+  $weakDashRecheck = Read-Confirm
+  $script:shortRead = @{ text = '删除"客户_长备注有限公司。'; score = 0.95 }
+  $wrongDashRecheck = Read-Confirm
+  $band = @{ Left = 20; Top = 34; Bottom = 86; Right = 350; TitleStartRight = 84; TitleBottom = 74 }
+  $newTitle = @(@{text='其他会话'; left=30; top=45; bottom=65})
+  $script:shortRead = @{ text = '其他会话'; score = 0.95 }
+  $agreedReadback = Get-DeleteReadbackKind $newTitle '客户长备注' $band
+  $notTitle = Get-DeleteReadbackKind @(@{text='其他会话'; left=180; top=45; bottom=65}) '客户长备注' $band
+  $bodyText = Get-DeleteReadbackKind @(@{text='其他会话'; left=30; top=75; bottom=84}) '客户长备注' $band
+  $script:shortRead.text = '客户长备注'
+  $recoveredReadback = Get-DeleteReadbackKind $newTitle '客户长备注' $band
+  $script:shortRead = $null
+  $unconfirmedReadback = Get-DeleteReadbackKind $newTitle '客户长备注' $band
   `,
   ...Object.entries(cases).map(([key, lines]) => `$${key} = @(${lines.join(", ")})`),
   `$out = [ordered]@{
@@ -173,6 +191,13 @@ const script = [
     misreadTitle = [bool]$misreadTitle
     interveningInSameColumn = [bool]$interveningInSameColumn
     primaryWrappedMismatch = @([bool]$primaryWithoutId, [bool]$primaryOtherContact, [bool]$combinedButtons, [bool]$primaryOtherPunctuation)
+    wrappedDash = @($dashRecheck.by, [bool]$dashRecheck.button, [bool]$weakDashRecheck, [bool]$wrongDashRecheck)
+    readback = @(
+      (Get-DeleteReadbackKind @() '客户长备注'),
+      (Get-DeleteReadbackKind @(@{text='O®'}) 'O'),
+      (Get-DeleteReadbackKind @(@{text='客户长备注'; left=30; top=45; bottom=65}) '客户长备注' $band),
+      $agreedReadback, $recoveredReadback, $unconfirmedReadback, $notTitle, $bodyText
+    )
     wrappedConfirmProof = @([bool]$noExactId, $wrappedDialog.by, [bool]$wrappedDialog.button, $wrappedPrimary.by, $wrappedPrimary.scale, [bool]$otherContact, [bool]$otherPunctuation, [bool]$oldWrappedPopup, [bool]$sameCommit.button, [bool]$primaryCommit.button, [bool]$wrongCommit)
     wrapped = Test-NameOnCard $wrapped (Core '长沙骏晴t8杨高见15116497065')
     wrappedHalf = Test-NameOnCard $wrapped (Core '长沙骏晴t8杨高见')
@@ -223,6 +248,9 @@ assert.equal(out.characterInAvatar, false, "text under the avatar cannot identif
 assert.equal(out.misreadTitle, false, "a malformed quote cannot confirm the OCR's substituted letter");
 assert.equal(out.interveningInSameColumn, false, "another line inside the question column cannot be skipped");
 assert.deepEqual(out.primaryWrappedMismatch, [false, false, false, false], "a wrapped title cannot bypass ID or exact-name checks through a generic confirmation");
+assert.deepEqual(out.wrappedDash, ["wrapped_ocr", true, false, false], "the wrapped title must read the actual dash at sufficient confidence");
+assert.deepEqual(out.readback, ["title_unreadable", "short_title_unverifiable", "same_title_visible", "title_changed", "same_title_visible", "title_unverified", "title_unreadable", "title_unreadable"],
+  "an unreadable or ambiguous title cannot be counted as a confirmed deletion");
 assert.deepEqual(out.wrappedConfirmProof, [false, "wrapped_ocr", true, "wrapped_ocr", 3, false, false, false, true, true, false],
   "wrapped read requires exact profile ID, the whole quoted name and the same fresh window at commit");
 assert.equal(out.wrapped, true, "a name wrapped onto two lines is read as one");
@@ -281,18 +309,26 @@ assert.match(VISUAL_DELETE_SCRIPT, /if \(-not \$nameShown -and \$idCheck\.id_che
   const { saveSearchFrame } = require("./wechat_delete_contact.cjs");
   const { collectFlight, flightDirectory } = require("../../src/main/flight-recorder.cjs");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "search-frame-"));
-  const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(32)]).toString("base64");
+  const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(32)]);
+  const capture = path.join(os.tmpdir(), `xiaoxi-search-capture-${require("node:crypto").randomBytes(16).toString("hex")}.png`);
+  fs.writeFileSync(capture, png, { flag: "wx" });
   const at = new Date();
-  const opened = { ok: false, reason: "exact_search_result_not_found", searchCapturePng: png, searchQuery: "长沙骏晴t8杨高见15116497065",
-    diagnostics: { rule_id: "search-r015", candidate_count: 0, visual_candidate_count: 18, ocr_ok: true } };
-  assert.equal(saveSearchFrame(opened, "name_fallback", { dir: flightDirectory(root), now: at }), true);
+  const opened = { ok: false, reason: "exact_search_result_not_found", searchQuery: "长沙骏晴t8杨高见15116497065",
+    diagnostics: { rule_id: "search-r015", candidate_count: 0, visual_candidate_count: 18, ocr_ok: true, search_capture_file: capture } };
+  const frame = saveSearchFrame(opened, "name_fallback", { dir: flightDirectory(root), now: at });
+  assert.match(frame, /-cleanup\.search\.png$/u);
   const flight = collectFlight(root, { at: at.getTime() + 1000 });
   assert.deepEqual(flight.steps.map(step => step.step), ["cleanup.search"]);
   assert.deepEqual(flight.steps[0].note, { reason: "exact_search_result_not_found", searchRule: "search-r015", searchCandidates: 0, searchVisualCandidates: 18, searchOcrOk: true, searchQueryType: "name_fallback" });
   assert.equal(flight.steps[0].lossless, true);
+  assert.equal(flight.files[0].name.toLowerCase(), frame);
+  assert.deepEqual(fs.readFileSync(flight.files[0].file), png);
+  assert.equal(fs.existsSync(capture), false, "the temporary capture is consumed");
   assert.ok(!JSON.stringify(flight.steps).includes("长沙"), "the query never goes into the note");
-  assert.equal(saveSearchFrame({ ok: false }, "name", { dir: flightDirectory(root) }), false, "no picture, nothing written");
-  assert.equal(saveSearchFrame(opened, "name", { dir: "" }), false, "off outside the internal profile");
+  assert.equal(saveSearchFrame({ ok: false }, "name", { dir: flightDirectory(root) }), "", "no picture, nothing written");
+  fs.writeFileSync(capture, png, { flag: "wx" });
+  assert.equal(saveSearchFrame(opened, "name", { dir: "" }), "", "off outside the internal profile");
+  assert.equal(fs.existsSync(capture), false, "no temporary capture is retained outside the internal profile");
   fs.rmSync(root, { recursive: true, force: true });
 }
 console.log("wechat delete card self-check passed: wrapped names and 微信号, the person icon, 1/l shape beside the name, symbol names at the confirm");

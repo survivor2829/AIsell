@@ -664,7 +664,10 @@ class Handler(BaseHTTPRequestHandler):
                 target = self.server.store.attachment_file(attachment[1], attachment[2])
                 if not target:
                     return self.reply(404, {"error": "not_found"})
-                data = target.read_bytes()
+                try:
+                    data = target.read_bytes()
+                except FileNotFoundError:
+                    return self.reply(404, {"error": "not_found"})
                 self.send_response(200)
                 self.send_header("Content-Type", {"png": "image/png", "jpg": "image/jpeg", "json": "application/json; charset=utf-8"}[attachment[3]])
                 self.send_header("Content-Length", str(len(data)))

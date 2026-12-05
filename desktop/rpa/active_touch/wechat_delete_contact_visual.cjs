@@ -18,6 +18,7 @@
 // it sees; the code picks the one element and every identity check stays as it is.
 const { WECHAT_SCREEN_PIXELS_POWERSHELL } = require("./wechat_screen_pixels.cjs");
 const { WECHAT_SCREEN_OCR_POWERSHELL } = require("./wechat_screen_ocr.cjs");
+const { WECHAT_HEADER_BOUNDS_POWERSHELL } = require("./wechat_header_title.cjs");
 
 const VISUAL_DELETE_SCRIPT = String.raw`
 $ErrorActionPreference = "Stop"
@@ -25,6 +26,7 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 ${WECHAT_SCREEN_PIXELS_POWERSHELL}
 ${WECHAT_SCREEN_OCR_POWERSHELL}
+${WECHAT_HEADER_BOUNDS_POWERSHELL}
 if (-not ("XiaoxiVisualDelete" -as [type])) {
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
 using System;
@@ -40,6 +42,7 @@ public static class XiaoxiVisualDelete {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
@@ -585,8 +588,9 @@ function Wait-For([scriptblock]$probe, [int]$ms = 3000) {
   do { $value = & $probe; if ($value) { return $value }; Start-Sleep -Milliseconds 250 } while ([Environment]::TickCount -lt $stop)
   return $null
 }
-function Find-WrappedConfirmQuestion($lines, [string]$expectedName) {
+function Find-WrappedConfirmQuestion($lines, [string]$expectedName, $rect) {
   $expected = Fold $expectedName
+  $quotedQuestion = '^删除["“”](?<contact>.+)["“”]\?$'
   for ($i = 0; $i + 1 -lt $lines.Count; $i++) {
     $first = $lines[$i]
     if ($first.text -notmatch '^删除["“”].+' -or $first.text -match '["“”]\?$') { continue }
@@ -599,17 +603,33 @@ function Find-WrappedConfirmQuestion($lines, [string]$expectedName) {
     $script:wrappedConfirmCandidate = $script:confirmReadHwnd
     $script:wrappedConfirmRead = $script:lastRead
     if ($next.text -notmatch '.+["“”]\?$') { continue }
-    if ((Fold ($first.text + $next.text)) -notmatch '^删除["“”](?<contact>.+)["“”]\?$') { continue }
+    if ((Fold ($first.text + $next.text)) -notmatch $quotedQuestion) { continue }
     # Observation only: a fresh popup with a two-line question and its own delete button can be reported even if OCR missed the name.
     $script:wrappedConfirmWindow = $script:confirmReadHwnd
-    if ($Matches.contact -ceq $expected -and $buttonLabels -contains '删除') {
-      $script:wrappedConfirmExact = $script:confirmReadHwnd
-      return $next
+    if ($buttonLabels -notcontains '删除') { continue }
+    $observed = $Matches.contact
+    if ($observed -cne $expected) {
+      # Windows OCR can drop a dash in the wrapped name. The second engine must read the complete quoted name exactly.
+      if (-not $rect -or -not $expected.Contains('-')) { continue }
+      $firstRead = Read-ConfirmLineText $first $rect
+      if ($firstRead -and [double]$firstRead.score -ge 0.8 -and
+          (Fold ($firstRead.text + $next.text)) -match $quotedQuestion -and $Matches.contact -ceq $expected) {
+        $script:wrappedConfirmExact = $script:confirmReadHwnd
+        return $next
+      }
+      $nextRead = Read-ConfirmLineText $next $rect
+      if (-not $nextRead -or [double]$nextRead.score -lt 0.8) { continue }
+      $firstText = if ($firstRead -and [double]$firstRead.score -ge 0.8) { @($first.text, $firstRead.text) } else { @($first.text) }
+      if (-not ($firstText | Where-Object {
+        (Fold ($_ + $nextRead.text)) -match $quotedQuestion -and $Matches.contact -ceq $expected
+      })) { continue }
     }
+    $script:wrappedConfirmExact = $script:confirmReadHwnd
+    return $next
   }
   return $null
 }
-function Read-ShortConfirmText($line, $rect) {
+function Read-ConfirmLineText($line, $rect) {
   if (-not $env:XIAOXI_LINE_OCR_URL) { return $null }
   $pad = [int][Math]::Ceiling(($line.bottom - $line.top) / 2)
   $left = [Math]::Max($rect.Left, [int][Math]::Floor($line.left) - $pad)
@@ -617,7 +637,7 @@ function Read-ShortConfirmText($line, $rect) {
   $width = [Math]::Min($rect.Right, [int][Math]::Ceiling($line.right) + $pad) - $left
   $height = [Math]::Min($rect.Bottom, [int][Math]::Ceiling($line.bottom) + $pad) - $top
   if ($width -lt 8 -or $height -lt 6) { return $null }
-  if (-not $script:shortConfirmBudgetStarted) { $script:shortConfirmBudgetStarted = $true; $script:lineOcrBudget.Restart() }
+  if (-not $script:confirmLineBudgetStarted) { $script:confirmLineBudgetStarted = $true; $script:lineOcrBudget.Restart() }
   $crop = New-Object Drawing.Bitmap $width, $height
   $large = $null
   try {
@@ -676,14 +696,14 @@ function Read-Confirm([switch]$Still) {
     # At this customer's scale, 3x OCR dropped digits on the second line; 2x kept the full quoted name.
     # Try it only on the fresh popup after an exact profile ID match, and recheck that same popup at commit.
     $script:confirmReadHwnd = $h
-    if ($wrappedCommit) { $question = Find-WrappedConfirmQuestion $lines $name }
+    if ($wrappedCommit) { $question = Find-WrappedConfirmQuestion $lines $name $r }
     elseif (-not $short -and $phase -eq "prepare" -and $h -ne $mainHwnd) {
-      $wrappedQuestion = Find-WrappedConfirmQuestion $lines $name
+      $wrappedQuestion = Find-WrappedConfirmQuestion $lines $name $(if ($script:exactConfirmId) { $r })
       if ($script:exactConfirmId -and $wrappedQuestion) { $question = $wrappedQuestion; $fromWrappedRead = $true }
       elseif ($script:exactConfirmId -and (-not $question -or $script:wrappedConfirmCandidate -eq $h)) {
         $scale = 2
         $lines = @(Read-Lines $r.Left $r.Top $width $height 2 | Sort-Object { $_.top })
-        $question = Find-WrappedConfirmQuestion $lines $name
+        $question = Find-WrappedConfirmQuestion $lines $name $r
         $fromWrappedRead = [bool]$question
       }
       # A detected wrapped question must satisfy the full-name and ID checks before any delete.
@@ -694,7 +714,7 @@ function Read-Confirm([switch]$Still) {
         $name -match '[\p{P}\p{S}]') {
       $hint = $lines | Where-Object { $_.text -match '^删除(?:["“”].{1,24}|.{1,24}\?)$' } | Select-Object -First 1
       if ($hint -and @($lines | Where-Object { $_.text -eq '删除' -and $_.top -gt $hint.bottom }).Count) {
-        $reading = Read-ShortConfirmText $hint $r
+        $reading = Read-ConfirmLineText $hint $r
         if ($reading -and [double]$reading.score -ge 0.8 -and (Fold $reading.text) -match $shortQuestion -and
             (Core $Matches.contact) -ceq $coreName) { $question = $hint; $fromShortLineRead = $true }
       }
@@ -743,6 +763,29 @@ function Find-Confirm([int]$ms) {
   if ($c -and ($c.x -le $r.Left -or $c.x -ge $r.Right -or $c.y -le $r.Top -or $c.y -ge $r.Bottom)) { $c = $null }
   return @{ hwnd = $h; button = $b; cancel = $c; by = "ai" }
 }
+function Test-ReadbackTitle($text, [string]$expectedCore) {
+  $title = Core $text
+  $cut = $text -match '(…|\.{2,})$'
+  return ($title -eq $expectedCore -or ($expectedCore.Length -ge 3 -and (Like $title $expectedCore 1)) -or
+    ($cut -and $title.Length -ge 2 -and $expectedCore.StartsWith($title)))
+}
+function Get-DeleteReadbackKind($head, [string]$expectedCore, $rect) {
+  if ($expectedCore.Length -lt 2) { return "short_title_unverifiable" }
+  $rows = @($head | Where-Object { $_.left -ge $rect.Left -and $_.left -lt $rect.TitleStartRight -and
+    $_.top -ge $rect.Top -and ($_.top + $_.bottom) / 2 -le $rect.TitleBottom -and (Core $_.text).Length -ge 2 })
+  if ($rows.Count -ne 1) { return "title_unreadable" }
+  $title = $rows[0]
+  if (Test-ReadbackTitle $title.text $expectedCore) { return "same_title_visible" }
+  # Absence in one OCR result is not enough: a field frame still showed the old title when Windows misread it.
+  $second = Read-ConfirmLineText $title $rect
+  if (-not $second -or [double]$second.score -lt 0.8) { return "title_unverified" }
+  if (Test-ReadbackTitle $second.text $expectedCore) { return "same_title_visible" }
+  if ((Core $second.text) -ceq (Core $title.text)) { return "title_changed" }
+  return "title_unverified"
+}
+function Test-DeleteReadbackWindow {
+  return (-not (Lease-Broken) -and [XiaoxiVisualDelete]::GetForegroundWindow().ToInt64() -eq $mainHwnd)
+}
 $main = Rect $mainHwnd
 $mw = $main.Right - $main.Left; $mh = $main.Bottom - $main.Top
 if (-not $engine) { if ($phase -eq "commit") { Close-Opened }; Out-Result $false "visual" "ocr_unavailable" }
@@ -758,15 +801,29 @@ if ($phase -eq "commit") {
   # Deleted when the confirm and the card are gone and the chat of this person is closed (its title no longer shown).
   # After the press nothing is moved: the check only looks.
   $gone = Wait-For { if (-not (Read-Confirm -Still) -and -not @(Get-Popups).Count) { $true } } 4000
+  $verifyKind = "popups_not_cleared"
   if ($gone) {
     $script:confirmHandled = $true
-    $head = @(Read-Lines ($main.Left + [int]($mw * 0.25)) $main.Top ([int]($mw * 0.75)) ([Math]::Max(40, [int]($mh * 0.1))))
-    # Tolerant on purpose (a title can lose a character): a doubtful title makes it unknown, never "deleted".
-    $stillOpen = $head | Where-Object { $t = Core $_.text; $cut = $_.text -match '(…|\.{2,})$'
-      $t -eq $coreName -or ($coreName.Length -ge 3 -and (Like $t $coreName 1)) -or ($cut -and $t.Length -ge 2 -and $coreName.StartsWith($t)) }
-    # A name without two readable letters cannot be looked for in the title: unknown, never "deleted".
-    if (-not $stillOpen -and $coreName.Length -ge 2) { Out-Result $true "commit" "" @{ deleted = $true } }
+    $dpi = [XiaoxiVisualDelete]::GetDpiForWindow([IntPtr]$mainHwnd)
+    $currentMain = Rect $mainHwnd
+    $band = Get-WechatHeaderBounds $currentMain $dpi
+    $verifyKind = "title_unreadable"
+    if (-not (Test-DeleteReadbackWindow)) { $verifyKind = "readback_interrupted" }
+    elseif ($band) {
+      $band.TitleStartRight = $band.Left + 64 * $dpi / 96.0
+      $band.TitleBottom = $band.Bottom
+      # Leave room for glyphs extending below the title band; candidate centres must still lie within it.
+      $band.Bottom = [Math]::Min($currentMain.Bottom, $band.Bottom + [Math]::Ceiling(12 * $dpi / 96.0))
+      $head = @(Read-Lines $band.Left $band.Top ($band.Right - $band.Left) ($band.Bottom - $band.Top))
+      $script:confirmLineBudgetStarted = $false
+      $script:lineOcrIdErrors = 0
+      $verifyKind = Get-DeleteReadbackKind $head $coreName $band
+      if (-not (Test-DeleteReadbackWindow)) { $verifyKind = "readback_interrupted" }
+      elseif ($verifyKind -eq "title_changed") { Out-Result $true "commit" "" @{ deleted = $true } }
+    }
   }
+  Save-DeleteFrame "stop" @{ reason = "delete_outcome_unknown"; stage = "verify"; verify_kind = $verifyKind }
+  $script:stopFrameSaved = $true
   Out-Result $false "verify" "delete_outcome_unknown" @{ outcomeUnknown = $true }
 }
 

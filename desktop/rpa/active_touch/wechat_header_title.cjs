@@ -1,6 +1,19 @@
 // Read only the fixed title band, never names in the session list or chat body.
 const { WECHAT_SCREEN_PIXELS_POWERSHELL } = require("./wechat_screen_pixels.cjs");
+const WECHAT_HEADER_BOUNDS_POWERSHELL = String.raw`
+function Get-WechatHeaderBounds($rect, [uint32]$dpi) {
+  if ($dpi -lt 72) { return $null }
+  $width = $rect.Right - $rect.Left
+  $left = [int]($rect.Left + [Math]::Max(240, $width * 0.28))
+  $top = [int]($rect.Top + 34 * $dpi / 96.0)
+  $right = [int]($rect.Left + $width * 0.78)
+  $bottom = [int][Math]::Min($rect.Bottom - 1, $rect.Top + 74 * $dpi / 96.0)
+  if ($right - $left -lt 120 -or $bottom - $top -lt 32) { return $null }
+  return @{ Left = $left; Top = $top; Right = $right; Bottom = $bottom }
+}
+`;
 const WECHAT_HEADER_TITLE_POWERSHELL = String.raw`
+${WECHAT_HEADER_BOUNDS_POWERSHELL}
 function Test-WechatHeaderTitle($windowRect, [uint32]$dpi, [string]$expectedTitle, [bool]$allowCutTitle = $true) {
   try {
     Add-Type -AssemblyName System.Drawing
@@ -59,11 +72,9 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
         }
       }
     }
-    $left=[int]($windowRect.Left+[Math]::Max(240,$windowRect.Width*0.28))
-    $top=[int]($windowRect.Top+34*$dpi/96.0)
-    $right=[int]($windowRect.Left+$windowRect.Width*0.78)
-    $bottom=[int][Math]::Min($windowRect.Bottom-1,$windowRect.Top+74*$dpi/96.0)
-    if ($right-$left -lt 120 -or $bottom-$top -lt 32) { return $false }
+    $bounds = Get-WechatHeaderBounds $windowRect $dpi
+    if (-not $bounds) { return $false }
+    $left=$bounds.Left; $top=$bounds.Top; $right=$bounds.Right; $bottom=$bounds.Bottom
     $expected=[Text.RegularExpressions.Regex]::Replace($expectedTitle.Normalize([Text.NormalizationForm]::FormKC),'\s+','')
     if ($expected.Length -eq 0) { return $false }
     # OCR reads "-" as "一" or "·": when the name itself has a dash, those count as it.
@@ -250,4 +261,4 @@ function Test-WechatTitleChrome([string]$name, [string]$controlType) {
 }
 `;
 
-module.exports = { WECHAT_HEADER_TITLE_POWERSHELL, WECHAT_TITLE_CHROME_POWERSHELL, foldTitle, titleNearNames, titleNearNamesEnvironment };
+module.exports = { WECHAT_HEADER_BOUNDS_POWERSHELL, WECHAT_HEADER_TITLE_POWERSHELL, WECHAT_TITLE_CHROME_POWERSHELL, foldTitle, titleNearNames, titleNearNamesEnvironment };

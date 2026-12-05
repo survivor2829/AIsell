@@ -170,6 +170,22 @@ function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(
       return [...db.rows("SessionTable")].filter((row) => Number(row.last_timestamp) >= sinceSeconds)
         .map((row) => ({ username: row.username, unread: Number(row.unread_count), lastTimestamp: Number(row.last_timestamp) }));
     }),
+    // Missing, ambiguous or unsupported records give no evidence of a friendship change.
+    contactFriendState: guarded(({ wechatAccountId, wechatId, wxid } = {}) => {
+      const alias = String(wechatId || "").trim().toLowerCase();
+      const account = String(wechatAccountId || "");
+      const username = String(wxid || "");
+      if (!alias || !account || !username || account !== path.basename(accountDir) || master()?.account !== account) return null;
+      const db = open(path.join("contact", "contact.db"));
+      if (!db) return null;
+      const matches = [...db.rows("contact")].filter(row => String(row.alias || "").toLowerCase() === alias);
+      if (matches.length !== 1 || matches[0].username !== username) return null;
+      const row = matches[0];
+      if (row.verify_flag !== 0 || row.chat_room_type !== 0 || /@|^gh_/iu.test(username)) return null;
+      if (row.local_type === 1 && row.delete_flag === 0) return "friend";
+      if (row.local_type === 3 && row.delete_flag === 0) return "not_friend";
+      return null;
+    }),
     messagesWith: guarded(messagesWith),
     // Messages the logged-in account sent in this one-to-one chat since a moment (seconds); in a
     // private chat every message not from the contact is ours.

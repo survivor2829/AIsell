@@ -1103,6 +1103,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       },
       // Deleting a friend in WeChat is a real WeChat write: shipped where the other real operations are.
       deleteWechatContact: internalRealSend ? require("../../rpa/active_touch/wechat_delete_contact.cjs").deleteWechatContact : undefined,
+      readCleanupFriendState: internalRealSend ? (contact) =>
+        require("../../rpa/wechat_db/wechat-db.cjs").receiptsForDataRoot(path.dirname(runtime.contactSyncDir))?.contactFriendState(contact) : undefined,
       wechatEyes,
       verifyLiveAccount: internalRealSend ? (accountId) => {
         let wechatRoot = "";

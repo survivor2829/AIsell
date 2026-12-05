@@ -3032,14 +3032,17 @@ function detachedSearchCapture(observed, resolution, captureFailure = false) {
 // for the query on customer computers, 2026-11-19): the resolver picks the first local row
 // above the network rows and it is clicked by mouse like any other result.
 
-function discardSearchCapture(result) {
+function searchCapturePath(result) {
   const file = String(result?.diagnostics?.search_capture_file || "");
-  if (!file) return;
+  if (!file) return "";
   const resolved = path.resolve(file);
-  if (path.dirname(resolved) === path.resolve(os.tmpdir())
-    && /^xiaoxi-search-capture-[a-f0-9]{32}\.png$/u.test(path.basename(resolved))) {
-    try { fs.unlinkSync(resolved); } catch {}
-  }
+  return path.dirname(resolved) === path.resolve(os.tmpdir())
+    && /^xiaoxi-search-capture-[a-f0-9]{32}\.png$/u.test(path.basename(resolved)) ? resolved : "";
+}
+
+function discardSearchCapture(result) {
+  const file = searchCapturePath(result);
+  if (file) { try { fs.unlinkSync(file); } catch {} }
 }
 
 // Also the title strips of the AI title check (wechat_title_strip.cjs).
@@ -3741,6 +3744,7 @@ module.exports = {
   searchCaptureSha256,
   visionResolution,
   discardSearchCapture,
+  searchCapturePath,
   cleanupStaleSearchCaptures,
   runPowerShell,
   runPowerShellAsync,
