@@ -15,7 +15,7 @@ const EVIDENCE = /^[a-f0-9]{32}$/;
 
 // Runs on the server with python3. Reads {known: {capsuleId: updatedAt}} on stdin.
 const COLLECTOR = String.raw`
-import base64, json, sys, urllib.request
+import base64, json, sys, urllib.error, urllib.request
 BASE = "http://127.0.0.1:8081"
 local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def get(route, raw=False):
@@ -30,8 +30,11 @@ while True:
     page = get(f"/api/capsules?offset={offset}")
     result["groups"] = page["groups"]
     for item in page["items"]:
+        known_attachments = known.get(item["id"] + ":attachments", [])
+        latest_frame = item.get("latestCleanupAttachment")
         if (known.get(item["id"]) == item["updatedAt"]
-                and len(known.get(item["id"] + ":attachments", [])) == item["attachments"]
+                and len(known_attachments) == item["attachments"]
+                and (not latest_frame or latest_frame in known_attachments)
                 and set(known.get(item["id"] + ":evidence", [])) == set(item["evidence"])):
             result["capsules"].append({"id": item["id"], "unchanged": True, "updatedAt": item["updatedAt"]})
             continue
@@ -41,10 +44,15 @@ while True:
             if known.get(item["id"]) is None or evidence not in known.get(item["id"] + ":evidence", []):
                 detail["images"][evidence] = base64.b64encode(get(f"/api/capsules/{item['id']}/evidence/{evidence}.png", True)).decode()
         detail["files"] = {}
-        for name in detail.get("attachments", []):
+        for name in list(detail.get("attachments", [])):
             # flight.json changes when a repeat of the day brings new steps: always fetched again.
-            if name == "flight.json" or name not in known.get(item["id"] + ":attachments", []):
-                detail["files"][name] = base64.b64encode(get(f"/api/capsules/{item['id']}/attachments/{name}", True)).decode()
+            if name == "flight.json" or name not in known_attachments:
+                try:
+                    detail["files"][name] = base64.b64encode(get(f"/api/capsules/{item['id']}/attachments/{name}", True)).decode()
+                except urllib.error.HTTPError as error:
+                    if error.code != 404:
+                        raise
+                    detail["attachments"].remove(name)
         result["capsules"].append(detail)
     offset += len(page["items"])
     if not page["items"] or offset >= page["total"]:

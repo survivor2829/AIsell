@@ -388,7 +388,15 @@ function registerWechatWorkflowIpc(options) {
         } catch { /* optional */ }
         const [contact, deleteOptions = {}] = args;
         const eyes = options.wechatEyes && typeof options.wechatEyes.deleteStep === "function" ? options.wechatEyes : null;
-        return options.deleteWechatContact(contact, { ...deleteOptions, eyes, onAi: (kind) => {
+        const readFriendState = typeof options.readCleanupFriendState === "function" ? async (deadline) => {
+          const state = await options.readCleanupFriendState(contact);
+          if (!state) return null;
+          const timeout = deadline === undefined ? undefined : Math.floor(deadline - performance.now());
+          if (timeout !== undefined && timeout <= 0) return null;
+          const live = await options.verifyLiveAccount(currentAccount, timeout);
+          return live?.ok === true ? state : null;
+        } : undefined;
+        return options.deleteWechatContact(contact, { ...deleteOptions, eyes, readFriendState, onAi: (kind) => {
           if (!lastProgress) return;
           if (aiPerson !== lastProgress.current) { aiPerson = lastProgress.current; aiHelped += 1; }
           showCleanup(lastProgress, `${AI_LOOKS[kind] || "AI 看图"}：${lastProgress.current || ""}`.slice(0, 40));
@@ -409,7 +417,7 @@ function registerWechatWorkflowIpc(options) {
       // A kind's count at the end of a run is information, not one more failure (it must not count twice toward repeats).
       onFailure: (failure) => options.logger?.event?.("wechat_workflow", failure.summary ? "contact_cleanup.summary" : failure.retrying ? "contact_cleanup.retry" : failure.degraded ? "contact_cleanup.id_check_degraded" : "contact_cleanup.person_failed", failure,
         { traceId: cleanupBatch, level: failure.summary ? "info" : failure.retrying && !failure.confirm_kind ? "warn" : "error",
-          dedupeKey: failure.confirm_kind ? `${cleanupBatch}:${failure.confirm_kind}:${failure.stage}` : "", code: failure.reason || "contact_cleanup_failed" })
+          dedupeKey: failure.frame_code || (failure.confirm_kind ? `${cleanupBatch}:${failure.confirm_kind}:${failure.stage}` : ""), code: failure.reason || "contact_cleanup_failed" })
     });
     const ended = () => { cleanupRunning = false; broadcast(controller.status()); };
     run.then(ended, (failure) => {

@@ -11,7 +11,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { focusWechatWindowAsync, runPowerShellAsync, openWechatSearchResultAsync } = require("./wechat_window_driver.cjs");
+const { focusWechatWindowAsync, runPowerShellAsync, openWechatSearchResultAsync, searchCapturePath, discardSearchCapture } = require("./wechat_window_driver.cjs");
 const { customerSearchPlan } = require("./state_machine.cjs");
 const { VISUAL_DELETE_SCRIPT } = require("./wechat_delete_contact_visual.cjs");
 // The UI Automation steps cannot start: this WeChat gives no tree (b070e34b, 2026-11-26). Read the screen instead.
@@ -546,20 +546,30 @@ function searchSeen(opened, type) {
 // frame of the card and confirm does, which is why the flight record is on only in the internal profile.
 let searchFrameSeq = 0;
 function saveSearchFrame(opened, type, { dir = process.env.XIAOXI_FLIGHT_DIR, now = new Date() } = {}) {
+  let image = "";
   try {
-    const png = typeof opened?.searchCapturePng === "string" ? Buffer.from(opened.searchCapturePng, "base64") : null;
-    if (!dir || !png || png.length < 8 || !png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return false;
+    const file = searchCapturePath(opened);
+    if (!dir || !file) return "";
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size < 8 || stat.size > 4 * 1024 * 1024) return "";
+    const png = fs.readFileSync(file);
+    if (!png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return "";
     fs.mkdirSync(dir, { recursive: true });
     // 2026-12-03T10:15:27.222Z → 20261203T101527222, the stamp the flight collector reads.
     const stamp = now.toISOString().replace(/[-:Z]/g, "").replace(".", "");
     searchFrameSeq += 1;
     const name = `${stamp}-${process.pid}-${String(searchFrameSeq % 10000).padStart(4, "0")}-cleanup.search`;
-    fs.writeFileSync(path.join(dir, name + ".png"), png);
+    image = path.join(dir, name + ".png");
+    fs.writeFileSync(image, png);
     const note = { reason: String(opened?.reason || ""), ...searchSeen(opened, type) };
     fs.writeFileSync(path.join(dir, name + ".json"), JSON.stringify({ v: 1, ts: now.toISOString(), step: "cleanup.search", pid: process.pid, trace: "",
       image: name + ".png", scale: 1, lossless: true, note }));
-    return true;
-  } catch { return false; }
+    return (name + ".png").toLowerCase();
+  } catch {
+    if (image) { try { fs.unlinkSync(image); } catch {} }
+    return "";
+  }
+  finally { discardSearchCapture(opened); }
 }
 
 // A count from both runs, only when there is one.
@@ -568,22 +578,23 @@ const counted = (key, ...runs) => { const sum = runs.reduce((total, run) => tota
 async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, window, runner, opener, titleCheck, stopped, onSymbolConfirm, onLongConfirm }, markCommitting, folder) {
   // As touch does (state_machine.cjs): after an unconfirmed 微信号 the name search may not take the first row.
   const queries = plan.queryType === "wechat_id" ? [[wechatId, "wechat_id"], [plan.fallbackQuery, "name_fallback"]] : [[plan.query, plan.queryType || "name"]];
-  let opened = null, openedType = "";
+  let opened = null, openedType = "", searchFrame = "";
   for (const [query, type] of queries) {
     if (!query) continue;
     if (stopped()) return { ok: false, stage: "open", reason: "stopped_by_user", visual: true };
     const fallbackReason = plan.queryType !== "wechat_id" ? String(plan.fallbackReason || "") : type === "wechat_id" ? ""
       : opened?.reason === "search_result_identity_unverified" ? "wechat_id_unverified" : "wechat_id_no_result";
     opened = await Promise.resolve(opener(query, { pid: window.pid, hWnd: window.hWnd, minIdleMs: 0, searchQueryType: type,
-      searchFallbackReason: fallbackReason, searchIdentity: { expectedName: name } }));
+      searchFallbackReason: fallbackReason, searchIdentity: { expectedName: name }, captureSearchFailure: Boolean(process.env.XIAOXI_FLIGHT_DIR) }));
     openedType = type;
     if (opened?.ok) break;
-    saveSearchFrame(opened, type);
+    searchFrame = saveSearchFrame(opened, type);
     if (!["exact_search_result_not_found", "search_result_identity_unverified"].includes(String(opened?.reason || ""))) break;
   }
   // What touch's search saw is kept (rule, how many rows it read): a cleanup that could not find a person reported the
   // reason alone, so 152 misses on one computer could not be told apart (浩阳, 1.3.91, 2026-12-03).
-  if (!opened?.ok) return { ok: false, stage: "open", reason: String(opened?.reason || "chat_not_opened"), visual: true, ...searchSeen(opened, openedType) };
+  if (!opened?.ok) return { ok: false, stage: "open", reason: String(opened?.reason || "chat_not_opened"), visual: true,
+    ...(searchFrame ? { frame_code: searchFrame } : {}), ...searchSeen(opened, openedType) };
   const title = await Promise.resolve(titleCheck(name, { pid: window.pid, hWnd: window.hWnd, verificationMode: "conversation_title" }));
   // The title is read from the screen too and can lose a character (a 1 read as l, dev machine 2026-11-26). The
   // card's 微信号 then decides alone: it must match exactly; without one to compare, stop.
@@ -627,7 +638,27 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
 // delete is refused without it. Never throws. Returns { ok, deleted, outcomeUnknown, stage, reason }.
 async function deleteWechatContact(contact, options = {}) {
   let committing = false;
-  try { return await deleteOnce(contact, options, () => { committing = true; }); }
+  const readFriendState = async deadline => {
+    try { return await options.readFriendState?.(deadline); } catch { return null; }
+  };
+  try {
+    const before = options.confirm ? await readFriendState() : null;
+    const result = await deleteOnce(contact, options, () => { committing = true; });
+    if (!committing || before !== "friend" || !(result.deleted || result.confirmHandled)) return result;
+    // The confirm can close before WeChat commits the contact change to its database.
+    const deadline = performance.now() + 3000;
+    const wait = options.waitForFriendReadback || (ms => new Promise(resolve => setTimeout(resolve, ms)));
+    let after = await readFriendState(deadline);
+    while (after === "friend" && !options.stopped?.()) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      await wait(Math.min(250, remaining));
+      if (options.stopped?.() || performance.now() >= deadline) break;
+      after = await readFriendState(deadline);
+    }
+    if (after === "not_friend" && performance.now() <= deadline) return { ...result, ok: true, deleted: true, outcomeUnknown: false, stage: "verify", reason: "", verificationMode: "wechat_contact_db" };
+    return { ...result, ok: false, deleted: false, outcomeUnknown: true, stage: "verify", reason: "delete_outcome_unknown" };
+  }
   catch (error) {
     const reason = String(error?.message || "delete_failed").slice(0, 120);
     return committing ? { ok: false, deleted: false, outcomeUnknown: true, stage: "commit", reason } : { ok: false, deleted: false, outcomeUnknown: false, stage: "script", reason };

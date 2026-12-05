@@ -35,6 +35,7 @@ const WECHAT_MODULES = /wechat|active_touch|auto_reply|moments|contact_sync/;
 // happening on one computer, which suggests it is a bug after all.
 const ENVIRONMENT_REPEAT_LIMIT = 5;
 const ATTACHMENT_NAME = /^[a-z0-9][a-z0-9_.-]{0,140}\.(png|jpg|json)$/;
+const CLEANUP_FAILURE_FRAME = /^\d{8}t\d{9}-\d+-\d{4,}-cleanup\.[a-z_]+\.(png|jpg)$/;
 // A page's work logs under more than its own module: 清理无效好友 on the touch page logs as
 // wechat_workflow and the WeChat steps as wechat_adapter. A 吐槽 from the touch page about it found
 // nothing under active_touch and went without evidence (浩阳, 1.3.91, 2026-12-03).
@@ -49,6 +50,12 @@ const RELATED_MODULES = Object.freeze({
 
 function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; } }
 function text(value, limit) { return typeof value === "string" ? value.slice(0, limit) : ""; }
+function cleanupFrame(capsule) {
+  const occurrence = capsule.latest || capsule;
+  const frame = occurrence.details?.frame_code;
+  return capsule.module === "wechat_workflow" && /^contact_cleanup\.(?:person_failed|retry)$/.test(occurrence.event)
+    && typeof frame === "string" && CLEANUP_FAILURE_FRAME.test(frame) ? frame : "";
+}
 
 // Usernames appear in every Windows path. Replace the profile directory in
 // both raw and JSON-escaped form before anything leaves the computer.
@@ -227,6 +234,27 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
     return withoutProfilePath(JSON.stringify(scrubInternalDetails(value, { maxBytes: MAX_ATTACHMENT_BYTES }).value), home);
   }
 
+  function attachLatestCleanupFrame(capsule, at, frame) {
+    if (capsule.attachments?.includes(frame)) return;
+    const { files, steps } = collectFlight(rootDir, { at, windowMs: 0, maxSteps: 1, preferredImages: [frame] });
+    const image = files.find(item => item.name.toLowerCase() === frame);
+    if (!image || fs.statSync(image.file).size > MAX_ATTACHMENT_BYTES) return;
+    const folder = path.join(dir, capsule.id);
+    const slot = path.join(folder, "latest-cleanup-frame");
+    fs.mkdirSync(slot, { recursive: true });
+    fs.copyFileSync(image.file, path.join(slot, frame));
+    const earlier = fs.readdirSync(slot).filter(name => name !== frame && CLEANUP_FAILURE_FRAME.test(name));
+    const flightFile = path.join(folder, "flight.json");
+    const latest = steps[0];
+    const saved = readJson(flightFile, []);
+    const trail = Array.isArray(saved) ? saved.filter(step => step?.image?.toLowerCase() !== frame) : [];
+    fs.writeFileSync(flightFile, publicAttachmentJson(JSON.stringify([...trail.slice(-29), latest])));
+    const prior = (capsule.flight || []).filter(step => !earlier.includes(step.image?.toLowerCase()));
+    capsule.flight = [...prior.slice(-29), { ts: latest.ts, step: latest.step, image: latest.image, lossless: latest.lossless === true }];
+    capsule.attachments = [...new Set([frame, "flight.json", ...(capsule.attachments || []).filter(name => !earlier.includes(name))])];
+    return earlier.map(name => path.join(slot, name));
+  }
+
   // One capsule per module and code within ten minutes; repeats only count.
   function record(failure) {
     if (stopped || !failure?.code || IGNORED_CODES.has(failure.code) || IGNORED_MODULES.has(failure.module)) return null;
@@ -279,9 +307,11 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
           if (!evidenced.includes(version)) capsule.evidencedVersions = [...evidenced, version].slice(-5);
           capsule.evidenceRounds = { [version]: rounds + 1 };
         }
-        if (fresh || !(capsule.attachments || []).length && !(capsule.evidence || []).length) {
+        const pendingFrame = cleanupFrame(capsule);
+        const fullRound = fresh || !(capsule.attachments || []).length && !(capsule.evidence || []).length;
+        if (fullRound || pendingFrame && !capsule.attachments?.includes(pendingFrame)) {
           try { write(capsule); } catch {}
-          lateAttach(prior.id, at, failure.traceId || "");
+          lateAttach(prior.id, at, failure.traceId || "", !fullRound);
         }
       }
       save();
@@ -316,7 +346,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
   // all: the capsule was built the moment the failure was logged, before the
   // touch task stored its search screenshot. Collect again shortly after, and
   // send again if anything new appeared (uploads skip what the server has).
-  function lateAttach(id, at, traceId) {
+  function lateAttach(id, at, traceId, latestOnly = false) {
     const timer = setTimeout(() => {
       timers.delete(timer);
       if (stopped) return;
@@ -324,10 +354,21 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
         const capsule = readJson(capsuleFile(id), null);
         if (!capsule) return;
         const before = JSON.stringify([capsule.attachments || [], (capsule.evidence || []).map(item => item.id)]);
-        capsule.evidence = evidence(at, traceId);
-        attach(capsule, at);
+        const latest = cleanupFrame(capsule) && capsule.latest;
+        const evidenceAt = Date.parse(latest?.at) || at;
+        let obsolete = [];
+        if (latestOnly) {
+          const frame = cleanupFrame(capsule);
+          if (frame) obsolete = attachLatestCleanupFrame(capsule, evidenceAt, frame) || [];
+        } else {
+          capsule.evidence = evidence(evidenceAt, latest?.traceId || traceId);
+          attach(capsule, evidenceAt);
+        }
         if (JSON.stringify([capsule.attachments || [], (capsule.evidence || []).map(item => item.id)]) === before) return;
         write(capsule);
+        for (const file of obsolete) {
+          try { fs.unlinkSync(file); } catch { /* The next supplemental capture can remove it. */ }
+        }
         if (!state.outbox.includes(id)) state.outbox.push(id);
         save();
         void flush();
@@ -395,8 +436,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
     }
   }
 
-  async function uploadOne(capsuleId, client) {
-    const capsule = readJson(capsuleFile(capsuleId), null);
+  async function uploadOne(capsuleId, client, capsule) {
     if (!capsule) return;
     capsule.taskId = taskIdText(capsule.taskId); // Capsules queued before the fix.
     const result = await network.request("/v1/capsules", { body: { client, capsule: publicCapsule(capsule) } });
@@ -414,7 +454,10 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
       try { await network.request("/v1/capsules/evidence", { body: { client, capsuleId, evidenceId: item.id, png: image.toString("base64") } }); }
       catch (error) { if (!refused(error)) throw error; }
     }
-    for (const name of capsule.attachments || []) {
+    const latestFrame = cleanupFrame(capsule);
+    const attachments = capsule.attachments || [];
+    const ordered = latestFrame && attachments.includes(latestFrame) ? new Set([latestFrame, ...attachments]) : attachments;
+    for (const name of ordered) {
       // Other names are unique, so one the server holds is skipped. flight.json is rewritten when a repeat of the day
       // brings its steps (with the notes of what each step read): skipped by name, the morning's copy stood for every
       // later failure (浩阳 1.3.96, 2026-12-03: the cleanup's notes never arrived). It is sent again when it changed.
@@ -422,7 +465,10 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
       if (!flight && (result.attachments || []).includes(name)) continue;
       let data;
       try {
-        data = fs.readFileSync(path.join(dir, capsuleId, name));
+        const folder = path.join(dir, capsuleId);
+        const regular = path.join(folder, name);
+        const file = name === latestFrame && !fs.existsSync(regular) ? path.join(folder, "latest-cleanup-frame", name) : regular;
+        data = fs.readFileSync(file);
         if (name.endsWith(".json")) data = Buffer.from(publicAttachmentJson(data));
       } catch { continue; }
       const sentMark = path.join(dir, capsuleId, ".flight-sent");
@@ -467,14 +513,18 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
     try {
       while (state.outbox.length && !stopped && isEnabled()) {
         const next = state.outbox[0];
+        const capsule = readJson(capsuleFile(next), null);
+        const before = JSON.stringify(capsule);
         try {
-          await uploadOne(next, client);
+          await uploadOne(next, client, capsule);
         } catch (error) {
           if (!refused(error)) throw error;
           // Never let one refused capsule hold back the rest of the queue.
           state.refused = [...(state.refused || []), { id: next, code: String(error.code || error.message || "").slice(0, 40), at: clock() }].slice(-50);
         }
+        const changed = before !== JSON.stringify(readJson(capsuleFile(next), null));
         state.outbox = state.outbox.filter(value => value !== next);
+        if (changed) state.outbox.push(next);
         save();
       }
       attempts = 0; retryAt = 0;

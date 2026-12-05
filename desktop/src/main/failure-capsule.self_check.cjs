@@ -535,7 +535,7 @@ async function feedbackFromAPageFindsItsWorkUnderSharedModules() {
 }
 
 async function cleanupKeepsTheFrameAndBatchForEachCase() {
-  const t = fixture("cleanup-cases");
+  const t = fixture("cleanup-cases", { lateAttachMs: 20 });
   const batch = "11111111-2222-4333-8444-555555555555";
   const flight = path.join(t.root, "flight-recorder");
   fs.mkdirSync(flight);
@@ -557,6 +557,29 @@ async function cleanupKeepsTheFrameAndBatchForEachCase() {
     assert.ok(item.attachments.includes(item.details.frame_code));
   }
   assert.notEqual(results[0].details.frame_code, results[1].details.frame_code);
+  for (const index of [3, 4, 5]) {
+    const now = Date.now();
+    flightStep(t.root, now, index, "cleanup.confirm_unread", { image: "png" });
+    const frame = fs.readdirSync(flight).find(name => name.endsWith(`000${index}-cleanup.confirm_unread.png`));
+    assert.ok(frame);
+    // Record the retry before starting the wait. The logger's separate settle timer can fire
+    // late on busy runners and collect the next fixture's screenshot in the previous round.
+    t.capsules.record({ source: "log", module: "wechat_workflow", event: "contact_cleanup.retry", level: "error",
+      traceId: batch, code: "confirm_dialog_not_shown", at: now,
+      details: { stage: "confirm", confirm_kind: "long", frame_code: frame.toLowerCase() } });
+    await new Promise(resolve => setTimeout(resolve, 60));
+    await t.capsules.flush();
+    const repeated = t.files().find(item => item.details.confirm_kind === "long");
+    assert.equal(repeated.latest.details.frame_code, frame.toLowerCase());
+    assert.ok(repeated.attachments.includes(frame.toLowerCase()), "latest cleanup failure frame survives all regular collection rounds");
+    const sent = t.posts.findLastIndex(post => post.body.capsule?.id === repeated.id);
+    assert.equal(t.posts[sent + 1]?.body.name, frame.toLowerCase(), "the exact latest image is sent before auxiliary attachments");
+    if (index === 5) {
+      const folder = path.join(t.capsules.directory, repeated.id);
+      assert.deepEqual(fs.readdirSync(path.join(folder, "latest-cleanup-frame")), [frame.toLowerCase()]);
+      assert.ok(!fs.existsSync(path.join(folder, frame.toLowerCase())), "post-limit repeats only retain the current image in the supplemental slot");
+    }
+  }
   t.capsules.stop();
 }
 

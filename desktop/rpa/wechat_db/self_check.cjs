@@ -168,6 +168,27 @@ try {
     { pageNumber: 2, commit: pageCount, salts: [100, 9], page: leafOf(pendingRows) }
   ]));
   const db = createWechatDb({ accountDir, contactSyncDir: root, loadKey: () => ({ key: masterHex, account: self }) });
+  const receipt = createWechatDb({ accountDir, loadKey: () => ({ key: masterHex, account: "account" }) });
+  const contactDir = path.join(storage, "contact");
+  fs.mkdirSync(contactDir);
+  const contactFile = path.join(contactDir, "contact.db");
+  const contactTables = (type) => [{ name: "contact",
+    sql: "CREATE TABLE contact(username TEXT, alias TEXT, local_type INTEGER, delete_flag INTEGER, verify_flag INTEGER, chat_room_type INTEGER)",
+    rows: [[friend, "friend_alias", type, 0, 0, 0]] }];
+  const contactSalt = crypto.randomBytes(16);
+  const before = encryptPages(buildPlainDb(contactTables(1)), masterHex, contactSalt);
+  fs.writeFileSync(contactFile, before.file);
+  const identity = { wechatAccountId: "account", wxid: friend, wechatId: "friend_alias" };
+  assert.equal(receipt.contactFriendState(identity), "friend");
+  for (const mismatch of [{ wechatId: "other_alias" }, { wxid: "different_wxid" }, { wechatAccountId: "another_account" }]) {
+    assert.equal(receipt.contactFriendState({ ...identity, ...mismatch }), null);
+  }
+  const salts = [43, 57];
+  const page = before.encryptPage(buildPlainDb(contactTables(3))[1], 2);
+  fs.writeFileSync(contactFile + "-wal", wal(...salts, [{ salts, page, pageNumber: 2, commit: 0 }]));
+  assert.equal(receipt.contactFriendState(identity), "friend");
+  fs.writeFileSync(contactFile + "-wal", wal(...salts, [{ salts, page, pageNumber: 2, commit: 2 }]));
+  assert.equal(receipt.contactFriendState(identity), "not_friend");
   assert.equal(db.available(), true);
   const all = db.messagesWith(friend);
   assert.deepEqual(all.map((row) => row.content), ["你好，在吗", longText, "压缩过的回复：好的，明天发货", "今天的新消息"]);

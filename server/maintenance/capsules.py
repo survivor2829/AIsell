@@ -18,6 +18,7 @@ MAX_EVIDENCE_BYTES = 5 * 1024 * 1024
 MAX_EVIDENCE_PER_CAPSULE = 6
 # Flight record (per-step frames, recognition notes) and task passports.
 ATTACHMENT_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,140}\.(png|jpg|json)\Z")
+CLEANUP_FAILURE_FRAME = re.compile(r"\d{8}t\d{9}-\d+-\d{4,}-cleanup\.[a-z_]+\.(png|jpg)\Z")
 MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
 MAX_ATTACHMENTS_PER_CAPSULE = 60
 MAX_CAPSULES = 20000
@@ -77,9 +78,14 @@ class CapsuleStoreMixin:
         folder = self.evidence_root / capsule_id
         return sorted(item.stem for item in folder.glob("*.png")) if folder.is_dir() else []
 
-    def attachment_names(self, capsule_id):
-        folder = self.evidence_root / capsule_id / "attachments"
-        return sorted(item.name for item in folder.iterdir() if ATTACHMENT_NAME.fullmatch(item.name)) if folder.is_dir() else []
+    def attachment_names(self, capsule_id, *, include_latest=True):
+        root = self.evidence_root / capsule_id
+        folders = ("attachments", "latest-cleanup-frame") if include_latest else ("attachments",)
+        return sorted({item.name for name in folders for item in (root / name).glob("*") if ATTACHMENT_NAME.fullmatch(item.name)})
+
+    def latest_cleanup_attachment(self, capsule_id):
+        folder = self.evidence_root / capsule_id / "latest-cleanup-frame"
+        return max((item.name for item in folder.glob("*") if CLEANUP_FAILURE_FRAME.fullmatch(item.name)), default="")
 
     def insert_capsule(self, client, capsule, serialized):
         now = int(time.time())
@@ -136,17 +142,36 @@ class CapsuleStoreMixin:
         if kind == "json":
             json.loads(data.decode("utf-8"))
         with self.connect() as db:
-            row = db.execute("SELECT install_id FROM capsules WHERE id=?", (capsule_id,)).fetchone()
-        if not row or row["install_id"] != client["installId"]:
-            raise ValueError("attachment_capsule")
-        folder = self.evidence_root / capsule_id / "attachments"
-        target = folder / name
-        if not target.exists() and len(self.attachment_names(capsule_id)) >= MAX_ATTACHMENTS_PER_CAPSULE:
-            raise ValueError("attachment_limit")
-        folder.mkdir(parents=True, exist_ok=True)
-        partial = folder / f".{name}.part"
-        partial.write_bytes(data)
-        partial.replace(target)
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT install_id, module, body FROM capsules WHERE id=?", (capsule_id,)).fetchone()
+            if not row or row["install_id"] != client["installId"]:
+                raise ValueError("attachment_capsule")
+            root = self.evidence_root / capsule_id
+            folder = root / "attachments"
+            target = folder / name
+            reserved = not target.exists() and len(self.attachment_names(capsule_id, include_latest=False)) >= MAX_ATTACHMENTS_PER_CAPSULE
+            if reserved:
+                capsule = json.loads(row["body"])
+                latest = capsule.get("latest", capsule)
+                details = latest.get("details") if isinstance(latest, dict) else None
+                if (row["module"] != "wechat_workflow" or not CLEANUP_FAILURE_FRAME.fullmatch(name)
+                        or not isinstance(details, dict) or details.get("frame_code") != name
+                        or latest.get("event") not in ("contact_cleanup.person_failed", "contact_cleanup.retry")):
+                    raise ValueError("attachment_limit")
+                folder = root / "latest-cleanup-frame"
+                target = folder / name
+            folder.mkdir(parents=True, exist_ok=True)
+            partial = folder / f".{name}.part"
+            try:
+                partial.write_bytes(data)
+                partial.replace(target)
+            finally:
+                partial.unlink(missing_ok=True)
+            if reserved:
+                # Keep the historical attachments and rotate only the supplemental slot.
+                for prior in folder.iterdir():
+                    if prior != target and CLEANUP_FAILURE_FRAME.fullmatch(prior.name):
+                        prior.unlink()
         return {"ok": True}
 
     def prune_capsules(self):
@@ -195,7 +220,8 @@ class CapsuleStoreMixin:
             body = json.loads(row["body"])
             items.append({**{key: body.get(key) for key in SUMMARY}, "installId": row["install_id"], "nickname": chosen.get(row["install_id"], ""), "version": row["version"],
                           "channel": row["channel"], "receivedAt": row["received"], "updatedAt": row["updated"],
-                          "evidence": self.evidence_ids(row["id"]), "attachments": len(self.attachment_names(row["id"]))})
+                          "evidence": self.evidence_ids(row["id"]), "attachments": len(self.attachment_names(row["id"])),
+                          "latestCleanupAttachment": self.latest_cleanup_attachment(row["id"])})
         return {"items": items, "total": total, "groups": groups}
 
     def capsule_detail(self, capsule_id):
@@ -212,8 +238,12 @@ class CapsuleStoreMixin:
     def attachment_file(self, capsule_id, name):
         if not UUID.fullmatch(str(capsule_id or "")) or not ATTACHMENT_NAME.fullmatch(str(name or "")):
             return None
-        target = self.evidence_root / capsule_id / "attachments" / name
-        return target if target.is_file() and not target.is_symlink() else None
+        root = self.evidence_root / capsule_id
+        for folder in ("attachments", "latest-cleanup-frame"):
+            target = root / folder / name
+            if target.is_file() and not target.is_symlink():
+                return target
+        return None
 
     def evidence_file(self, capsule_id, evidence_id):
         if not UUID.fullmatch(str(capsule_id or "")) or not EVIDENCE_ID.fullmatch(str(evidence_id or "")):

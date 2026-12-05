@@ -124,11 +124,21 @@ const unescapeXml = (value) => String(value || "").replace(/<!\[CDATA\[([\s\S]*?
 function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(contactSyncDir), selfUsername = selfUsernameOf(accountDir) }) {
   const master = loadKey;
   const storage = () => path.join(String(accountDir || ""), "db_storage");
-  const open = (relative) => {
+  const open = (relative, requireStableFiles = false) => {
     const key = master();
     const file = path.join(storage(), relative);
     if (!key || !fs.existsSync(file)) return null;
-    try { return decryptDatabase(file, key.key); } catch { return null; }
+    try {
+      if (!requireStableFiles) return decryptDatabase(file, key.key);
+      const stamp = () => [file, `${file}-wal`].map(filename => {
+        const stat = fs.statSync(filename, { bigint: true, throwIfNoEntry: false });
+        return stat ? `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : "";
+      }).join("/");
+      const before = stamp();
+      const db = decryptDatabase(file, key.key);
+      // A checkpoint may replace pages between reads of the base and the WAL.
+      return stamp() === before ? db : null;
+    } catch { return null; }
   };
   const tableFor = (username) => "Msg_" + crypto.createHash("md5").update(String(username)).digest("hex");
   const messageShards = () => {
@@ -169,6 +179,22 @@ function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(
       if (!db) return null;
       return [...db.rows("SessionTable")].filter((row) => Number(row.last_timestamp) >= sinceSeconds)
         .map((row) => ({ username: row.username, unread: Number(row.unread_count), lastTimestamp: Number(row.last_timestamp) }));
+    }),
+    // Missing, ambiguous or unsupported records give no evidence of a friendship change.
+    contactFriendState: guarded(({ wechatAccountId, wechatId, wxid } = {}) => {
+      const alias = String(wechatId || "").trim().toLowerCase();
+      const account = String(wechatAccountId || "");
+      const username = String(wxid || "");
+      if (!alias || !account || !username || account !== path.basename(accountDir) || master()?.account !== account) return null;
+      const db = open(path.join("contact", "contact.db"), true);
+      if (!db) return null;
+      const matches = [...db.rows("contact")].filter(row => String(row.alias || "").toLowerCase() === alias);
+      if (matches.length !== 1 || matches[0].username !== username) return null;
+      const row = matches[0];
+      if (row.verify_flag !== 0 || row.chat_room_type !== 0 || /@|^gh_/iu.test(username)) return null;
+      if (row.local_type === 1 && row.delete_flag === 0) return "friend";
+      if (row.local_type === 3 && row.delete_flag === 0) return "not_friend";
+      return null;
     }),
     messagesWith: guarded(messagesWith),
     // Messages the logged-in account sent in this one-to-one chat since a moment (seconds); in a

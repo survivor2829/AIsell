@@ -879,12 +879,12 @@ $running = Get-Process -Name Weixin, WeChat -ErrorAction SilentlyContinue | Sele
 if ($running -ne $null) { [Environment]::SetEnvironmentVariable("XIAOXI_EXPECTED_PID", [string]$running.Id) }
 `;
 
-function verifyLoggedInWechatAccountAsync(expectedAccountId, wechatRoot = "") {
+function verifyLoggedInWechatAccountAsync(expectedAccountId, wechatRoot = "", timeout) {
   if (!String(expectedAccountId ?? "").trim()) return Promise.resolve({ ok: false, reason: "wechat_account_identity_missing" });
   return runPowerShellAsync(`${FIND_WECHAT_PROCESS_SCRIPT}\n${DETECT_ACTIVE_ACCOUNT_SCRIPT}`, {
     XIAOXI_EXPECTED_ACCOUNT_ID: String(expectedAccountId).trim(),
     XIAOXI_WECHAT_ROOT: String(wechatRoot ?? "")
-  }, { ensure: false });
+  }, { ensure: false, timeout });
 }
 
 function verifyWechatCurrentConversation(expectedTitle, context = {}) {

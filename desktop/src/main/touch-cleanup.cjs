@@ -124,14 +124,18 @@ function createTouchCleanup(activeTouchDir) {
       wechatRun.progress = { done: 0, total: wanted.length, deleted: 0, failed: 0, unknown: 0, current: "" };
       const symbolChecks = new Map(), longChecks = new Map(), visualChecks = new Set();
       let complete = false;
-      // Every kind of miss is recorded, each kind once a run (user 2026-12-02: 同一个 bug 记录一次，不同的 bug 都要记录);
-      // how often it happened is told once at the end, so 114 people skipped for one reason make one record, not 114.
+      // Each kind of miss reports its first occurrence and aggregates the count locally.
+      // A newer exact frame can update the same capsule when the batch ends.
       // A kind is the step and the reason: the same reason at another step is another bug. Reporting never stops a run.
       const seen = new Map(), report = (failure) => { try { onFailure(failure); } catch { /* the run goes on */ } };
       const record = (failure) => {
         const kind = `${failure.confirm_kind || ""}:${failure.retrying ? "retry" : "miss"}:${failure.stage}:${failure.reason}`;
         const known = seen.get(kind);
-        if (known) { known.count += 1; return; }
+        if (known) {
+          known.count += 1;
+          if (failure.frame_code && failure.frame_code !== known.failure.frame_code) known.latest = failure;
+          return;
+        }
         seen.set(kind, { count: 1, failure });
         report(failure);
       };
@@ -235,9 +239,10 @@ function createTouchCleanup(activeTouchDir) {
             long_delete_unknown_count: wrapped.filter(item => item.unknown).length });
         } catch { /* Diagnostics never stop a cleanup. */ }
         onProgress({ ...wechatRun.progress, finished: true });
-        // How many people each repeated kind hit this run, once per kind, after the run is closed and as a count only
-        // (not another failure): the first person's record already carries the evidence.
-        for (const { count, failure } of seen.values()) if (count > 1) report({ stage: failure.stage, reason: failure.reason, retrying: failure.retrying, repeated: count, summary: true });
+        for (const { count, failure, latest } of seen.values()) if (count > 1) {
+          if (latest) report(latest);
+          report({ stage: failure.stage, reason: failure.reason, retrying: failure.retrying, repeated: count, summary: true });
+        }
       }
     },
     restore(entry) {
