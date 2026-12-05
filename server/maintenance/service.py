@@ -28,6 +28,8 @@ TOKEN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}\Z")
 HEX = re.compile(r"[a-f0-9]{64}\Z")
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 VERSION = re.compile(r"(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}\Z")
+CLEANUP_CONFIRM_EVENT = "contact_cleanup.symbol_confirm"
+CLEANUP_CONFIRM_COUNTS = ("confirm_pass_count", "confirm_recurrence_count", "confirm_inconclusive_count", "confirm_delete_unknown_count")
 APP_IDS = {"test": "com.aihuoke.desktop.test", "delivery": "com.aihuoke.desktop", "smoke": "com.aihuoke.maintenance.smoke"}
 WINDOW_STAGES = ("bootstrap", "compile", "process", "enumerate", "select", "shell", "recover", "selected", "restore", "focus", "verify", "complete")
 MOMENTS_STAGES = ("bootstrap", "window_identity", "moments_entry", "discover_entry", "first_capture", "first_surface", "first_candidates", "stability_wait", "second_capture", "second_surface", "second_candidates", "complete")
@@ -94,6 +96,13 @@ def validate_report(body):
         row["durationMs"] = duration if type(duration) is int and 0 <= duration <= 86400000 else 0
         row["details"] = {}
         details = entry.get("details", {})
+        if row["module"] == "wechat_workflow" and row["event"] == CLEANUP_CONFIRM_EVENT:
+            if isinstance(details, dict) and type(details.get("complete")) is bool and all(
+                type(details.get(key)) is int and 0 <= details[key] <= 1000000 for key in CLEANUP_CONFIRM_COUNTS
+            ):
+                row["details"] = {key: details[key] for key in ("complete", *CLEANUP_CONFIRM_COUNTS)}
+            clean["entries"].append(row)
+            continue
         if isinstance(details, dict):
             if type(details.get("ocr_ok")) is bool:
                 row["details"]["ocr_ok"] = details["ocr_ok"]
@@ -226,12 +235,27 @@ class Store(FeedbackStoreMixin, CapsuleStoreMixin):
         and whether the computers that failed complete it after a fix."""
         condition = " OR ".join("(module=? AND json_extract(body, '$.entries[0].event')=?)" for _ in self.SUCCESS_EVENTS)
         with self.connect() as db:
-            return {"successes": [dict(row) for row in db.execute(f"""
+            successes = [dict(row) for row in db.execute(f"""
                 SELECT install_id AS installId, version, module, json_extract(body, '$.entries[0].details.task_kind') AS taskKind,
                   COUNT(*) AS successes, MIN(received) AS firstSeen, MAX(received) AS lastSeen
                 FROM reports WHERE {condition}
                 GROUP BY install_id, version, module, taskKind ORDER BY lastSeen DESC LIMIT 5000""",
-                [value for pair in self.SUCCESS_EVENTS for value in pair])]}
+                [value for pair in self.SUCCESS_EVENTS for value in pair])]
+            cleanup_confirm = [dict(row) for row in db.execute("""
+                WITH batches AS (
+                    SELECT install_id, channel, version, json_extract(body, '$.entries[0].details') AS details
+                    FROM reports WHERE module='wechat_workflow' AND json_extract(body, '$.entries[0].event')=?
+                )
+                SELECT install_id AS installId, channel, version,
+                    SUM(CASE WHEN json_extract(details, '$.complete') THEN json_extract(details, '$.confirm_pass_count') ELSE 0 END) AS passes,
+                    SUM(CASE WHEN json_extract(details, '$.complete') AND json_extract(details, '$.confirm_pass_count') > 0 THEN 1 ELSE 0 END) AS passBatches,
+                    SUM(json_extract(details, '$.confirm_recurrence_count')) AS recurrences,
+                    SUM(json_extract(details, '$.confirm_inconclusive_count')) AS inconclusive,
+                    SUM(json_extract(details, '$.confirm_delete_unknown_count')) AS deleteUnknown
+                FROM batches WHERE json_type(details, '$.confirm_pass_count')='integer'
+                GROUP BY install_id, channel, version
+                """, (CLEANUP_CONFIRM_EVENT,))]
+        return {"successes": successes, "cleanupConfirm": cleanup_confirm}
 
 # When every worker is busy the server answers this itself, before reading anything (user 2026-11-09).
 _BUSY_BODY = b'{"error":"server_busy"}'

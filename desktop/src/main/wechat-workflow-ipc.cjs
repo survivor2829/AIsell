@@ -395,6 +395,7 @@ function registerWechatWorkflowIpc(options) {
       coordinator: options.coordinator,
       currentAccount,
       verifyLiveAccount: options.verifyLiveAccount,
+      onVerification: (summary) => options.logger?.event?.("wechat_workflow", "contact_cleanup.symbol_confirm", summary, { trace: true, level: "info", code: "ok" }),
       onProgress: (progress) => {
         // WeChat itself could not be read: the run stopped at once (touch-cleanup.cjs WHOLE_RUN); 小玺 says so.
         if (progress.finished && progress.halted) say({ text: "微信里没能删好友", mood: "error",

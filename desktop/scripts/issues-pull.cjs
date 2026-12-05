@@ -68,9 +68,12 @@ except Exception:
 overview = get("/api/overview")
 result["issues"], result["versions"] = overview["issues"], overview["versions"]
 try:
-    result["health"] = get("/api/health")["successes"]
+    health = get("/api/health")
+    result["health"] = health["successes"]
+    result["cleanupConfirm"] = health.get("cleanupConfirm")
 except Exception:
     result["health"] = []
+    result["cleanupConfirm"] = None
 try:
     # Loopback only, never through an http_proxy the server shell may set.
     local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -353,13 +356,37 @@ function fingerprintSummary(groups) {
   return lines;
 }
 
-function report(groups, feedback, { now = new Date(), latest = "", health = null, apimartRoute, usageAlerts } = {}) {
+const CLEANUP_CONFIRM_MIN_PASSES = 5;
+const CLEANUP_CONFIRM_MIN_BATCHES = 2;
+function cleanupConfirmLines(rows, nicknames) {
+  const heading = ["## 清理无效好友 · 带符号昵称确认框复验", ""];
+  if (!Array.isArray(rows)) return [...heading, "- 暂未取得复验数据。", ""];
+  if (!rows.length) return [...heading, "- 暂无清理批次上报。", ""];
+  const names = new Map(nicknames.map(item => [item.installId, item.nickname]));
+  const latest = new Map();
+  for (const row of rows) {
+    const key = `${row.installId}:${row.channel}`;
+    if (!latest.has(key) || compareVersions(row.version, latest.get(key).version) > 0) latest.set(key, row);
+  }
+  const ranked = [...latest.values()].sort((a, b) => Number(b.recurrences > 0) - Number(a.recurrences > 0));
+  return [...heading,
+    `按每台电脑在各频道有清理上报的最高版本判定。至少 ${CLEANUP_CONFIRM_MIN_BATCHES} 个完成批次、${CLEANUP_CONFIRM_MIN_PASSES} 条通过，且没有观测到复发或未判定的确认框，记为已验证。`, "",
+    ...ranked.map(row => {
+      const passed = row.passes >= CLEANUP_CONFIRM_MIN_PASSES && row.passBatches >= CLEANUP_CONFIRM_MIN_BATCHES && row.inconclusive === 0;
+      const status = row.recurrences > 0 ? "已复发（程序观测）" : passed ? "已验证" : "待复验";
+      const name = line(names.get(row.installId) || row.installId, 40).replace(/[\x60*_[\]<>]/g, "");
+      return `- ${name}（${row.channel} · ${row.version}） ${status}。通过 ${row.passes}（${row.passBatches} 批）、复发 ${row.recurrences}、确认框证据不足 ${row.inconclusive}、删除结果不明 ${row.deleteUnknown}。`;
+    }), ""];
+}
+
+function report(groups, feedback, { now = new Date(), latest = "", health = null, apimartRoute, usageAlerts, cleanupConfirm, nicknames = [] } = {}) {
   const pending = feedback.filter(item => item.status !== "resolved");
   const lines = [`# 现场问题日报 ${now.toISOString().slice(0, 10)}`, "",
     `问题类别 ${groups.length} 个，本次新增现场包的类别 ${groups.filter(group => group.fresh).length} 个；未解决反馈 ${pending.length} 条。最新版本 ${latest || "—"}。`, "",
     ...(apimartRoute === undefined ? [] : apimartRouteLines(apimartRoute, now)),
     ...(usageAlerts === undefined ? [] : usageAlertLines(usageAlerts)),
     ...(health ? healthLines(health) : []),
+    ...(cleanupConfirm === undefined ? [] : cleanupConfirmLines(cleanupConfirm, nicknames)),
     ...fingerprintSummary(groups)];
   for (const group of groups) {
     lines.push(`## ${group.fresh ? "🆕 " : ""}${group.module} · ${group.code}`, "",
@@ -392,7 +419,8 @@ async function pull({ out = DEFAULT_OUT, collect = remoteCollect, now = new Date
   const groups = cluster(capsules, pulled.feedback, fresh, pulled.health || [], pulled.nicknames || []);
   const latest = capsules.map(item => item.client?.version).filter(Boolean).sort(compareVersions).at(-1) || "";
   const health = versionHealth(capsules, pulled.health || []);
-  const text = report(groups, pulled.feedback, { now, latest, health, apimartRoute: pulled.apimartRoute ?? null, usageAlerts: pulled.usageAlerts ?? null });
+  const text = report(groups, pulled.feedback, { now, latest, health, apimartRoute: pulled.apimartRoute ?? null, usageAlerts: pulled.usageAlerts ?? null,
+    cleanupConfirm: pulled.cleanupConfirm ?? null, nicknames: pulled.nicknames || [] });
   fs.mkdirSync(path.join(out, "reports"), { recursive: true });
   fs.writeFileSync(path.join(out, "reports", `${now.toISOString().slice(0, 10)}.md`), text);
   fs.writeFileSync(path.join(out, "report.md"), text);
