@@ -60,11 +60,12 @@ async function checkSourceReplayAndEditionExport(root) {
     }, { filename });
     const { developmentEdition } = packaged.exports;
     assert.equal(developmentEdition, edition === 'development');
+    const rows = structuredClone(sample.rows);
     const handlers = new Map(), webContents = { mainFrame: {} };
     const registration = registerDigitalHumanIpc({ rootDir: root, developmentEdition,
       ipcMain: { handle: (key, fn) => handlers.set(key, fn), removeHandler: key => handlers.delete(key) },
       getMainWindow: () => ({ webContents }),
-      narrationSources: createNarrationSources({ fetchImpl: replayBridge(sample.rows, blocked) }),
+      narrationSources: createNarrationSources({ fetchImpl: replayBridge(rows, blocked) }),
       viralPipeline: { resume() {}, close() {}, libraryTranscripts() { reads++; return [{ sourceId: '1', transcript }]; } }
     });
     const invoke = (key, payload) => handlers.get(key)({ sender: webContents, senderFrame: webContents.mainFrame }, payload);
@@ -76,6 +77,16 @@ async function checkSourceReplayAndEditionExport(root) {
           assert.deepEqual(await api.sourceStatus(), { ok: true, data: sample.status });
           assert.deepEqual(await api.sourceSearch({ query: '选型', days: 30 }), { ok: true, data: sample.search });
           assert.deepEqual(await api.sourceRead({ platform: 'xiaohongshu', url: sample.read.url }), { ok: true, data: sample.read });
+          // The bridge only serves the body when navigation uses the original signed URL.
+          const publicUrl = sample.read.url + '?xsec_source=pc_search';
+          rows.xiaohongshu.url = publicUrl + '&xsec_token=fixture-link-access';
+          const search = await api.sourceSearch({ query: '选型', days: 30 });
+          assert.equal(search.ok, true);
+          const selected = search.data.groups[1].unverified[0];
+          assert.equal(selected.url, publicUrl);
+          const read = await api.sourceRead({ platform: selected.platform, url: selected.url });
+          assert.deepEqual(read, { ok: true, data: { ...sample.read, url: publicUrl } });
+          assert.doesNotMatch(JSON.stringify([search, read]), /xsec_token|fixture-link-access/);
           // A platform error is nested inside a successful search response.
           blocked.add('xiaohongshu');
           const partial = await api.sourceSearch({ query: '选型', days: 30 });
