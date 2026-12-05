@@ -562,8 +562,11 @@ async function cleanupKeepsTheFrameAndBatchForEachCase() {
     flightStep(t.root, now, index, "cleanup.confirm_unread", { image: "png" });
     const frame = fs.readdirSync(flight).find(name => name.endsWith(`000${index}-cleanup.confirm_unread.png`));
     assert.ok(frame);
-    t.logger.event("wechat_workflow", "contact_cleanup.retry", { stage: "confirm", confirm_kind: "long", frame_code: frame.toLowerCase() },
-      { traceId: batch, dedupeKey: frame, level: "error", code: "confirm_dialog_not_shown" });
+    // Record the retry before starting the wait. The logger's separate settle timer can fire
+    // late on busy runners and collect the next fixture's screenshot in the previous round.
+    t.capsules.record({ source: "log", module: "wechat_workflow", event: "contact_cleanup.retry", level: "error",
+      traceId: batch, code: "confirm_dialog_not_shown", at: now,
+      details: { stage: "confirm", confirm_kind: "long", frame_code: frame.toLowerCase() } });
     await new Promise(resolve => setTimeout(resolve, 60));
     await t.capsules.flush();
     const repeated = t.files().find(item => item.details.confirm_kind === "long");
