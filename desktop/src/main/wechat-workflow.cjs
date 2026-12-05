@@ -58,9 +58,6 @@ function workflowProgressSummary(progress) {
   for (const field of ["done", "total", "liked", "alreadyLiked", "commented", "skipped", "scanned", "scrolled", "polishFallback"]) {
     if (Number.isSafeInteger(progress?.[field]) && progress[field] >= 0) summary[field] = progress[field];
   }
-  for (const field of ["stage", "skipReason"]) {
-    if (typeof progress?.[field] === "string" && /^[a-z0-9_-]{0,80}$/u.test(progress[field])) summary[field] = progress[field];
-  }
   return summary;
 }
 
@@ -90,6 +87,7 @@ function createWechatWorkflowController(options) {
   const executors = options.executors || {};
   const stateFile = path.join(options.rootDir, "wechat_workflow", "state.json");
   const recipientsFile = path.join(options.autoReplyDir, "workflow-recipients.json");
+  const savedErrors = new Map();
   const directories = { touch: options.activeTouchDir, publish: options.momentsDir, interact: options.momentsDir };
   const buildIdentity = {
     buildVersion: String(options.appVersion || "unknown"),
@@ -160,11 +158,18 @@ function createWechatWorkflowController(options) {
     if (store.version !== 1 || !Array.isArray(store.tasks) || recipients.version !== 1 || !recipients.accounts) {
       throw new Error("计划数据版本无法识别，请保留数据并查看日志诊断。");
     }
+    const original = JSON.stringify(store);
     for (const task of store.tasks) {
       if (!TASK_TYPES.has(task.type) || !/^[a-f0-9-]{36}$/.test(task.id)) throw new Error("计划数据格式异常，请查看日志诊断。");
+      if (task.hasError && !task.error) {
+        task.error = readJson(errorFile(task), null)?.message || "任务需要处理，请查看任务详情。";
+        savedErrors.set(task.id, task.error);
+      }
       if (task.progress) task.progress = workflowProgressSummary(task.progress);
       if (task.status === "running") task.status = task.cancelRequested ? "cancelled" : "pending";
     }
+    const clean = persistedStore();
+    if (original !== JSON.stringify(clean)) writeJsonAtomic(stateFile, clean);
     replyEnrollExcludedCount = [...store.tasks].reverse().find((task) => Number.isSafeInteger(task.replyEnrollExcluded))?.replyEnrollExcluded || 0;
     replyEnrollAmbiguousCount = [...store.tasks].reverse().find((task) => Number.isSafeInteger(task.replyEnrollAmbiguous))?.replyEnrollAmbiguous || 0;
     lastTaskId = store.tasks.find((task) => task.id === store.lastTaskId)?.id
@@ -175,7 +180,21 @@ function createWechatWorkflowController(options) {
   }
 
   function assertHealthy() { if (loadError) throw new Error(loadError); }
-  function persist() { assertHealthy(); queueRevision += 1; store.lastTaskId = lastTaskId; writeJsonAtomic(stateFile, store); }
+  function errorFile(task) {
+    return path.join(directories[task.type], "planned_tasks", task.id + ".error.json");
+  }
+  function persistedStore() {
+    return { ...store, tasks: store.tasks.map(task => {
+      const { error, hasError, ...summary } = task;
+      if (!error) return summary;
+      if (savedErrors.get(task.id) !== error) {
+        writeJsonAtomic(errorFile(task), { message: error });
+        savedErrors.set(task.id, error);
+      }
+      return { ...summary, hasError: true };
+    }) };
+  }
+  function persist() { assertHealthy(); queueRevision += 1; store.lastTaskId = lastTaskId; writeJsonAtomic(stateFile, persistedStore()); }
   function qualitySummary() { return qualityLedger.summary(); }
   function recordUnknownReason(task, reasonCode) {
     const reason = normalizeFailureReasonCode(reasonCode || "task_attention_reason_missing");

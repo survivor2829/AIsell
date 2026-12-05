@@ -273,7 +273,7 @@ async function flightRecordAndPassportTravelWithTheFailure() {
   const passports = path.join(t.root, "task-passports", "moments", "task_1");
   fs.mkdirSync(passports, { recursive: true });
   for (const name of ["2026-10-29-07-41-06-580Z-ab12cd34-screen.png", "2026-10-29-07-41-06-580Z-ab12cd34-raw-reading.json", "2026-10-29-07-41-06-580Z-ab12cd34-expected.json"]) {
-    fs.writeFileSync(path.join(passports, name), name.endsWith(".png") ? PNG : JSON.stringify({ at: path.join(t.root, "data") }));
+    fs.writeFileSync(path.join(passports, name), name.endsWith(".png") ? PNG : JSON.stringify({ at: path.join(t.root, "data"), nested: { password: "fixture-credential", note: "Bearer fixture-auth" } }));
   }
   const id = t.capsules.record({ source: "log", module: "moments", code: "moments_post_not_found", at: now });
   const [capsule] = t.files();
@@ -289,10 +289,21 @@ async function flightRecordAndPassportTravelWithTheFailure() {
   for (const name of ["flight.json", "passport-2026-10-29-07-41-06-580z-ab12cd34-raw-reading.json"]) {
     assert.ok(!fs.readFileSync(path.join(folder, name), "utf8").includes(JSON.stringify(t.root).slice(1, -1)), `${name} carries no profile path`);
   }
+  // A passport queued by an older version is scrubbed again at the network boundary.
+  const rawName = attached.find(name => name.endsWith("raw-reading.json"));
+  const rawPath = path.join(folder, rawName);
+  const queued = JSON.parse(fs.readFileSync(rawPath, "utf8"));
+  assert.doesNotMatch(JSON.stringify(queued), /fixture-credential|fixture-auth/);
+  queued.nested.authorization = "Basic fixture-old";
+  fs.writeFileSync(rawPath, JSON.stringify(queued));
   t.setEnabled(true);
   await t.capsules.flush();
   const uploaded = t.posts.filter(post => post.route === "/v1/capsules/attachments").map(post => post.body.name).sort();
   assert.deepEqual(uploaded, attached, "every attachment is uploaded once");
+  const passport = t.posts.find(post => post.body.name?.endsWith("raw-reading.json"));
+  const transmitted = JSON.parse(Buffer.from(passport.body.data, "base64"));
+  assert.ok(transmitted.nested);
+  assert.doesNotMatch(JSON.stringify(transmitted), /fixture-credential|fixture-auth|fixture-old/);
   // A repeat re-sends the capsule; the server holds every file by name. Pictures are not sent again, flight.json is:
   // its steps and notes change with each round (浩阳 1.3.96: the cleanup's notes never arrived).
   serverHolds = attached;

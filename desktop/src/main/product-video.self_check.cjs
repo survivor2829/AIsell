@@ -63,6 +63,12 @@ async function run() {
   assert.equal(directPrices.videoCnyPerSecond, .3);
   assert.equal(directPrices.imageUsd, 0);
   assert.throws(() => parseDirectPrices(directPriceDoc.replace('480P','未知规格'),ttsPriceDoc), /报价无法核实/u);
+  const tierReader = createPriceReader({ fetchJson: async url => ({ success: true, data: {
+    resolution_prices: url.endsWith('seedance-2.5') ? { '480P': .12, '1080P': .48 } : { '1K': .2 },
+  } }) });
+  assert.equal((await tierReader({pipelineVersion: 2})).videoUsdPerSecond, .12);
+  const originalTier = await tierReader({});
+  assert.deepEqual([originalTier.resolution, originalTier.videoUsdPerSecond], ['1080p', .48]);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoxi-product-video-'));
   const posts = [], tasks = new Map(), receipts = new Map();
   let unknownOnce = false, receiptsPending = false, failedOnce = false, failedVideoCount = 0, malformedOnce = false, offlinePrices = false, localFailure = false, badCaptionsOnce = false, badMediaOnce = false, tamperAudioOnce = false, voiceReady = true;
@@ -307,6 +313,68 @@ async function run() {
     assert.match(fs.readFileSync(legacyExport.subtitlePath,'utf8'),/00:00:15,000/u);
     assert.deepEqual(fs.readFileSync(legacyExport.path), clip);
     assert.equal(posts.length, beforeLegacyRead);
+    const legacyPath = path.join(legacyDir, 'task.json');
+    const interrupted = JSON.parse(fs.readFileSync(legacyPath));
+    delete interrupted.plan.sourceResolution;
+    Object.assign(interrupted, { status: 'outcome_unknown', resumeStatus: 'submitting', currentShot: 0,
+      imageUrl: 'https://fixture.example/source.png', operations: { shot_0: { id: 'legacy-paid' } } });
+    fs.writeFileSync(legacyPath, JSON.stringify(interrupted));
+    tasks.set('original-social-shot', { kind: 'video' });
+    receipts.set('legacy-paid', { task_id: 'original-social-shot' });
+    await until(service, legacyId, t => t.status === 'needs_attention');
+    const recoveredLegacy = JSON.parse(fs.readFileSync(legacyPath));
+    assert.equal(recoveredLegacy.operations.shot_0.response.task_id, 'original-social-shot');
+    assert.equal(recoveredLegacy.operations.shot_0.actualUsd, .9);
+    assert.ok(recoveredLegacy.shots[0].file);
+    assert.equal(recoveredLegacy.errorCode, 'product_video_price_unavailable');
+    assert.equal(posts.length, beforeLegacyRead, 'old receipt is read without buying the missing shot');
+    for (const videoUsdPerSecond of [undefined, 0]) {
+      Object.assign(recoveredLegacy, { status: 'submitting', prices: { ...originalTier, videoUsdPerSecond } });
+      fs.writeFileSync(legacyPath, JSON.stringify(recoveredLegacy));
+      await until(service, legacyId, t => t.status === 'needs_attention');
+      assert.equal(posts.length, beforeLegacyRead);
+    }
+    Object.assign(recoveredLegacy, { status: 'submitting', prices: originalTier });
+    delete recoveredLegacy.budgetCny;
+    fs.writeFileSync(legacyPath, JSON.stringify(recoveredLegacy));
+    await until(service, legacyId, t => t.status === 'needs_attention');
+    assert.equal(service.get(legacyId).errorCode, 'product_video_budget_missing');
+    assert.equal(posts.length, beforeLegacyRead);
+    recoveredLegacy.budgetCny = 60;
+    fs.writeFileSync(legacyPath, JSON.stringify(recoveredLegacy));
+    await until(service, legacyId, t => t.status === 'needs_attention');
+    assert.equal(service.get(legacyId).quote.actualCny, 7.2);
+    assert.equal(service.get(legacyId).errorCode, 'product_video_budget_exceeded');
+    assert.equal(posts.length, beforeLegacyRead);
+    recoveredLegacy.budgetCny = 500;
+    const pricedShot = recoveredLegacy.operations.shot_0;
+    recoveredLegacy.operations.shot_0 = { ...pricedShot, actualCny: null, actualUsd: null };
+    fs.writeFileSync(legacyPath, JSON.stringify(recoveredLegacy));
+    await until(service, legacyId, t => t.status === 'needs_attention');
+    assert.equal(service.get(legacyId).errorCode, 'product_video_budget_missing');
+    assert.equal(posts.length, beforeLegacyRead);
+    recoveredLegacy.operations.shot_0 = pricedShot;
+    fs.writeFileSync(legacyPath, JSON.stringify(recoveredLegacy));
+    await until(service, legacyId, t => t.status === 'completed');
+    const additional = posts.slice(beforeLegacyRead);
+    assert.equal(additional.length, 1);
+    assert.equal(additional[0].body.resolution, '1080p');
+    assert.equal(JSON.parse(fs.readFileSync(legacyPath)).operations.shot_1.reserveCny, 57.6);
+    const framed = { ...interrupted, plan: { ...interrupted.plan, pipelineVersion: 2, sourceResolution: '480p' },
+      status: 'preparing_frames', operations: {}, prices: { fxCnyPerUsd: 8 } };
+    const beforeFrame = posts.length;
+    fs.writeFileSync(legacyPath, JSON.stringify(framed));
+    await until(service, legacyId, t => t.status === 'needs_attention');
+    assert.equal(service.get(legacyId).errorCode, 'product_video_price_unavailable');
+    delete framed.prices;
+    framed.operations.frame_0 = { id: 'old-frame' };
+    tasks.set('paid-frame', { kind: 'frame' });
+    receipts.set('old-frame', { task_id: 'paid-frame' });
+    fs.writeFileSync(legacyPath, JSON.stringify(framed));
+    await until(service, legacyId, t => t.status === 'needs_attention');
+    assert.equal(JSON.parse(fs.readFileSync(legacyPath)).operations.frame_0.actualUsd, .01);
+    assert.equal(posts.filter(p => /generations/.test(p.route)).length,
+      posts.slice(0, beforeFrame).filter(p => /generations/.test(p.route)).length);
     global.__xiaoxiUpdateHold=true;
     await assert.rejects(service.create(input),(e)=>e.code==='product_video_update_pending');
     global.__xiaoxiUpdateHold=false;

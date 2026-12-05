@@ -167,7 +167,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
   // dropped every field after the trails once they filled it: touch capsules from a
   // customer computer (1.2.54, 2026-11-05) arrived without evidence, environment,
   // flight or attachments, so not one screenshot was uploaded.
-  function write(capsule) {
+  function publicCapsule(capsule) {
     const scrub = (value, maxBytes) => JSON.parse(withoutProfilePath(JSON.stringify(scrubInternalDetails(value, { maxBytes }).value), home));
     const { breadcrumbs, internal, ...core } = capsule;
     const kept = scrub(core, MAX_CAPSULE_BYTES);
@@ -180,7 +180,10 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
         ...((breadcrumbs || []).length > keep || (internal || []).length > keep ? { truncated: true } : {}) };
       if (Buffer.byteLength(JSON.stringify(trails)) < room - 64) break;
     }
-    writeJsonAtomic(capsuleFile(capsule.id), value);
+    return value;
+  }
+  function write(capsule) {
+    writeJsonAtomic(capsuleFile(capsule.id), publicCapsule(capsule));
   }
 
   function environmentCause(failure, at) {
@@ -212,11 +215,16 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
       const name = item.name.toLowerCase();
       try {
         if (!ATTACHMENT_NAME.test(name) || fs.statSync(item.file).size > MAX_ATTACHMENT_BYTES) continue;
-        if (name.endsWith(".json")) fs.writeFileSync(path.join(folder, name), withoutProfilePath(fs.readFileSync(item.file, "utf8"), home));
+        if (name.endsWith(".json")) fs.writeFileSync(path.join(folder, name), publicAttachmentJson(fs.readFileSync(item.file, "utf8")));
         else fs.copyFileSync(item.file, path.join(folder, name));
         capsule.attachments.push(name);
       } catch { /* A file the worker pruned meanwhile is simply absent. */ }
     }
+  }
+
+  function publicAttachmentJson(bytes) {
+    const value = JSON.parse(bytes);
+    return withoutProfilePath(JSON.stringify(scrubInternalDetails(value, { maxBytes: MAX_ATTACHMENT_BYTES }).value), home);
   }
 
   // One capsule per module and code within ten minutes; repeats only count.
@@ -389,7 +397,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
     const capsule = readJson(capsuleFile(capsuleId), null);
     if (!capsule) return;
     capsule.taskId = taskIdText(capsule.taskId); // Capsules queued before the fix.
-    const result = await network.request("/v1/capsules", { body: { client, capsule } });
+    const result = await network.request("/v1/capsules", { body: { client, capsule: publicCapsule(capsule) } });
     if (result?.id !== capsuleId) throw Object.assign(new Error("capsule_ack_invalid"), { code: "capsule_ack_invalid" });
     for (const item of capsule.evidence || []) {
       if (!item.hasImage || (result.evidence || []).includes(item.id)) continue;
@@ -411,7 +419,10 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
       const flight = name === "flight.json";
       if (!flight && (result.attachments || []).includes(name)) continue;
       let data;
-      try { data = fs.readFileSync(path.join(dir, capsuleId, name)); } catch { continue; }
+      try {
+        data = fs.readFileSync(path.join(dir, capsuleId, name));
+        if (name.endsWith(".json")) data = Buffer.from(publicAttachmentJson(data));
+      } catch { continue; }
       const sentMark = path.join(dir, capsuleId, ".flight-sent");
       const digest = flight ? crypto.createHash("sha256").update(data).digest("hex") : "";
       if (flight && (result.attachments || []).includes(name)) {

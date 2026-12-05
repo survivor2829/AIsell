@@ -129,9 +129,26 @@ function createReferenceHumanService(options = {}) {
     }
     return items;
   }
-  const publicTask = (task) => ({ ...Object.fromEntries(['id', 'title', 'script', 'referenceAssetId', 'captionStyleId', 'musicTrackId', 'status', 'error', 'errorCode',
-    'createdAt', 'updatedAt', 'progress', 'generatedVideoId', 'actualDurationSeconds', 'quote', 'quoteRevision', 'previewRevision', 'voiceName', 'industry', 'business', 'voiceStyleId', 'emphasisPhrases', 'sourceTaskId', 'remakeOfTaskId', 'referenceSource', 'includeCover', 'coverStyle', 'autoCoverState', 'coverError', 'audioSampleRate', 'videoFailure', 'packagingMode', 'soundEffects', 'packagingPlan'].map((key) => [key, task[key]])),
-    costUsage: costs.usage(task), coverQuote: task.coverQuote, coverRequest: task.coverRequest ? { submitted: true, design: task.coverRequest.design } : undefined,
+  const strings = value => Array.isArray(value) ? value.filter(item => typeof item === 'string') : [];
+  function fields(record, names) {
+    if (!record || typeof record !== 'object') return undefined;
+    return Object.fromEntries(names.split(' ').filter(key => {
+      const value = record[key];
+      return ['string', 'number', 'boolean'].includes(typeof value) || Array.isArray(value) && value.every(item => typeof item === 'string');
+    }).map(key => [key, record[key]]));
+  }
+  const designFields = design => fields(design, 'mode aspect title style frame_seconds');
+  const publicReference = source => source && { ...fields(source, 'platform title body url author publishedAt collectedAt provenance'), metrics: fields(source.metrics, 'likes') };
+  const publicTask = (task) => ({ ...fields(task, 'id title script referenceAssetId captionStyleId musicTrackId status error errorCode createdAt updatedAt progress generatedVideoId actualDurationSeconds quoteRevision previewRevision voiceName industry business voiceStyleId emphasisPhrases sourceTaskId remakeOfTaskId includeCover coverStyle autoCoverState coverError audioSampleRate packagingMode soundEffects'),
+    referenceSource: publicReference(task.referenceSource),
+    videoFailure: fields(task.videoFailure, 'taskId requestId code message observedAt'),
+    quote: task.quote && { ...fields(task.quote, 'schemaVersion maximumSeconds coverReserveCny coverStyle voiceProvider voiceModel enrollmentReserveCny maximumCny videoCny voiceReserveCny asrReserveCny videoCnyPerSecond note source checkedAt priceFallback priceCheckedOn'),
+      estimate: fields(task.quote.estimate, 'minimumCny maximumCny minimumSeconds maximumSeconds characters voiceCny coverCny voiceCnyPer10kChars asrCnyPerHour voiceSource asrSource ratesCheckedOn coverConditional fxCnyPerUsd') },
+    packagingPlan: task.packagingPlan && { templateId: task.packagingPlan.templateId, reasons: strings(task.packagingPlan.reasons),
+      warnings: strings(task.packagingPlan.warnings), variant: fields(task.packagingPlan.variant, 'palette accent transition rhythm') },
+    costUsage: costs.usage(task),
+    coverQuote: task.coverQuote && { ...fields(task.coverQuote, 'revision maximumCny estimatedCny checkedAt note'), design: designFields(task.coverQuote.design) },
+    coverRequest: task.coverRequest ? { submitted: true, design: designFields(task.coverRequest.design) } : undefined,
     pipelineVersion: task.version || 3, statusLabel: LABELS[task.status], canRefresh: task.status !== 'completed' || ['planned', 'submitted'].includes(task.autoCoverState),
     canResume: task.status === 'needs_attention' && !needsNewNarration(task) && !Object.values(task.operations || {}).some((op) => op.rejected),
     audioPrepared: Boolean(task.audioPreparedAt), audioAvailable: Boolean(task.audioFile), referenceName: referenceName(task.referenceAssetId) });
@@ -140,17 +157,25 @@ function createReferenceHumanService(options = {}) {
   function workspace() {
     const location = file('workspace.json');
     if (!fs.existsSync(location)) return { preferences: {} };
-    try { return JSON.parse(fs.readFileSync(location, 'utf8')); }
+    try {
+      const saved = JSON.parse(fs.readFileSync(location, 'utf8'));
+      validateWorkspace(saved);
+      return saved;
+    }
     catch { throw fail('reference_workspace_invalid', '上次编辑记录无法读取，原文件已保留，请从制作记录打开任务。'); }
   }
-  function saveWorkspace(input) {
-    assertOpen(); assertKeys(input, ['preferences', 'draft', 'taskId', 'pendingScript', 'suggestion']);
+  function validateWorkspace(input) {
+    assertKeys(input, ['preferences', 'draft', 'taskId', 'pendingScript', 'suggestion']);
     if (JSON.stringify(input).length > 40000) throw fail('reference_workspace_invalid', '编辑内容过长，请缩短参考文案。');
     assertKeys(input.preferences || {}, ['referenceAssetId', 'captionStyleId', 'musicTrackId', 'includeCover', 'coverStyle', 'packagingMode', 'soundEffects']);
     if (input.draft) assertKeys(input.draft, DRAFT_KEYS);
-    if (input.taskId) read(input.taskId);
     if (input.pendingScript) assertKeys(input.pendingScript, ['generationIntentId', 'referenceAssetId', 'industry', 'business', 'referenceSource']);
     if (input.suggestion) assertKeys(input.suggestion, ['title', 'script', 'emphasisPhrases', 'referenceSource']);
+  }
+  function saveWorkspace(input) {
+    assertOpen();
+    validateWorkspace(input);
+    if (input.taskId) read(input.taskId);
     writeJsonAtomic(file('workspace.json'), input);
     return input;
   }
@@ -653,7 +678,7 @@ function createReferenceHumanService(options = {}) {
     if (task.status !== 'completed') throw fail('reference_cover_not_ready', '请先完成口播。');
     if (!recover) {
       const quote = task.coverQuote;
-      if (!quote || revision !== quote.revision || Date.now() - Date.parse(quote.checkedAt) > 3600000) throw fail('reference_cover_confirmation_required', '请重新查看当前封面费用后确认。');
+      if (!quote || revision !== quote.revision || !Number.isFinite(Date.parse(quote.checkedAt)) || Date.now() - Date.parse(quote.checkedAt) > 3600000) throw fail('reference_cover_confirmation_required', '请重新查看当前封面费用后确认。');
       if (task.coverRequest?.revision !== revision) {
         task.coverRequest = { revision, requestId: quote.resumeRequestId || randomUUID(), design: quote.design }; save(task);
       }

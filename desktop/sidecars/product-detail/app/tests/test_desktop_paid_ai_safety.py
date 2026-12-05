@@ -223,6 +223,48 @@ with sync_playwright() as pw:
     assert starts[0]["product_text"] == "全新产品资料，清洁宽度500mm"
     assert page.evaluate("productImageUrl") == image_url
     assert not errors, errors
+    if phase == "restart":
+        from ai_refine_v2 import pricing
+        from ai_refine_v2.tests.test_pricing_boundary import quote
+        import app as application
+        application._get_gpt_image_key = lambda user: ("fixture", "test")
+        original = history_dir.name
+        (history_dir / "_summary.json").unlink()
+        (history_dir / "assembled.png").unlink()
+        pipeline_runner._atomic_write_json(history_dir / "_input.json", {"user_id": uid, "schema_mode": "v2"})
+        pipeline_runner._TASKS[original] = pipeline_runner.TaskState(task_id=original, user_id=uid, mode="real")
+        checkpoint = pipeline_runner._make_provider_checkpoint(history_dir, [{"block_id": "hero", "is_hero": True}], 1, schema_mode="v2")
+        journal = pricing.CostJournal(history_dir)
+        journal.set_plan(quote(), 1)
+        paid, downloads = [], []
+        url = "https://fixture.invalid/paid.png"
+        def generate(*args, lifecycle_callback, **kwargs):
+            paid.append("original")
+            lifecycle_callback({"event": "submitted", "provider_task_id": "original"})
+            return url
+        journal.image_call(quote(), generate, block_id="hero", lifecycle_callback=lambda event: checkpoint("hero", event))
+        def download(result_url, destination, **kwargs):
+            downloads.append(result_url)
+            if len(downloads) == 1:
+                raise OSError("fixture disconnected")
+            Image.effect_noise((600, 800), 40).convert("RGB").save(destination)
+            return "system"
+        pipeline_runner._download_image = download
+        def assemble(directory, blocks):
+            Image.effect_noise((600, 800), 40).convert("RGB").save(directory / "assembled.png")
+            return "/static/assembled.png"
+        pipeline_runner._run_assembler_v2 = assemble
+        pipeline_runner._TASKS.pop(original, None)
+        assert pipeline_runner._recover_task(original, "fixture")["status"] == "recovery_required"
+        pipeline_runner._TASKS.pop(original, None)
+        ledger.write_text(json.dumps({"state": "recovery_required", "task_id": original}), encoding="utf-8")
+        assert page.evaluate("id => openDetailHistoryTask({task_id:id})", original)
+        with page.expect_response(lambda r: r.url.endswith("/recover/" + original) and r.request.method == "POST") as recovery:
+            page.locator("#ai_img_results [data-ai-refine-retry]").click()
+        assert recovery.value.ok, recovery.value.text()
+        page.wait_for_function("!aiRefineBusy", timeout=30000)
+        assert original_status(original)["status"] == "success"
+        assert downloads == [url, url] and paid == ["original"] and len(starts) == 1
     browser.close()
 server.shutdown()
 assert before == {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in task_dir.iterdir()}

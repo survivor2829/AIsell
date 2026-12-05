@@ -157,6 +157,12 @@ async function main() {
     options.analyzeNarration = analyzer;
     await service.trainVoice({ assetId: asset.id, speakerId: 'S_owned', customerConsent: true });
     const quoted = await service.quote(draft.id);
+    const beforeExpired = { ...counts }, nowForQuote = Date.now;
+    try {
+      Date.now = () => nowForQuote() + 2 * 86400000;
+      await assert.rejects(service.prepare(draft.id, quoted.quoteRevision), { code: 'reference_price_unavailable' });
+      assert.deepEqual(counts, beforeExpired);
+    } finally { Date.now = nowForQuote; }
     musicAvailable = false;
     await assert.rejects(service.prepare(draft.id, quoted.quoteRevision), { code: 'reference_music_not_ready' });
     const staleMusicDraft = service.create({ referenceAssetId: asset.id, script: '测试口播。', musicTrackId: 'music_track_removed' });
@@ -244,6 +250,21 @@ async function main() {
     const fresh = await service.repackageVideo(finishedVideo);
     while (service.isBusy()) await new Promise(resolve => setTimeout(resolve, 5));
     const freshTask = service.get(fresh.id);
+    const taskFile = path.join(root, 'reference/tasks', fresh.id + '.json');
+    const stored = JSON.parse(fs.readFileSync(taskFile));
+    stored.quote.extra = { token: 'fixture-private' };
+    stored.packagingPlan.variant.extra = 'fixture-private';
+    stored.referenceSource = { platform: 'manual', title: '参考', metrics: { likes: 2, extra: 'fixture-private' } };
+    stored.coverQuote = { revision: 'saved', design: { title: '封面', extra: 'fixture-private' } };
+    stored.coverRequest = { design: stored.coverQuote.design };
+    fs.writeFileSync(taskFile, JSON.stringify(stored));
+    const visible = service.get(fresh.id);
+    assert.doesNotMatch(JSON.stringify(visible), /fixture-private/);
+    assert.equal(visible.referenceSource.metrics.likes, 2);
+    assert.equal(visible.coverRequest.design.title, '封面');
+    assert.deepEqual(visible.quote, freshTask.quote);
+    assert.deepEqual(visible.packagingPlan, freshTask.packagingPlan);
+    assert.equal(JSON.parse(fs.readFileSync(taskFile)).packagingPlan.variant.extra, 'fixture-private');
     assert.equal(freshTask.status, 'completed'); assert.notEqual(freshTask.captionStyleId, cycled.captionStyleId);
     assert.notDeepEqual(freshTask.packagingPlan.variant, service.get(cycled.id).packagingPlan.variant, '新包装和上一条组合不同');
     assert.deepEqual({ voice: counts.voice, asr: counts.asr, video: counts.video }, paidBeforeRepackage);
@@ -272,6 +293,12 @@ async function main() {
     const coverDesign = { title: '测试口播', style: 'paper', frameSeconds: 1 };
     const coverQuote = await service.coverQuote(nextDraft.id, coverDesign);
     await assert.rejects(service.generateCover(nextDraft.id, 'stale-quote'), { code: 'reference_cover_confirmation_required' });
+    const realNow = Date.now;
+    try {
+      Date.now = () => realNow() + 2 * 86400000;
+      await assert.rejects(service.generateCover(nextDraft.id, coverQuote.coverQuote.revision), { code: 'reference_cover_confirmation_required' });
+      assert.equal(coverCalls.length, 0);
+    } finally { Date.now = realNow; }
     await service.generateCover(nextDraft.id, coverQuote.coverQuote.revision);
     await service.generateCover(nextDraft.id, undefined, true);
     assert.equal(coverCalls[1].control.recoverOnly, true, 'query must pass the non-purchasing boundary to the sidecar');
@@ -322,6 +349,12 @@ async function main() {
     service.saveWorkspace(workspace);
     const reopened = createReferenceHumanService(options);
     assert.deepEqual(reopened.workspace(), workspace, 'preferences and input survive service restart');
+    const workspaceFile = path.join(root, 'reference', 'workspace.json');
+    const stale = JSON.stringify({ ...workspace, draft: { ...workspace.draft, providerToken: 'fixture-private' } });
+    fs.writeFileSync(workspaceFile, stale);
+    assert.throws(() => reopened.workspace(), error => error.code === 'reference_workspace_invalid');
+    assert.equal(fs.readFileSync(workspaceFile, 'utf8'), stale);
+    service.saveWorkspace(workspace);
     await reopened.writeScript({ ...scriptInput, generationIntentId: intent, recoverOnly: true });
     assert.equal(counts.script, 4, 'restart recovery reuses original receipt');
     await reopened.close();

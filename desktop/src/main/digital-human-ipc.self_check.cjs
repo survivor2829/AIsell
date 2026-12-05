@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { registerDigitalHumanIpc } = require('./digital-human-ipc.cjs');
+const { registerDigitalHumanIpc, DIGITAL_HUMAN_CHANNELS } = require('./digital-human-ipc.cjs');
 const { createDiagnosticLogger } = require('./diagnostics.cjs');
 
 (async () => {
@@ -30,6 +30,7 @@ const { createDiagnosticLogger } = require('./diagnostics.cjs');
       dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: ['本人.mp4'] }) },
       referenceService, viralPipeline, referenceProvider: {}, viralScout: { isBusy: () => false, close() {} },
       isTrustedEvent: () => trusted, requireTrustedClick: async () => {}, logger: log });
+    assert.deepEqual([...handlers.keys()].sort(), Object.values(DIGITAL_HUMAN_CHANNELS).sort());
     return (name, payload = {}) => handlers.get(`digital-human:${name}`)({ sender: {} }, payload);
   };
   const call = register(logger);
@@ -55,12 +56,17 @@ const { createDiagnosticLogger } = require('./diagnostics.cjs');
   // Not reported: a request from outside the main window, and a free read that fails.
   const before = reported().length;
   trusted = false;
-  await call('reference-write-script', { clickToken: 'x' });
+  for (const name of Object.keys(DIGITAL_HUMAN_CHANNELS))
+    assert.equal((await call(name)).code, 'digital_human_untrusted_sender');
   trusted = true;
   listError = failure('reference_list_broken', 'x');
   assert.equal((await call('reference-list')).ok, false);
   assert.equal(reported().length, before, 'untrusted senders and free reads are not reported');
 
+  listError = failure('C:/private/fixture', 'Bearer fixture-auth token=fixture-token C:/fixture/file');
+  const safe = await call('reference-list');
+  assert.equal(safe.code, 'digital_human_operation_failed');
+  assert.doesNotMatch(JSON.stringify(safe), /fixture/);
   // A logger that throws never changes the answer.
   writeError = failure('anything', 'x');
   const broken = register({ event: () => { throw new Error('disk full'); } });

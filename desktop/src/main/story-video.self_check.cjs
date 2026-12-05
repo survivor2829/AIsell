@@ -92,7 +92,12 @@ async function run() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xiaoxi-story-video-'));
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
   const clip = Buffer.alloc(2048); clip.write('ftyp', 4, 'ascii');
-  const posts = [], tasks = new Map();
+  const posts = [], tasks = new Map(), receipts = new Map(), reads = [];
+  function interrupt(id, receipt) {
+    assert.ok(id && !receipts.has(id));
+    receipts.set(id, receipt);
+    throw Object.assign(new Error('lost reply'), { outcomeUnknown: true });
+  }
   let storyReply = JSON.stringify(sampleStory(2)), failImage = '', storyCalls = 0, lastFeedback = '', imagesOut = 0, mostImagesOut = 0, videosOut = 0, mostVideosOut = 0;
   const provider = {
     imageUploadBody: (file) => ({ body: Buffer.from(path.basename(file)), headers: {} }), nodeOf: (p) => p?.output || p, taskIdOf,
@@ -100,10 +105,11 @@ async function run() {
     // Every picture has its own bytes, so a redone 定妆照 is a different file.
     download: async (url, dest) => fs.writeFileSync(dest, url.endsWith('.png') ? Buffer.concat([png, Buffer.from(url)]) : clip),
     request: async (route, request = {}) => {
+      if (route.startsWith('/operations/')) { const id = route.split('/').pop(); reads.push(id); return receipts.get(id); }
       if (request.method === 'POST') {
         posts.push({ route, body: request.body });
         if (route.endsWith('/uploads/images')) return { url: 'https://fixture.example/product.png' };
-        if (route.includes('/asr/')) return { result: { utterances: [{ text: '又得扫半天', start_time: 1000, end_time: 2000 }] } };
+        if (route.includes('/asr/')) return interrupt(request.operationId, { result: { utterances: [{ text: '又得扫半天', start_time: 1000, end_time: 2000 }] } });
         const task_id = `t_${tasks.size}`;
         tasks.set(task_id, { kind: route.includes('/images/') ? 'image' : 'video', prompt: request.body?.prompt || request.body?.input?.prompt || '' });
         if (route.includes('/images/')) mostImagesOut = Math.max(mostImagesOut, ++imagesOut); else mostVideosOut = Math.max(mostVideosOut, ++videosOut);
@@ -116,15 +122,19 @@ async function run() {
       return { task_id, status: failed ? 'failed' : 'completed', error: failed ? '内容未通过' : undefined };
     }
   };
-  const service = createProductVideoService({ rootDir: root, provider, pollMs: 1, readPrices: async () => storyPrices(),
+  let priceOffline = false, failSubtitles = true;
+  const service = createProductVideoService({ rootDir: root, provider, pollMs: 1, readPrices: async () => { if (priceOffline) throw new Error('fixture-price-offline'); return storyPrices(); },
     gatewayClient: { isEnabled: () => true, initialize: async () => ({ ready: true, capabilities: { apimart: true, bailian: true, bailian_video: true, volcengine_asr: true } }) },
-    writeStory: async ({ system, user }) => { storyCalls += 1; lastFeedback = user.includes('没有通过检查') ? user.split('没有通过检查：')[1] : ''; assert.match(system, /只输出 JSON/u); assert.match(user, /CC1 Pro/u); return { content: storyReply }; },
+    writeStory: async ({ system, user, operationId }) => { storyCalls += 1; lastFeedback = user.includes('没有通过检查') ? user.split('没有通过检查：')[1] : ''; assert.match(system, /只输出 JSON/u); assert.match(user, /CC1 Pro/u); if (storyCalls === 4) return interrupt(operationId, { choices: [{ finish_reason: 'stop', message: { content: storyReply } }] });
+      return { content: storyReply }; },
     mediaTools: {
       referenceJpeg: async ({ source, destination }) => fs.writeFileSync(destination, fs.readFileSync(source)),
       composeStoryboard: async ({ frames, destination }) => { assert.equal(frames.length, 6); fs.writeFileSync(destination, 'board'); },
       normalizeAndAssemble: async ({ shots, destination }) => { assert.deepEqual(shots.map((shot) => shot.seconds), [15, 15]); fs.writeFileSync(destination, clip); },
       extractAudio: async ({ destination }) => fs.writeFileSync(destination, 'wav'),
-      renderCaptioned: async ({ destination, captions }) => { assert.match(captions.ass, /又得扫半天/u); fs.writeFileSync(destination, clip); }
+      renderCaptioned: async ({ destination, captions }) => {
+        if (failSubtitles) { failSubtitles = false; throw new Error('local subtitle failure'); }
+        assert.match(captions.ass, /又得扫半天/u); fs.writeFileSync(destination, clip); }
     } });
   const until = async (id, predicate) => {
     for (let i = 0; i < 400; i += 1) { const task = service.get(id); if (predicate(task)) return task; await service.refresh(id); await new Promise((resolve) => setTimeout(resolve, 3)); }
@@ -137,6 +147,12 @@ async function run() {
     await assert.rejects(service.create({ mode: 'product', style: 'other', imageId: asset.id, durationSeconds: 30 }), (e) => e.code === 'product_video_invalid_input');
     const draft = await service.create({ mode: 'product', style: 'story', productName: 'CC1 Pro', facts: '洗地机器人，适用于仓储。', sceneIds: ['factory'], durationSeconds: 30, imageId: asset.id });
     assert.equal(draft.storyPipeline, true); assert.equal(draft.imageTotal, 17);
+    priceOffline = true;
+    const beforeOffline = posts.length;
+    await assert.rejects(service.start(draft.id));
+    assert.equal(service.get(draft.id).status, 'draft');
+    assert.equal(posts.length, beforeOffline);
+    priceOffline = false;
     await service.start(draft.id);
     // Only the 定妆照 is made, then the work waits for the customer.
     let task = await until(draft.id, (t) => t.status === 'awaiting_sheet');
@@ -167,7 +183,14 @@ async function run() {
     // Pictures are ordered a few at a time; the scene drawn alongside is kept, the failed person is not.
     assert.ok(task.imagesReady.scene && !task.imagesReady.person_a);
     await service.retryShot(draft.id);
-    task = await until(draft.id, (t) => t.status === 'completed');
+    task = await until(draft.id, t => t.status === 'needs_attention');
+    const savedShots = () => JSON.parse(fs.readFileSync(path.join(root, draft.id, 'task.json'))).shots.map(
+      shot => [shot.providerTaskId, fs.readFileSync(path.join(root, shot.file)).toString('base64')]);
+    const originals = savedShots(), paidCount = posts.length;
+    await service.retryShot(draft.id);
+    task = await until(draft.id, t => t.status === 'completed');
+    assert.deepEqual(savedShots(), originals);
+    assert.equal(posts.length, paidCount);
     assert.equal(task.story.title, '长通道'); assert.deepEqual(task.story.characters.map((c) => c.name), ['老周', '小林']);
     assert.ok(task.imagesReady.grid_0 && task.imagesReady.grid_1);
     // Floor reference uses the scene; frames use 定妆照, scene and both people.
@@ -182,6 +205,10 @@ async function run() {
     assert.ok(mostImagesOut > 1 && mostImagesOut <= 4, `pictures at once: ${mostImagesOut}`);
     assert.equal(mostVideosOut, 2, 'both parts are filmed at the same time');
     assert.equal(task.canExport, true);
+    assert.equal(storyCalls, 4);
+    assert.equal(posts.filter(p => p.route.includes('/asr/')).length, 1);
+    assert.equal(receipts.size, 2);
+    assert.deepEqual(new Set(reads), new Set(receipts.keys()));
     assert.ok(task.quote.reservedCny <= task.quote.budgetCny + 1e-9, 'spending stays within the quoted allowance');
   } finally { await service.close(); fs.rmSync(root, { recursive: true, force: true }); }
 }

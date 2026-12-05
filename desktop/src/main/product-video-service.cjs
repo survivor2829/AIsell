@@ -8,7 +8,7 @@ const { createDigitalHumanProvider, cleanMessage, fail, remoteUrl } = require('.
 const { withBillingJob } = require('./provider-gateway-client.cjs');
 const wan = require('./bailian-video-provider.cjs');
 const { planVideo, SCENES, SURFACES, DIRT, GOALS, FACT_LIMIT } = require('./video-directors.cjs');
-const { createPriceReader, validPrices, quotePlan, round, DIRECTOR_RESERVE_CNY, crewReserveCalls, KEYFRAME_REDRAWS } = require('./product-video-pricing.cjs');
+const { legacyResolution, createPriceReader, validPrices, quotePlan, round, DIRECTOR_RESERVE_CNY, crewReserveCalls, KEYFRAME_REDRAWS } = require('./product-video-pricing.cjs');
 const mediaTools = require('./product-video-media.cjs');
 const story = require('./story-video-director.cjs');
 const real = require('./real-shoot-director.cjs');
@@ -78,6 +78,9 @@ function createProductVideoService(options = {}) {
     let task;
     try { task = JSON.parse(fs.readFileSync(file(id), 'utf8')); } catch { throw fail('product_video_not_found', '视频任务无法读取，原文件已保留。'); }
     if (![1, 2, 3].includes(task.version) || task.id !== id) throw fail('product_video_data_invalid', '视频任务格式无法识别。');
+    for (const [name, op] of Object.entries(task.operations || {})) {
+      if (op && !op.name) op.name = name;
+    }
     return task;
   }
   function save(task) { task.updatedAt = new Date().toISOString(); writeJsonAtomic(file(task.id), task); }
@@ -86,12 +89,11 @@ function createProductVideoService(options = {}) {
     const initial = quotePlan(task.plan, task.prices, task.budgetCny);
     let actual = 0, pending = 0;
     for (const op of allOperations(task)) {
-      if (!op.reserveCny) continue;
       if (Number.isFinite(op.actualCny)) actual += op.actualCny;
-      else if (!op.rejected) pending += op.reserveCny;
+      else if (!op.rejected && op.reserveCny) pending += op.reserveCny;
     }
     return { ...initial, actualCny: round(actual), pendingCny: round(pending), reservedCny: round(actual + pending),
-      ledger: allOperations(task).filter((op) => op.reserveCny).map((op) => ({ stage: op.name, reserveCny: op.reserveCny,
+      ledger: allOperations(task).filter((op) => op.reserveCny || /^shot_\d+$/.test(op.name)).map((op) => ({ stage: op.name, reserveCny: op.reserveCny,
         actualCny: op.actualCny ?? null, actualUsd: op.actualUsd ?? null, credits: op.credits ?? null, status: op.rejected ? 'rejected' : Number.isFinite(op.actualCny) ? 'supplier_receipt' : 'pending_bill', submittedAt: op.submittedAt })) };
   }
   // How far along a 剧情版 or 无人实拍 task is, for the page ring and the desk pet.
@@ -305,6 +307,8 @@ function createProductVideoService(options = {}) {
       if (!task.operations.asr && exclude !== 'asr') total += task.prices.asrReserveCny;
       return total;
     }
+    if ((task.plan.pipelineVersion ?? 1) < 3 && (task.prices.resolution || '480p') !== legacyResolution(task.plan))
+      throw fail('product_video_price_unavailable', '旧任务的原清晰度与报价不一致，已保留现有镜头。');
     if ((task.plan.pipelineVersion >= 3) !== (task.prices.provider === 'bailian')) throw fail('product_video_price_unavailable', '报价与任务原始供应商不匹配，不能套用其他模型的单价。');
     if (task.plan.pipelineVersion >= 3 && (task.prices.model !== task.plan.videoModel || task.prices.resolution !== task.plan.sourceResolution))
       throw fail('product_video_price_unavailable', '报价与任务原始模型或清晰度不匹配，未提交付费请求。');
@@ -325,14 +329,18 @@ function createProductVideoService(options = {}) {
     try { return round(quote(task).reservedCny + Math.max(0, ...task.plan.shots.map((shot) => videoReserve(task, shot)))) <= task.budgetCny; } catch { return false; }
   }
   function videoReserve(task, shot) {
-    return round(shot.seconds * (task.plan.pipelineVersion >= 3 ? task.prices.videoCnyPerSecond : task.prices.videoUsdPerSecond * task.prices.fxCnyPerUsd));
+    const prices = task.prices;
+    const rate = task.plan.pipelineVersion >= 3 ? prices?.videoCnyPerSecond : prices?.videoUsdPerSecond * prices?.fxCnyPerUsd;
+    const amount = round(shot.seconds * rate);
+    if (!Number.isFinite(amount) || amount <= 0) throw fail('product_video_price_unavailable', '原任务没有可核实的镜头报价，未提交新的付费请求。');
+    return amount;
   }
   async function operation(task, name, route, body, reserveCny = 0, headers = {}, execute = null) {
     const prior = task.operations[name];
     if (prior?.response) return prior.response;
     if (prior) {
       if (prior.rejected) throw fail('product_video_request_rejected', '上次请求已明确失败，请点击重试后再提交。');
-      if (execute) {
+      if (execute && !/^story(?:_\d+)?$/u.test(name)) {
         prior.response = await execute(prior.id); save(task); return prior.response;
       }
       let receipt;
@@ -341,7 +349,11 @@ function createProductVideoService(options = {}) {
       prior.response = receipt; save(task); return receipt;
     }
     ensureRunning();
-    if (reserveCny && round(quote(task).reservedCny + reserveCny + futureReserve(task, name, reserveCny)) > task.budgetCny) throw fail('product_video_budget_exceeded', '剩余额度不足以覆盖本次调用和后续制作，已有成果已保留。');
+    if (reserveCny && allOperations(task).some(op => /^(?:shot|frame)_\d+$/.test(op.name) && !op.rejected
+        && !Number.isFinite(op.actualCny) && !(op.reserveCny > 0)))
+      throw fail('product_video_budget_missing', '旧镜头缺少可核实的费用记录，已保存结果，未提交新的付费请求。');
+    if (reserveCny && !Number.isFinite(task.budgetCny)) throw fail('product_video_budget_missing', '旧任务没有可核实的预算，未提交新的付费请求。');
+    if (reserveCny && !(round(quote(task).reservedCny + reserveCny + futureReserve(task, name, reserveCny)) <= task.budgetCny)) throw fail('product_video_budget_exceeded', '剩余额度不足以覆盖本次调用和后续制作，已有成果已保留。');
     const entry = { id: randomUUID(), name, submittedAt: new Date().toISOString(), reserveCny,
       priceSnapshot: { source: task.prices?.source, checkedAt: task.prices?.checkedAt, fxCnyPerUsd: task.prices?.fxCnyPerUsd,
         videoCnyPerSecond: task.prices?.videoCnyPerSecond, ttsCnyPer10kChars: task.prices?.ttsCnyPer10kChars } };
@@ -407,7 +419,7 @@ function createProductVideoService(options = {}) {
     save(task); return true;
   }
   function checkPlan(task) {
-    if (task.plan.pipelineVersion < 3) return;
+    if ((task.plan.pipelineVersion ?? 1) < 3) return;
     if (task.plan.pipelineVersion === 6) {
       if (task.plan.videoModel !== wan.DIRECT_MODEL || task.plan.videoAudio !== true || task.plan.sourceResolution !== '480p' || !sceneCatalog.DURATIONS.includes(task.durationSeconds)
         || (directedReady(task.plan) && !task.plan.platePrompt) || task.plan.shots.reduce((sum, shot) => sum + shot.seconds, 0) !== task.durationSeconds
@@ -650,11 +662,15 @@ function createProductVideoService(options = {}) {
       // (a few fen each), before the customer is asked to retry; no picture is paid for meanwhile.
       const attempt = (task.storyAttempts ||= []).length;
       const name = attempt ? `story_${attempt + 1}` : 'story';
-      const response = await operation(task, name, null, null, task.prices.storyReserveCny, {}, async () => {
-        const result = await options.writeStory(story.storyMessages({ productName: task.plan.productName, facts: task.facts, scene, segments, feedback: task.storyAttempts.at(-1) || '', unmanned: Boolean(task.plan.unmanned) }));
-        return { content: String(result?.content || '') };
+      const response = await operation(task, name, null, null, task.prices.storyReserveCny, {}, async (operationId) => {
+        const messages = story.storyMessages({ productName: task.plan.productName, facts: task.facts, scene, segments, feedback: task.storyAttempts.at(-1) || '', unmanned: Boolean(task.plan.unmanned) });
+        try { return await options.writeStory({ ...messages, operationId }); }
+        catch (error) {
+          if (['AI_NETWORK_ERROR', 'AI_REQUEST_TIMEOUT', 'AI_RESPONSE_INVALID'].includes(error.code)) error.outcomeUnknown = true;
+          throw error;
+        }
       });
-      try { task.story = { ...story.parseStory(response.content, segments), unmanned: Boolean(task.plan.unmanned) }; }
+      try { task.story = { ...story.parseStory(response.content ?? (response.choices?.[0]?.finish_reason === 'stop' ? response.choices[0].message?.content : ''), segments), unmanned: Boolean(task.plan.unmanned) }; }
       catch (error) {
         if (error.code !== 'product_video_story_invalid' || task.storyAttempts.length >= 2) { task.storyAttempts = []; throw error; }
         task.storyAttempts.push(String(error.message || '').replace(/，没有继续花钱，请重试。$/u, '')); save(task); return;
@@ -923,7 +939,11 @@ function createProductVideoService(options = {}) {
     if (task.status === 'uploading') { await upload(task); task.status = task.plan.pipelineVersion >= 2 ? 'preparing_frames' : 'submitting'; save(task); }
     if (task.status === 'preparing_frames') {
       const index = task.currentShot;
-      const response = await operation(task, `frame_${index}`, '/apimart/images/generations', { model: 'gpt-image-2', image_urls: [task.imageUrl], prompt: task.plan.shots[index].firstFramePrompt, n: 1, size: '9:16', resolution: '1k' }, round(task.prices.imageUsd * task.prices.fxCnyPerUsd));
+      const frameKey = `frame_${index}`;
+      const reserve = task.operations[frameKey] ? 0 : round(task.prices?.imageUsd * task.prices?.fxCnyPerUsd);
+      if (!task.operations[frameKey] && !(Number.isFinite(reserve) && reserve > 0))
+        throw fail('product_video_price_unavailable', '首帧没有可核实的报价，未提交新的付费请求。');
+      const response = await operation(task, frameKey, '/apimart/images/generations', { model: 'gpt-image-2', image_urls: [task.imageUrl], prompt: task.plan.shots[index].firstFramePrompt, n: 1, size: '9:16', resolution: '1k' }, reserve);
       task.shots[index].frameTaskId = provider.taskIdOf(response); task.status = 'frame_generating'; save(task);
     }
     if (task.status === 'frame_generating') {
@@ -950,8 +970,8 @@ function createProductVideoService(options = {}) {
         const request = (task.plan.pipelineVersion === 4 ? wan.directVideoRequest : wan.videoRequest)({ imageUrl: `data:${imageMime(bytes)};base64,${bytes.toString('base64')}`, prompt: shot.prompt, durationSeconds: shot.seconds,
           resolution: task.plan.sourceResolution, audio: false });
         response = await operation(task, `shot_${index}`, request.route, request.body, videoReserve(task, shot), request.headers);
-      } else response = await operation(task, `shot_${index}`, '/apimart/videos/generations', { model: 'seedance-2.5', duration: shot.seconds, resolution: task.plan.sourceResolution || '480p', size: '9:16', output_format: 'mp4', generate_audio: true, draft: false,
-        ...(task.plan.pipelineVersion === 2 ? { image_with_roles: [{ url: task.shots[index].uploadedFrameUrl, role: 'first_frame' }] } : { image_urls: [task.imageUrl] }), prompt: shot.prompt }, videoReserve(task, shot));
+      } else response = await operation(task, `shot_${index}`, '/apimart/videos/generations', { model: 'seedance-2.5', duration: shot.seconds, resolution: legacyResolution(task.plan), size: '9:16', output_format: 'mp4', generate_audio: true, draft: false,
+        ...(task.plan.pipelineVersion === 2 ? { image_with_roles: [{ url: task.shots[index].uploadedFrameUrl, role: 'first_frame' }] } : { image_urls: [task.imageUrl] }), prompt: shot.prompt }, task.operations[`shot_${index}`] ? 0 : videoReserve(task, shot));
       task.shots[index].providerTaskId = official ? wan.taskIdOf(response) : provider.taskIdOf(response); task.status = 'generating'; save(task);
     }
     if (task.status === 'generating') {
@@ -961,7 +981,7 @@ function createProductVideoService(options = {}) {
       task.status = task.currentShot < task.shots.length ? task.plan.pipelineVersion === 2 ? 'preparing_frames' : 'submitting' : 'assembling'; save(task);
     }
     if (task.status === 'assembling') {
-      const relative = `${task.id}/source-${task.plan.sourceResolution || '480p'}.mp4`, destination = contained(root, relative);
+      const relative = `${task.id}/source-${legacyResolution(task.plan)}.mp4`, destination = contained(root, relative);
       if (official) {
         checkLockedInputs(task);
         await (options.assemblePreparedVideo || media.assemblePreparedVideo)({ task, destination, audioPath: contained(root, task.audio.file),
@@ -1012,7 +1032,9 @@ function createProductVideoService(options = {}) {
     }
     if (task.status === 'enhancing') {
       const relative = `${task.id}/final.mp4`;
-      await (options.enhanceVideo || upscaleTo1080Size)({ source: contained(root, task.sourceFile), destination: contained(root, relative), ffmpegPath });
+      const source = contained(root, task.sourceFile), destination = contained(root, relative);
+      if (legacyResolution(task.plan) === '1080p') await fsp.copyFile(source, destination);
+      else await (options.enhanceVideo || upscaleTo1080Size)({ source, destination, ffmpegPath });
       task.finalFile = relative; task.status = 'completed'; save(task);
     }
   }
@@ -1052,7 +1074,7 @@ function createProductVideoService(options = {}) {
   }
   async function recoverReceipt(task) {
     const pendingImage = task.plan.pipelineVersion >= 5 && task.resumeStatus === 'imaging' ? Object.keys(task.images || {}).find((key) => !task.images[key].file) : '';
-    const stageKey = { preparing_frames: `frame_${task.currentShot}`, submitting: `shot_${task.currentShot}`, transcribing: 'asr', uploading: 'upload_image', writing_story: 'story', imaging: pendingImage && `img_${pendingImage}` }[task.resumeStatus];
+    const stageKey = { preparing_frames: `frame_${task.currentShot}`, submitting: `shot_${task.currentShot}`, transcribing: 'asr', uploading: 'upload_image', writing_story: ((task.storyAttempts || []).length ? `story_${task.storyAttempts.length + 1}` : 'story'), imaging: pendingImage && `img_${pendingImage}` }[task.resumeStatus];
     const entry = task.operations[stageKey] || Object.values(task.operations).find((op) => !op.response && !op.rejected);
     if (!entry) return;
     try {
@@ -1318,7 +1340,7 @@ function createProductVideoService(options = {}) {
     const recordPath = destination.replace(/\.mp4$/iu, '') + '-制作记录.json';
     await fsp.writeFile(recordPath, JSON.stringify({ product: task.productName, facts: task.facts, plan: task.plan, preparation: task.frameManifest,
       sound: task.audio ? { durationSeconds: task.audio.durationSeconds, sha256: task.audio.sha256, voiceSha256: task.audio.voiceSha256, music: publicMusic(task.audio.music) } : undefined,
-      costs: quote(task), output: sourceOnly ? `${task.plan.sourceResolution || '480p'}源片与整片声音` : '1080p尺寸普通放大与字幕', quality: '文件生成完成不等于真实产品性能或人工画面验收' }, null, 2), 'utf8');
+      costs: quote(task), output: sourceOnly ? `${legacyResolution(task.plan)}源片与整片声音` : legacyResolution(task.plan) === '1080p' ? '1080p 源片合成' : '1080p尺寸普通放大与字幕', quality: '文件生成完成不等于真实产品性能或人工画面验收' }, null, 2), 'utf8');
     return { path: destination, subtitlePath, recordPath, sendText: task.plan.sendText };
   }
   function isBusy() {

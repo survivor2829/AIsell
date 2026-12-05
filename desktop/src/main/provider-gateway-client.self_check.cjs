@@ -206,7 +206,7 @@ async function main() {
         const token = 'gateway-session-token-abcdefghijklmnopqrstuvwxyz-' + sessionTokens.length;
         sessionTokens.push(token);
         return {status: 200, body: JSON.stringify({ok: true, token, expiresAt: futureExpiry,
-          capabilities: {volcengine_ark: true, volcengine_asr: false}})};
+          capabilities: {prompt_library: true, volcengine_ark: true, volcengine_asr: sessionTokens.length > 1}})};
       }
       return {
         status: 200,
@@ -224,7 +224,40 @@ async function main() {
   assert.equal((await stale.initialize()).ready, true);
   assert.equal(staleCalls.length, 2, '兼容网关按能力使用，超时元数据不阻断授权');
   assert.equal(stale.status().capabilities.volcengine_asr, false);
-  assert.equal((await stale.initialize({verify: true})).ready, true, '服务重启清除会话后，付费请求前通过元数据接口续期');
+  const fs = require('node:fs'), path = require('node:path');
+  const dataDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gateway-worker-'));
+  const worker = path.join(dataDir, 'probe.cjs');
+  fs.writeFileSync(worker, `
+    const send = obj => console.log(JSON.stringify(obj));
+    send({type:'ready', service:'content-engine', protocol_version:1});
+    require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+      const {id,method} = JSON.parse(line);
+      send({id,ok:true,result:{items:[],pid:process.pid,token:process.env.XIAOXI_PROVIDER_GATEWAY_TOKEN,
+        asr:process.env.XIAOXI_VOLCENGINE_ASR_GATEWAY_ENABLED}});
+      if (method === 'shutdown') process.exit(0);
+    });
+  `);
+  let engine;
+  const supports = key => stale.status().capabilities[key] === true;
+  const session = require('./content-provider-session.cjs').createContentProviderSession({
+    gateway: stale, config: {origin:'https://gateway.test'}, model:'fixture', billingAccount:()=> 'fixture',
+    supports, engineSupports:key => supports(key) && supports('prompt_library'), getController:()=>engine,
+  });
+  engine = require('./content-engine-sidecar.cjs').createContentEngineSidecar({ runtimePath:process.execPath,
+    runtimeArgs:[worker], dataDir, getProviderEnvironment:session.environment });
+  try {
+    const first = await engine.listTasks();
+    assert.equal(first.token, sessionTokens[0]);
+    assert.equal(first.asr, undefined);
+    await session.beforeWork(['volcengine_asr']);
+    const second = await engine.listTasks();
+    assert.notEqual(second.pid, first.pid);
+    assert.equal(second.token, sessionTokens[1]);
+    assert.equal(second.asr, '1');
+  } finally {
+    await engine.dispose();
+    fs.rmSync(dataDir,{recursive:true,force:true});
+  }
   assert.equal(staleCalls.filter(call => call.url.endsWith('/session')).length, 2);
   assert.equal(stale.token(), sessionTokens[1]);
   rejectCapabilities = false;

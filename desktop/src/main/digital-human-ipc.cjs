@@ -231,13 +231,14 @@ function registerDigitalHumanIpc(options = {}) {
         return { ok: true, data: await handler(payload) };
       } catch (error) {
         // 花钱或出片的操作失败要上报（用户 2026-12-03）；只是窗口、点击校验没过的不报。
+        const code = typeof error.code === 'string' && /^[a-z][a-z0-9_]{0,79}$/iu.test(error.code)
+          ? error.code : 'digital_human_operation_failed';
         if (REPORTED_OPERATIONS.has(name) && !['digital_human_untrusted_sender', 'digital_human_click_guard_missing'].includes(error.code)) {
           // Only the code goes out: the message can quote the customer's script, and the logger drops it anyway.
-          const code = String(error.code || 'digital_human_operation_failed').slice(0, 80);
           try { options.logger?.event?.('digital_human', 'operation_failed', { action: name, code },
             { level: EXPECTED_STOP.test(code) ? 'warn' : 'error', code, dedupeKey: name }); } catch { /* 上报失败不影响操作 */ }
         }
-        return { ok: false, code: error.code || 'digital_human_operation_failed', error: cleanMessage(error.message || '操作未完成，请稍后重试。') };
+        return { ok: false, code, error: cleanMessage(error.message || '操作未完成，请稍后重试。') };
       }
     });
   }

@@ -29,7 +29,7 @@ function world({ quoteCny = 4, original = true, attentionOnce = false, asrReject
   const reference = {
     assets: () => ({ items: [{ id: 'rha_1', available: true, voiceSampleReady: true, voiceConsented: consented }] }),
     writeScript: async (input) => { calls.write.push(input); return { title: '买还是租？算完这笔账', script: '你还在为夜班保洁排不开人发愁吗？先看地面材质，再算清洁面积。', emphasisPhrases: ['洗地机租赁'],
-      originality: original ? { overlapRatio: 0.04, passed: true, attempts: 1 } : { overlapRatio: 0.4, passed: false, attempts: 2 }, structure: [{ part: '钩子', method: '反问' }] }; },
+      originality: original ? { overlapRatio: 0.04, passed: true, attempts: 1, extra: 'fixture-private' } : { overlapRatio: 0.4, passed: false, attempts: 2 }, structure: [{ part: '钩子', method: '反问' }] }; },
     create: (input) => { calls.create++; const task = { id: `rh_task_${calls.create}`, status: 'draft', input }; tasks.set(task.id, task); return { ...task }; },
     get: async (id) => { const task = tasks.get(id); if (!['draft', 'needs_attention', 'outcome_unknown'].includes(task.status)) advance(task); return { ...task }; },
     quote: async (id) => { calls.quote++; const task = tasks.get(id); task.quote = { maximumCny: quoteCny }; task.quoteRevision = 'rev-1'; return { ...task }; },
@@ -68,12 +68,15 @@ const start = (pipeline, extra = {}) => pipeline.start({ item: item('74000000000
   // 1. 正常一键到底：每个付费环节只提交一次，封面本地合成，完成后通知
   {
     const w = world(), root = newRoot();
-    const pipeline = createViralPipeline({ root, ...w.deps });
+    const updates = [];
+    const pipeline = createViralPipeline({ root, ...w.deps, onChange: value => updates.push(value) });
     const job = start(pipeline);
     const done = await until(pipeline, job.id, ['done', 'failed']);
     assert.equal(done.status, 'done', done.error);
     assert.deepEqual(done.steps.map((s) => s.state), ['done', 'done', 'done', 'done', 'done', 'done']);
     assert.equal(done.transcriptSource, 'asr');
+    assert.ok(updates.some(update => update.items.some(item => item.script?.originality?.passed)));
+    assert.doesNotMatch(JSON.stringify(updates), /fixture-private/);
     assert.equal(done.coverReady, true);
     assert.deepEqual([w.calls.download, w.calls.ffmpeg, w.calls.asr.length, w.calls.write.length, w.calls.create, w.calls.quote, w.calls.prepare, w.calls.cover], [1, 1, 1, 1, 1, 1, 1, 1]);
     assert.equal(w.calls.write[0].referenceSource.body, ORIGINAL, '仿写用的是原口播转写，不是视频描述');

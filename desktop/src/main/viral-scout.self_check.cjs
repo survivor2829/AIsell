@@ -83,6 +83,7 @@ class FakeWindow extends EventEmitter {
   isDestroyed() { return this.destroyed; } destroy() { this.destroyed = true; } show() { this.shown = true; } focus() {}
   async loadURL(url) {
     visited.push(url);
+    if (url.includes('xiaohongshu.com') && this.offline) throw Error('C:/private-fixture/file Bearer fixture-token');
     const key = url.includes('douyin.com/search') ? 'douyin:search' : url.includes('douyin.com/video') ? 'douyin:video' : null;
     if (!key) return;
     const [apiUrl, body] = responses[key]; const id = String(Math.random());
@@ -101,6 +102,13 @@ const events = [];
   global.setTimeout = (fn, ms, ...args) => realTimeout(fn, Math.min(ms, 5), ...args);
   const instance = scout.createViralScout({ BrowserWindow: FakeWindow, session: fakeSession, onProgress: (e) => events.push(e) });
   const result = await instance.scan({ industryIds: ['cleaning', 'property'], platforms: ['douyin', 'xiaohongshu'], days: 30 });
+  FakeWindow.prototype.offline = true;
+  const oldCount = events.length;
+  const offline = await instance.scan({ industryIds: ['cleaning'], platforms: ['xiaohongshu'], days: 30 });
+  assert.equal(offline.platforms[0].status, 'blocked');
+  assert.ok(events.slice(oldCount).some(event => event.stage === 'blocked'));
+  assert.doesNotMatch(JSON.stringify([events.slice(oldCount), offline.platforms]), /fixture-token|private-fixture/);
+  delete FakeWindow.prototype.offline;
   global.setTimeout = realTimeout;
 
   assert.equal(visited[0], 'about:blank', '先有渲染进程，调试命令才有回应');

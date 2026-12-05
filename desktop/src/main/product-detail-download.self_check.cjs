@@ -56,9 +56,13 @@ assert.equal(sanitizeDownloadFilename("../../private.txt"), "");
 
 const session = new EventEmitter();
 const sent = [];
+const renderer = new EventEmitter();
+const received = [];
+const unsubscribe = require("./preload-api.cjs").createPreloadApis(renderer).productDetail.onDownloadUpdate(
+  payload => received.push(payload));
 const diagnosticEvents = [];
 const mainWebContents = {
-  send: (channel, payload) => sent.push({ channel, payload })
+  send: (channel, payload) => { sent.push({ channel, payload }); renderer.emit(channel, {}, payload); }
 };
 const mainWindow = {
   isDestroyed: () => false,
@@ -118,6 +122,8 @@ const item = createItem({
 });
 session.emit("will-download", {}, item, mainWebContents);
 assert.equal(item.savePath, path.join(desktopDir, "设备类_详情图 (1).png"));
+assert.deepEqual(received.at(-1), sent[0].payload);
+unsubscribe();
 assert.deepEqual(sent[0], {
   channel: PRODUCT_DETAIL_DOWNLOAD_CHANNEL,
   payload: { state: "started", filename: "设备类_详情图 (1).png" }

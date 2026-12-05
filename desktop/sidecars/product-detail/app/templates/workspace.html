@@ -2503,7 +2503,7 @@
     try {
       const response = await fetch(`/api/ai-refine-v2/status/${encodeURIComponent(taskId)}`, { credentials: 'include' });
       state = await response.json().catch(() => null);
-      if (!response.ok || !state || state.error) throw new Error(state?.error || `(${response.status})`);
+      if (!response.ok || !state?.status) throw new Error(state?.error || `(${response.status})`);
     } catch (error) {
       showError('打开这份详情图失败：' + error.message);
       return false;
