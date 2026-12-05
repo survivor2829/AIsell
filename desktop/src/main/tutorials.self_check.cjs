@@ -7,7 +7,8 @@ const { Readable } = require('node:stream');
 const { createTutorialsController } = require('./tutorials.cjs');
 
 (async () => {
-  const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xiaoxi-tutorial-check-'));
+  const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xiaoxi-tutorial-check-'));
+  const cacheDir = path.join(rootDir, 'tutorials');
   try {
     const video = Buffer.from('recording-bytes-for-transport-integrity');
     const cover = Buffer.from('cover-bytes');
@@ -34,6 +35,20 @@ const { createTutorialsController } = require('./tutorials.cjs');
     assert.equal(cached.data.offline, true);
     assert.equal(cached.data.items[0].availableOffline, true);
     assert.equal((await offline.play('one')).ok, true);
+    const handlers = new Map();
+    const webContents = { mainFrame: {}, send() {} };
+    const tutorials = require('./tutorials-ipc.cjs').registerTutorials({
+      ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
+      getMainWindow: () => ({ webContents, isDestroyed: () => false }),
+      rootDir, config: { enabled: false },
+    });
+    const api = require('./tutorials-preload.cjs').createTutorialsApi({
+      invoke: (name, value) => handlers.get(name)({ sender: webContents, senderFrame: webContents.mainFrame }, value),
+    });
+    const played = await api.play('one');
+    const previewId = /^xiaoxi-content:\/\/official\/([a-f0-9]{64})\/preview$/.exec(played.data.url)[1];
+    assert.deepEqual(played, { ok: true, data: { id: 'one', url: played.data.url } });
+    assert.equal(tutorials.resolveMedia(previewId).absolute_path, path.join(cacheDir, item.video.sha256 + '.mp4'));
     // 精准获客 is a category since 1.2.85; a category a version does not know is skipped, never the whole catalog.
     const mixed = createTutorialsController({ ...options, cacheDir: await fs.mkdtemp(path.join(os.tmpdir(), 'xiaoxi-tutorial-mixed-')),
       transport: async url => Readable.from([Buffer.from(JSON.stringify({ schema: 1, revision: 3, items: [
@@ -50,6 +65,10 @@ const { createTutorialsController } = require('./tutorials.cjs');
     assert.equal(JSON.stringify(cached).includes(cacheDir), false, 'renderer must never see disk paths');
     await fs.writeFile(path.join(cacheDir, item.video.sha256 + '.mp4'), Buffer.alloc(video.length));
     assert.equal((await offline.play('one')).ok, false, 'same-size corrupt cache must not be playable');
+    const failedPlay = await api.play('one');
+    assert.deepEqual(Object.keys(failedPlay).sort(), ['error', 'ok']);
+    assert.equal(failedPlay.ok, false);
+    assert.equal(failedPlay.error.includes(cacheDir), false);
     catalog.revision = 2;
     catalog.items[0] = { ...item, video: { ...item.video, url: 'https://untrusted.example.com/recording.mp4' } };
     const rejected = await controller.list({ refresh: true });
@@ -91,5 +110,5 @@ const { createTutorialsController } = require('./tutorials.cjs');
     assert.equal(videoRequests, 2, 'concurrent retries must share one new download');
     assert.equal((await fs.readdir(cacheDir)).filter(name => name.endsWith('.part')).length, 0);
     process.stdout.write('tutorials self-check passed\n');
-  } finally { await fs.rm(cacheDir, { recursive: true, force: true }); }
+  } finally { await fs.rm(rootDir, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

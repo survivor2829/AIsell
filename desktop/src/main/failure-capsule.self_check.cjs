@@ -60,11 +60,20 @@ async function logFailureBecomesOneCapsuleWithItsSteps() {
   t.capsules.stop();
 }
 
+async function assertJournalUpload(t, capsule) {
+  await t.capsules.flush();
+  const uploaded = t.posts.find(post => post.body.capsule?.id === capsule.id);
+  assert.ok(uploaded);
+  const text = JSON.stringify(uploaded.body.capsule);
+  assert.ok(!text.includes(JSON.stringify(t.root).slice(1, -1)));
+  assert.ok(!text.includes("fixture-token-to-remove"));
+}
+
 async function engineJournalAndTaskLogMergeIntoOneCapsule() {
   const t = fixture("engine");
   t.capsules.start();
   journal(t.engineLogsDir, { where: "narrated_production", code: "auto_mix_music_not_audible", type: "ContentEngineError",
-    message: `背景音乐在大部分口播中听不到（2/3 句） ${path.join(t.root, "content-engine", "music.mp3")}`,
+    message: `Bearer fixture-token-to-remove 背景音乐在大部分口播中听不到（2/3 句） ${path.join(t.root, "content-engine", "music.mp3")}`,
     details: { quiet: [{ captionId: "c2", startMs: 700, endMs: 1100, musicLufs: null }] }, task_id: "task_7", context: { batch_id: "batch_7" },
     traceback: `Traceback (most recent call last):\n  File "${path.join(t.root, "x.py")}", line 1\nContentEngineError` });
   t.logger.event("content_engine", "task_terminal", { task_id: "task_7", error_code: "auto_mix_music_not_audible" }, { level: "error", code: "auto_mix_music_not_audible" });
@@ -78,6 +87,7 @@ async function engineJournalAndTaskLogMergeIntoOneCapsule() {
   const serialized = JSON.stringify(capsule);
   assert.ok(!serialized.includes(JSON.stringify(t.root).slice(1, -1)), "the Windows profile path, which names the user, never leaves the computer");
   assert.ok(serialized.includes("~"));
+  await assertJournalUpload(t, capsule);
   assert.deepEqual(t.capsules.related({ module: "content_engine", taskId: "batch_7" }), [capsule.id], "feedback on the batch finds its capsule");
   assert.deepEqual(t.capsules.related({ module: "active_touch" }), []);
   t.capsules.stop();
@@ -433,13 +443,14 @@ async function productDetailJournalOpensItsOwnCapsule() {
   const file = path.join(productLogs, "failures.jsonl");
   t.capsules.pollJournal();
   journal(productLogs, { where: "refine:pipeline_v2", code: "reference_upload", type: "APIMartNotSubmitted",
-    message: "生图通道未连通，未购买策划。", task_id: "refine_9", context: { status: "failed", stage: "reference_upload" } });
+    message: `生图通道未连通 ${t.root} Bearer fixture-token-to-remove`, task_id: "refine_9", context: { status: "failed", stage: "reference_upload" } });
   t.capsules.pollJournal();
   const [capsule, ...extra] = t.files();
   assert.equal(extra.length, 0);
   assert.equal(capsule.module, "product_detail", "a failed detail picture is reported, not only shown on its own page");
   assert.equal(capsule.code, "reference_upload");
   assert.equal(capsule.context.stage, "reference_upload");
+  await assertJournalUpload(t, capsule);
   // The service rotates a full journal; the shorter new file must still be read.
   fs.writeFileSync(file, "");
   journal(productLogs, { where: "request:ai_refine_v2_execute", code: "http_500" });

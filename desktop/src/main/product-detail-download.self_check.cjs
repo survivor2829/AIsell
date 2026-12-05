@@ -133,6 +133,11 @@ assert.deepEqual(sent[1], {
 // 主页统计“做好几套详情图”：每张保存成功的图只记时间，不记文件名。
 assert.deepEqual(readProductDetailHistory(historyFile), [{ at: "2026-10-29T08:00:00.000Z" }]);
 assert.equal(require("node:fs").readFileSync(historyFile, "utf8").includes("详情图"), false);
+require("node:fs").writeFileSync(historyFile, JSON.stringify({ completed: [
+  { at: "2026-10-29T10:00:00+02:00", localPath: desktopDir, token: "fixture-only" },
+  { at: "fixture-only" },
+] }));
+assert.deepEqual(readProductDetailHistory(historyFile), [{ at: "2026-10-29T08:00:00.000Z" }]);
 
 const failed = createItem({
   url: "blob:http://localhost:43123/failed",

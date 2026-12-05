@@ -140,6 +140,12 @@ if phase == "archive":
         (task_dir / "_costs.json").write_text(json.dumps({"operations": {
             "image:1": {"status": "outcome_unknown", "reserved_cny": 0.14}}}), encoding="utf-8")
     ledger.write_text(json.dumps({"state": "outcome_unknown", "task_id": task_id}), encoding="utf-8")
+history_dir = pipeline_runner._OUTPUT_BASE / "v2_1700000000000_abcd"
+history_dir.mkdir(exist_ok=True)
+Image.effect_noise((420, 420), 80).convert("RGB").save(history_dir / "assembled.png")
+(history_dir / "_summary.json").write_text(json.dumps({"user_id": uid, "product": "历史样品",
+    "terminal_status": "success", "assembled_url": "/saved.png", "blocks": [
+        {"block_id": "detail", "success": True, "image_url": "/saved.png"}]}), encoding="utf-8")
 before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in task_dir.iterdir()}
 starts = []
 pipeline_runner._apply_safety_valve = lambda a, b: (a, b)
@@ -165,6 +171,18 @@ with sync_playwright() as pw:
         context.add_init_script("localStorage.setItem('xiaoxi.ai-refine-v2.active-task.v1', "
             "JSON.stringify({task_id:'old-unknown',status:'outcome_unknown'}));")
     page = context.new_page()
+    writes = []
+    def observe_write(req):
+        if req.method in ("GET", "HEAD", "OPTIONS"):
+            return
+        route = urlsplit(req.url).path
+        if route == "/api/ai-refine-v2/recover/" + task_id and req.post_data_json == {"query_only": True}:
+            return
+        writes.append((req.method, route))
+    page.on("request", observe_write)
+    purchase_requests = []
+    page.on("request", lambda req: purchase_requests.append(req.url) if req.method == "POST"
+            and urlsplit(req.url).path == "/api/ai-refine-v2/execute" else None)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(origin + "/")
@@ -173,6 +191,19 @@ with sync_playwright() as pw:
         assert "new-confirmed-task" not in page.locator("#ai_img_results").inner_text()
         assert page.evaluate("loadPersistedAiRefineTask()") is None
     assert not page.get_by_role("button", name="核对后归档并解除阻塞").count()
+    page.wait_for_function("!aiRefineBusy", timeout=45000)
+    page.locator(".workspace-menu summary").click()
+    page.get_by_text("我做过的详情图", exact=True).click()
+    row = page.locator("[data-history-open]").first
+    with page.expect_response(lambda r: r.url.endswith("/status/" + history_dir.name)) as hist:
+        row.click()
+    assert hist.value.ok
+    expect(page.locator("#detail_history_overlay")).to_be_hidden()
+    page.get_by_role("button", name="选择模板").click()
+    page.locator(".theme-card").last.click()
+    assert page.locator(".theme-card").last.evaluate("(card) => card.classList.contains('selected')")
+    page.get_by_role("button", name="编辑资料").click()
+    assert writes == [] and starts == [], (writes, starts)
     page.locator("#product_title_input").fill("全新产品")
     page.locator("#text_input").fill("全新产品资料，清洁宽度500mm")
     image = root / "new-product.png"
@@ -187,7 +218,7 @@ with sync_playwright() as pw:
     assert submitted.value.ok, submitted.value.text()
     # The customer's click starts the new task straight away, in both phases.
     expect(page.locator("#ai_img_results [data-ai-refine-retry]")).to_be_visible(timeout=30000)
-    assert len(starts) == 1, (phase, starts, errors)
+    assert len(purchase_requests) == len(starts) == 1, (phase, purchase_requests, starts, errors)
     assert starts[0]["product_title"] == "全新产品"
     assert starts[0]["product_text"] == "全新产品资料，清洁宽度500mm"
     assert page.evaluate("productImageUrl") == image_url

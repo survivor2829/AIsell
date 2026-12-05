@@ -326,6 +326,16 @@ def test_server_bootstrap_is_one_time_and_shutdown_is_authenticated(tmp_path):
             rb'<meta name="csrf-token" content="([^"]+)"', workspace_body
         )
         assert csrf_match is not None
+        status, settings, _ = _request(opener, base_url + "/settings")
+        assert status == 200
+        assert b'name="custom_deepseek_key"' not in settings and b'name="custom_gpt_image_key"' not in settings
+        status, _, _ = _request(
+            opener, base_url + "/settings", method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded",
+                     "X-CSRFToken": csrf_match.group(1).decode()},
+            body=b"custom_deepseek_key=fixture-only&custom_gpt_image_key=fixture-only",
+        )
+        assert status == 302
         local_payload = json.dumps(
             {
                 "product_title": "本地测试洗地机",
@@ -461,6 +471,7 @@ def test_server_bootstrap_is_one_time_and_shutdown_is_authenticated(tmp_path):
         )
         assert status == 403
         paid_paths = {
+            "/api/build/test/regenerate-block": "DESKTOP_PAID_ACTION_DISABLED",
             "/api/generate-ai-images": "DESKTOP_PAID_ACTION_DISABLED",
             "/api/generate-ai-detail": "DESKTOP_PAID_ACTION_DISABLED",
             "/api/generate-ai-detail-html": "DESKTOP_PAID_ACTION_DISABLED",
@@ -470,7 +481,8 @@ def test_server_bootstrap_is_one_time_and_shutdown_is_authenticated(tmp_path):
             status, body, _ = _request(
                 opener,
                 base_url + paid_path,
-                method="POST",
+                method="POST", headers={"Content-Type": "application/json"},
+                body=b'{"api_key":"fixture-only"}',
             )
             assert status == 503
             assert json.loads(body)["code"] == expected_code
@@ -502,10 +514,10 @@ def test_server_bootstrap_is_one_time_and_shutdown_is_authenticated(tmp_path):
         assert (data_dir / "database" / "wubaoyun.db").is_file()
         with sqlite3.connect(data_dir / "database" / "wubaoyun.db") as connection:
             desktop_user = connection.execute(
-                "SELECT is_approved, is_admin, is_paid FROM users WHERE username = ?",
+                "SELECT is_approved, is_admin, is_paid, custom_deepseek_key_enc, custom_gpt_image_key_enc FROM users WHERE username = ?",
                 ("xiaoxi-desktop",),
             ).fetchone()
-        assert desktop_user == (1, 0, 1)
+        assert desktop_user[:3] == (1, 0, 1) and not any(desktop_user[3:])
         for expected in (
             data_dir / "static" / "uploads",
             data_dir / "output",

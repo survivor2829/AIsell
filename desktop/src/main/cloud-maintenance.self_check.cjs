@@ -18,9 +18,10 @@ async function checkBundledAnnouncements(rootDir, config, manifest, sign) {
   assert.throws(() => releaseNotes("999.999.999"), /缺少具体更新公告/);
   assert.throws(() => matchingReleaseNotes(version, "修复与体验改进"), /不一致/);
   assert.equal(matchingReleaseNotes(version, releaseNotes(version).replace(/\n/g, "\r\n")), releaseNotes(version));
-  let controller = createCloudMaintenance({ rootDir: dir, config: { ...config, enabled: false }, version });
+  let controller = createCloudMaintenance({ rootDir: dir, config: { ...config, enabled: false }, version, canInstall: () => true });
   assert.equal(controller.status().announcements[0].notes, releaseNotes(version));
   assert.equal(controller.status().stage, "disabled");
+  assert.equal(await controller.prepareInstall(), null, "bundled notes alone cannot authorize installation");
   const bundledVersions = bundledAnnouncements(version).map(entry => entry.version);
   const previousVersion = Object.keys(require("../shared/customer-release-notes.json"))
     .filter(candidate => compareVersions(candidate, version) < 0).sort((a, b) => compareVersions(b, a))[0];
@@ -164,6 +165,8 @@ async function checkAnnouncements(rootDir, config, manifest, sign, bytes) {
     latest = { ...sign({ ...manifest, sequence: 12 }), signature: "invalid" };
     await controller.refreshAnnouncements();
     assert.equal(controller.status().announcements.length, 2, "Invalid signatures cannot enter the cache");
+    assert.equal(await controller.prepareInstall(), null, "announcement history alone cannot authorize installation");
+    assert.equal(downloads, 0);
     const rename = fs.renameSync;
     try {
       fs.renameSync = (source, destination) => {
@@ -520,11 +523,11 @@ async function main() {
     }
     controller.setConsent(true);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    logger.event("auto_reply", "send.failed", { code: "visual_send_outcome_unknown", message: "private customer", apiKey: ["sk", "PRIVATEKEY123"].join("-"), filePath: "C:/Users/private", receipt_code: "outcome_unknown" }, { level: "error", code: "visual_send_outcome_unknown" });
+    logger.event("auto_reply", "send.failed", { code: "visual_send_outcome_unknown", message: "private customer", apiKey: ["sk", "PRIVATEKEY123"].join("-"), filePath: "C:/Users/private", stack: "stack-fixture", contacts: ["contact-fixture"], screenshot: "image-fixture", asset: "asset-fixture", receipt_code: "outcome_unknown" }, { level: "error", code: "visual_send_outcome_unknown" });
     await controller.flush();
     const serialized = JSON.stringify(posts);
     assert.ok(serialized.includes("visual_send_outcome_unknown"));
-    for (const forbidden of ["private customer", "PRIVATEKEY", "C:/Users", "message_ref", "filePath"]) assert.ok(!serialized.includes(forbidden), forbidden);
+    for (const forbidden of ["private customer", "PRIVATEKEY", "C:/Users", "message_ref", "filePath", "stack-fixture", "contact-fixture", "image-fixture", "asset-fixture"]) assert.ok(!serialized.includes(forbidden), forbidden);
     offline = true;
     logger.event("app", "network.failed", {}, { level: "error", code: "network_failed" });
     await controller.flush();

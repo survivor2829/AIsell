@@ -52,6 +52,18 @@ function localDate(value) {
 const RUN_HISTORY_LIMIT = 120;
 // One rule for "can be retried in bulk", used by 全部重试 and by the touch-first hold on reply.
 const bulkRetryable = (row) => (row?.bulk_retryable ?? row?.retryable) === true;
+// Executors keep their detailed results in the owning module.
+function workflowProgressSummary(progress) {
+  const summary = {};
+  for (const field of ["done", "total", "liked", "alreadyLiked", "commented", "skipped", "scanned", "scrolled", "polishFallback"]) {
+    if (Number.isSafeInteger(progress?.[field]) && progress[field] >= 0) summary[field] = progress[field];
+  }
+  for (const field of ["stage", "skipReason"]) {
+    if (typeof progress?.[field] === "string" && /^[a-z0-9_-]{0,80}$/u.test(progress[field])) summary[field] = progress[field];
+  }
+  return summary;
+}
+
 function recordRun(task) {
   const occurrence = String(task.occurrenceDate || localDate(task.completedAt));
   const run = { occurrence, completedAt: task.completedAt, done: Number(task.progress?.done) || 0, total: Number(task.progress?.total) || 0 };
@@ -150,6 +162,7 @@ function createWechatWorkflowController(options) {
     }
     for (const task of store.tasks) {
       if (!TASK_TYPES.has(task.type) || !/^[a-f0-9-]{36}$/.test(task.id)) throw new Error("计划数据格式异常，请查看日志诊断。");
+      if (task.progress) task.progress = workflowProgressSummary(task.progress);
       if (task.status === "running") task.status = task.cancelRequested ? "cancelled" : "pending";
     }
     replyEnrollExcludedCount = [...store.tasks].reverse().find((task) => Number.isSafeInteger(task.replyEnrollExcluded))?.replyEnrollExcluded || 0;
@@ -475,7 +488,7 @@ function createWechatWorkflowController(options) {
       const receipt = executors.publish?.workflowOutcome?.(task.id);
       if (receipt?.status === "completed") {
         task.status = "completed";
-        task.progress = receipt.progress;
+        task.progress = workflowProgressSummary(receipt.progress);
         task.error = "";
         task.completedAt = new Date(now()).toISOString();
         task.lastCompletedDate = localDate(now());
@@ -776,7 +789,7 @@ function createWechatWorkflowController(options) {
       }
       cycleStage = "task_result";
       if (!result || !["pending", "completed", "needs_attention"].includes(result.status)) throw new Error("任务返回结果无法确认，请查看任务详情。");
-      task.progress = result.progress || task.progress;
+      if (result.progress) task.progress = workflowProgressSummary(result.progress);
       if (task.progress.done > 0) task.startedAt ||= new Date(now()).toISOString();
       task.error = result.error || "";
       task.status = result.status;

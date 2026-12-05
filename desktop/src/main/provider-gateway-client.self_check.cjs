@@ -188,6 +188,7 @@ async function main() {
 
   const staleCalls = [];
   let rejectCapabilities = true;
+  const sessionTokens = [];
   const stale = createProviderGatewayClient({
     config: { enabled: true, origin: "https://gateway.test" },
     licenseStore: { readCode: () => "signed-license" },
@@ -201,9 +202,12 @@ async function main() {
       if (request.url.endsWith('/capabilities')) return rejectCapabilities
         ? {status: 401, body: JSON.stringify({error: 'session_required'})}
         : {status: 200, body: JSON.stringify({ok: true, capabilities: {volcengine_ark: true, volcengine_tts: false, volcengine_asr: true}})};
-      if (request.url.endsWith('/session')) return {status: 200, body: JSON.stringify({ok: true,
-        token: 'gateway-session-token-abcdefghijklmnopqrstuvwxyz', expiresAt: futureExpiry,
-        capabilities: {volcengine_ark: true, volcengine_asr: false}})};
+      if (request.url.endsWith('/session')) {
+        const token = 'gateway-session-token-abcdefghijklmnopqrstuvwxyz-' + sessionTokens.length;
+        sessionTokens.push(token);
+        return {status: 200, body: JSON.stringify({ok: true, token, expiresAt: futureExpiry,
+          capabilities: {volcengine_ark: true, volcengine_asr: false}})};
+      }
       return {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -222,6 +226,7 @@ async function main() {
   assert.equal(stale.status().capabilities.volcengine_asr, false);
   assert.equal((await stale.initialize({verify: true})).ready, true, '服务重启清除会话后，付费请求前通过元数据接口续期');
   assert.equal(staleCalls.filter(call => call.url.endsWith('/session')).length, 2);
+  assert.equal(stale.token(), sessionTokens[1]);
   rejectCapabilities = false;
   await stale.initialize({verify: true});
   assert.equal(stale.status().capabilities.volcengine_tts, false);

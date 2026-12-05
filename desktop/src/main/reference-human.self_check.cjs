@@ -71,7 +71,13 @@ async function main() {
       capabilities: async () => ({ ready: true }), taskIdOf, normalizePoll,
       download: async (_, file) => fs.writeFileSync(file, 'video-result'),
       request: async (route, input) => {
-        if (route.startsWith('/operations/')) { counts.recover++; return enrollmentReceipts.get(route.split('/').at(-1)) || { output: { task_id: 'original-task' } }; }
+        if (route.startsWith('/operations/')) {
+          counts.recover++;
+          const id = route.split('/').at(-1);
+          if (enrollmentReceipts.has(id)) return enrollmentReceipts.get(id);
+          assert.ok(videoOperations.has(id), 'recovery must request the submitted operation ID');
+          return { output: { task_id: 'original-task' } };
+        }
         if (route.endsWith('/customization')) {
           if (input.body.input.action === 'query_voice') return { output: { status: ++voiceStatusQueries === 1 ? 'DEPLOYING' : 'OK', target_model: 'cosyvoice-v3.5-flash' } };
           counts.enroll++;
@@ -418,8 +424,17 @@ async function main() {
     assert.equal((await service.quote(longDraft.id)).quote.maximumSeconds, 42, 'a 160-character script may run 42 seconds, longer than the 21.6-second recording');
     // A price page that times out (slow network to help.aliyun.com or apimart.ai) must not stop the video.
     const liveReference = options.readReferencePrices, liveCover = options.readCoverPrices;
-    options.readReferencePrices = async () => { throw new Error('price_timeout'); };
     options.readCoverPrices = async () => { throw new Error('price_timeout'); };
+    options.readReferencePrices = async () => ({ ...price, checkedAt: '2000-01-01T00:00:00Z' });
+    const beforeStaleQuote = { ...counts };
+    const clock = Date.now;
+    try {
+      Date.now = () => Date.parse(price.checkedOn) + 366 * 86400000;
+      await assert.rejects(service.quote(shortDraft.id), { code: 'reference_price_unavailable' });
+    } finally { Date.now = clock; }
+    assert.equal(service.get(shortDraft.id).id, shortDraft.id);
+    assert.deepEqual(counts, beforeStaleQuote);
+    options.readReferencePrices = async () => { throw new Error('price_timeout'); };
     const offlineDraft = service.create({ referenceAssetId: automaticAsset.id, script: '测试口播。' });
     const offlineQuote = await service.quote(offlineDraft.id);
     assert.ok(offlineQuote.quoteRevision, 'the quote falls back to the published prices');

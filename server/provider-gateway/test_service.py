@@ -181,6 +181,9 @@ class GatewayTest(unittest.TestCase):
         self.assertTrue(payload["capabilities"]["volcengine_asr"])
         self.assertTrue(payload["capabilities"]["apimart"])
         self.assertNotIn("server-secret", json.dumps(payload))
+        for filename in os.listdir(self.receipt_dir.name):
+            with open(os.path.join(self.receipt_dir.name, filename), "rb") as persisted:
+                self.assertNotIn(b"signed-license-fixture", persisted.read(), filename)
 
     def test_capabilities_public_price_uses_dedicated_route_without_credentials(self):
         token = self.session()
@@ -546,6 +549,7 @@ class GatewayTest(unittest.TestCase):
         self.assertNotIn("apimart_route", payload, "the node state stays off the public health route")
         with urllib.request.urlopen(self.origin + "/v1/gateway-internal/apimart-route") as response:
             self.assertEqual("unchecked", json.load(response)["apimart_route"]["state"])
+        self.assertEqual([], self.upstream_requests, "health reads must not contact the supplier")
 
     def test_apimart_route_probe_is_keyless_and_only_transport_failure_is_unreachable(self):
         seen = []

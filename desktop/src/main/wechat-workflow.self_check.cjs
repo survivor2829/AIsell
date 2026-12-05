@@ -2610,7 +2610,8 @@ async function checkWorkflowDiagnostics() {
     },
     executors: { touch: {
       prepareWorkflowTask: () => ({ contacts: [{ id: "private-customer" }], script: "private-script" }),
-      runWorkflowStep: async () => ({ status: "needs_attention", error: "无法确认发送结果" })
+      runWorkflowStep: async () => ({ status: "needs_attention", error: "无法确认发送结果",
+        progress: { done: 0, total: 1, polishFallback: 1, receipt: "private-receipt" } })
     } }
   });
   await assert.rejects(control.start(), /没有待执行任务/);
@@ -2643,6 +2644,9 @@ async function checkWorkflowDiagnostics() {
     "automatic reply must not run before a due finite task");
   assert(events.some((event) => event.name === "task_step.ended" && event.stage === "task_result" && event.reason === "task_needs_attention"));
   assert.equal(/private-customer|private-name|private-script|private-account/.test(JSON.stringify(events)), false, "diagnostics must not receive customer payloads");
+  const coordination = fs.readFileSync(path.join(rootDir, "wechat_workflow", "state.json"), "utf8");
+  assert.doesNotMatch(coordination, /private-name|private-script|private-customer|private-receipt/);
+  assert.deepEqual(JSON.parse(coordination).tasks.at(-1).progress, { done: 0, total: 1, polishFallback: 1 });
   await control.dispose();
   assert.ok(events.some((event) => event.name === "control.disposed" && event.trigger_code === "app_quit" && event.previous_phase === "paused"));
 }
