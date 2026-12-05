@@ -114,13 +114,15 @@ function createTouchCleanup(activeTouchDir) {
     // A friend with no usable 微信号 is deleted only when no other synced friend shows the same name. A result that
     // cannot be read back is "unknown" and is never retried.
     async deleteInWechat(wanted, { deleteContact, coordinator, currentAccount = "", verifyLiveAccount, onProgress = () => {}, onFailure = () => {},
-      wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
+      onVerification = () => {}, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
       if (wechatRun.running) return { started: false, reason: "wechat_delete_running" };
       if (!Array.isArray(wanted) || !wanted.length) return { started: false, reason: "nothing_to_delete" };
       if (typeof deleteContact !== "function" || typeof verifyLiveAccount !== "function" || !currentAccount) return { started: false, reason: "wechat_delete_unavailable" };
       wechatRun.running = true;
       wechatRun.stopRequested = false;
       wechatRun.progress = { done: 0, total: wanted.length, deleted: 0, failed: 0, unknown: 0, current: "" };
+      const confirmByContact = new Map();
+      let complete = false;
       // Every kind of miss is recorded, each kind once a run (user 2026-12-02: 同一个 bug 记录一次，不同的 bug 都要记录);
       // how often it happened is told once at the end, so 114 people skipped for one reason make one record, not 114.
       // A kind is the step and the reason: the same reason at another step is another bug. Reporting never stops a run.
@@ -165,8 +167,18 @@ function createTouchCleanup(activeTouchDir) {
           // Stopped before 删除 because WeChat was not ready (a menu or panel still opening): one more try. A pressed 删除
           // without a clear answer is never retried, and neither is anything in NO_RETRY.
           let result;
+          const prior = confirmByContact.get(entry.key);
+          let symbolConfirm = prior?.outcome;
+          let observed = false;
+          const onSymbolConfirm = (outcome) => {
+            // One observation per person even if the normal cleanup tries twice.
+            observed = true;
+            if (outcome === "recurred" || (symbolConfirm !== "recurred" && (outcome === "passed" || !symbolConfirm))) {
+              symbolConfirm = outcome;
+            }
+          };
           for (let attempt = 1; attempt <= ATTEMPTS; attempt += 1) {
-            try { result = await deleteContact(contact, { confirm: true, uniqueName, stopped: () => wechatRun.stopRequested === true }); }
+            try { result = await deleteContact(contact, { confirm: true, uniqueName, onSymbolConfirm, stopped: () => wechatRun.stopRequested === true }); }
             catch (error) { result = { ok: false, outcomeUnknown: true, stage: "script", reason: String(error?.message || "delete_failed").slice(0, 120) }; }
             if (result?.deleted || result?.outcomeUnknown || NO_RETRY.has(String(result?.reason || "")) || modelLooked(result) || wechatRun.stopRequested || attempt === ATTEMPTS) break;
             record({ stage: String(result?.stage || ""), reason: String(result?.reason || ""), attempt, retrying: true, ...evidenceOf(result) });
@@ -175,6 +187,7 @@ function createTouchCleanup(activeTouchDir) {
             if (wechatRun.stopRequested) break;
           }
           const status = result?.deleted ? "deleted" : result?.outcomeUnknown ? "unknown" : "failed";
+          if (observed) confirmByContact.set(entry.key, { outcome: symbolConfirm, unknown: prior?.unknown || status === "unknown" });
           // Deleted although the 微信号 on the card could not be confirmed (name unique): reported for every person (not
           // folded into kinds) so the failure report shows how each card was read.
           if (status === "deleted" && result?.idCheck?.id_check_state === "degraded_unread") report({ stage: "profile", reason: "contact_cleanup_id_check_degraded", status, degraded: true, ...evidenceOf(result) });
@@ -188,12 +201,21 @@ function createTouchCleanup(activeTouchDir) {
             break;
           }
         }
+        complete = !wechatRun.stopRequested && !wechatRun.progress.halted;
         return { started: true, ...wechatRun.progress };
       } finally {
         if (lock?.ok) coordinator.release(lock.lock.owner);
         wechatRun.running = false;
         wechatRun.stopRequested = false;
         wechatRun.progress.current = "";
+        const checks = [...confirmByContact.values()];
+        try {
+          onVerification({ complete,
+            confirm_pass_count: checks.filter(item => item.outcome === "passed").length,
+            confirm_recurrence_count: checks.filter(item => item.outcome === "recurred").length,
+            confirm_inconclusive_count: checks.filter(item => item.outcome === "inconclusive").length,
+            confirm_delete_unknown_count: checks.filter(item => item.unknown).length });
+        } catch { /* Diagnostics never stop a cleanup. */ }
         onProgress({ ...wechatRun.progress, finished: true });
         // How many people each repeated kind hit this run, once per kind, after the run is closed and as a count only
         // (not another failure): the first person's record already carries the evidence.

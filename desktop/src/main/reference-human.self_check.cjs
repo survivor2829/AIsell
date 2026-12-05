@@ -243,11 +243,20 @@ async function main() {
     assert.deepEqual({ voice: counts.voice, asr: counts.asr, video: counts.video }, paidBeforeRepackage);
     await assert.rejects(service.repackageVideo('generated_video_00000000000000000000000000000000'), { code: 'reference_repackage_unavailable' });
     // 渲染时查询进度超时只说明内容引擎在忙：任务继续等，不判失败，之后查到结果就完成
-    const realQuery = options.queryPackaging; let busyQueries = 1;
-    options.queryPackaging = async (...args) => { if (busyQueries-- > 0) throw Object.assign(Error('timeout'), { code: 'CONTENT_ENGINE_REQUEST_TIMEOUT' }); return realQuery(...args); };
+    const realQuery = options.queryPackaging;
+    let timedOut = false, allowCompletion = false;
+    options.queryPackaging = async (...args) => {
+      if (!timedOut) {
+        timedOut = true;
+        throw Object.assign(Error('timeout'), { code: 'CONTENT_ENGINE_REQUEST_TIMEOUT' });
+      }
+      return allowCompletion ? realQuery(...args) : { status: 'processing' };
+    };
     const patient = await service.repackageVideo(finishedVideo);
     while (service.isBusy()) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(timedOut, 'the timeout was exercised before checking the intermediate state');
     assert.equal(service.get(patient.id).status, 'packaging', '查询超时不判失败');
+    allowCompletion = true;
     for (let i = 0; i < 300 && service.get(patient.id).status !== 'completed'; i++) await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(service.get(patient.id).status, 'completed', '内容引擎空下来后查到结果就完成');
     options.queryPackaging = realQuery;

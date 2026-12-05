@@ -579,7 +579,14 @@ function Read-Confirm([switch]$Still) {
         $folded = Fold $text
         # The letter the name keeps (嫔 of 嫔@^_^) must be in the question too.
         $named = $coreName.Length -eq 0 -or (Core ($text + $next)).Contains($coreName)
-        if ($named -and ($folded -match '^删除["“”＂]' -or $folded -match '^删除.{1,24}[?？]$')) { $question = $lines[$i] }
+        $looksLikeQuestion = $folded -match '^删除["“”＂]' -or $folded -match '^删除.{1,24}[?？]$'
+        if ($named -and $looksLikeQuestion) { $question = $lines[$i] }
+        if ($script:trackSymbolConfirm -and -not $named -and $looksLikeQuestion) {
+          $labels = @($lines | Where-Object { $_.top -gt $lines[$i].bottom } | ForEach-Object { Fold $_.text })
+          # A fresh window with the delete question and both buttons is positive evidence.
+          if ((($labels -contains '删除') -and ($labels -contains '取消')) -or
+              ($labels -contains '取消删除') -or ($labels -contains '删除取消')) { $script:symbolConfirmWindow = $h }
+        }
       }
       elseif ((Core ($text + $next)).Contains($coreName)) { $question = $lines[$i] }
     }
@@ -812,17 +819,31 @@ $script:beforeConfirm = @(Get-Popups)
 Press $item.x $item.y "confirm"
 
 # 5. The confirm names this person; it is left open for commit (or cancelled on a look-only run).
+$script:trackSymbolConfirm = $confirm -and $coreName.Length -eq 1 -and $name -match '[\p{P}\p{S}]' -and $idCheck.id_check_state -eq 'matched'
 $dialog = Find-Confirm 4000
-if (-not $dialog) { Close-Opened; Out-Result $false "confirm" "confirm_dialog_not_shown" @{ id_check = $idCheck } }
+$confirmResult = @{ id_check = $idCheck }
+if ($script:trackSymbolConfirm) {
+  $confirmResult.symbol_confirm = if ($dialog -and $dialog.button) { 'passed' }
+    elseif (-not $dialog -and $script:symbolConfirmWindow) { 'recurred' }
+    else { 'inconclusive' }
+  if ($confirmResult.symbol_confirm -eq 'recurred' -and @(Get-Popups) -contains $script:symbolConfirmWindow) {
+    Save-DeleteFrame "confirm_unread" @{ confirm_observation = "symbol_name_unread" }
+    $script:stopFrameSaved = $true
+  }
+}
+if (-not $dialog) { Close-Opened; Out-Result $false "confirm" "confirm_dialog_not_shown" $confirmResult }
 Save-DeleteFrame "confirm" @{ by = [string]$dialog.by; button = [bool]$dialog.button; cancel = [bool]$dialog.cancel }
 # From here a stop presses 取消 before closing: the confirm frame above is its picture, not a stop frame taken after.
 $script:stopFrameSaved = $true
-if (-not $dialog.button) { if ($dialog.cancel) { Press $dialog.cancel.x $dialog.cancel.y "confirm" }; Close-Opened; Out-Result $false "confirm" "confirm_button_not_found" @{ id_check = $idCheck } }
+if (-not $dialog.button) { if ($dialog.cancel) { Press $dialog.cancel.x $dialog.cancel.y "confirm" }; Close-Opened; Out-Result $false "confirm" "confirm_button_not_found" $confirmResult }
 if (-not $confirm) {
   if ($dialog.cancel) { Press $dialog.cancel.x $dialog.cancel.y "confirm" }
   Close-Opened; Out-Result $false "confirm" "dry_run_stopped_before_delete" @{ dryRun = $true; reached = "confirm"; id_check = $idCheck }
 }
-Out-Result $true "confirm" "" @{ ready = $true; id_check = $idCheck; baseline = (@($script:baseline) -join ','); confirm_hwnd = [string]$dialog.hwnd }
+$confirmResult.ready = $true
+$confirmResult.baseline = @($script:baseline) -join ','
+$confirmResult.confirm_hwnd = [string]$dialog.hwnd
+Out-Result $true "confirm" "" $confirmResult
 `;
 
 module.exports = { VISUAL_DELETE_SCRIPT };

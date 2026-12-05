@@ -159,6 +159,22 @@ async function checkWechatDelete(base) {
     deleteContact: async () => { tries += 1; return { ok: false, stage: "confirm", reason: "confirm_dialog_not_shown" }; } });
   assert.equal(tries, 2, "a slow confirm on the UIA path keeps its retry");
 
+  const confirmSummaries = [];
+  tries = 0;
+  await cleanup.deleteInWechat(plan.wanted.slice(0, 3), { currentAccount: "当前号", verifyLiveAccount: live, coordinator, wait: async () => {},
+    onVerification: (summary) => confirmSummaries.push(summary),
+    deleteContact: async (_contact, { onSymbolConfirm }) => {
+      tries += 1;
+      if (tries === 1) {
+        onSymbolConfirm("recurred");
+        return { ok: false, stage: "confirm", reason: "confirm_dialog_not_shown" };
+      }
+      if (tries < 4) onSymbolConfirm("passed");
+      return tries === 3 ? { ok: false, outcomeUnknown: true, stage: "commit" } : { ok: true, deleted: true };
+    } });
+  assert.deepEqual(confirmSummaries, [{ complete: true, confirm_pass_count: 1, confirm_recurrence_count: 1,
+    confirm_inconclusive_count: 0, confirm_delete_unknown_count: 1 }], "a recovered retry is still a recurrence and an unknown deletion is independent");
+
   // Busy WeChat, a switched account, or an account that cannot be checked: nothing is pressed.
   let pressed = 0;
   const press = async () => { pressed += 1; return {}; };
@@ -403,6 +419,10 @@ function checkLabelReading(script) {
   };
   const forced = await run({ options: { visualOnly: true } });
   assert.deepEqual(forced.calls, ["open:wechat_id", "title", "visual:prepare", "visual:commit"]);
+  const observed = [];
+  const unknown = await run({ prepare: { ok: true, ready: true, symbol_confirm: "passed" }, commit: {},
+    options: { visualOnly: true, onSymbolConfirm: (outcome) => observed.push(outcome) } });
+  assert.deepEqual([observed, unknown.result.outcomeUnknown], [["passed"], true]);
   // The windows already open before prepare reach commit, which never takes, closes or counts them.
   let baselineSeen = null;
   await deleteWechatContact(person, { confirm: true, uniqueName: true, focus, visualOnly: true, opener: async () => ({ ok: true }), titleCheck: async () => ({ ok: true }),
