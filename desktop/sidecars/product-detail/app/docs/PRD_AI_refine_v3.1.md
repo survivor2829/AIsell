@@ -167,7 +167,7 @@ PRD v2 的 documentary muted teal-gray 纪实风跟 B2B 消费品客户期待严
 
 ### 3.3 准则 7 layout 映射表更新
 
-8 屏型 → 11 屏型完整 enum：
+v3.1 当时规划的 11 种屏型如下。现行角色见 [refine_planner.py](../ai_refine_v2/refine_planner.py) 的 `_VALID_ROLES_V2`。
 
 ```
 hero / feature_wall / scenario / vs_compare / detail_zoom 

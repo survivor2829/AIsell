@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 
@@ -57,4 +58,5 @@ def test_toast_helper_is_available_on_detail_page():
     assert "function showToast(message, type = 'default')" in html
     assert "window._showToast = showToast" in html
     assert "window.__showToast = showToast" in html
-    assert "showToast(`第 ${Number(msg.block_index) + 1} 屏已重生" in html
+    handler = html.split("if (msg.type === 'screen_regenerated') {", 1)[1].split("return;", 1)[0]
+    assert re.search(r"showToast\(`[^`]*\$\{Number\(msg\.block_index\) \+ 1\}[^`]*`,\s*'success'\)", handler)

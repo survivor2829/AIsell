@@ -142,7 +142,7 @@ if (ws.state === 'RECONNECTING' || ws.state === 'FAILED') {
 }
 ```
 
-polling 拉全量快照 (pending/processing/done/failed 计数 + 每个 item 的 status/result), 不涉及 stage pill —— **stage pill 在断线期间停在最后收到的那个 stage, fade 过渡暂停**, 直到 WS 重连或 polling 推进到终态。
+断线后立即请求批次状态，随后每 5 秒轮询。页面按每项的 done、failed 或 current_stage 更新阶段标签；重新连接后停止轮询并拉取一次快照。
 
 ### 2.4 重连成功后的 catch-up
 
