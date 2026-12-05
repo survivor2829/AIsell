@@ -17,9 +17,10 @@ const EVIDENCE = /^[a-f0-9]{32}$/;
 const COLLECTOR = String.raw`
 import base64, json, sys, urllib.request
 BASE = "http://127.0.0.1:8081"
+local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def get(route, raw=False):
     request = urllib.request.Request(BASE + route, headers={"Host": "127.0.0.1:8081"})
-    with urllib.request.urlopen(request, timeout=20) as response:
+    with local.open(request, timeout=20) as response:
         data = response.read()
     return data if raw else json.loads(data)
 known = json.loads(sys.stdin.read() or "{}").get("known", {})
@@ -29,7 +30,9 @@ while True:
     page = get(f"/api/capsules?offset={offset}")
     result["groups"] = page["groups"]
     for item in page["items"]:
-        if known.get(item["id"]) == item["updatedAt"]:
+        if (known.get(item["id"]) == item["updatedAt"]
+                and len(known.get(item["id"] + ":attachments", [])) == item["attachments"]
+                and set(known.get(item["id"] + ":evidence", [])) == set(item["evidence"])):
             result["capsules"].append({"id": item["id"], "unchanged": True, "updatedAt": item["updatedAt"]})
             continue
         detail = get(f"/api/capsules/{item['id']}")
@@ -75,8 +78,6 @@ except Exception:
     result["health"] = []
     result["cleanupConfirm"] = None
 try:
-    # Loopback only, never through an http_proxy the server shell may set.
-    local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with local.open("http://127.0.0.1:8444/v1/gateway-internal/apimart-route", timeout=5) as response:
         result["apimartRoute"] = json.loads(response.read()).get("apimart_route") or {}
 except Exception:
@@ -358,35 +359,72 @@ function fingerprintSummary(groups) {
 
 const CLEANUP_CONFIRM_MIN_PASSES = 5;
 const CLEANUP_CONFIRM_MIN_BATCHES = 2;
-function cleanupConfirmLines(rows, nicknames) {
-  const heading = ["## 清理无效好友 · 带符号昵称确认框复验", ""];
+function cleanupConfirmLines(rows, nicknames, capsules, capsuleLinkRoot) {
+  const heading = ["## 清理无效好友 · 确认框复验", ""];
   if (!Array.isArray(rows)) return [...heading, "- 暂未取得复验数据。", ""];
   if (!rows.length) return [...heading, "- 暂无清理批次上报。", ""];
   const names = new Map(nicknames.map(item => [item.installId, item.nickname]));
-  const latest = new Map();
+  const label = installId => line(names.get(installId) || installId, 40).replace(/[\x60*_[\]<>]/g, "");
+  const latest = new Map(), byCase = new Map();
   for (const row of rows) {
     const key = `${row.installId}:${row.channel}`;
     if (!latest.has(key) || compareVersions(row.version, latest.get(key).version) > 0) latest.set(key, row);
+    const caseKey = `${key}:${row.version}:${row.kind || "symbol"}`;
+    if (!byCase.has(caseKey) || row.currentProof === 1) byCase.set(caseKey, row);
   }
-  const ranked = [...latest.values()].sort((a, b) => Number(b.recurrences > 0) - Number(a.recurrences > 0));
-  return [...heading,
-    `按每台电脑在各频道有清理上报的最高版本判定。至少 ${CLEANUP_CONFIRM_MIN_BATCHES} 个完成批次、${CLEANUP_CONFIRM_MIN_PASSES} 条通过，且没有观测到复发或未判定的确认框，记为已验证。`, "",
-    ...ranked.map(row => {
-      const passed = row.passes >= CLEANUP_CONFIRM_MIN_PASSES && row.passBatches >= CLEANUP_CONFIRM_MIN_BATCHES && row.inconclusive === 0;
-      const status = row.recurrences > 0 ? "已复发（程序观测）" : passed ? "已验证" : "待复验";
-      const name = line(names.get(row.installId) || row.installId, 40).replace(/[\x60*_[\]<>]/g, "");
-      return `- ${name}（${row.channel} · ${row.version}） ${status}。通过 ${row.passes}（${row.passBatches} 批）、复发 ${row.recurrences}、确认框证据不足 ${row.inconclusive}、删除结果不明 ${row.deleteUnknown}。`;
+  const section = (kind, title) => [`### ${title}`, "", ...[...latest.values()].map(({ installId, channel, version }) => {
+      const start = `- ${label(installId)}（${channel} · ${version}）`;
+      const row = byCase.get(`${installId}:${channel}:${version}:${kind}`);
+      if (!row) return `${start} 暂无该类上报。`;
+      const passed = row.currentProof === 1 && row.passes >= CLEANUP_CONFIRM_MIN_PASSES && row.passBatches >= CLEANUP_CONFIRM_MIN_BATCHES && row.inconclusive === 0 && (kind === "symbol" || row.deleteUnknown === 0);
+      const unseen = row.currentProof === 1 && row.completeBatches > 0 && row.visualChecks > 0 && row.validSamples === 0 && row.inconclusive === 0 && row.deleteUnknown === 0;
+      const status = row.recurrences > 0 ? "已复发（程序观测）" : passed ? (kind === "symbol" ? "确认框已验证" : "已验证") : unseen ? "未遇到" : "待复验";
+      const batchCounts = Number.isSafeInteger(row.receivedBatches)
+        ? `收到 ${row.receivedBatches} 批、完整结束 ${row.completeBatches} 批、有效样本 ${row.validSamples}。`
+        : "收到批次、完整结束批次和有效样本暂无统计。";
+      const manual = Number.isSafeInteger(row.manual) ? `纯符号昵称需人工确认 ${row.manual}` : "纯符号昵称需人工确认：暂无统计";
+      const note = row.currentProof !== 1 ? "旧版通过仅记录确认框识别。" : row.visualChecks === 0 && row.validSamples === 0 && row.inconclusive === 0 ? "暂无可判断的视觉确认框。" : "";
+      return `${start} ${status}。${batchCounts}完整批次通过 ${row.passes}（${row.passBatches} 批）、复发 ${row.recurrences}、确认框证据不足 ${row.inconclusive}、删除结果不明 ${row.deleteUnknown}${kind === "symbol" ? `、${manual}` : ""}。${note}`;
     }), ""];
+  const failures = [];
+  for (const { capsule, client, attachments = [] } of capsules) {
+    if (capsule?.module !== "wechat_workflow" || !UUID.test(capsule.id)) continue;
+    const current = latest.get(`${client?.installId}:${client?.channel}`);
+    if (!current) continue;
+    const first = { ...capsule, appVersion: client.version };
+    const occurrences = [capsule.latest, first].filter(item => item?.appVersion === current.version && UUID.test(item.traceId || "")
+      && /^contact_cleanup\.(?:person_failed|retry)$/.test(item.event || ""));
+    const seen = new Set();
+    for (const item of occurrences) {
+      const details = item.details || {};
+      const occurrence = `${item.traceId}:${details.frame_code || ""}`;
+      if (seen.has(occurrence)) continue;
+      seen.add(occurrence);
+      const kind = details.confirm_kind === "symbol" ? "带符号昵称" : details.confirm_kind === "long" ? "长备注" : "清理步骤";
+      const stage = /^[a-z_]+$/.test(details.stage || "") ? details.stage : "unknown";
+      const reason = /^[a-z0-9_]+$/.test(capsule.code) ? capsule.code : "unknown";
+      const base = `${capsuleLinkRoot}/${capsule.id}`;
+      const frame = details.frame_code;
+      const image = /^\d{8}t\d{9}-\d+-\d{4,}-cleanup\.[a-z_]+\.(?:jpg|png)$/.test(frame || "") && attachments.includes(frame)
+        ? `，[对应截图](${base}/attachments/${frame})` : "，暂缺该次截图";
+      failures.push(`- ${label(client.installId)}（${current.channel} · ${current.version}）${kind}，步骤 \`${stage}\`，原因 \`${reason}\`，批次 \`${item.traceId}\`。[现场包](${base}/capsule.json)${image}。`);
+    }
+  }
+  return [...heading,
+    `按电脑、频道和有清理上报的最高版本统计。每类至少 ${CLEANUP_CONFIRM_MIN_BATCHES} 个完整批次有通过、累计 ${CLEANUP_CONFIRM_MIN_PASSES} 条通过，且没有复发或证据不足。带符号昵称以核对同一确认框并确认点击后弹窗消失为通过，删后结果另计；长备注须确认删除。`, "",
+    ...section("symbol", "带符号昵称确认框"), ...section("long", "长备注换行确认框"),
+    "### 失败步骤与现场证据", "",
+    ...(failures.length ? failures : ["- 暂无带批次标识的清理失败现场包。"]), ""];
 }
 
-function report(groups, feedback, { now = new Date(), latest = "", health = null, apimartRoute, usageAlerts, cleanupConfirm, nicknames = [] } = {}) {
+function report(groups, feedback, { now = new Date(), latest = "", health = null, apimartRoute, usageAlerts, cleanupConfirm, cleanupCapsules = [], capsuleLinkRoot = "capsules", nicknames = [] } = {}) {
   const pending = feedback.filter(item => item.status !== "resolved");
   const lines = [`# 现场问题日报 ${now.toISOString().slice(0, 10)}`, "",
     `问题类别 ${groups.length} 个，本次新增现场包的类别 ${groups.filter(group => group.fresh).length} 个；未解决反馈 ${pending.length} 条。最新版本 ${latest || "—"}。`, "",
     ...(apimartRoute === undefined ? [] : apimartRouteLines(apimartRoute, now)),
     ...(usageAlerts === undefined ? [] : usageAlertLines(usageAlerts)),
     ...(health ? healthLines(health) : []),
-    ...(cleanupConfirm === undefined ? [] : cleanupConfirmLines(cleanupConfirm, nicknames)),
+    ...(cleanupConfirm === undefined ? [] : cleanupConfirmLines(cleanupConfirm, nicknames, cleanupCapsules, capsuleLinkRoot)),
     ...fingerprintSummary(groups)];
   for (const group of groups) {
     lines.push(`## ${group.fresh ? "🆕 " : ""}${group.module} · ${group.code}`, "",
@@ -419,11 +457,11 @@ async function pull({ out = DEFAULT_OUT, collect = remoteCollect, now = new Date
   const groups = cluster(capsules, pulled.feedback, fresh, pulled.health || [], pulled.nicknames || []);
   const latest = capsules.map(item => item.client?.version).filter(Boolean).sort(compareVersions).at(-1) || "";
   const health = versionHealth(capsules, pulled.health || []);
-  const text = report(groups, pulled.feedback, { now, latest, health, apimartRoute: pulled.apimartRoute ?? null, usageAlerts: pulled.usageAlerts ?? null,
-    cleanupConfirm: pulled.cleanupConfirm ?? null, nicknames: pulled.nicknames || [] });
+  const reportOptions = { now, latest, health, apimartRoute: pulled.apimartRoute ?? null, usageAlerts: pulled.usageAlerts ?? null,
+    cleanupConfirm: pulled.cleanupConfirm ?? null, cleanupCapsules: capsules, nicknames: pulled.nicknames || [] };
   fs.mkdirSync(path.join(out, "reports"), { recursive: true });
-  fs.writeFileSync(path.join(out, "reports", `${now.toISOString().slice(0, 10)}.md`), text);
-  fs.writeFileSync(path.join(out, "report.md"), text);
+  fs.writeFileSync(path.join(out, "reports", `${now.toISOString().slice(0, 10)}.md`), report(groups, pulled.feedback, { ...reportOptions, capsuleLinkRoot: "../capsules" }));
+  fs.writeFileSync(path.join(out, "report.md"), report(groups, pulled.feedback, reportOptions));
   fs.writeFileSync(path.join(out, "clusters.json"), JSON.stringify(groups, null, 2));
   fs.writeFileSync(path.join(out, "health.json"), JSON.stringify(health, null, 2));
   return { out, capsules: capsules.length, fresh: fresh.size, groups: groups.length };

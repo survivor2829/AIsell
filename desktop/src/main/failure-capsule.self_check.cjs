@@ -534,9 +534,36 @@ async function feedbackFromAPageFindsItsWorkUnderSharedModules() {
   t.capsules.stop();
 }
 
+async function cleanupKeepsTheFrameAndBatchForEachCase() {
+  const t = fixture("cleanup-cases");
+  const batch = "11111111-2222-4333-8444-555555555555";
+  const flight = path.join(t.root, "flight-recorder");
+  fs.mkdirSync(flight);
+  t.capsules.start();
+  const ts = new Date().toISOString();
+  for (const [index, kind] of ["symbol", "long"].entries()) {
+    const stem = `${ts.replace(/[-:.Z]/g, "")}-123-000${index + 1}-cleanup.stop`;
+    const frame = `${stem}.png`;
+    fs.writeFileSync(path.join(flight, frame), PNG);
+    fs.writeFileSync(path.join(flight, `${stem}.json`), JSON.stringify({ ts, step: "cleanup.stop", image: frame }));
+    t.logger.event("wechat_workflow", "contact_cleanup.person_failed", { stage: "confirm", confirm_kind: kind, frame_code: frame.toLowerCase() },
+      { traceId: batch, dedupeKey: kind, level: "error", code: "confirm_dialog_not_shown" });
+  }
+  await new Promise(resolve => setTimeout(resolve, 60));
+  const results = t.files().sort((left, right) => left.details.confirm_kind.localeCompare(right.details.confirm_kind));
+  assert.deepEqual(results.map(item => item.details.confirm_kind), ["long", "symbol"]);
+  for (const item of results) {
+    assert.equal(item.traceId, batch);
+    assert.ok(item.attachments.includes(item.details.frame_code));
+  }
+  assert.notEqual(results[0].details.frame_code, results[1].details.frame_code);
+  t.capsules.stop();
+}
+
 (async () => {
   await logFailureBecomesOneCapsuleWithItsSteps();
   await feedbackFromAPageFindsItsWorkUnderSharedModules();
+  await cleanupKeepsTheFrameAndBatchForEachCase();
   await earlyTouchPauseFilesItsOwnCapsule();
   await longTrailsNeverCostTheScreenshots();
   await engineJournalAndTaskLogMergeIntoOneCapsule();

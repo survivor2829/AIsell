@@ -30,6 +30,7 @@ UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 VERSION = re.compile(r"(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}\Z")
 CLEANUP_CONFIRM_EVENT = "contact_cleanup.symbol_confirm"
 CLEANUP_CONFIRM_COUNTS = ("confirm_pass_count", "confirm_recurrence_count", "confirm_inconclusive_count", "confirm_delete_unknown_count")
+CLEANUP_LONG_COUNTS = ("long_pass_count", "long_recurrence_count", "long_inconclusive_count", "long_delete_unknown_count")
 APP_IDS = {"test": "com.aihuoke.desktop.test", "delivery": "com.aihuoke.desktop", "smoke": "com.aihuoke.maintenance.smoke"}
 WINDOW_STAGES = ("bootstrap", "compile", "process", "enumerate", "select", "shell", "recover", "selected", "restore", "focus", "verify", "complete")
 MOMENTS_STAGES = ("bootstrap", "window_identity", "moments_entry", "discover_entry", "first_capture", "first_surface", "first_candidates", "stability_wait", "second_capture", "second_surface", "second_candidates", "complete")
@@ -101,6 +102,11 @@ def validate_report(body):
                 type(details.get(key)) is int and 0 <= details[key] <= 1000000 for key in CLEANUP_CONFIRM_COUNTS
             ):
                 row["details"] = {key: details[key] for key in ("complete", *CLEANUP_CONFIRM_COUNTS)}
+                for key in ("confirm_manual_count", "confirm_visual_count"):
+                    if type(details.get(key)) is int and 0 <= details[key] <= 1000000:
+                        row["details"][key] = details[key]
+                if all(type(details.get(key)) is int and 0 <= details[key] <= 1000000 for key in CLEANUP_LONG_COUNTS):
+                    row["details"].update({key: details[key] for key in CLEANUP_LONG_COUNTS})
             clean["entries"].append(row)
             continue
         if isinstance(details, dict):
@@ -245,15 +251,27 @@ class Store(FeedbackStoreMixin, CapsuleStoreMixin):
                 WITH batches AS (
                     SELECT install_id, channel, version, json_extract(body, '$.entries[0].details') AS details
                     FROM reports WHERE module='wechat_workflow' AND json_extract(body, '$.entries[0].event')=?
+                ), observations AS (
+                    SELECT *, 'symbol' AS kind, 'confirm' AS prefix, json_type(details, '$.long_pass_count') IS 'integer' AS currentProof
+                    FROM batches WHERE json_type(details, '$.confirm_pass_count')='integer'
+                    UNION ALL
+                    SELECT *, 'long', 'long', 1 FROM batches WHERE json_type(details, '$.long_pass_count')='integer'
+                ), counts AS (
+                    SELECT *, json_extract(details, '$.complete') AS complete,
+                        json_extract(details, '$.' || prefix || '_pass_count') AS passed,
+                        json_extract(details, '$.' || prefix || '_recurrence_count') AS recurred,
+                        json_extract(details, '$.' || prefix || '_inconclusive_count') AS unsure,
+                        json_extract(details, '$.' || prefix || '_delete_unknown_count') AS unknown
+                    FROM observations
                 )
-                SELECT install_id AS installId, channel, version,
-                    SUM(CASE WHEN json_extract(details, '$.complete') THEN json_extract(details, '$.confirm_pass_count') ELSE 0 END) AS passes,
-                    SUM(CASE WHEN json_extract(details, '$.complete') AND json_extract(details, '$.confirm_pass_count') > 0 THEN 1 ELSE 0 END) AS passBatches,
-                    SUM(json_extract(details, '$.confirm_recurrence_count')) AS recurrences,
-                    SUM(json_extract(details, '$.confirm_inconclusive_count')) AS inconclusive,
-                    SUM(json_extract(details, '$.confirm_delete_unknown_count')) AS deleteUnknown
-                FROM batches WHERE json_type(details, '$.confirm_pass_count')='integer'
-                GROUP BY install_id, channel, version
+                SELECT install_id AS installId, channel, version, kind, currentProof,
+                    COUNT(*) AS receivedBatches, SUM(complete) AS completeBatches, SUM(passed + recurred) AS validSamples,
+                    SUM(CASE WHEN complete THEN passed ELSE 0 END) AS passes,
+                    SUM(CASE WHEN complete AND passed > 0 THEN 1 ELSE 0 END) AS passBatches,
+                    SUM(recurred) AS recurrences, SUM(unsure) AS inconclusive, SUM(unknown) AS deleteUnknown,
+                    SUM(CASE WHEN complete THEN json_extract(details, '$.confirm_visual_count') ELSE 0 END) AS visualChecks,
+                    SUM(CASE WHEN kind='symbol' THEN json_extract(details, '$.confirm_manual_count') END) AS manual
+                FROM counts GROUP BY install_id, channel, version, kind, currentProof
                 """, (CLEANUP_CONFIRM_EVENT,))]
         return {"successes": successes, "cleanupConfirm": cleanup_confirm}
 

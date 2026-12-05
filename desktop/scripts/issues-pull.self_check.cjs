@@ -141,14 +141,14 @@ function detail(id, { code = "auto_mix_music_not_audible", module = "content_eng
   assert.match(report([], [], { now, apimartRoute: { state: "degraded", checked_at: at } }), /未知的节点状态 `degraded`/);
   assert.doesNotMatch(report([], [], { now }), /生图通道/, "callers that do not pass a route are unchanged");
   const confirmRows = [
-    { installId: "verified", channel: "test", version: "1.3.99", passes: 5, passBatches: 2, recurrences: 0, inconclusive: 0, deleteUnknown: 1 },
+    { installId: "verified", channel: "test", version: "1.3.99", currentProof: 1, passes: 5, passBatches: 2, recurrences: 0, inconclusive: 0, deleteUnknown: 5 },
     { installId: "recurred", channel: "test", version: "1.3.99", passes: 5, passBatches: 2, recurrences: 1, inconclusive: 0, deleteUnknown: 0 },
     { installId: "inconclusive", channel: "test", version: "1.3.99", passes: 5, passBatches: 2, recurrences: 0, inconclusive: 1, deleteUnknown: 0 },
     { installId: "single", channel: "test", version: "1.3.99", passes: 5, passBatches: 1, recurrences: 0, inconclusive: 0, deleteUnknown: 0 },
     { installId: "single", channel: "test", version: "1.4.0", passes: 0, passBatches: 0, recurrences: 0, inconclusive: 0, deleteUnknown: 0 },
   ];
   const confirmation = report([], [], { now, cleanupConfirm: confirmRows });
-  assert.match(confirmation, /verified.*已验证.*删除结果不明 1/);
+  assert.match(confirmation, /verified.*确认框已验证.*删除结果不明 5/);
   assert.match(confirmation, /recurred.*已复发/);
   assert.match(confirmation, /inconclusive.*待复验.*确认框证据不足 1/);
   assert.match(confirmation, /single.*1\.4\.0.*待复验/);

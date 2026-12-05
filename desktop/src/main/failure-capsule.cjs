@@ -200,7 +200,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
   // after two hours, and an offline computer may upload days later.
   function attach(capsule, at) {
     const folder = path.join(dir, capsule.id);
-    const flight = collectFlight(rootDir, { at });
+    const flight = collectFlight(rootDir, { at, preferredImages: [capsule.details?.frame_code, capsule.latest?.details?.frame_code] });
     const files = [...flight.files, ...collectPassports(rootDir, { at }), ...collectReports(rootDir, { at, module: capsule.module })];
     capsule.flight = flight.steps.map(step => ({ ts: step.ts, step: step.step, image: step.image || "", lossless: step.lossless === true,
       ...(step.imageOmitted ? { imageOmitted: step.imageOmitted } : {}) }));
@@ -233,7 +233,9 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
     const at = Number.isFinite(failure.at) ? failure.at : clock();
     const environmental = environmentCause(failure, at);
     if (environmental === "counted") return null;
-    const key = `${failure.module}:${failure.code}`;
+    const cleanupKind = failure.module === "wechat_workflow" && /^contact_cleanup\.(?:person_failed|retry)$/.test(failure.event)
+      && ["symbol", "long"].includes(failure.details?.confirm_kind) ? failure.details.confirm_kind : "";
+    const key = cleanupKind ? `${failure.module}:${failure.code}:${cleanupKind}:${failure.details.stage}` : `${failure.module}:${failure.code}`;
     // One capsule per module and code per day; repeats only count. With a 10-minute
     // window, one skipped-contact code repeating through a long touch task used up
     // the 40 daily capsules, and a later product-detail failure left no capsule

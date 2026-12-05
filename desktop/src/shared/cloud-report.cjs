@@ -11,7 +11,12 @@ function reportEntry(entry, context) {
   if (result.module === "wechat_workflow" && result.event === "contact_cleanup.symbol_confirm") {
     const keys = ["confirm_pass_count", "confirm_recurrence_count", "confirm_inconclusive_count", "confirm_delete_unknown_count"];
     const details = entry.details;
-    if (typeof details?.complete !== "boolean" || !keys.every(key => Number.isSafeInteger(details[key]) && details[key] >= 0 && details[key] <= 1000000)) return null;
+    const validCount = key => Number.isSafeInteger(details[key]) && details[key] >= 0 && details[key] <= 1000000;
+    if (typeof details?.complete !== "boolean" || !keys.every(validCount)) return null;
+    if (validCount("confirm_manual_count")) keys.push("confirm_manual_count");
+    if (validCount("confirm_visual_count")) keys.push("confirm_visual_count");
+    const long = ["long_pass_count", "long_recurrence_count", "long_inconclusive_count", "long_delete_unknown_count"];
+    if (long.every(validCount)) keys.push(...long);
     result.details = { complete: details.complete, ...Object.fromEntries(keys.map(key => [key, details[key]])) };
     return result;
   }

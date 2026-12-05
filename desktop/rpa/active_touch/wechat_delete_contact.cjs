@@ -565,7 +565,7 @@ function saveSearchFrame(opened, type, { dir = process.env.XIAOXI_FLIGHT_DIR, no
 // A count from both runs, only when there is one.
 const counted = (key, ...runs) => { const sum = runs.reduce((total, run) => total + (Number(run?.[key]) || 0), 0); return sum > 0 ? { [key]: sum } : {}; };
 
-async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, window, runner, opener, titleCheck, stopped, onSymbolConfirm }, markCommitting, folder) {
+async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, window, runner, opener, titleCheck, stopped, onSymbolConfirm, onLongConfirm }, markCommitting, folder) {
   // As touch does (state_machine.cjs): after an unconfirmed 微信号 the name search may not take the first row.
   const queries = plan.queryType === "wechat_id" ? [[wechatId, "wechat_id"], [plan.fallbackQuery, "name_fallback"]] : [[plan.query, plan.queryType || "name"]];
   let opened = null, openedType = "";
@@ -599,18 +599,24 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
   if (confirm && prepared?.symbol_confirm) {
     try { onSymbolConfirm?.(prepared.symbol_confirm); } catch { /* Diagnostics never stop a cleanup. */ }
   }
+  if (confirm && prepared?.long_confirm) {
+    try { onLongConfirm?.(prepared.long_confirm); } catch { /* Diagnostics never stop a cleanup. */ }
+  }
   if (!prepared?.ok || prepared.ready !== true) return prepared || { ok: false, stage: "script", reason: "delete_script_failed", visual: true };
   markCommitting();
   // The windows that were already open before prepare: commit never takes, closes or counts them.
   const committed = await Promise.resolve(runner(VISUAL_DELETE_SCRIPT, { ...environment, XIAOXI_VDEL_PHASE: "commit",
     XIAOXI_VDEL_HAS_BASELINE: "1", XIAOXI_VDEL_BASELINE: String(prepared.baseline || ""),
-    // The confirm prepare checked: a name of symbols is pressed only on that very window.
+    // Symbol names and the wrapped-question recheck require the same window that prepare verified.
+    XIAOXI_VDEL_WRAPPED_CONFIRM: prepared.wrapped_confirm === true ? "1" : "0",
+    XIAOXI_VDEL_CONFIRM_SCALE: prepared.confirm_scale === 3 ? "3" : "2",
     XIAOXI_VDEL_CONFIRM_HWND: /^-?[0-9]{1,20}$/u.test(String(prepared.confirm_hwnd || "")) ? String(prepared.confirm_hwnd) : "" },
     { ensure: false, timeout: folder ? 75000 : 30000 }));
   // After the press: anything short of a clear "deleted" or "not pressed" is unknown, never retried.
   const known = committed?.deleted === true || committed?.notClicked === true;
   return { ...(committed || {}), ...(known ? {} : { ok: false, deleted: false, outcomeUnknown: true, stage: String(committed?.stage || "commit"),
-    reason: String(committed?.reason || "delete_outcome_unknown") }), ...(prepared.id_check ? { id_check: prepared.id_check } : {}), eyes: [...(prepared.eyes || []), ...(committed?.eyes || [])],
+    reason: String(committed?.reason || "delete_outcome_unknown") }), frame_code: committed?.frame_code, confirm_checked: prepared.confirm_checked,
+    ...(prepared.id_check ? { id_check: prepared.id_check } : {}), eyes: [...(prepared.eyes || []), ...(committed?.eyes || [])],
     ...counted("input_ticks_ignored", prepared, committed), ...counted("input_noname_keys", prepared, committed), ...counted("windows_raised", prepared, committed), ...counted("windows_still_covered", prepared, committed) };
 }
 
@@ -629,7 +635,7 @@ async function deleteWechatContact(contact, options = {}) {
 
 async function deleteOnce(contact, { confirm = false, uniqueName = false, runner = runPowerShellAsync, focus = focusWechatWindowAsync, stopped = () => false,
   opener = openWechatSearchResultAsync, titleCheck = (...args) => require("./wechat_window_driver.dev.cjs").observeWechatConversationAsync(...args),
-  visualOnly = process.env.XIAOXI_DELETE_VISUAL === "1", eyes = null, onAi = null, onSymbolConfirm } = {}, markCommitting) {
+  visualOnly = process.env.XIAOXI_DELETE_VISUAL === "1", eyes = null, onAi = null, onSymbolConfirm, onLongConfirm } = {}, markCommitting) {
   const name = String(contact?.remark || contact?.name || contact?.nickname || "").trim();
   if (!name) return { ok: false, stage: "input", reason: "delete_name_missing" };
   const plan = customerSearchPlan(contact);
@@ -646,6 +652,9 @@ async function deleteOnce(contact, { confirm = false, uniqueName = false, runner
   const shapeVisual = (result) => ({ ok: result?.ok === true && result?.deleted === true, deleted: result?.deleted === true, outcomeUnknown: result?.outcomeUnknown === true,
     dryRun: result?.dryRun === true, stage: String(result?.stage || "script"), reason: String(result?.reason || (result?.deleted ? "" : "delete_script_failed")), visual: true,
     ...(result?.notClicked === true ? { notClicked: true } : {}),
+    ...(result?.confirm_checked === true ? { confirmChecked: true } : {}),
+    ...(result?.confirm_handled === true ? { confirmHandled: true } : {}),
+    ...(/^\d{8}t\d{9}-\d+-\d{4,}-cleanup\.[a-z_]+\.(?:jpg|png)$/iu.test(result?.frame_code || "") ? { frameCode: result.frame_code.toLowerCase() } : {}),
     // What the vision model was asked and how it went ("member:found"), and how much the screen showed: no names.
     ...(Array.isArray(result?.eyes) && result.eyes.length ? { eyes: result.eyes.map(String).slice(0, 8) } : {}),
     ...(typeof result?.add_found === "boolean" ? { addFound: result.add_found } : {}),
@@ -664,7 +673,7 @@ async function deleteOnce(contact, { confirm = false, uniqueName = false, runner
     ...(Number.isFinite(result?.searchVisualCandidates) ? { searchVisualCandidates: result.searchVisualCandidates } : {}),
     ...(typeof result?.searchOcrOk === "boolean" ? { searchOcrOk: result.searchOcrOk } : {}),
     ...(typeof result?.searchQueryType === "string" ? { searchQueryType: result.searchQueryType } : {}) });
-  const visually = async () => shapeVisual(await deleteVisually({ name, wechatId, plan, uniqueName, confirm, window, runner, opener, titleCheck, stopped, eyes, onAi, onSymbolConfirm }, markCommitting));
+  const visually = async () => shapeVisual(await deleteVisually({ name, wechatId, plan, uniqueName, confirm, window, runner, opener, titleCheck, stopped, eyes, onAi, onSymbolConfirm, onLongConfirm }, markCommitting));
   if (visualOnly) return visually();
   // Open the chat: by 微信号 first, then by name, each time clicking the search result named exactly this person.
   const queries = [...new Set([wechatId, name].filter(Boolean))];
