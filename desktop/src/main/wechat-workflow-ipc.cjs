@@ -1,4 +1,5 @@
 const fs = require("node:fs");
+const { randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { createWechatWorkflowController, workflowFailureReason } = require("./wechat-workflow.cjs");
 const { SPRITE_WINDOW, insideWechatAutomationArea, spriteOverlapsWechat, spriteFitsOutsideWechat, spriteSafePosition, spriteGround, spritePosition, spriteWalkRange, spriteDockX, spriteDockSide, spritePetSpan } = require("./floating-progress-window.cjs");
@@ -376,6 +377,7 @@ function registerWechatWorkflowIpc(options) {
       title: "正在删除无效好友", step: step || (progress.current ? `删除 ${progress.current}` : "准备中"),
       done: progress.done, total: progress.total, pausable: true, spacePause: Boolean(spaceHotkey.ready?.()),
       ...(aiHelped ? { detail: `AI 帮忙看了 ${aiHelped} 位` } : {}) });
+    const cleanupBatch = randomUUID();
     const run = cleanup().deleteInWechat(plan.wanted, {
       // The PP-OCRv4 line reader is up first, as for touch (5 s at most): deleting on a WeChat without a UI
       // Automation tree reads the card's 微信号 with it. Without it Windows' own reading is used.
@@ -395,7 +397,7 @@ function registerWechatWorkflowIpc(options) {
       coordinator: options.coordinator,
       currentAccount,
       verifyLiveAccount: options.verifyLiveAccount,
-      onVerification: (summary) => options.logger?.event?.("wechat_workflow", "contact_cleanup.symbol_confirm", summary, { trace: true, level: "info", code: "ok" }),
+      onVerification: (summary) => options.logger?.event?.("wechat_workflow", "contact_cleanup.symbol_confirm", summary, { trace: true, traceId: cleanupBatch, level: "info", code: "ok" }),
       onProgress: (progress) => {
         // WeChat itself could not be read: the run stopped at once (touch-cleanup.cjs WHOLE_RUN); 小玺 says so.
         if (progress.finished && progress.halted) say({ text: "微信里没能删好友", mood: "error",
@@ -406,7 +408,8 @@ function registerWechatWorkflowIpc(options) {
       // Each miss is logged (step and reason, no names) so a failure report shows where deleting stops.
       // A kind's count at the end of a run is information, not one more failure (it must not count twice toward repeats).
       onFailure: (failure) => options.logger?.event?.("wechat_workflow", failure.summary ? "contact_cleanup.summary" : failure.retrying ? "contact_cleanup.retry" : failure.degraded ? "contact_cleanup.id_check_degraded" : "contact_cleanup.person_failed", failure,
-        { level: failure.summary ? "info" : failure.retrying ? "warn" : "error", code: failure.reason || "contact_cleanup_failed" })
+        { traceId: cleanupBatch, level: failure.summary ? "info" : failure.retrying && !failure.confirm_kind ? "warn" : "error",
+          dedupeKey: failure.confirm_kind ? `${cleanupBatch}:${failure.confirm_kind}:${failure.stage}` : "", code: failure.reason || "contact_cleanup_failed" })
     });
     const ended = () => { cleanupRunning = false; broadcast(controller.status()); };
     run.then(ended, (failure) => {

@@ -207,6 +207,8 @@ function Out-Result($ok, $stage, $reason, $extra = @{}) {
   if (-not $ok -and -not $script:stopFrameSaved -and (Get-Command Save-DeleteFrame -ErrorAction SilentlyContinue)) { $script:stopFrameSaved = $true; Save-DeleteFrame "stop" @{ reason = [string]$reason; stage = [string]$stage } }
   if (-not $ok -and (Get-Command Add-XiaoxiFlightNote -ErrorAction SilentlyContinue)) { Add-XiaoxiFlightNote "cleanup.result" @{ phase = $phase; stage = [string]$stage; reason = [string]$reason } }
   $result = @{ ok = [bool]$ok; stage = [string]$stage; reason = [string]$reason; visual = $true }
+  if ($script:deleteFrame) { $result.frame_code = $script:deleteFrame }
+  if ($script:confirmHandled) { $result.confirm_handled = $true }
   # Every stop on commit before the press: 删除 was certainly not pressed, so it may be tried again.
   if (-not $ok -and $phase -eq "commit" -and -not $script:pressedCommit -and -not $extra.outcomeUnknown) { $result.notClicked = $true }
   foreach ($key in $extra.Keys) { $result[$key] = $extra[$key] }
@@ -480,7 +482,7 @@ function Uncover($h) {
   if (& $covered) { Raise-Window $h; $script:raised++; if (& $covered) { $script:stillCovered++ } }
 }
 $script:raised = 0; $script:stillCovered = 0
-function Press($x, $y, [string]$stage) {
+function Press($x, $y, [string]$stage, [int64]$expectedHwnd = 0) {
   # Only a real point inside one of WeChat's windows is ever pressed (a lost value once made it (0, 0)).
   if ($null -eq $x -or $null -eq $y -or [double]::IsNaN([double]$x) -or [double]::IsNaN([double]$y)) { Close-Opened; Out-Result $false $stage "visual_point_invalid" }
   $inside = $false
@@ -488,12 +490,12 @@ function Press($x, $y, [string]$stage) {
   if (-not $inside) { Close-Opened; Out-Result $false $stage "visual_point_invalid" }
   $x = [double]$x; $y = [double]$y
   if (Lease-Broken) { Close-Opened; Out-Result $false $stage $(if ($script:inputReason -eq "input_guard_lost") { "wechat_input_lease_unavailable" } else { "wechat_external_input_detected" }) }
-  $target = Target-Window $x $y
+  $target = if ($expectedHwnd) { $expectedHwnd } else { Target-Window $x $y }
   $popups = @(Get-Popups)
   $ours = { $front = [XiaoxiVisualDelete]::GetForegroundWindow().ToInt64(); $front -eq $mainHwnd -or @(Get-Popups) -contains $front }
   # Right under the point: the chat window for a press on it, any window this run opened for a press on one of them
   # (WeChat may draw a frame or shadow window with a card).
-  $onTarget = { $at = [XiaoxiVisualDelete]::RootAt([int]$x, [int]$y); if ($target -eq $mainHwnd) { $at -eq $mainHwnd } else { @(Get-Popups) -contains $at } }
+  $onTarget = { $at = [XiaoxiVisualDelete]::RootAt([int]$x, [int]$y); if ($expectedHwnd -or $target -eq $mainHwnd) { $at -eq $target } else { @(Get-Popups) -contains $at } }
   # The window meant is brought to the front when something else is, or covers the point. The chat window never while a
   # card, menu or confirm is open (it would hide them): then the press stops instead.
   if (-not (& $ours) -or -not (& $onTarget)) {
@@ -508,6 +510,11 @@ function Press($x, $y, [string]$stage) {
   }
   if (Lease-Broken) { Close-Opened; Out-Result $false $stage $(if ($script:inputReason -eq "input_guard_lost") { "wechat_input_lease_unavailable" } else { "wechat_external_input_detected" }) }
   [void][XiaoxiVisualDelete]::SetCursorPos([int]$x, [int]$y); Start-Sleep -Milliseconds 90
+  if ($expectedHwnd) {
+    $cursorNow = [XiaoxiVisualDelete]::Cursor()
+    if ($cursorNow[0] -ne [int]$x -or $cursorNow[1] -ne [int]$y) { Close-Opened; Out-Result $false $stage "wechat_external_input_detected" }
+    if (-not (& $onTarget)) { Close-Opened; Out-Result $false $stage "wechat_target_covered" }
+  }
   # Development only: every check of the commit press ran; stop just before it and close what was opened.
   if ($stage -eq "commit" -and $env:XIAOXI_VDEL_NO_PRESS -eq "1") { Close-Opened; Out-Result $false "commit" "dry_commit_reached" }
   if ($stage -eq "commit") { $script:pressedCommit = $true }
@@ -532,13 +539,13 @@ function Get-Popups { @(Get-WechatWindows | Where-Object { $script:baseline -not
 trap {
   # The picture of the moment it broke, before anything is closed.
   if (-not $script:stopFrameSaved -and (Get-Command Save-DeleteFrame -ErrorAction SilentlyContinue)) {
-    $script:stopFrameSaved = $true; try { Save-DeleteFrame "stop" @{ reason = "visual_script_failed" } } catch { }
+    $script:stopFrameSaved = $true; try { Save-DeleteFrame "stop" @{ reason = "visual_script_failed" }; $trapFrame = [string]$script:deleteFrame } catch { }
   }
   if ($script:baselineReady -and (Get-Command Get-Popups -ErrorAction SilentlyContinue)) {
     foreach ($h in @(Get-Popups)) { try { [void][XiaoxiVisualDelete]::SendMessage([IntPtr]$h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } catch { } }
   }
-  if ($script:pressedCommit) { @{ ok = $false; stage = "commit"; reason = "delete_outcome_unknown"; outcomeUnknown = $true; visual = $true } | ConvertTo-Json -Compress; exit 0 }
-  @{ ok = $false; stage = $(if ($phase -eq "commit") { "commit" } else { "script" }); reason = "visual_script_failed"; notClicked = ($phase -eq "commit"); visual = $true;
+  if ($script:pressedCommit) { @{ ok = $false; stage = "commit"; reason = "delete_outcome_unknown"; outcomeUnknown = $true; visual = $true; frame_code = $trapFrame; confirm_handled = [bool]$script:confirmHandled } | ConvertTo-Json -Compress; exit 0 }
+  @{ ok = $false; stage = $(if ($phase -eq "commit") { "commit" } else { "script" }); reason = "visual_script_failed"; notClicked = ($phase -eq "commit"); visual = $true; frame_code = $trapFrame;
     script_line = [int]$_.InvocationInfo.ScriptLineNumber; error_type = [string]$_.Exception.GetType().Name; error_text = ([string]$_.Exception.Message).Substring(0, [Math]::Min(200, ([string]$_.Exception.Message).Length)) } | ConvertTo-Json -Compress
   exit 0
 }
@@ -549,6 +556,7 @@ trap {
 # One frame per step, a handful per person: never dropped by the 400 ms throttle meant for screens read in a loop (the
 # confirm frame comes about 450 ms after the menu frame, dev test account 2026-12-03).
 function Save-DeleteFrame([string]$step, $note = @{}) {
+  $script:deleteFrame = $null
   if (-not $env:XIAOXI_FLIGHT_DIR -or -not (Get-Command Save-XiaoxiFlightFrame -ErrorAction SilentlyContinue)) { return }
   try {
     $handles = @($mainHwnd) + @(if ($script:baselineReady) { Get-Popups })
@@ -563,7 +571,7 @@ function Save-DeleteFrame([string]$step, $note = @{}) {
     $note = @{ phase = $phase; popups = @($handles).Count - 1; at = @([int]$l, [int]$t) } + $note
     if ($script:lastRead) { $note.read = $script:lastRead }
     $bitmap = New-Object System.Drawing.Bitmap ([int]($r - $l)), ([int]($b - $t))
-    try { if ([XiaoxiScreenPixels]::Copy($bitmap, [int]$l, [int]$t)) { Save-XiaoxiFlightFrame ("cleanup." + $step) $bitmap $note -Force } }
+    try { if ([XiaoxiScreenPixels]::Copy($bitmap, [int]$l, [int]$t)) { $script:deleteFrame = Save-XiaoxiFlightFrame ("cleanup." + $step) $bitmap $note -Force -PassThru } }
     finally { $bitmap.Dispose() }
   } catch { }
 }
@@ -577,6 +585,25 @@ function Wait-For([scriptblock]$probe, [int]$ms = 3000) {
   do { $value = & $probe; if ($value) { return $value }; Start-Sleep -Milliseconds 250 } while ([Environment]::TickCount -lt $stop)
   return $null
 }
+function Find-WrappedConfirmQuestion($lines, [string]$expectedName) {
+  $expected = Fold $expectedName
+  for ($i = 0; $i + 1 -lt $lines.Count; $i++) {
+    $first = $lines[$i]; $next = $lines[$i + 1]
+    if ($next.top -le $first.top -or $next.top - $first.bottom -gt [Math]::Max(1, $first.bottom - $first.top)) { continue }
+    if ($first.text -notmatch '^删除["“”].+' -or $first.text -match '["“”]\?$' -or $next.text -in @('取消', '删除', '取消删除')) { continue }
+    $deleteButton = @($lines | Where-Object { $_.top -gt $next.bottom -and $_.text -eq '删除' }).Count -gt 0
+    if ($deleteButton) { $script:wrappedConfirmCandidate = $script:confirmReadHwnd }
+    if ($next.text -notmatch '.+["“”]\?$') { continue }
+    if ((Fold ($first.text + $next.text)) -notmatch '^删除["“”](?<contact>.+)["“”]\?$') { continue }
+    # Observation only: a fresh popup with a two-line question and its own delete button can be reported even if OCR missed the name.
+    if ($deleteButton) { $script:wrappedConfirmWindow = $script:confirmReadHwnd }
+    if ($Matches.contact -ceq $expected) {
+      if ($deleteButton) { $script:wrappedConfirmExact = $script:confirmReadHwnd }
+      return $next
+    }
+  }
+  return $null
+}
 # The confirm: a line naming this person with 删除, and a separate 删除 button, on any WeChat window.
 function Read-Confirm([switch]$Still) {
   # A name of symbols (嫔@^_^ keeps one letter, 浩阳 1.3.96: the confirm stood open and was never taken) cannot be
@@ -584,17 +611,23 @@ function Read-Confirm([switch]$Still) {
   # otherwise), so the question is taken from a window this run opened by its shape alone: 删除 then a quote, or a question.
   $short = $coreName.Length -lt 2
   if ($coreName.Length -eq 0) { return $null }
+  $wrappedCommit = $phase -eq "commit" -and $env:XIAOXI_VDEL_WRAPPED_CONFIRM -eq "1"
   foreach ($h in @(Get-Popups) + @($mainHwnd)) {
     if ($short -and $h -eq $mainHwnd) { continue }
     # At commit (a new process) only the very confirm prepare checked: another 删除 question that appeared meanwhile is not it.
     if ($short -and $phase -eq "commit" -and [string]$h -ne [string]$env:XIAOXI_VDEL_CONFIRM_HWND) { continue }
+    if ($wrappedCommit -and ($h -eq $mainHwnd -or [string]$h -ne [string]$env:XIAOXI_VDEL_CONFIRM_HWND)) { continue }
     # At prepare only a window the 删除联系人 press opened: not the card or the menu (a signature can read 删除"…"?).
     if ($short -and $phase -ne "commit" -and @($script:beforeConfirm) -contains $h) { continue }
     if (-not $Still) { Uncover $h }
-    $r = Rect $h; $lines = @(Read-Lines $r.Left $r.Top ($r.Right - $r.Left) ($r.Bottom - $r.Top) | Sort-Object { $_.top })
+    $r = Rect $h
+    $width = $r.Right - $r.Left; $height = $r.Bottom - $r.Top
+    $scale = if ($wrappedCommit -and $env:XIAOXI_VDEL_CONFIRM_SCALE -ne "3") { 2 } else { 3 }
+    $lines = @(Read-Lines $r.Left $r.Top $width $height $scale | Sort-Object { $_.top })
     # The question may wrap onto a second line (a long name), so a line with 删除 and the one below are read together.
     $question = $null
-    for ($i = 0; $i -lt $lines.Count -and -not $question; $i++) {
+    $fromWrappedRead = $wrappedCommit
+    for ($i = 0; -not $wrappedCommit -and $i -lt $lines.Count -and -not $question; $i++) {
       $text = $lines[$i].text
       if ($text -notmatch '删除' -or $text -eq '删除联系人' -or $text -eq '删除') { continue }
       $next = if ($i + 1 -lt $lines.Count) { $lines[$i + 1].text } else { "" }
@@ -613,15 +646,32 @@ function Read-Confirm([switch]$Still) {
       }
       elseif ((Core ($text + $next)).Contains($coreName)) { $question = $lines[$i] }
     }
+    # At this customer's scale, 3x OCR dropped digits on the second line; 2x kept the full quoted name.
+    # Try it only on the fresh popup after an exact profile ID match, and recheck that same popup at commit.
+    $script:confirmReadHwnd = $h
+    if ($wrappedCommit) { $question = Find-WrappedConfirmQuestion $lines $name }
+    elseif (-not $short -and $script:allowWrappedConfirm -and $phase -eq "prepare" -and
+        $h -ne $mainHwnd -and @($script:beforeConfirm) -notcontains $h) {
+      if ($question) {
+        $wrappedQuestion = Find-WrappedConfirmQuestion $lines $name
+        if ($wrappedQuestion -and $script:wrappedConfirmExact -eq $h) { $question = $wrappedQuestion; $fromWrappedRead = $true }
+      }
+      else {
+        $scale = 2
+        $lines = @(Read-Lines $r.Left $r.Top $width $height 2 | Sort-Object { $_.top })
+        $question = Find-WrappedConfirmQuestion $lines $name
+        $fromWrappedRead = [bool]$question
+      }
+    }
     if (-not $question) { continue }
     # The buttons may be read as one line (取消删除).
     $below = @($lines | Where-Object { $_.top -gt $question.bottom })
     # A line reading exactly 删除 first; else the lowest short line holding it (the buttons sit at the bottom).
     $button = $below | Where-Object { $_.text -eq '删除' } | Select-Object -Last 1
-    if (-not $button) { $button = Find-Label @($below | Sort-Object { $_.top } -Descending) '删除' 6 }
+    if (-not $button -and -not $fromWrappedRead) { $button = Find-Label @($below | Sort-Object { $_.top } -Descending) '删除' 6 }
     $cancel = $below | Where-Object { $_.text -eq '取消' } | Select-Object -Last 1
     if (-not $cancel) { $cancel = Find-Label @($below | Sort-Object { $_.top } -Descending) '取消' 6 }
-    return @{ hwnd = $h; button = $button; cancel = $cancel; by = "ocr" }
+    return @{ hwnd = $h; button = $button; cancel = $cancel; scale = $scale; by = $(if ($fromWrappedRead) { "wrapped_ocr" } else { "ocr" }) }
   }
   return $null
 }
@@ -633,6 +683,7 @@ function Find-Confirm([int]$ms) {
   if ($dialog -and $dialog.button -and -not (Forced "confirm")) { return $dialog }
   # A name of symbols is confirmed only by the checks in Read-Confirm (its letter, the window the press opened, the same
   # window at commit): the vision model sees none of them, so it is never asked (third review 2026-12-03).
+  if ($phase -eq "commit" -and $env:XIAOXI_VDEL_WRAPPED_CONFIRM -eq "1") { return $dialog }
   if ($coreName.Length -lt 2) { return $dialog }
   $h = if ($dialog) { $dialog.hwnd } else { @(Get-Popups) | Select-Object -First 1 }
   # Only a window this run opened: a 删除 on the chat window itself (multi-select bar, a message) is never asked about.
@@ -660,11 +711,13 @@ if ($phase -eq "commit") {
   $dialog = Find-Confirm 1500
   if (-not $dialog -or -not $dialog.button) { Close-Opened; Out-Result $false "commit" "confirm_dialog_gone" @{ notClicked = $true } }
   Save-DeleteFrame "commit" @{ by = [string]$dialog.by }
-  Press $dialog.button.x $dialog.button.y "commit"
+  $expectedHwnd = if ($dialog.by -eq "wrapped_ocr" -or $coreName.Length -lt 2) { $dialog.hwnd } else { 0 }
+  Press $dialog.button.x $dialog.button.y "commit" $expectedHwnd
   # Deleted when the confirm and the card are gone and the chat of this person is closed (its title no longer shown).
   # After the press nothing is moved: the check only looks.
   $gone = Wait-For { if (-not (Read-Confirm -Still) -and -not @(Get-Popups).Count) { $true } } 4000
   if ($gone) {
+    $script:confirmHandled = $true
     $head = @(Read-Lines ($main.Left + [int]($mw * 0.25)) $main.Top ([int]($mw * 0.75)) ([Math]::Max(40, [int]($mh * 0.1))))
     # Tolerant on purpose (a title can lose a character): a doubtful title makes it unknown, never "deleted".
     $stillOpen = $head | Where-Object { $t = Core $_.text; $cut = $_.text -match '(…|\.{2,})$'
@@ -840,13 +893,23 @@ if (-not $item) {
   $item = $ai.points.main
 }
 Save-DeleteFrame "menu"
+$script:allowWrappedConfirm = $idCheck.id_check_state -eq 'matched' -and $idCheck.same_ignoring_case
 $script:beforeConfirm = @(Get-Popups)
 Press $item.x $item.y "confirm"
 
 # 5. The confirm names this person; it is left open for commit (or cancelled on a look-only run).
 $script:trackSymbolConfirm = $confirm -and $coreName.Length -eq 1 -and $name -match '[\p{P}\p{S}]' -and $idCheck.id_check_state -eq 'matched'
 $dialog = Find-Confirm 4000
-$confirmResult = @{ id_check = $idCheck }
+$confirmResult = @{ id_check = $idCheck; confirm_checked = [bool]($dialog -and $dialog.button -and $dialog.by -ne 'ai') }
+if ($confirm -and $script:wrappedConfirmCandidate) {
+  $confirmResult.long_confirm = if ($dialog -and $dialog.hwnd -eq $script:wrappedConfirmExact -and $dialog.button -and $dialog.by -eq 'wrapped_ocr') { 'passed' }
+    elseif ($script:wrappedConfirmWindow -and (-not $dialog -or ($dialog.hwnd -eq $script:wrappedConfirmWindow -and -not $dialog.button))) { 'recurred' }
+    else { 'inconclusive' }
+  if (-not $dialog -and @(Get-Popups) -contains $script:wrappedConfirmCandidate) {
+    Save-DeleteFrame "confirm_unread" @{ confirm_observation = "long_confirmation_unread" }
+    $script:stopFrameSaved = $true
+  }
+}
 if ($script:trackSymbolConfirm) {
   $confirmResult.symbol_confirm = if ($dialog -and $dialog.button) { 'passed' }
     elseif (-not $dialog -and $script:symbolConfirmWindow) { 'recurred' }
@@ -868,6 +931,8 @@ if (-not $confirm) {
 $confirmResult.ready = $true
 $confirmResult.baseline = @($script:baseline) -join ','
 $confirmResult.confirm_hwnd = [string]$dialog.hwnd
+$confirmResult.wrapped_confirm = $dialog.by -eq "wrapped_ocr"
+$confirmResult.confirm_scale = $dialog.scale
 Out-Result $true "confirm" "" $confirmResult
 `;
 

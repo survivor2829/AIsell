@@ -80,10 +80,11 @@ const STOPPED: Record<string, string> = {
 // still says honestly at which step it stopped and that nothing was deleted, never a guessed cause.
 const wechatText = (result: WechatDelete) => result.status === "deleted" ? "微信里已删"
   : result.status === "unknown" ? "微信里结果不明，请到微信看一眼"
+  : result.reason === "symbol_name_manual_confirmation" ? "纯符号昵称，需在微信中人工确认"
   : `微信里没删成：${STOPPED[result.reason] || (result.stage === "open" ? "没打开这个人的聊天，没有删" : "没有删，可以稍后再删一次")}`;
 // People removed from the list whose WeChat delete stopped before 删除 and may work on another try.
 // (A friend of another WeChat account is left for when that account is logged in, not counted here.)
-const PERMANENT = new Set(["contact_name_not_unique", "delete_name_missing", "contact_not_saved", "wechat_version_unsupported", "wechat_account_mismatch", "contact_not_friend"]);
+const PERMANENT = new Set(["contact_name_not_unique", "delete_name_missing", "contact_not_saved", "wechat_version_unsupported", "wechat_account_mismatch", "contact_not_friend", "symbol_name_manual_confirmation"]);
 const retryable = (entry: UnreachableEntry) => entry.removed && entry.wechatDelete?.status === "failed" && !PERMANENT.has(entry.wechatDelete.reason);
 // What the touch page entry counts: people to clear plus people to try deleting in WeChat again.
 export const cleanupCount = (list: UnreachableList | null | undefined) => (list?.entries || []).filter((entry) => !entry.removed || retryable(entry)).length;
@@ -119,6 +120,7 @@ export function UnreachableCleanup({ onClose }: { onClose: () => void }) {
   const again = removed.filter(retryable);
   // Pressed 删除 but could not read it back: the customer has to look in WeChat (never retried), so it stays in sight.
   const unknown = removed.filter((entry) => entry.wechatDelete?.status === "unknown");
+  const manualCount = removed.filter((entry) => entry.wechatDelete?.reason === "symbol_name_manual_confirmation").length;
   const chosen = pending.filter((entry) => !unticked.has(id(entry)));
   const running = Boolean(list?.wechatRunning);
   const progress = list?.wechatProgress;
@@ -161,7 +163,7 @@ export function UnreachableCleanup({ onClose }: { onClose: () => void }) {
           <p><b>{again.length}</b>人<span>微信里还没删掉</span></p>
           <button type="button" className="cleanup-primary" data-xiaoxi-workflow-save disabled={locked} onClick={retry}>再删一次</button>
         </div> : unknown.length ? <p className="cleanup-unknown">{unknown.length} 人点了删除但没能确认结果，请到微信里看一眼（展开下面的名单）。</p>
-        : <p className="cleanup-empty">没有需要清理的人。触达时发现被拉黑或删除，会出现在这里。</p>}
+        : !manualCount && <p className="cleanup-empty">没有需要清理的人。触达时发现被拉黑或删除，会出现在这里。</p>}
         {notice && <p className="cleanup-notice" role="status">{notice}</p>}
         {pending.length > 0 && !running && <details className="cleanup-fold">
           <summary><ChevronDown />看名单{unticked.size ? `（已取消 ${unticked.size} 人）` : ""}</summary>
@@ -172,8 +174,8 @@ export function UnreachableCleanup({ onClose }: { onClose: () => void }) {
             <span className="cleanup-name">{entry.name}</span><span className={`cleanup-kind is-${entry.kind}`}><Ban />{KIND[entry.kind]}</span>
           </label></li>)}</ul>
         </details>}
-        {removed.length > 0 && <details className="cleanup-fold cleanup-removed" open={running || unknown.length > 0}>
-          <summary><ChevronDown />已清理 {removed.length} 人{again.length && pending.length ? `（${again.length} 人微信里还没删掉）` : ""}</summary>
+        {removed.length > 0 && <details className="cleanup-fold cleanup-removed" open={running || unknown.length > 0 || manualCount > 0}>
+          <summary><ChevronDown />已清理 {removed.length} 人{again.length && pending.length ? `（${again.length} 人微信里还没删掉）` : ""}{manualCount ? ` · ${manualCount} 人需在微信中人工确认` : ""}</summary>
           {again.length > 0 && pending.length > 0 && <button type="button" className="cleanup-again" data-xiaoxi-workflow-save disabled={locked} onClick={retry}>再删一次没删掉的 {again.length} 人</button>}
           <ul>{removed.map((entry) => <li key={id(entry)}>
             <span className="cleanup-name">{entry.name}</span>

@@ -18,14 +18,15 @@ function flightDirectory(rootDir) { return path.join(rootDir, "flight-recorder")
 
 // Newest steps first within the window, then oldest-first for reading. Replay
 // frames (lossless menu scans) and the failure screen are always kept.
-function collectFlight(rootDir, { at = Date.now(), windowMs = 10 * 60_000, maxSteps = 30, maxBytes = 15 * 1024 * 1024 } = {}) {
+function collectFlight(rootDir, { at = Date.now(), windowMs = 10 * 60_000, maxSteps = 30, maxBytes = 15 * 1024 * 1024, preferredImages = [] } = {}) {
   const directory = flightDirectory(rootDir);
   let names;
   try { names = fs.readdirSync(directory); } catch { return { steps: [], files: [] }; }
+  const preferred = new Set(preferredImages.filter(name => typeof name === "string").map(name => name.replace(/\.(?:jpg|png)$/i, ".json").toLowerCase()));
   const notes = names.filter(name => name.endsWith(".json") && FLIGHT_NAME.test(name))
-    .map(name => ({ name, ts: stampTime(FLIGHT_NAME.exec(name)[1]) }))
-    .filter(item => item.ts <= at + 5_000 && at - item.ts <= windowMs)
-    .sort((a, b) => b.ts - a.ts);
+    .map(name => ({ name, ts: stampTime(FLIGHT_NAME.exec(name)[1]), preferred: preferred.has(name.toLowerCase()) }))
+    .filter(item => item.preferred || (item.ts <= at + 5_000 && at - item.ts <= windowMs))
+    .sort((a, b) => Number(b.preferred) - Number(a.preferred) || b.ts - a.ts);
   const steps = [], files = [];
   let bytes = 0;
   for (const item of notes) {
@@ -35,12 +36,12 @@ function collectFlight(rootDir, { at = Date.now(), windowMs = 10 * 60_000, maxSt
     const image = typeof meta.image === "string" && FLIGHT_NAME.test(meta.image) ? path.join(directory, meta.image) : "";
     let size = 0;
     try { size = image ? fs.statSync(image).size : 0; } catch { meta.image = ""; }
-    const essential = /^failure\./.test(meta.step) || meta.lossless === true;
+    const essential = item.preferred || /^failure\./.test(meta.step) || meta.lossless === true;
     if (size && bytes + size > maxBytes && !essential) { meta.image = ""; meta.imageOmitted = "size_limit"; size = 0; }
     if (size) { bytes += size; files.push({ name: meta.image, file: image }); }
     steps.push(meta);
   }
-  return { steps: steps.reverse(), files };
+  return { steps: steps.sort((a, b) => String(a.ts).localeCompare(String(b.ts))), files };
 }
 
 // Reports the app writes for a failure that has no WeChat worker behind it (line-ocr-report.cjs),

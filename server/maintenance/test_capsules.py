@@ -2,6 +2,7 @@ import base64
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -199,10 +200,13 @@ class CapsuleServiceTest(unittest.TestCase):
             (CLIENT, True, 3, 0, 0, 0),
             (OTHER, True, 0, 1, 0, 0),
             ({**CLIENT, "version": "1.2.23"}, True, 0, 0, 0, 0),
-            ({**CLIENT, "version": "1.2.23"}, False, 5, 0, 0, 0),
+            ({**CLIENT, "version": "1.2.23"}, False, 5, 0, 1, 0, 2),
+            ({**CLIENT, "version": "1.2.24"}, True, 2, 0, 0, 2, 1, [0, 1, 0, 0]),
+            ({**CLIENT, "version": "1.2.24"}, True, 3, 0, 0, 3, 0, [0, 0, 1, 1]),
         ]
         serialized = subprocess.check_output(["node", "-e", """
             const fs = require("node:fs");
+            const { randomUUID } = require("node:crypto");
             const { createDiagnosticLogger } = require("./desktop/src/main/diagnostics.cjs");
             const { reportEntry } = require("./desktop/src/shared/cloud-report.cjs");
             const batches = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -210,12 +214,14 @@ class CapsuleServiceTest(unittest.TestCase):
             let client;
             const envelopes = [];
             logger.subscribe(entry => envelopes.push({ ...client, entries: [reportEntry(entry, client)] }));
-            for (const [identity, complete, pass, recurred, inconclusive, unknown] of batches) {
+            for (const [identity, complete, pass, recurred, inconclusive, unknown, manual, long] of batches) {
               client = identity;
               logger.event("wechat_workflow", "contact_cleanup.symbol_confirm", {
                 complete, confirm_pass_count: pass, confirm_recurrence_count: recurred,
-                confirm_inconclusive_count: inconclusive, confirm_delete_unknown_count: unknown, name: "private-contact"
-              }, { trace: true, level: "info", code: "ok" });
+                confirm_inconclusive_count: inconclusive, confirm_delete_unknown_count: unknown,
+                ...(manual === undefined ? {} : { confirm_manual_count: manual }), name: "private-contact",
+                ...(long ? { long_pass_count: long[0], long_recurrence_count: long[1], long_inconclusive_count: long[2], long_delete_unknown_count: long[3] } : {})
+              }, { trace: true, traceId: randomUUID(), level: "info", code: "ok" });
             }
             process.stdout.write(JSON.stringify(envelopes));
         """, self.directory.name], cwd=repo, input=json.dumps(batches).encode("utf-8"))
@@ -226,25 +232,51 @@ class CapsuleServiceTest(unittest.TestCase):
             self.assertEqual({"accepted": [report["entries"][0]["id"]]}, self.post("/v1/reports", report))
 
         def daily_report():
-            health = self.get("/api/health")
             return subprocess.check_output(["node", "-e", """
                 const fs = require("node:fs");
-                const { pull } = require("./desktop/scripts/issues-pull.cjs");
-                const { cleanupConfirm, successes } = JSON.parse(fs.readFileSync(0, "utf8"));
-                const out = process.argv[1];
-                pull({ out, collect: async () => ({ capsules: [], feedback: [], health: successes, cleanupConfirm }) })
+                const { execFileSync } = require("node:child_process");
+                const { COLLECTOR, pull } = require("./desktop/scripts/issues-pull.cjs");
+                const [out, python, origin] = process.argv.slice(1);
+                const collect = async (state) => JSON.parse(execFileSync(python, ["-c", COLLECTOR.replace("http://127.0.0.1:8081", origin)],
+                  { input: JSON.stringify(state), encoding: "utf8", env: { ...process.env, PYTHONUTF8: "1" } }));
+                pull({ out, collect })
                   .then(() => process.stdout.write(fs.readFileSync(require("node:path").join(out, "report.md"))))
                   .catch(error => { console.error(error); process.exitCode = 1; });
-            """, str(Path(self.directory.name) / "daily")], cwd=repo, input=json.dumps(health).encode("utf-8")).decode("utf-8")
+            """, str(Path(self.directory.name) / "daily"), sys.executable, self.admin_origin], cwd=repo).decode("utf-8")
 
         first = daily_report()
-        self.assertIn(f'{CLIENT["installId"]}（test · 1.2.22） 已验证。通过 5（2 批）、复发 0、确认框证据不足 0、删除结果不明 1', first)
+        self.assertIn(f'{CLIENT["installId"]}（test · 1.2.22） 待复验。收到 2 批、完整结束 2 批、有效样本 5', first)
+        self.assertIn("旧版通过仅记录确认框识别", first)
+        self.assertIn("纯符号昵称需人工确认：暂无统计", first)
         self.assertIn(f'{OTHER["installId"]}（test · 1.2.22） 已复发（程序观测）', first)
-        for report in reports[3:]:
+        for report in reports[3:5]:
             self.post("/v1/reports", report)
         current = daily_report()
-        self.assertIn(f'{CLIENT["installId"]}（test · 1.2.23） 待复验。通过 0（0 批）', current)
+        self.assertIn(f'{CLIENT["installId"]}（test · 1.2.23） 待复验。收到 2 批、完整结束 1 批、有效样本 5', current)
+        self.assertIn("完整批次通过 0（0 批）", current)
+        self.assertIn("纯符号昵称需人工确认 2", current)
         self.assertNotIn(f'{CLIENT["installId"]}（test · 1.2.22） 已验证', current)
+        for report in reports[5:]:
+            self.post("/v1/reports", report)
+        batch = reports[5]["entries"][0]["traceId"]
+        client = {**CLIENT, "version": "1.2.24"}
+        frame = "20261205t112414077-4524-0005-cleanup.stop.jpg"
+        self.post("/v1/capsules", {"client": client, "capsule": capsule(module="wechat_workflow", event="contact_cleanup.person_failed",
+                  code="confirm_dialog_not_shown", traceId=batch, details={"stage": "confirm", "confirm_kind": "long", "frame_code": frame})})
+        self.assertIn("暂缺该次截图", daily_report())
+        jpg = b"\xff\xd8\xfffixture"
+        self.post("/v1/capsules/attachments", {"client": client, "capsuleId": CAPSULE_ID, "name": frame, "data": base64.b64encode(jpg).decode()})
+        current = daily_report()
+        symbol, long = current.split("### 长备注换行确认框", 1)
+        self.assertIn(f'{CLIENT["installId"]}（test · 1.2.24） 确认框已验证', symbol)
+        self.assertIn("删除结果不明 5", symbol)
+        self.assertIn(f'{CLIENT["installId"]}（test · 1.2.24） 已复发（程序观测）', long)
+        self.assertIn(f"步骤 `confirm`，原因 `confirm_dialog_not_shown`，批次 `{batch}`", long)
+        self.assertIn(f"[对应截图](capsules/{CAPSULE_ID}/attachments/{frame})", long)
+        report_dir = Path(self.directory.name) / "daily"
+        self.assertEqual(jpg, (report_dir / "capsules" / CAPSULE_ID / "attachments" / frame).read_bytes())
+        archived = next((report_dir / "reports").glob("*.md")).read_text(encoding="utf-8")
+        self.assertIn(f"[对应截图](../capsules/{CAPSULE_ID}/attachments/{frame})", archived)
 
     def test_feedback_carries_capsule_ids_without_changing_old_retries(self):
         base = {"schema": 2, "id": "12345678-1234-1234-1234-123456789011", "receiptToken": "1" * 64, "text": "还是卡在60%",

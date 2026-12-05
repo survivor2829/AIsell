@@ -25,7 +25,7 @@ function Protect-XiaoxiDiagnosticText([string]$text) {
 # Flight recorder: each step keeps the frame it recognised and what it read,
 # so a failure arrives with the steps before it. Kept locally for two hours;
 # only a failure capsule uploads it. Off unless XIAOXI_FLIGHT_DIR is set.
-function Save-XiaoxiFlightFrame([string]$step, $bitmap = $null, $note = $null, [switch]$Force, [switch]$Lossless) {
+function Save-XiaoxiFlightFrame([string]$step, $bitmap = $null, $note = $null, [switch]$Force, [switch]$Lossless, [switch]$PassThru) {
   try {
     $dir = $env:XIAOXI_FLIGHT_DIR
     if (-not $dir -or $step -notmatch '^[a-z0-9_.:-]{1,80}$') { return }
@@ -69,6 +69,7 @@ function Save-XiaoxiFlightFrame([string]$step, $bitmap = $null, $note = $null, [
         if ($bytes -gt 120MB -or ($now - $file.LastWriteTimeUtc).TotalHours -gt 2) { Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue }
       }
     }
+    if ($PassThru) { return $meta.image }
   } catch {}
 }
 function Add-XiaoxiFlightNote([string]$step, $note) { Save-XiaoxiFlightFrame $step $null $note }
@@ -173,7 +174,7 @@ const FAILURE_SCREEN_SCRIPT = String.raw`
 # Flight recorder: each step keeps the frame it recognised and what it read,
 # so a failure arrives with the steps before it. Kept locally for two hours;
 # only a failure capsule uploads it. Off unless XIAOXI_FLIGHT_DIR is set.
-function Save-XiaoxiFlightFrame([string]$step, $bitmap = $null, $note = $null, [switch]$Force, [switch]$Lossless) {
+function Save-XiaoxiFlightFrame([string]$step, $bitmap = $null, $note = $null, [switch]$Force, [switch]$Lossless, [switch]$PassThru) {
   try {
     $dir = $env:XIAOXI_FLIGHT_DIR
     if (-not $dir -or $step -notmatch '^[a-z0-9_.:-]{1,80}$') { return }
@@ -217,6 +218,7 @@ function Save-XiaoxiFlightFrame([string]$step, $bitmap = $null, $note = $null, [
         if ($bytes -gt 120MB -or ($now - $file.LastWriteTimeUtc).TotalHours -gt 2) { Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue }
       }
     }
+    if ($PassThru) { return $meta.image }
   } catch {}
 }
 function Add-XiaoxiFlightNote([string]$step, $note) { Save-XiaoxiFlightFrame $step $null $note }

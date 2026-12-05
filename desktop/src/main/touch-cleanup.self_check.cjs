@@ -160,20 +160,51 @@ async function checkWechatDelete(base) {
   assert.equal(tries, 2, "a slow confirm on the UIA path keeps its retry");
 
   const confirmSummaries = [];
+  const confirmFailures = [];
   tries = 0;
   await cleanup.deleteInWechat(plan.wanted.slice(0, 3), { currentAccount: "当前号", verifyLiveAccount: live, coordinator, wait: async () => {},
     onVerification: (summary) => confirmSummaries.push(summary),
-    deleteContact: async (_contact, { onSymbolConfirm }) => {
+    onFailure: (failure) => confirmFailures.push(failure),
+    deleteContact: async (_contact, { onSymbolConfirm, onLongConfirm }) => {
       tries += 1;
       if (tries === 1) {
         onSymbolConfirm("recurred");
         return { ok: false, stage: "confirm", reason: "confirm_dialog_not_shown" };
       }
-      if (tries < 4) onSymbolConfirm("passed");
-      return tries === 3 ? { ok: false, outcomeUnknown: true, stage: "commit" } : { ok: true, deleted: true };
+      if (tries === 2) onSymbolConfirm("passed");
+      else onLongConfirm("passed");
+      return tries === 3 ? { ok: false, outcomeUnknown: true, stage: "verify", reason: "delete_outcome_unknown", frameCode: "20261205t112414077-4524-0005-cleanup.stop.jpg" } : { ok: true, deleted: true };
     } });
-  assert.deepEqual(confirmSummaries, [{ complete: true, confirm_pass_count: 1, confirm_recurrence_count: 1,
-    confirm_inconclusive_count: 0, confirm_delete_unknown_count: 1 }], "a recovered retry is still a recurrence and an unknown deletion is independent");
+  assert.deepEqual(confirmSummaries, [{ complete: true, confirm_pass_count: 0, confirm_recurrence_count: 1,
+    confirm_inconclusive_count: 0, confirm_manual_count: 0, confirm_delete_unknown_count: 0, confirm_visual_count: 0,
+    long_pass_count: 1, long_recurrence_count: 0, long_inconclusive_count: 1, long_delete_unknown_count: 1 }], "the two cases and unknown deletion are counted independently");
+  assert.deepEqual(confirmFailures.map(({ confirm_kind, stage, frame_code }) => [confirm_kind, stage, frame_code]), [
+    ["symbol", "confirm", undefined], ["long", "verify", "20261205t112414077-4524-0005-cleanup.stop.jpg"]]);
+
+  await cleanup.deleteInWechat(plan.wanted.slice(0, 2), { currentAccount: "当前号", verifyLiveAccount: live, coordinator,
+    onVerification: (summary) => confirmSummaries.push(summary),
+    deleteContact: async (contact, { onSymbolConfirm }) => {
+      onSymbolConfirm("passed");
+      return { outcomeUnknown: true, confirmHandled: contact.wxid === plan.wanted[0].key, stage: "verify", reason: "delete_outcome_unknown" };
+    } });
+  const shortSummary = confirmSummaries.at(-1);
+  assert.deepEqual([shortSummary.confirm_pass_count, shortSummary.confirm_inconclusive_count, shortSummary.confirm_delete_unknown_count], [1, 1, 2],
+    "only the handled popup passes; both single-character deletion results stay unknown");
+
+  const pureSymbol = row("p6", "。");
+  const contactsFile = path.join(dir, "contacts.json");
+  fs.writeFileSync(contactsFile, JSON.stringify([...JSON.parse(fs.readFileSync(contactsFile, "utf8")), pureSymbol]));
+  registry.record(pureSymbol, "deleted");
+  const picked = [{ accountId: pureSymbol.wechatAccountId, key: pureSymbol.wxid }];
+  cleanup.remove(picked);
+  const purePlan = cleanup.planWechatDelete(picked, { currentAccount: "当前号" });
+  let symbolDeleteCalls = 0;
+  await cleanup.deleteInWechat(purePlan.wanted, { currentAccount: "当前号", verifyLiveAccount: live, coordinator,
+    onVerification: (summary) => confirmSummaries.push(summary),
+    deleteContact: async () => { symbolDeleteCalls += 1; return { deleted: true }; } });
+  assert.equal(symbolDeleteCalls, 0, "a pure-symbol name is sent to manual confirmation before any WeChat delete call");
+  assert.equal(confirmSummaries.at(-1).confirm_manual_count, 1);
+  assert.equal(cleanup.list().entries.find(entry => entry.key === "p6").wechatDelete.reason, "symbol_name_manual_confirmation");
 
   // Busy WeChat, a switched account, or an account that cannot be checked: nothing is pressed.
   let pressed = 0;
@@ -460,7 +491,7 @@ function checkLabelReading(script) {
   for (const step of ["start", "panel", "card", "menu", "confirm", "commit"]) assert.match(framed, new RegExp(`Save-DeleteFrame "${step}"`, "u"), `a frame at ${step}`);
   // Every step frame keeps its picture (the 400 ms throttle dropped the confirm, ~450 ms after the menu frame); a crash
   // takes its picture before closing; once the confirm frame is taken, a cancel is not followed by a stop frame.
-  assert.match(framed, /Save-XiaoxiFlightFrame \("cleanup\." \+ \$step\) \$bitmap \$note -Force \}/u, "step frames are never throttled");
+  assert.match(framed, /Save-XiaoxiFlightFrame \("cleanup\." \+ \$step\) \$bitmap \$note -Force -PassThru \}/u, "step frames are never throttled and return their exact attachment name");
   assert.match(framed, /trap \{\s*\n[^\n]*\n\s*if \(-not \$script:stopFrameSaved[^\n]*\n[^\n]*Save-DeleteFrame "stop"/u, "a crash leaves its picture");
   assert.match(framed, /Save-DeleteFrame "confirm"[^\n]*\n(?:#[^\n]*\n)?\$script:stopFrameSaved = \$true\n/u, "the confirm frame stands for a cancelled confirm");
   assert.match(framed, /function Close-Opened \{\s*\n\s*if \(-not \$script:stopFrameSaved\)[^\n]*Save-DeleteFrame "stop"/u, "the picture of a stop is taken before what was opened is closed");
