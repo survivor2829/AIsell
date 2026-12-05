@@ -21,6 +21,7 @@ function fakeBrowserWindow(responses, observed) {
     }
 
     async loadURL(url) {
+      if (Object.hasOwn(observed, "owner")) assert.equal(observed.owner, this, "register the IPC sender before the page loads");
       observed.url = url;
     }
   };
@@ -34,7 +35,7 @@ async function main() {
   fs.writeFileSync(preloadPath, "fixture", "utf8");
 
   try {
-    const observed = { methods: [], userGestures: [], options: null, url: "" };
+    const observed = { methods: [], userGestures: [], options: null, url: "", owner: null };
     let disposeCalls = 0;
     const result = await runProductDetailReleaseSmoke({
       BrowserWindow: fakeBrowserWindow([
@@ -47,6 +48,7 @@ async function main() {
       controller: { dispose: async () => { disposeCalls += 1; } },
       dataDir,
       preloadPath,
+      onWindow: (window) => { observed.owner = window; },
       webPreferences: {
         sandbox: false,
         contextIsolation: true,
