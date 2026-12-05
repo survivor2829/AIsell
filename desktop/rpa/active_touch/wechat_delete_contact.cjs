@@ -609,6 +609,7 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
     XIAOXI_VDEL_HAS_BASELINE: "1", XIAOXI_VDEL_BASELINE: String(prepared.baseline || ""),
     // Symbol names and the wrapped-question recheck require the same window that prepare verified.
     XIAOXI_VDEL_WRAPPED_CONFIRM: prepared.wrapped_confirm === true ? "1" : "0",
+    XIAOXI_VDEL_SHORT_LINE_CONFIRM: prepared.short_line_confirm === true ? "1" : "0",
     XIAOXI_VDEL_CONFIRM_SCALE: prepared.confirm_scale === 3 ? "3" : "2",
     XIAOXI_VDEL_CONFIRM_HWND: /^-?[0-9]{1,20}$/u.test(String(prepared.confirm_hwnd || "")) ? String(prepared.confirm_hwnd) : "" },
     { ensure: false, timeout: folder ? 75000 : 30000 }));
