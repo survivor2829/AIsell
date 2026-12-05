@@ -1,5 +1,5 @@
 const { randomUUID } = require('node:crypto');
-const { assertKeys, fail } = require('./digital-human-provider.cjs');
+const { assertKeys, cleanMessage, fail } = require('./digital-human-provider.cjs');
 const { createNarrationBrowser } = require('./narration-browser.cjs');
 
 // Fixed, read-only browser bridge protocol (OpenCLI 1.8.8). No CLI execution,
@@ -106,7 +106,7 @@ function createNarrationSources({ fetchImpl = global.fetch } = {}) {
           const recent = relevant.filter((r) => r.publishedAt && Date.parse(r.publishedAt) <= Date.now() && Date.now() - Date.parse(r.publishedAt) <= days * 86400000);
           recent.sort((a, b) => (b.metrics.likes ?? -1) - (a.metrics.likes ?? -1));
           return { platform, name: p.name, status: rows.length ? '已读取' : '未读到内容，可能需要登录或页面适配', items: recent, unverified: relevant.filter((r) => !r.publishedAt), message: '同平台、同时间范围按已取得的点赞数比较；未知指标不计入排名。' };
-        } catch (error) { return { platform, name: p.name, status: '待连接或核实', message: error.message, items: [], unverified: [] }; }
+        } catch (error) { return { platform, name: p.name, status: '待连接或核实', message: cleanMessage(error.message), items: [], unverified: [] }; }
       }));
       return { days, groups, suggest90Days: days === 30 && groups.every((group) => !group.items.length) };
     } finally { busy = false; }

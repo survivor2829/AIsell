@@ -1,0 +1,104 @@
+{
+  "revision": "889aabdf2ed87dd001a1c5494aab0f04b0e12b3b",
+  "provenance": "Offline output of the archived narration-sources module, using fixed bridge inputs and time; no customer session.",
+  "clock": "2026-10-15T00:01:00.000Z",
+  "rows": {
+    "douyin": {
+      "title": "选型参考",
+      "body": "选型要看地面",
+      "url": "https://www.douyin.com/video/1",
+      "author": "样例",
+      "publishedAt": "2026-10-14T00:00:00.000Z",
+      "metrics": {
+        "likes": 2
+      }
+    },
+    "xiaohongshu": {
+      "title": "选型参考",
+      "body": "实际取得的参考正文",
+      "url": "https://www.xiaohongshu.com/explore/test",
+      "publishedAt": null,
+      "metrics": {}
+    }
+  },
+  "status": {
+    "connected": true,
+    "bridgeConnected": true,
+    "message": "已连接现有浏览器；查询时核实平台登录和内容。",
+    "platforms": [
+      {
+        "id": "douyin",
+        "name": "抖音",
+        "status": "待查询核实"
+      },
+      {
+        "id": "xiaohongshu",
+        "name": "小红书",
+        "status": "待查询核实"
+      }
+    ]
+  },
+  "search": {
+    "days": 30,
+    "groups": [
+      {
+        "platform": "douyin",
+        "name": "抖音",
+        "status": "已读取",
+        "items": [
+          {
+            "platform": "douyin",
+            "title": "选型参考",
+            "body": "",
+            "url": "https://www.douyin.com/video/1",
+            "author": "样例",
+            "publishedAt": "2026-10-14T00:00:00.000Z",
+            "collectedAt": "2026-10-15T00:01:00.000Z",
+            "metrics": {
+              "likes": 2
+            },
+            "provenance": "平台页面可见内容"
+          }
+        ],
+        "unverified": [],
+        "message": "同平台、同时间范围按已取得的点赞数比较；未知指标不计入排名。"
+      },
+      {
+        "platform": "xiaohongshu",
+        "name": "小红书",
+        "status": "已读取",
+        "items": [],
+        "unverified": [
+          {
+            "platform": "xiaohongshu",
+            "title": "选型参考",
+            "body": "",
+            "url": "https://www.xiaohongshu.com/explore/test",
+            "author": "",
+            "publishedAt": null,
+            "collectedAt": "2026-10-15T00:01:00.000Z",
+            "metrics": {
+              "likes": null
+            },
+            "provenance": "平台页面可见内容"
+          }
+        ],
+        "message": "同平台、同时间范围按已取得的点赞数比较；未知指标不计入排名。"
+      }
+    ],
+    "suggest90Days": false
+  },
+  "read": {
+    "platform": "xiaohongshu",
+    "title": "选型参考",
+    "body": "实际取得的参考正文",
+    "url": "https://www.xiaohongshu.com/explore/test",
+    "author": "",
+    "publishedAt": null,
+    "collectedAt": "2026-10-15T00:01:00.000Z",
+    "metrics": {
+      "likes": null
+    },
+    "provenance": "平台笔记正文或视频说明，非完整语音转写"
+  }
+}
