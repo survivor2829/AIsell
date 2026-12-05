@@ -1,10 +1,17 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { build, Platform, Arch } = require("electron-builder");
+const { execFileSync } = require("node:child_process");
 const { fileHash } = require("../src/main/cloud-maintenance.cjs");
 
+async function smokeManifest(installer, version, installerBuildCommit) {
+  return { appId: "com.aihuoke.maintenance.smoke", artifactType: "internal-evaluation",
+    version, installerBuildCommit, sha256: await fileHash(installer), size: fs.statSync(installer).size };
+}
+
 async function main() {
+  const { build, Platform, Arch } = require("electron-builder");
   const desktop = path.resolve(__dirname, "..");
+  const installerBuildCommit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: desktop, encoding: "utf8" }).trim();
   const root = path.join(desktop, ".build", "cloud-smoke", String(Date.now()));
   fs.mkdirSync(root, { recursive: true });
   for (const version of ["0.1.0", "0.1.1"]) {
@@ -24,9 +31,9 @@ async function main() {
       nsis: { oneClick: true, perMachine: false, runAfterFinish: true, createDesktopShortcut: false, createStartMenuShortcut: false, deleteAppDataOnUninstall: false, differentialPackage: false }
     } });
     const installer = path.join(output, `maintenance-smoke-${version}.exe`);
-    fs.writeFileSync(path.join(output, "manifest.json"), JSON.stringify({ appId: "com.aihuoke.maintenance.smoke", artifactType: "internal-evaluation", version, sha256: await fileHash(installer), size: fs.statSync(installer).size }, null, 2));
+    fs.writeFileSync(path.join(output, "manifest.json"), JSON.stringify(await smokeManifest(installer, version, installerBuildCommit), null, 2));
   }
   console.log(`SMOKE_ROOT=${root}`);
 }
-main().catch((error) => { console.error(error); process.exitCode = 1; });
-
+if (require.main === module) main().catch((error) => { console.error(error); process.exitCode = 1; });
+module.exports = { smokeManifest };

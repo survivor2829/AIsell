@@ -41,4 +41,19 @@ for (const invalid of [checks.slice(1), [...checks.slice(1), checks[0]],
 }
 assert.equal(complete({ source, checks }, { ...source, clean: false }), false);
 assert.equal(complete({ source, checks }, { ...source, commit: "def" }), false);
-console.log("Handoff scope and local check receipts passed");
+async function verifySmokeManifest() {
+  const { smokeManifest } = require("./build-cloud-smoke.cjs");
+  const fixture = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "smoke-scope-"));
+  const grantFile = path.join(fixture, "grant.json");
+  try {
+    fs.writeFileSync(grantFile, JSON.stringify([{ kind: "publish", channel: "smoke", version: "0.1.1", commit: "abc" }]));
+    const manifest = await smokeManifest(__filename, "0.1.1", "abc");
+    checkPublication("smoke", manifest.version, manifest.installerBuildCommit, grantFile);
+    assert.throws(() => checkPublication("test", manifest.version, manifest.installerBuildCommit, grantFile));
+  } finally {
+    fs.unlinkSync(grantFile);
+    fs.rmdirSync(fixture);
+  }
+}
+verifySmokeManifest().then(() => console.log("Handoff scope, smoke manifest and local check receipts passed"))
+  .catch(error => { console.error(error); process.exitCode = 1; });
