@@ -32,16 +32,23 @@ const cases = {
   // The name on one line (雅颂居T7刘工), and a card of somebody else.
   single: [line("雅颂居T7刘工", 1281, 153), line("微信号：lkl3702070643", 1281, 216, 16)],
   // The nickname line right below the name, its colon not read.
-  nickname: [line("雅颂居T7刘工", 1281, 153), line("昵称芳成", 1281, 176, 16)],
+  nickname: [line("雅颂居T7刘工", 1281, 153), line("昵称芳成", 1281, 176, 16), line("微信号：wxid_abc123", 1281, 198, 16)],
   // Two lines far apart are not one name.
   apart: [line("长沙骏晴t8杨高见", 1281, 153), line("微信号：abc", 1281, 216, 16), line("15116497065", 1281, 300)],
   // Review 2026-12-03, each a card of another person: a name plus one character on its own line, a name going on after
   // a colon.
-  plusOne: [line("长沙骏晴t8杨高见", 1281, 153), line("5", 1281, 180), line("昵称：若", 1281, 212, 16)],
-  colon: [line("雅颂居T7刘工", 1281, 153), line(":销售部", 1281, 180), line("昵称：芳成", 1281, 212, 16)],
+  plusOne: [line("长沙骏晴t8杨高见", 1281, 153), line("5", 1281, 180), line("昵称：若", 1281, 212, 16), line("微信号：wxid_abc123", 1281, 234, 16)],
+  colon: [line("雅颂居T7刘工", 1281, 153), line(":销售部", 1281, 180), line("昵称：芳成", 1281, 212, 16), line("微信号：wxid_abc123", 1281, 234, 16)],
+  // Fifth review, cards of other people: a wrapped name's next line that looks like a label (号:王五, 号.1), and a chat
+  // preview left of the card that looks like one (王小区:好的).
+  // The nickname value wraps and is indented. Its continuation sits directly above the WeChat ID row.
+  nickWrapped: [line("xiaoxi-acti..", 1128, 71, 10), line("甲乙丙文", 1020, 121, 16), line("昵称:示例联系人12345", 1020, 148, 13), line("678901", 1056, 165, 10), line("微信号:L12345678901", 1020, 181, 12), line("甲乙丙", 1020, 262, 14)],
+  labelCut: [line("阳光花园3", 1281, 153), line("号:王五", 1281, 180), line("昵称：五", 1281, 212, 16), line("微信号：wxid_abc123", 1281, 234, 16)],
+  labelCutPlus: [line("张三X", 1281, 153), line("号.1", 1281, 180), line("昵称：李", 1281, 212, 16), line("微信号：wxid_abc123", 1281, 234, 16)],
+  chatColumn: [line("张三", 1097, 150), line("王小区:好的", 1097, 172, 15), line("李四", 1281, 160), line("昵称：李四", 1282, 215, 16), line("微信号：wxid_abc123", 1281, 236, 16)],
   // Second review: a name starting with a word that is a label elsewhere (朋友圈), and a 昵称 value read apart from its
   // label on the card of 李四.
-  labelWord: [line("朋友圈达人小王", 1281, 153), line("15116497065", 1281, 180), line("昵称：小王", 1281, 212, 16)],
+  labelWord: [line("朋友圈达人小王", 1281, 153), line("15116497065", 1281, 180), line("昵称：小王", 1281, 212, 16), line("微信号：wxid_abc123", 1281, 234, 16)],
   nickApart: [line("李四", 1281, 153), line("昵称：", 1281, 180, 16), line("张三", 1326, 180, 16)],
   // Fourth review: the label misread (呢称), and another label (个性签名) lower down with nothing above the value.
   nickMisread: [line("李四", 1281, 153), line("呢称：", 1281, 180, 16), line("张三", 1326, 180, 16)],
@@ -50,7 +57,8 @@ const cases = {
   farTail: [line("张三", 1281, 153), line("微信号：abc", 1281, 216, 16), line("22", 1341, 252, 16)],
 };
 const script = [
-  take("Fold"), take("Core"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], take("Test-Follows"), take("Test-NameOnCard"),
+  take("Fold"), take("Core"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], "$script:labelSet = @()",
+  take("Find-CardLabels"), take("Test-IsLabel"), take("Test-Under"), take("Test-Follows"), take("Test-NameOnCard"),
   take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"), take("Read-Confirm"),
   String.raw`
   function Get-Popups { 22 }
@@ -102,6 +110,10 @@ const script = [
     labelWordWhole = Test-NameOnCard $labelWord (Core '朋友圈达人小王15116497065')
     labelWordHalf = Test-NameOnCard $labelWord (Core '15116497065')
     nickApart = Test-NameOnCard $nickApart (Core '张三')
+    nickWrapped = Test-NameOnCard $nickWrapped (Core '甲乙丙')
+    labelCut = Test-NameOnCard $labelCut (Core '阳光花园3')
+    labelCutPlus = Test-NameOnCard $labelCutPlus (Core '张三')
+    chatColumn = Test-NameOnCard $chatColumn (Core '张三')
     fieldWrapped = Test-NameOnCard $fieldWrapped (Core '长沙骏晴t8杨高见15116497065')
     fieldMisread = Test-NameOnCard $fieldMisread (Core '雅颂居T7刘工')
     noLabels = Test-NameOnCard $noLabels (Core '雅颂居T7刘工')
@@ -141,6 +153,10 @@ assert.equal(out.tailNotExact, "wxid_h09coiiaj8gw", "a tail that does not make e
 assert.equal(out.labelWordWhole, true, "a name starting with 朋友圈 is still one name");
 assert.equal(out.labelWordHalf, false, "its second line is not a name of its own");
 assert.equal(out.nickApart, false, "a 昵称 value elsewhere on the card is not the name");
+assert.equal(out.nickWrapped, true, "a wrapped 昵称 value between the name and the 微信号 row is a label");
+assert.equal(out.labelCut, false, "a wrapped name's next line looking like a label does not cut the name");
+assert.equal(out.labelCutPlus, false, "nor lets its first line pass with one more character");
+assert.equal(out.chatColumn, false, "a chat preview looking like a label does not move the card's column");
 assert.equal(out.fieldWrapped, true, "浩阳's card: the chat list left of the name does not hide it");
 assert.equal(out.fieldMisread, true, "浩阳's card: 昵称 read as 坭称 is a label, not the name's second line");
 assert.equal(out.noLabels, false, "a card read without a label row shows no name");
