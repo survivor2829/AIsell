@@ -262,6 +262,7 @@ class ServiceTest(unittest.TestCase):
                 with store.connect() as db:
                     stored = dict(db.execute("SELECT * FROM feedback").fetchone())
                     self.assertNotIn(feedback["receiptToken"], json.dumps(stored))
+                    self.assertEqual(stored["diagnostics_expires"] - stored["received"], 30 * 86400)
                     db.execute("UPDATE feedback SET diagnostics_expires=?", (int(time.time()) - 1,))
                 store.prune()
                 retained = store.feedback_overview()["items"][0]

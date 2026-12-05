@@ -652,7 +652,7 @@ class GatewayTest(unittest.TestCase):
             del timeout
             calls.append(operation)
             started.set()
-            self.assertTrue(release.wait(2))
+            self.assertTrue(release.wait(5))
             return FakeResponse(body=b'{"choices":[{"message":{"content":"ok"}}]}')
 
         self.config.upstream_open = upstream
@@ -673,10 +673,20 @@ class GatewayTest(unittest.TestCase):
             with urllib.request.urlopen(request) as response:
                 responses.append((response.status, response.read()))
 
+        def lookup(operation_id):
+            request = urllib.request.Request(
+                self.origin + "/v1/provider-gateway/operations/" + operation_id,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            return urllib.request.urlopen(request)
+
         first = threading.Thread(target=send)
         second = threading.Thread(target=send)
         first.start()
-        self.assertTrue(started.wait(1))
+        self.assertTrue(started.wait(5))
+        with lookup("op-coalesce-1") as pending:
+            self.assertEqual(pending.status, 202)
+            self.assertEqual(json.load(pending)["status"], "pending")
         second.start()
         time.sleep(0.05)
         release.set()
@@ -685,6 +695,16 @@ class GatewayTest(unittest.TestCase):
         self.assertFalse(first.is_alive() or second.is_alive())
         self.assertEqual(len(calls), 1)
         self.assertEqual(responses, [(200, b'{"choices":[{"message":{"content":"ok"}}]}')] * 2)
+
+        # A durable pending row without a live worker cannot promise progress.
+        self.server.receipts.begin(self.config.sessions.subject(token), "orphan-operation", "orphan-fingerprint")
+        for operation_id, status, code in (("orphan-operation", 409, "operation_outcome_unknown"),
+                                            ("absent-operation", 404, "receipt_not_found")):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                lookup(operation_id)
+            self.assertEqual(error.exception.code, status)
+            self.assertEqual(json.load(error.exception)["error"], code)
+        self.assertEqual(len(calls), 1)
 
     def test_inflight_posts_are_isolated_by_subject_and_semantic_headers(self):
         first_token = self.session()

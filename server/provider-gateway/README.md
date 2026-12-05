@@ -19,7 +19,7 @@
 - `POST /v1/provider-gateway/session`：提交当前软件的已签名授权码和安装元数据，
   返回短期会话令牌及能力布尔值。授权码只在内存中校验，不写日志或数据库；
   为跨重启读取回执，保存令牌摘要、过期时间、授权主体与安装标识，不保存令牌原文。
-- `GET /v1/provider-gateway/capabilities`：需要会话令牌，只返回能力布尔值。
+- `GET /v1/provider-gateway/capabilities`：需要会话令牌。默认返回状态、协议版本和能力表；指定受支持的 `price_model` 时另附报价，报价不可用时该次查询返回 503。
 - 需要会话令牌的固定供应商路由：
   - DeepSeek：`/deepseek/chat/completions`、`/deepseek/v1/chat/completions`
   - 百炼：`/bailian/*`
@@ -70,7 +70,7 @@ APIMart 请求内容仍在 CONNECT 内通过 TLS 加密。`https://` 代理需�
 
 相同 operation ID 只在同一认证主体、目标、请求正文及相关请求头都一致时
 共用持久回执；`GET /v1/provider-gateway/operations/<operation-id>` 可在断线后
-查询原结果（处理中返回 202）。没有回执或回执状态不明时仍禁止自动重提；
+查询原结果。仍有在途请求返回 202；已落盘但无法确认仍在执行时返回 409，找不到回执返回 404。没有回执或回执状态不明时仍禁止自动重提；
 网关升级前发生的请求无法追溯。已确认的 429 限流不保留回执，允许原有的有界重试。
 
 火山方舟和火山语音的鉴权凭据不能按名称混用。`XIAOXI_GATEWAY_VOLCENGINE_API_KEY`

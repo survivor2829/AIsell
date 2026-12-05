@@ -1701,8 +1701,7 @@ class AutoMixV2ServiceTests(unittest.TestCase):
     def setUp(self):
         test_runs = SIDECAR_ROOT.parents[1] / ".build" / "test-runs"
         test_runs.mkdir(parents=True, exist_ok=True)
-        self.root = test_runs / f"auto-mix-v2-service-{uuid.uuid4().hex}"
-        self.root.mkdir()
+        self.root = Path(tempfile.mkdtemp(prefix="am-", dir=test_runs))
         self.addCleanup(self._cleanup_root)
         self.source = self.root / "material.mp4"
         self.source.write_bytes(b"test-material")
