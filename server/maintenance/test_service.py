@@ -230,6 +230,17 @@ class ServiceTest(unittest.TestCase):
                     post(origin, "/v1/feedback", {**feedback, "text": "changed"})
                 self.assertEqual(conflict.exception.code, 409)
                 query = {"items": [{"id": feedback["id"], "receiptToken": feedback["receiptToken"]}]}
+                for count in (0, 100, 101):
+                    bulk = {"items": query["items"] * count}
+                    if count == 100:
+                        self.assertEqual(post(origin, "/v1/feedback/status", bulk)["items"], [receipt] * count)
+                    else:
+                        with self.assertRaises(urllib.error.HTTPError) as rejected:
+                            post(origin, "/v1/feedback/status", bulk)
+                        self.assertEqual(rejected.exception.code, 400)
+                with self.assertRaises(urllib.error.HTTPError) as changed_secret:
+                    post(origin, "/v1/feedback", {**feedback, "receiptToken": "2" * 64})
+                self.assertEqual(changed_secret.exception.code, 409)
                 for invalid in ({"items": [{"id": feedback["id"]}]}, {"items": [{"id": feedback["id"], "receiptToken": "2" * 64}]}):
                     with self.assertRaises(urllib.error.HTTPError) as denied:
                         post(origin, "/v1/feedback/status", invalid)

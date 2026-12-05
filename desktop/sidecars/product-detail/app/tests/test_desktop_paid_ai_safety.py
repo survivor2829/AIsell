@@ -13,7 +13,8 @@ ENTRY = APP_ROOT / "desktop_entry.py"
 
 def test_workspace_automatically_recovers_original_task_without_new_purchase():
     template = (APP_ROOT / 'templates/workspace.html').read_text(encoding='utf-8')
-    poll = template[template.index('  async function pollAiRefineTask('):template.index('  async function generateAiHtmlV2(')]
+    words = template[template.index('  function plainWords('):template.index('  function showError(')]
+    poll = words + template[template.index('  async function pollAiRefineTask('):template.index('  async function generateAiHtmlV2(')]
     run = template[template.index('  async function runAiHtmlV2('):template.index('  async function handleAiRefineRunError(')]
     script = r'''
 const assert = require('node:assert/strict');
@@ -23,6 +24,7 @@ const vm = require('node:vm');
     let queries = 0, recoveries = 0, rendered = '', saved = 0;
     const context = {
       setTimeout: callback => callback(),
+      window: {}, renderAiRefineProgressBlocks() {},
       aiRefineModeBadge: () => 'test',
       AI_REFINE_NON_RETRYABLE_POLL_STATUSES: new Set([400,401,403,409]),
       AI_REFINE_TERMINAL_STATUSES: new Set(['success','failed','recovery_required','pricing_required']),
@@ -179,10 +181,13 @@ with sync_playwright() as pw:
     page.wait_for_function("productImageUrl !== ''")
     image_url = page.evaluate("productImageUrl")
     page.locator("#btn_ai_html_v2").click()
-    page.get_by_role("button", name="开始生成", exact=True).click()
+    assert not starts, "Opening or restoring the workspace must not start a purchase"
+    with page.expect_response(lambda response: response.url.endswith("/api/ai-refine-v2/execute")) as submitted:
+        page.get_by_role("button", name="开始生成", exact=True).click()
+    assert submitted.value.ok, submitted.value.text()
     # The customer's click starts the new task straight away, in both phases.
-    expect(page.locator("#ai_img_results")).to_contain_text("AI 精修没有完成", timeout=30000)
-    assert len(starts) == 1
+    expect(page.locator("#ai_img_results [data-ai-refine-retry]")).to_be_visible(timeout=30000)
+    assert len(starts) == 1, (phase, starts, errors)
     assert starts[0]["product_title"] == "全新产品"
     assert starts[0]["product_text"] == "全新产品资料，清洁宽度500mm"
     assert page.evaluate("productImageUrl") == image_url

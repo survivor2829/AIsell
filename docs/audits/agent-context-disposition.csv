@@ -355,114 +355,114 @@
 1 源码线索裁决,E2264,server/provider-gateway/README.md,130,保留来源或业务判据,desktop/scripts/sync-provider-gateway-credentials.cjs:76,凭据同步脚本明确设置 root、ai-gateway 和 0640，但未展示初次安装调用该脚本或创建环境文件的路径，不能等价证明安装行为。,P2,功能契约或可测行为（文件）,供应商网关,0,0
 1 源码线索裁决,E2268,server/wx-share-signer/README.md,6,保留来源或业务判据,server/wx-share-signer/signer.py:24,服务端域名白名单不能完成公众号后台的 JS 接口安全域名配置及根目录校验文件上传，这两项仍是人工部署边界。,P2,功能契约或可测行为（接口）,桌面应用,0,0
 1 源码线索裁决,E2271,server/wx-share-signer/README.md,20,保留来源或业务判据,server/wx-share-signer/test_signer.py:53,测试覆盖去前缀后的签名路径可用，未约束 web_shop03 的 nginx 配置变更，不能替代不改商城转发规则的运维边界。,P2,模块常规约束,桌面应用,0,0
-2 待定位计划,E0040,API_CONFIG.md,10,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,桌面应用,1,3
-2 待定位计划,E0041,API_CONFIG.md,10,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E0043,API_CONFIG.md,11,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,桌面应用,1,3
-2 待定位计划,E0044,API_CONFIG.md,12,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,桌面应用,1,3
-2 待定位计划,E0045,API_CONFIG.md,12,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（计费）,桌面应用,1,3
-2 待定位计划,E0047,API_CONFIG.md,17,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E0050,API_CONFIG.md,19,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,桌面应用,1,3
-2 待定位计划,E0051,API_CONFIG.md,20,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E0052,API_CONFIG.md,21,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E0055,API_CONFIG.md,39,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E0061,API_CONFIG.md,45,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（补发）,桌面应用,1,3
-2 待定位计划,E0064,API_CONFIG.md,47,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（补发）,桌面应用,1,3
-2 待定位计划,E0073,API_CONFIG.md,62,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,桌面应用,1,3
-2 待定位计划,E0126,MODULE_MAP.md,30,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,视频制作,1,3
-2 待定位计划,E0127,MODULE_MAP.md,30,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,桌面应用,1,3
-2 待定位计划,E0141,MODULE_MAP.md,38,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E0144,MODULE_MAP.md,40,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭证）,桌面应用,1,3
-2 待定位计划,E0146,MODULE_MAP.md,41,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（私钥）,桌面应用,1,3
-2 待定位计划,E0207,MODULE_MAP.md,67,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,微信适配,1,3
-2 待定位计划,E0229,MODULE_MAP.md,92,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（补发）,桌面应用,1,3
-2 待定位计划,E0232,MODULE_MAP.md,104,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭证）,微信适配,1,3
-2 待定位计划,E0257,MODULE_MAP.md,129,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E0261,MODULE_MAP.md,129,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,桌面应用,1,3
-2 待定位计划,E0264,MODULE_MAP.md,152,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,桌面应用,1,3
-2 待定位计划,E0267,MODULE_MAP.md,154,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E0373,desktop/scripts/update-assistant/README.md,26,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E0423,desktop/sidecars/product-detail/README.desktop.md,51,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,详情图 sidecar,1,3
-2 待定位计划,E0424,desktop/sidecars/product-detail/README.desktop.md,53,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,详情图 sidecar,1,3
-2 待定位计划,E0430,desktop/sidecars/product-detail/README.desktop.md,67,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,详情图 sidecar,1,3
-2 待定位计划,E0437,desktop/sidecars/product-detail/README.desktop.md,84,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,详情图 sidecar,1,3
-2 待定位计划,E0438,desktop/sidecars/product-detail/README.desktop.md,84,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,详情图 sidecar,1,3
-2 待定位计划,E0439,desktop/sidecars/product-detail/README.desktop.md,85,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,详情图 sidecar,1,3
-2 待定位计划,E0444,desktop/sidecars/product-detail/README.desktop.md,86,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（计费）,详情图 sidecar,1,3
-2 待定位计划,E0447,desktop/sidecars/product-detail/README.desktop.md,87,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,详情图 sidecar,1,3
-2 待定位计划,E0448,desktop/sidecars/product-detail/README.desktop.md,87,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,详情图 sidecar,1,3
-2 待定位计划,E0475,desktop/sidecars/product-detail/app/.claude/agents/ai-image-debugger.md,17,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,详情图 sidecar,1,3
-2 待定位计划,E0536,desktop/sidecars/product-detail/app/README.md,78,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,详情图 sidecar,1,3
-2 待定位计划,E1007,desktop/src/main/skills/cleaning-video-director/SKILL.md,18,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,桌面应用,1,3
-2 待定位计划,E1038,docs/AI_VIDEO_MODULE_RESEARCH.md,180,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E1043,docs/AI_VIDEO_MODULE_RESEARCH.md,220,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E1045,docs/AI_VIDEO_MODULE_RESEARCH.md,221,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E1050,docs/AI_VIDEO_MODULE_RESEARCH.md,223,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,构建与发布,1,3
-2 待定位计划,E1052,docs/AI_VIDEO_MODULE_RESEARCH.md,229,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E1088,docs/NARRATED_BATCH_ACCEPTANCE.md,27,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（重复扣）,桌面应用,1,3
-2 待定位计划,E1235,docs/SPEC-口号统一-静默更新-账号中心-一键分发-关键词获客-养号.md,116,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,微信适配,1,3
-2 待定位计划,E1266,docs/ai-huoke-2/product-detail-source-baseline.md,40,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,桌面应用,1,3
-2 待定位计划,E1267,docs/ai-huoke-2/product-detail-source-baseline.md,40,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,桌面应用,1,3
-2 待定位计划,E1270,docs/ai-huoke-2/product-detail-source-baseline.md,50,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E1285,docs/ai-huoke-2/product-detail-source-baseline.md,74,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E1290,docs/ai-huoke-2/product-detail-source-baseline.md,78,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E1347,docs/design/login-surface.md,5,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E1348,docs/design/login-surface.md,6,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E1349,docs/design/login-surface.md,6,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E1436,docs/failure-evidence.md,5,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（私钥）,桌面应用,1,3
-2 待定位计划,E1450,docs/failure-evidence.md,11,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（补发）,桌面应用,1,3
-2 待定位计划,E1529,docs/handoff/README.md,42,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（补发）,桌面应用,1,3
-2 待定位计划,E1533,docs/internal-release.md,3,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（私钥）,构建与发布,1,3
-2 待定位计划,E1546,docs/internal-release.md,13,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,构建与发布,1,3
-2 待定位计划,E1551,docs/internal-release.md,16,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,构建与发布,1,3
-2 待定位计划,E1585,docs/internal-release.md,27,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,构建与发布,1,3
-2 待定位计划,E1654,docs/internal-release.md,77,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（数据丢失）,构建与发布,1,3
-2 待定位计划,E1655,docs/internal-release.md,77,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,构建与发布,1,3
-2 待定位计划,E1733,docs/keyword-video-first-iteration.md,35,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（补发）,桌面应用,1,3
-2 待定位计划,E1813,docs/testing/wechat-1.1.16.md,8,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,微信适配,1,3
-2 待定位计划,E1822,docs/tutorial-upload.md,14,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E1844,docs/tutorial-upload.md,29,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E1854,docs/update-compatibility.md,17,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E1868,docs/update-compatibility.md,58,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E1883,docs/update-compatibility.md,70,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,桌面应用,1,3
-2 待定位计划,E1908,docs/update-compatibility.md,97,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E1909,docs/update-compatibility.md,97,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E1932,docs/update-compatibility.md,134,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,视频制作,1,3
-2 待定位计划,E1933,docs/update-compatibility.md,138,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,桌面应用,1,3
-2 待定位计划,E1968,docs/video-production-acceptance.md,9,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,构建与发布,1,3
-2 待定位计划,E2009,docs/video-quality-480p.md,5,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,桌面应用,1,3
-2 待定位计划,E2022,server/maintenance/README.md,19,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,维护服务,1,3
-2 待定位计划,E2030,server/maintenance/README.md,21,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,维护服务,1,3
-2 待定位计划,E2042,server/maintenance/README.md,29,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,维护服务,1,3
-2 待定位计划,E2060,server/maintenance/README.md,40,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,维护服务,1,4
-2 待定位计划,E2071,server/maintenance/README.md,52,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（私钥）,维护服务,1,3
-2 待定位计划,E2077,server/maintenance/README.md,58,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（私钥）,维护服务,1,3
-2 待定位计划,E2079,server/maintenance/README.md,62,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,维护服务,1,3
-2 待定位计划,E2080,server/maintenance/README.md,62,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,维护服务,1,3
-2 待定位计划,E2082,server/maintenance/README.md,63,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,维护服务,1,3
-2 待定位计划,E2086,server/maintenance/README.md,64,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,维护服务,1,3
-2 待定位计划,E2091,server/maintenance/README.md,66,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,维护服务,1,3
-2 待定位计划,E2094,server/maintenance/README.md,67,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,维护服务,1,3
-2 待定位计划,E2108,server/maintenance/README.md,74,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,维护服务,1,3
-2 待定位计划,E2109,server/maintenance/README.md,74,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,维护服务,1,3
-2 待定位计划,E2116,server/maintenance/README.md,78,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,维护服务,1,3
-2 待定位计划,E2130,server/maintenance/README.md,86,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,维护服务,1,3
-2 待定位计划,E2139,server/maintenance/README.md,93,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（私钥）,维护服务,1,3
-2 待定位计划,E2146,server/provider-gateway/README.md,9,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,供应商网关,1,3
-2 待定位计划,E2148,server/provider-gateway/README.md,11,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,供应商网关,1,3
-2 待定位计划,E2150,server/provider-gateway/README.md,13,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（计费）,供应商网关,1,3
-2 待定位计划,E2159,server/provider-gateway/README.md,19,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,供应商网关,1,3
-2 待定位计划,E2161,server/provider-gateway/README.md,20,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,供应商网关,1,3
-2 待定位计划,E2162,server/provider-gateway/README.md,21,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,供应商网关,1,3
-2 待定位计划,E2172,server/provider-gateway/README.md,31,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,供应商网关,1,3
-2 待定位计划,E2174,server/provider-gateway/README.md,33,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（授权）,供应商网关,1,3
-2 待定位计划,E2177,server/provider-gateway/README.md,37,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,供应商网关,1,3
-2 待定位计划,E2180,server/provider-gateway/README.md,40,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,供应商网关,1,3
-2 待定位计划,E2182,server/provider-gateway/README.md,41,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（密钥）,供应商网关,1,3
-2 待定位计划,E2197,server/provider-gateway/README.md,59,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,供应商网关,1,3
-2 待定位计划,E2208,server/provider-gateway/README.md,76,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,供应商网关,1,3
-2 待定位计划,E2230,server/provider-gateway/README.md,95,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,供应商网关,1,3
-2 待定位计划,E2258,server/provider-gateway/README.md,121,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（凭据）,供应商网关,1,3
-2 待定位计划,E2261,server/provider-gateway/README.md,123,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P0,授权、费用或不可逆操作（付费）,供应商网关,1,3
+4 P0逐条复核,E0040,API_CONFIG.md,10,保留接口或使用说明,server/provider-gateway/test_service.py:466;server/provider-gateway/service.py:2166;server/provider-gateway/service.py:468;server/provider-gateway/test_service.py:170;desktop/src/main/provider-gateway-client.self_check.cjs:201,TTS、ASR 分别读取专用凭据；ASR 还接受旧凭据对。只验证配置分支和请求头，原文供配置查阅。,P0,授权、费用或不可逆操作（凭据）,网关会话与语音能力,,
+4 P0逐条复核,E0041,API_CONFIG.md,10,保留人工判断,server/provider-gateway/test_service.py:485;server/provider-gateway/service.py:468;server/provider-gateway/test_service.py:170;desktop/src/main/provider-gateway-client.self_check.cjs:201,旧 Key 混用已被样例拒绝；供应商控制台资源是否为该客户开通要由运营核实。,P0,授权、费用或不可逆操作（密钥）,网关会话与语音能力,,
+4 P0逐条复核,E0043,API_CONFIG.md,11,保留接口或使用说明,server/provider-gateway/service.py:2177;server/provider-gateway/test_service.py:92;server/provider-gateway/test_service.py:420,验证掉线重启后按同一操作读取完成结果；有可信未发送证据的重试属于另一条路径。,P0,授权、费用或不可逆操作（付费）,网关请求回执与重试,,
+4 P0逐条复核,E0044,API_CONFIG.md,12,保留人工判断,server/provider-gateway/service.py:468;server/provider-gateway/test_service.py:170;desktop/src/main/provider-gateway-client.self_check.cjs:201,会话缺失、能力刷新有反例；某次付费操作应选哪项能力需按实际业务授权判定。,P0,授权、费用或不可逆操作（付费）,网关会话与语音能力,,
+4 P0逐条复核,E0045,API_CONFIG.md,12,保留未完全覆盖的约束,desktop/src/main/content-engine-sidecar.cjs:125;desktop/src/main/provider-gateway-client.self_check.cjs:224;server/provider-gateway/service.py:468;server/provider-gateway/test_service.py:170;desktop/src/main/provider-gateway-client.self_check.cjs:201,重启后的 401 及会话重建有断言；此用例未观察已空闲的内容引擎收到新凭据。,P0,授权、费用或不可逆操作（计费）,网关会话与语音能力,,
+4 P0逐条复核,E0047,API_CONFIG.md,17,保留未完全覆盖的约束,desktop/src/main/product-detail-ai-settings.self_check.cjs:230;server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,客户渲染层不展示旧 API Key 页已有检查；单页源码检查不覆盖全部客户入口。,P0,授权、费用或不可逆操作（密钥）,部署、账号与秘密分发,,
+4 P0逐条复核,E0050,API_CONFIG.md,19,保留人工判断,server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,安装脚本设置属主和 0640；本次维护是否经标准输入、是否备份及原子替换须核对操作记录。,P0,授权、费用或不可逆操作（凭据）,部署、账号与秘密分发,,
+4 P0逐条复核,E0051,API_CONFIG.md,20,保留人工判断,server/provider-gateway/test_service.py:245;server/provider-gateway/service.py:468;server/provider-gateway/test_service.py:170;desktop/src/main/provider-gateway-client.self_check.cjs:201,供应商 Key 由服务端注入；更换电脑后客户授权和安装归属能否恢复仍需对应安装实例。,P0,授权、费用或不可逆操作（密钥）,网关会话与语音能力,,
+4 P0逐条复核,E0052,API_CONFIG.md,21,保留人工判断,server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,构建扫描阻止已知禁止文件和特征；含秘密的业务日志、Git 历史及另行压缩的文件要另核实。,P0,授权、费用或不可逆操作（密钥）,部署、账号与秘密分发,,
+4 P0逐条复核,E0055,API_CONFIG.md,39,保留人工判断,server/provider-gateway/service.py:468;server/provider-gateway/test_service.py:170;desktop/src/main/provider-gateway-client.self_check.cjs:201,能力查询只校验配置；运营需按许可选择真实样例并检查产物质量。,P0,授权、费用或不可逆操作（授权）,网关会话与语音能力,,
+4 P0逐条复核,E0061,API_CONFIG.md,45,保留人工判断,server/provider-gateway/service.py:2177;server/provider-gateway/test_service.py:92;server/provider-gateway/test_service.py:420,保留单项 APIMart 验收次数；未知不补发移至五项共用的验收前提，回执测试不能控制外部另开的请求。,P0,授权、费用或不可逆操作（补发）,网关请求回执与重试,,
+4 P0逐条复核,E0064,API_CONFIG.md,47,删除重复原句,server/provider-gateway/service.py:2177;server/provider-gateway/test_service.py:92;server/provider-gateway/test_service.py:420,删除末段重复句，将未知不补发统一写在五项真实调用之前；保留末段五项通过标准。,P0,授权、费用或不可逆操作（补发）,网关请求回执与重试,,
+4 P0逐条复核,E0073,API_CONFIG.md,62,保留人工判断,server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,安装脚本从服务器环境文件读取；谁有运维授权和本机密文来源须运营确认。,P0,授权、费用或不可逆操作（凭据）,部署、账号与秘密分发,,
+4 P0逐条复核,E0126,MODULE_MAP.md,30,保留未完全覆盖的约束,desktop/src/main/digital-human-ipc.cjs:1;desktop/vite.config.ts:1;desktop/src/main/product-detail-ipc.self_check.cjs:1;desktop/sidecars/product-detail/app/tests/test_desktop_sidecar_contract.py:537,数字人模块历史下线日期来自版本记录；Vite 检查限制特权导入，不能验证所有 IPC 响应的值。,P0,授权、费用或不可逆操作（密钥）,工作台沙箱与 IPC,,
+4 P0逐条复核,E0127,MODULE_MAP.md,30,保留未完全覆盖的约束,desktop/src/main/reference-human.self_check.cjs:201;server/provider-gateway/service.py:2177;server/provider-gateway/test_service.py:92;server/provider-gateway/test_service.py:420,引用的是数字人管线；网关只覆盖带操作标识的请求，业务层另有未知结果需重新授权的断言。,P0,授权、费用或不可逆操作（付费）,网关请求回执与重试,,
+4 P0逐条复核,E0141,MODULE_MAP.md,38,保留未完全覆盖的约束,desktop/vite.config.ts:1;desktop/src/main/product-detail-ipc.self_check.cjs:1;desktop/sidecars/product-detail/app/tests/test_desktop_sidecar_contract.py:537,sidecar 回环、认证和 renderer 特权导入各有门禁；没有对所有 IPC 输入输出作能力完整性证明。,P0,授权、费用或不可逆操作（密钥）,工作台沙箱与 IPC,,
+4 P0逐条复核,E0144,MODULE_MAP.md,40,保留人工判断,desktop/scripts/local-checks.cjs:1;desktop/scripts/publish-cloud-release.cjs:39;desktop/scripts/check-clean-runtime.cjs:1;.github/workflows/ci.yml:1,源码自检凭据仅记录命令和提交；真实使用与运行数据归属需从实际客户场景取证。,P0,授权、费用或不可逆操作（凭证）,发布签名、频道与现场验收,,
+4 P0逐条复核,E0146,MODULE_MAP.md,41,保留人工判断,desktop/scripts/publish-cloud-release.cjs:52;desktop/scripts/publish-cloud-release.cjs:39;desktop/scripts/check-clean-runtime.cjs:1;.github/workflows/ci.yml:1,整包本机签名后上传清单；其他脚本、手工操作及密钥保管需运维复核。,P0,授权、费用或不可逆操作（私钥）,发布签名、频道与现场验收,,
+4 P0逐条复核,E0207,MODULE_MAP.md,67,保留人工判断,server/maintenance/service.py:253;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,维护服务入口接收业务报告；禁止接管微信、客户密钥、计费是跨模块职责约束。,P0,授权、费用或不可逆操作（密钥）,客户反馈与诊断,,
+4 P0逐条复核,E0229,MODULE_MAP.md,92,保留人工判断,desktop/src/main/wechat-workflow.cjs:1;desktop/src/main/wechat-workflow.self_check.cjs:1,共享适配器不得决定业务补发；哪些状态有业务含义需按所有者判断，单个工作流测试不能穷尽。,P0,授权、费用或不可逆操作（补发）,微信与私信动作,,
+4 P0逐条复核,E0232,MODULE_MAP.md,104,保留未完全覆盖的约束,desktop/src/main/wechat-workflow.cjs:165;desktop/src/main/wechat-workflow.cjs:1;desktop/src/main/wechat-workflow.self_check.cjs:1,工作流持久化与发送凭据由不同模块处理；仅有状态样例不足以约束所有未来字段。,P0,授权、费用或不可逆操作（凭证）,微信与私信动作,,
+4 P0逐条复核,E0257,MODULE_MAP.md,129,保留接口或使用说明,server/maintenance/test_service.py:412;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,反馈回执核验与诊断摄取分别由不同入口处理；保留模块职责说明。,P0,授权、费用或不可逆操作（授权）,客户反馈与诊断,,
+4 P0逐条复核,E0261,MODULE_MAP.md,129,保留未完全覆盖的约束,server/maintenance/test_service.py:99;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,过期行清除诊断，正文状态和迟到重试有断言；截图附件的文件删除另走附件清理。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E0264,MODULE_MAP.md,152,保留人工判断,desktop/src/main/storage-reclaim.self_check.cjs:1;desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,清理器识别已登记引用；哪些原始资料为唯一副本、未知付费是否已结算须查来源。,P0,授权、费用或不可逆操作（付费）,更新、数据保全与历史制品,,
+4 P0逐条复核,E0267,MODULE_MAP.md,154,删除重复原句,desktop/src/main/content-engine-sidecar.cjs:584;desktop/src/main/content-engine-sidecar.cjs:712;desktop/src/main/content-engine-sidecar.self_check.cjs:174,目录读取有缓存，成功写入及切换授权清空缓存的反例已覆盖；restart 直接调用同一个失效函数。删除机械描述，保留业务读取顺序。,P0,授权、费用或不可逆操作（授权）,混剪读取与账号变更,,
+4 P0逐条复核,E0373,desktop/scripts/update-assistant/README.md,26,保留历史记录,docs/handoff/2026-10-12-1.1.84-release.md:1;desktop/scripts/update-assistant/README.md:1;desktop/scripts/publish-cloud-release.cjs:39;desktop/scripts/check-clean-runtime.cjs:1;.github/workflows/ci.yml:1,4027 项、36 表、7 份是当时样本的核验记录；当前助手源码不重建那次客户数据。,P0,授权、费用或不可逆操作（授权）,发布签名、频道与现场验收,,
+4 P0逐条复核,E0423,desktop/sidecars/product-detail/README.desktop.md,51,保留未完全覆盖的约束,desktop/sidecars/product-detail/app/ai_refine_v2/pipeline_runner.py:1;desktop/sidecars/product-detail/app/tests/test_desktop_paid_ai_safety.py:212;desktop/sidecars/product-detail/app/ai_image_apimart.py:678,浏览器在确认新任务前断言零次启动购买；历史页和普通模板的全部预览组合未覆盖。,P0,授权、费用或不可逆操作（付费）,详情图付费精修与回执,,
+4 P0逐条复核,E0424,desktop/sidecars/product-detail/README.desktop.md,53,保留未完全覆盖的约束,server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,网关请求只注入服务器凭据，包内检查可拦截已知特征；任意未知秘密不能由样例穷举。,P0,授权、费用或不可逆操作（密钥）,部署、账号与秘密分发,,
+4 P0逐条复核,E0430,desktop/sidecars/product-detail/README.desktop.md,67,保留人工判断,server/provider-gateway/test_service.py:570;server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,专用节点的连通探测已有替身；订阅有效期、节点故障归属与生产修复须由运营核实。,P0,授权、费用或不可逆操作（凭据）,部署、账号与秘密分发,,
+4 P0逐条复核,E0437,desktop/sidecars/product-detail/README.desktop.md,84,保留接口或使用说明,server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,网关路由以服务端凭据替换客户认证，保留客户配置指南；桌面旧本地模式另有适用范围。,P0,授权、费用或不可逆操作（密钥）,部署、账号与秘密分发,,
+4 P0逐条复核,E0438,desktop/sidecars/product-detail/README.desktop.md,84,保留未完全覆盖的约束,desktop/sidecars/product-detail/app/ai_refine_v2/pipeline_runner.py:1;desktop/sidecars/product-detail/app/tests/test_desktop_paid_ai_safety.py:212;desktop/sidecars/product-detail/app/ai_image_apimart.py:678,浏览器验到确认前零次购买、确认后仅一次提交；该替身不验证最终张数、报价及预算结算。,P0,授权、费用或不可逆操作（付费）,详情图付费精修与回执,,
+4 P0逐条复核,E0439,desktop/sidecars/product-detail/README.desktop.md,85,保留接口或使用说明,desktop/sidecars/product-detail/app/ai_refine_v2/pipeline_runner.py:1;desktop/sidecars/product-detail/app/tests/test_desktop_paid_ai_safety.py:212;desktop/sidecars/product-detail/app/ai_image_apimart.py:678,单任务账本覆盖落盘、失败关闭、任务恢复及重启；保留用户恢复操作说明。,P0,授权、费用或不可逆操作（付费）,详情图付费精修与回执,,
+4 P0逐条复核,E0444,desktop/sidecars/product-detail/README.desktop.md,86,保留未完全覆盖的约束,desktop/sidecars/product-detail/app/tests/test_desktop_apimart_adapter.py:300;desktop/sidecars/product-detail/app/ai_refine_v2/pipeline_runner.py:1;desktop/sidecars/product-detail/app/tests/test_desktop_paid_ai_safety.py:212;desktop/sidecars/product-detail/app/ai_image_apimart.py:678,原任务仅按相同 ID 查询且不再次 POST；下载已生成图片失败后的全部 UI 恢复路径超出轮询用例。,P0,授权、费用或不可逆操作（计费）,详情图付费精修与回执,,
+4 P0逐条复核,E0447,desktop/sidecars/product-detail/README.desktop.md,87,保留未完全覆盖的约束,desktop/sidecars/product-detail/app/tests/test_desktop_apimart_adapter.py:137;desktop/sidecars/product-detail/app/ai_refine_v2/pipeline_runner.py:1;desktop/sidecars/product-detail/app/tests/test_desktop_paid_ai_safety.py:212;desktop/sidecars/product-detail/app/ai_image_apimart.py:678,上传失败不会进入图片生成；旧策划和付费回执的恢复由账本覆盖，不能由上传用例推出全部策划调用。,P0,授权、费用或不可逆操作（付费）,详情图付费精修与回执,,
+4 P0逐条复核,E0448,desktop/sidecars/product-detail/README.desktop.md,87,保留接口或使用说明,desktop/sidecars/product-detail/app/tests/test_desktop_apimart_adapter.py:212;desktop/sidecars/product-detail/app/ai_refine_v2/pipeline_runner.py:1;desktop/sidecars/product-detail/app/tests/test_desktop_paid_ai_safety.py:212;desktop/sidecars/product-detail/app/ai_image_apimart.py:678,区分读取重试、可信未发送和结果未知；模拟 503/连接断开后重复 GET 同一任务，未知 POST 不购买第二次。,P0,授权、费用或不可逆操作（付费）,详情图付费精修与回执,,
+4 P0逐条复核,E0475,desktop/sidecars/product-detail/app/.claude/agents/ai-image-debugger.md,17,保留未完全覆盖的约束,desktop/sidecars/product-detail/app/desktop_entry.py:472;desktop/sidecars/product-detail/app/tests/test_desktop_sidecar_contract.py:464;desktop/src/main/product-detail-ai-settings.self_check.cjs:109;server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,生产桌面由主进程提供运行配置，旧客户端传 Key 接口是否在所有部署形态禁用超出当前桌面样例。,P0,授权、费用或不可逆操作（密钥）,部署、账号与秘密分发,,
+4 P0逐条复核,E0536,desktop/sidecars/product-detail/app/README.md,78,保留人工判断,server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,复制 .env 属于来源项目独立部署步骤；嵌入桌面使用网关，保留来源说明供独立部署人员选用。,P0,授权、费用或不可逆操作（密钥）,部署、账号与秘密分发,,
+4 P0逐条复核,E1007,desktop/src/main/skills/cleaning-video-director/SKILL.md,18,保留人工判断,desktop/src/main/product-video-service.cjs:1;desktop/src/main/product-video.self_check.cjs:146,产品片按计划估价并提交；所给展示是否足以让用户同意、授权是否涵盖该片由人判断。,P0,授权、费用或不可逆操作（付费）,视频制作、报价与素材,,
+4 P0逐条复核,E1038,docs/AI_VIDEO_MODULE_RESEARCH.md,180,保留人工判断,desktop/src/main/reference-human.self_check.cjs:201;desktop/src/main/product-video-service.cjs:1;desktop/src/main/product-video.self_check.cjs:146,录入同意状态可校验，真人形象和音色权属以及同意的有效性不能靠勾选框证实。,P0,授权、费用或不可逆操作（授权）,视频制作、报价与素材,,
+4 P0逐条复核,E1043,docs/AI_VIDEO_MODULE_RESEARCH.md,220,保留历史记录,desktop/src/main/product-detail-ai-settings.self_check.cjs:230;server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,此为旧方案的密钥页设计；当前桌面实现在另一入口管理凭据，保留有日期的研究原文。,P0,授权、费用或不可逆操作（密钥）,部署、账号与秘密分发,,
+4 P0逐条复核,E1045,docs/AI_VIDEO_MODULE_RESEARCH.md,221,保留人工判断,desktop/scripts/publish-cloud-release.cjs:39;desktop/scripts/check-clean-runtime.cjs:1;.github/workflows/ci.yml:1,dry-run 可覆盖生成前状态；扩展自检是否触发真实供应商取决于运行配置和调用目标。,P0,授权、费用或不可逆操作（授权）,发布签名、频道与现场验收,,
+4 P0逐条复核,E1050,docs/AI_VIDEO_MODULE_RESEARCH.md,223,保留人工判断,server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,安装目录扫描覆盖已知文件；新命名的客户素材、成片及导出的包须按实际内容检查。,P0,授权、费用或不可逆操作（密钥）,部署、账号与秘密分发,,
+4 P0逐条复核,E1052,docs/AI_VIDEO_MODULE_RESEARCH.md,229,保留历史记录,desktop/src/main/product-video.self_check.cjs:146;desktop/scripts/publish-cloud-release.cjs:39;desktop/scripts/check-clean-runtime.cjs:1;.github/workflows/ci.yml:1,旧研究里的一条 480p 付费样片是当时验收门槛；当前本地源码检查没有执行这项实测。,P0,授权、费用或不可逆操作（密钥）,发布签名、频道与现场验收,,
+4 P0逐条复核,E1088,docs/NARRATED_BATCH_ACCEPTANCE.md,27,保留未完全覆盖的约束,desktop/src/main/narrated-batch-ipc.self_check.cjs:147;server/provider-gateway/test_service.py:92;desktop/src/main/product-video-service.cjs:1;desktop/src/main/product-video.self_check.cjs:146,已完成作品与未知操作回执分别走内容引擎和网关；回执不重买的样例不等价于所有批次作品保全。,P0,授权、费用或不可逆操作（重复扣）,视频制作、报价与素材,,
+4 P0逐条复核,E1235,docs/SPEC-口号统一-静默更新-账号中心-一键分发-关键词获客-养号.md,116,保留历史记录,desktop/src/main/wechat-workflow.cjs:1;desktop/src/main/wechat-workflow.self_check.cjs:1,来源规格针对特定获客功能；其他模块的读取实现不能作为该功能操作的验收，保留范围语义。,P0,授权、费用或不可逆操作（密钥）,微信与私信动作,,
+4 P0逐条复核,E1266,docs/ai-huoke-2/product-detail-source-baseline.md,40,保留未完全覆盖的约束,desktop/sidecars/product-detail/app/ai_refine_v2/pipeline_runner.py:1;desktop/sidecars/product-detail/app/tests/test_desktop_paid_ai_safety.py:212;desktop/sidecars/product-detail/app/ai_image_apimart.py:678,与 E0423 共用工作台和账本回归；未给所有页面操作提供网络级零购买断言。,P0,授权、费用或不可逆操作（付费）,详情图付费精修与回执,,
+4 P0逐条复核,E1267,docs/ai-huoke-2/product-detail-source-baseline.md,40,保留人工判断,desktop/sidecars/product-detail/app/tests/test_desktop_paid_ai_safety.py:14;desktop/sidecars/product-detail/app/ai_refine_v2/pipeline_runner.py:1;desktop/sidecars/product-detail/app/tests/test_desktop_paid_ai_safety.py:212;desktop/sidecars/product-detail/app/ai_image_apimart.py:678,旧方案的二次确认与当下恢复原任务免确认需按动作区分；真实费用和用户是否知情仍需核对。,P0,授权、费用或不可逆操作（付费）,详情图付费精修与回执,,
+4 P0逐条复核,E1270,docs/ai-huoke-2/product-detail-source-baseline.md,50,保留人工判断,desktop/sidecars/product-detail/source-snapshot.json:1;desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,来源冻结文件可通过摘要核对；客户图与敏感业务原文需按交付范围核实。,P0,授权、费用或不可逆操作（密钥）,更新、数据保全与历史制品,,
+4 P0逐条复核,E1285,docs/ai-huoke-2/product-detail-source-baseline.md,74,保留未完全覆盖的约束,desktop/vite.config.ts:1;desktop/src/main/product-detail-ipc.self_check.cjs:1;desktop/sidecars/product-detail/app/tests/test_desktop_sidecar_contract.py:537,与 E0141 共用沙箱和调用边界检查；来源方案的安全要求继续保留。,P0,授权、费用或不可逆操作（密钥）,工作台沙箱与 IPC,,
+4 P0逐条复核,E1290,docs/ai-huoke-2/product-detail-source-baseline.md,78,保留人工判断,desktop/src/main/product-video-service.cjs:1;desktop/src/main/product-video.self_check.cjs:146,入库需用户确认授权和来源；任务内保存产品图片与登记到跨模块素材仓库是不同操作。,P0,授权、费用或不可逆操作（授权）,视频制作、报价与素材,,
+4 P0逐条复核,E1347,docs/design/login-surface.md,5,保留未完全覆盖的约束,desktop/src/renderer/LoginScreen.tsx:314;desktop/src/main/license-auth-ipc.self_check.cjs:1,源码为原生 input/button；窗口控制、焦点和无障碍体验仍以实际窗口为准。,P0,授权、费用或不可逆操作（授权）,授权登录窗口,,
+4 P0逐条复核,E1348,docs/design/login-surface.md,6,保留人工判断,desktop/src/renderer/LoginScreen.tsx:314;desktop/src/main/license-auth-ipc.self_check.cjs:1,已存授权、更换、显隐和提交均可定位到表单；真实 Windows 用户下的可用性和错误反馈呈现需体验验证。,P0,授权、费用或不可逆操作（授权）,授权登录窗口,,
+4 P0逐条复核,E1349,docs/design/login-surface.md,6,保留历史记录,desktop/src/renderer/LoginScreen.tsx:314;desktop/src/main/license-auth-ipc.self_check.cjs:1,旧设计限定当次修改范围；保留其上下文，不能把它延伸成未来禁止修改授权接口的规则。,P0,授权、费用或不可逆操作（授权）,授权登录窗口,,
+4 P0逐条复核,E1436,docs/failure-evidence.md,5,保留人工判断,desktop/src/main/diagnostics.self_check.cjs:1;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,诊断器过滤常见凭据；什么业务正文属于本次内部排障许可需结合授权。,P0,授权、费用或不可逆操作（私钥）,客户反馈与诊断,,
+4 P0逐条复核,E1450,docs/failure-evidence.md,11,保留人工判断,desktop/rpa/active_touch/wechat_auto_reply_driver.self_check.cjs:1;desktop/src/main/wechat-workflow.cjs:1;desktop/src/main/wechat-workflow.self_check.cjs:1,身份核验和未知结果停止重发在模拟链路有断言；现场会话是否为获准联系人需核实。,P0,授权、费用或不可逆操作（补发）,微信与私信动作,,
+4 P0逐条复核,E1529,docs/handoff/README.md,42,保留人工判断,desktop/src/main/wechat-workflow.cjs:1;desktop/src/main/wechat-workflow.self_check.cjs:1,核心保护可由自检约束当前行为；新实现和测试是否等价、旧测试是否可移除需代码审查。,P0,授权、费用或不可逆操作（补发）,微信与私信动作,,
+4 P0逐条复核,E1533,docs/internal-release.md,3,保留人工判断,desktop/scripts/publish-cloud-release.cjs:39;desktop/scripts/check-clean-runtime.cjs:1;.github/workflows/ci.yml:1,本地签名及 SSH 上传分别用本机密钥路径；另行上传的附件和构建机保管须现场核对。,P0,授权、费用或不可逆操作（私钥）,发布签名、频道与现场验收,,
+4 P0逐条复核,E1546,docs/internal-release.md,13,保留人工判断,server/provider-gateway/test_material_search.py:8;desktop/scripts/publish-cloud-release.cjs:39;desktop/scripts/check-clean-runtime.cjs:1;.github/workflows/ci.yml:1,发布按频道授权，素材搜索另有默认关闭测试；实际正式频道和付费开关属于生产状态。,P0,授权、费用或不可逆操作（付费）,发布签名、频道与现场验收,,
+4 P0逐条复核,E1551,docs/internal-release.md,16,保留未完全覆盖的约束,desktop/scripts/publish-cloud-release.cjs:39;desktop/scripts/check-clean-runtime.cjs:1;.github/workflows/ci.yml:1,工作流入口可检查，真实微信、供应商和发布动作还取决于传递给子程序的环境；保留 CI 边界。,P0,授权、费用或不可逆操作（付费）,发布签名、频道与现场验收,,
+4 P0逐条复核,E1585,docs/internal-release.md,27,保留人工判断,desktop/build/release-sop.example.json:1;server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,禁止把密钥加入发布配置示例；本机未跟踪配置的内容及未知格式秘密需要操作者判断。,P0,授权、费用或不可逆操作（密钥）,部署、账号与秘密分发,,
+4 P0逐条复核,E1654,docs/internal-release.md,77,保留人工判断,desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,要求按业务行差异验收 SQLite 副本；样本哪些表与字段允许自然变化需要业务人员判断。,P0,授权、费用或不可逆操作（数据丢失）,更新、数据保全与历史制品,,
+4 P0逐条复核,E1655,docs/internal-release.md,77,保留人工判断,desktop/src/main/storage-reclaim.self_check.cjs:36;desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,已登记的制品引用受保护；任意目录里的原素材、唯一回执和授权数据须由归属方认定。,P0,授权、费用或不可逆操作（授权）,更新、数据保全与历史制品,,
+4 P0逐条复核,E1733,docs/keyword-video-first-iteration.md,35,保留接口或使用说明,desktop/src/main/keyword-acquisition.self_check.cjs:51;desktop/src/main/wechat-workflow.cjs:1;desktop/src/main/wechat-workflow.self_check.cjs:1,精准获客模拟发送一次后重启仍保留未知态，发送计数维持一次；不涉及外站真实回执。,P0,授权、费用或不可逆操作（补发）,微信与私信动作,,
+4 P0逐条复核,E1813,docs/testing/wechat-1.1.16.md,8,保留人工判断,desktop/src/main/wechat-workflow.cjs:1;desktop/src/main/wechat-workflow.self_check.cjs:1,授权测试联系人、未读状态与手动操作属于真实微信场景；本地回放不替代现场步骤。,P0,授权、费用或不可逆操作（授权）,微信与私信动作,,
+4 P0逐条复核,E1822,docs/tutorial-upload.md,14,保留人工判断,desktop/scripts/open-maintenance-admin.cjs:8;desktop/src/main/tutorials.self_check.cjs:70,SSH 隧道使用本机身份；管理员是否把私钥上传到其他页面不在桌面程序观测范围。,P0,授权、费用或不可逆操作（密钥）,教程后台、客户端播放,,
+4 P0逐条复核,E1844,docs/tutorial-upload.md,29,保留未完全覆盖的约束,desktop/src/main/tutorials-ipc.cjs:1;desktop/scripts/open-maintenance-admin.cjs:8;desktop/src/main/tutorials.self_check.cjs:70,坏文件不会创建播放 URL，IPC 仅交付受控预览结果；未穷举 renderer 所有间接渠道。,P0,授权、费用或不可逆操作（密钥）,教程后台、客户端播放,,
+4 P0逐条复核,E1854,docs/update-compatibility.md,17,保留历史记录,desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,旧版本升级成功和回滚窗口响应是历史实装观察，本轮未重装该候选。,P0,授权、费用或不可逆操作（授权）,更新、数据保全与历史制品,,
+4 P0逐条复核,E1868,docs/update-compatibility.md,58,保留人工判断,desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,助手绑定安装根和作业标识；旧助手实际加载了哪段修复及备份失败后是否改动客户目录要用匹配旧包回归。,P0,授权、费用或不可逆操作（授权）,更新、数据保全与历史制品,,
+4 P0逐条复核,E1883,docs/update-compatibility.md,70,保留历史记录,desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,此项为旧控制器与测试签名的特定组合；保留历史证据，当前源码无法证明该组旧包仍可安装。,P0,授权、费用或不可逆操作（密钥）,更新、数据保全与历史制品,,
+4 P0逐条复核,E1908,docs/update-compatibility.md,97,保留历史记录,desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,保留特定提交的已安装 UI 证据索引；本轮没有重放旧版本界面。,P0,授权、费用或不可逆操作（授权）,更新、数据保全与历史制品,,
+4 P0逐条复核,E1909,docs/update-compatibility.md,97,保留历史记录,desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,保留原授权、任务、回执及数据库比对的旧产物索引；不能替代本次升级样本。,P0,授权、费用或不可逆操作（授权）,更新、数据保全与历史制品,,
+4 P0逐条复核,E1932,docs/update-compatibility.md,134,保留历史记录,docs/update-compatibility.md:97;desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,旧安装版预装视频、输入保留等是现场观察；本轮本地测试没有重新执行该安装回合。,P0,授权、费用或不可逆操作（授权）,更新、数据保全与历史制品,,
+4 P0逐条复核,E1933,docs/update-compatibility.md,138,保留人工判断,desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,每次实装需对应版本、提交、文件摘要和实际中断样例；失败恢复是否可接受需根据当次故障判断。,P0,授权、费用或不可逆操作（授权）,更新、数据保全与历史制品,,
+4 P0逐条复核,E1968,docs/video-production-acceptance.md,9,保留人工判断,desktop/sidecars/content-engine/content_engine/assets/music-catalog-policy.v1.json:1;docs/video-production-acceptance.md:12;desktop/src/main/product-video-service.cjs:1;desktop/src/main/product-video.self_check.cjs:146,具体音乐许可要求、署名文本和最终发布物须逐曲核对；源码只记录使用了哪些制作流程。,P0,授权、费用或不可逆操作（授权）,视频制作、报价与素材,,
+4 P0逐条复核,E2009,docs/video-quality-480p.md,5,保留未完全覆盖的约束,desktop/src/main/product-video-service.cjs:1;desktop/src/main/product-video.self_check.cjs:146,新老管线报价分支及未知回执已覆盖，旧社媒短片是否保留全部原始分辨率不能由产品片样本推断。,P0,授权、费用或不可逆操作（付费）,视频制作、报价与素材,,
+4 P0逐条复核,E2022,server/maintenance/README.md,19,保留未完全覆盖的约束,server/maintenance/test_service.py:131;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,此句适用于结构化自动上报；带授权的反馈截图走独立入口，不可套用到所有反馈。,P0,授权、费用或不可逆操作（密钥）,客户反馈与诊断,,
+4 P0逐条复核,E2030,server/maintenance/README.md,21,保留接口或使用说明,desktop/src/main/feedback.self_check.cjs:57;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,客户端回执令牌不出现在渲染状态和明文状态文件，重启沿用同一个请求快照；Windows 用户保护依赖系统加密。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E2042,server/maintenance/README.md,29,保留未完全覆盖的约束,desktop/src/main/diagnostics.self_check.cjs:1;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,客户端诊断脱敏样例验证已知路径和凭据；自由文本中未识别的新格式仍可能出现。,P0,授权、费用或不可逆操作（密钥）,客户反馈与诊断,,
+4 P0逐条复核,E2060,server/maintenance/README.md,40,保留接口或使用说明,server/maintenance/test_nicknames.py:34;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,昵称占用、解除及管理/公开视图共用昵称测试；保留管理接口参数供运维查阅。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E2071,server/maintenance/README.md,52,保留人工判断,desktop/scripts/open-maintenance-admin.cjs:8;desktop/scripts/publish-cloud-release.cjs:39;desktop/scripts/check-clean-runtime.cjs:1;.github/workflows/ci.yml:1,管理入口使用本地 ssh 客户端，是否另有私钥副本不能从命令推断。,P0,授权、费用或不可逆操作（私钥）,发布签名、频道与现场验收,,
+4 P0逐条复核,E2077,server/maintenance/README.md,58,保留人工判断,server/maintenance/test_service.py:204;desktop/scripts/publish-cloud-release.cjs:39;desktop/scripts/check-clean-runtime.cjs:1;.github/workflows/ci.yml:1,本机管理入口及后台授权反例覆盖测试版客户端无管理权限；管理密钥保管需另行确认。,P0,授权、费用或不可逆操作（私钥）,发布签名、频道与现场验收,,
+4 P0逐条复核,E2079,server/maintenance/README.md,62,保留接口或使用说明,server/maintenance/feedback.py:73;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,回环请求经 validate_feedback 创建私有反馈，保留接口调用约定。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E2080,server/maintenance/README.md,62,保留接口或使用说明,server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,同一请求复用回执；更换正文或回执凭据均返回 409，复用同一回环用例。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E2082,server/maintenance/README.md,63,保留接口或使用说明,server/maintenance/feedback.py:393;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,同一 HTTP 用例验证 0、100、101 项及错误凭据；批量项的 ID 去重仅用于查询数据库。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E2086,server/maintenance/README.md,64,保留接口或使用说明,server/maintenance/feedback.py:306;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,公开列表只返回允许字段，私密项与作者撤回后不可见；不约束后台私有详情。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E2091,server/maintenance/README.md,66,保留接口或使用说明,server/maintenance/feedback.py:291;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,作者凭据匹配后撤回；错凭据被拒绝，保留对客户端的接口合同。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E2094,server/maintenance/README.md,67,保留接口或使用说明,server/maintenance/feedback.py:410;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,管理查询 SQL 每页限制 100 条；授权后台结果排除回执令牌，仅返回有效诊断。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E2108,server/maintenance/README.md,74,保留接口或使用说明,server/maintenance/feedback.py:235;server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,服务端对凭据取 SHA-256 并比较摘要；回环测试检查数据库不含明文。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E2109,server/maintenance/README.md,74,保留接口或使用说明,server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,过期诊断已在同一回环流程验证，原正文、状态与幂等重试仍可用；只涵盖反馈记录。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E2116,server/maintenance/README.md,78,保留未完全覆盖的约束,server/maintenance/test_components.py:1;desktop/scripts/update-assistant/job-admission.cjs:23;desktop/scripts/artifact-retention.self_check.cjs:1,发布入口检查制品和构建提交；客户端验双签与服务端清单绑定属于另一条路径，不能仅凭本地签名检查确认。,P0,授权、费用或不可逆操作（密钥）,更新、数据保全与历史制品,,
+4 P0逐条复核,E2130,server/maintenance/README.md,86,保留历史记录,server/maintenance/feedback.py:233;server/maintenance/test_service.py:204,保留早期本机验收记录；本轮重跑相同回环入口，只能给当前提交补证。,P0,授权、费用或不可逆操作（凭据）,客户反馈与诊断,,
+4 P0逐条复核,E2139,server/maintenance/README.md,93,保留人工判断,desktop/scripts/publish-cloud-release.cjs:39;desktop/scripts/check-clean-runtime.cjs:1;.github/workflows/ci.yml:1,客户端本地签名、服务器承接签名产物；仓库外的密钥流转仍需人工保管。,P0,授权、费用或不可逆操作（私钥）,发布签名、频道与现场验收,,
+4 P0逐条复核,E2146,server/provider-gateway/README.md,9,保留接口或使用说明,server/provider-gateway/service.py:775;server/provider-gateway/test_service.py:540,无会话的 health 请求返回服务与超时数据；不据此判断真实供应商可计费能力。,P0,授权、费用或不可逆操作（授权）,网关健康与专用出站,,
+4 P0逐条复核,E2148,server/provider-gateway/README.md,11,保留接口或使用说明,server/provider-gateway/service.py:734;server/provider-gateway/test_service.py:550;server/provider-gateway/test_service.py:570;server/provider-gateway/service.py:775;server/provider-gateway/test_service.py:540,定时参数默认 300 秒，专用节点与无密钥请求均有行为样例；未等待真实节点五分钟。,P0,授权、费用或不可逆操作（密钥）,网关健康与专用出站,,
+4 P0逐条复核,E2150,server/provider-gateway/README.md,13,保留未完全覆盖的约束,server/provider-gateway/service.py:775;server/provider-gateway/test_service.py:540,健康读取展示已有探测结果；协议未提交生成任务，真实供应商账单仍取决于其计费方式。,P0,授权、费用或不可逆操作（计费）,网关健康与专用出站,,
+4 P0逐条复核,E2159,server/provider-gateway/README.md,19,保留接口或使用说明,server/provider-gateway/test_service.py:170;server/provider-gateway/service.py:468;desktop/src/main/provider-gateway-client.self_check.cjs:201,会话入口消费授权信息并返回令牌；离线用替身验证授权主体和未授权请求，保留协议文档。,P0,授权、费用或不可逆操作（授权）,网关会话与语音能力,,
+4 P0逐条复核,E2161,server/provider-gateway/README.md,20,保留未完全覆盖的约束,server/provider-gateway/test_service.py:170;server/provider-gateway/service.py:468;desktop/src/main/provider-gateway-client.self_check.cjs:201,入口仅在内存处理授权码；凭据脱敏测试涵盖已知返回值，不能保证部署层所有代理日志。,P0,授权、费用或不可逆操作（授权）,网关会话与语音能力,,
+4 P0逐条复核,E2162,server/provider-gateway/README.md,21,修正失效原句,server/provider-gateway/service.py:608;server/provider-gateway/test_service.py:92;server/provider-gateway/service.py:468;server/provider-gateway/test_service.py:170;desktop/src/main/provider-gateway-client.self_check.cjs:201,会话恢复按令牌摘要查询有效期和主体；数据库还存安装标识，修正文中字段范围。,P0,授权、费用或不可逆操作（授权）,网关会话与语音能力,,
+4 P0逐条复核,E2172,server/provider-gateway/README.md,31,保留接口或使用说明,server/provider-gateway/service.py:2252;server/provider-gateway/test_digital_human_routes.py:41,两个主体用同组标识查询得到隔离结果；带组和无参数列表共用同一注册夹具。,P0,授权、费用或不可逆操作（授权）,人物素材登记与查询,,
+4 P0逐条复核,E2174,server/provider-gateway/README.md,33,修正失效原句,server/provider-gateway/service.py:2252;server/provider-gateway/test_digital_human_routes.py:41,改正“仅允许定向查询”；同一回归验证无参数列表也按主体过滤，错组或非法登记数据拒绝。,P0,授权、费用或不可逆操作（授权）,人物素材登记与查询,,
+4 P0逐条复核,E2177,server/provider-gateway/README.md,37,保留接口或使用说明,server/provider-gateway/install.sh:62;server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,systemd 使用 EnvironmentFile 且安装阶段设置权限；未读取实际生产环境文件。,P0,授权、费用或不可逆操作（凭据）,部署、账号与秘密分发,,
+4 P0逐条复核,E2180,server/provider-gateway/README.md,40,保留人工判断,server/provider-gateway/test_service.py:373;server/provider-gateway/service.py:775;server/provider-gateway/test_service.py:540,域名校验能拒绝非官方目标；给定 Key 是否属于某个业务空间需凭控制台信息确定。,P0,授权、费用或不可逆操作（密钥）,网关健康与专用出站,,
+4 P0逐条复核,E2182,server/provider-gateway/README.md,41,保留人工判断,server/provider-gateway/install.sh:51;server/provider-gateway/test_service.py:245;desktop/scripts/build-portable-release.cjs:260,构建物扫描能拦截已知敏感文件；合法工作区地址是否获准随某版本分发须按客户范围判定。,P0,授权、费用或不可逆操作（密钥）,部署、账号与秘密分发,,
+4 P0逐条复核,E2197,server/provider-gateway/README.md,59,保留接口或使用说明,server/provider-gateway/service.py:237;server/provider-gateway/test_service.py:443;server/provider-gateway/service.py:775;server/provider-gateway/test_service.py:540,代理配置解析只接受规定协议，坏配置错误不回显地址；服务器配置保管另见 E0050。,P0,授权、费用或不可逆操作（凭据）,网关健康与专用出站,,
+4 P0逐条复核,E2208,server/provider-gateway/README.md,76,保留接口或使用说明,server/provider-gateway/test_service.py:485;server/provider-gateway/service.py:468;server/provider-gateway/test_service.py:170;desktop/src/main/provider-gateway-client.self_check.cjs:201,通用火山 Key 不能启用语音的负例与 E0041 共用；保留服务器环境字段说明。,P0,授权、费用或不可逆操作（凭据）,网关会话与语音能力,,
+4 P0逐条复核,E2230,server/provider-gateway/README.md,95,修正失效原句,server/provider-gateway/service.py:2560;server/provider-gateway/test_narration_script_routes.py:274,删除过时的“未配置周期即拒绝”；滚动 24 小时按主体计算服务端上限，客户端覆盖被拒绝。,P0,授权、费用或不可逆操作（付费）,网关写稿额度,,
+4 P0逐条复核,E2258,server/provider-gateway/README.md,121,保留接口或使用说明,server/provider-gateway/service.py:832;server/provider-gateway/test_service.py:185,公开价格上游不携带会话或供应商授权头；客户端访问网关仍需有效会话。,P0,授权、费用或不可逆操作（凭据）,供应商公开报价,,
+4 P0逐条复核,E2261,server/provider-gateway/README.md,123,保留未完全覆盖的约束,server/provider-gateway/test_service.py:226;desktop/src/main/product-video-service.cjs:1;desktop/src/main/product-video.self_check.cjs:146,价格接口失败与旧模型价格不适用分别有反例；保留任务且所有调用端均不自动消费旧价需按管线核对。,P0,授权、费用或不可逆操作（付费）,视频制作、报价与素材,,
 2 待定位计划,E0009,.claude/skills/release-internal/SKILL.md,18,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P1,发布、故障恢复或状态一致性（失败）,构建与发布,0.75,2
 2 待定位计划,E0010,.claude/skills/release-internal/SKILL.md,18,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P1,发布、故障恢复或状态一致性（重试）,构建与发布,0.75,2
 2 待定位计划,E0012,.claude/skills/release-internal/SKILL.md,20,排期定位并验证,,从原文所在模块追踪实际入口；用满足该条及违反该条的样例核对，记录可替代的范围。,P1,发布、故障恢复或状态一致性（发布）,构建与发布,0.75,2

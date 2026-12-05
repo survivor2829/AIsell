@@ -418,47 +418,23 @@ def test_poll_recovers_from_transient_connection_failure_on_same_task(monkeypatc
     ]
 
 
-def test_repeated_poll_connection_failure_is_outcome_unknown_without_resubmit(monkeypatch):
+@pytest.mark.parametrize("status_code", [None, 429, 503])
+def test_poll_errors_stop_at_the_configured_limit_without_resubmitting(monkeypatch, status_code):
     calls = []
+    task_id = "task-uncertain-1"
+    monkeypatch.setattr(adapter, "_MAX_CONSECUTIVE_POLL_ERRORS", 3)
 
     def fail_get(url, api_key, timeout=30):
         calls.append(url)
-        raise ConnectionError("synthetic disconnect")
+        if status_code is None:
+            raise ConnectionError("synthetic disconnect")
+        raise urllib.error.HTTPError(url, status_code, "synthetic response", None, None)
 
     monkeypatch.setattr(adapter, "_http_get_json", fail_get)
     with pytest.raises(adapter.APIMartOutcomeUnknown) as caught:
-        adapter.poll_image_task("task-uncertain-1", "secret")
-    assert caught.value.task_id == "task-uncertain-1"
-    assert calls == [
-        "https://provider.invalid/v1/tasks/task-uncertain-1?language=en",
-        "https://provider.invalid/v1/tasks/task-uncertain-1?language=en",
-        "https://provider.invalid/v1/tasks/task-uncertain-1?language=en",
-    ]
-
-
-@pytest.mark.parametrize("status_code", [429, 503])
-def test_repeated_poll_http_error_stops_after_three_gets(monkeypatch, status_code):
-    calls = []
-
-    def fail_get(url, api_key, timeout=30):
-        calls.append(url)
-        raise urllib.error.HTTPError(
-            url,
-            status_code,
-            "synthetic provider response",
-            hdrs=None,
-            fp=None,
-        )
-
-    monkeypatch.setattr(adapter, "_http_get_json", fail_get)
-    with pytest.raises(adapter.APIMartOutcomeUnknown) as caught:
-        adapter.poll_image_task("task-http-error-1", "secret")
-    assert caught.value.task_id == "task-http-error-1"
-    assert calls == [
-        "https://provider.invalid/v1/tasks/task-http-error-1?language=en",
-        "https://provider.invalid/v1/tasks/task-http-error-1?language=en",
-        "https://provider.invalid/v1/tasks/task-http-error-1?language=en",
-    ]
+        adapter.poll_image_task(task_id, "secret")
+    assert caught.value.task_id == task_id
+    assert calls == [f"https://provider.invalid/v1/tasks/{task_id}?language=en"] * 3
 
 
 @pytest.mark.parametrize(

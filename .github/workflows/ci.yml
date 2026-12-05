@@ -288,6 +288,11 @@ jobs:
           python -m pytest ai_refine_v2/tests -q
       - name: Install isolated E2E browser
         run: python -m playwright install chromium
+      - name: Product detail paid recovery and sidecar contracts
+        working-directory: desktop/sidecars/product-detail/app
+        run: >-
+          python -m pytest -q tests/test_desktop_paid_ai_safety.py
+          tests/test_desktop_apimart_adapter.py tests/test_desktop_sidecar_contract.py
       - name: Product detail local E2E
         working-directory: desktop
         run: |
@@ -295,6 +300,9 @@ jobs:
           $env:XIAOXI_PRODUCT_DETAIL_BROWSER_PATH = python -c "from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()"
           if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve E2E Chromium' }
           node scripts/product-detail-local-e2e.cjs --cleanup-on-success
+      - name: Gateway sessions, avatar isolation and script quota
+        working-directory: server/provider-gateway
+        run: python -m unittest test_service test_digital_human_routes test_narration_script_routes
       - name: Official video gateway protocol
         working-directory: server/provider-gateway
         run: python -m unittest discover -s . -p 'test_bailian_video_routes.py'

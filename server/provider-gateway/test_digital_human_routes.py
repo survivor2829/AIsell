@@ -93,6 +93,11 @@ class DigitalHumanRoutesTest(unittest.TestCase):
         request = urllib.request.Request(self.origin + "/v1/provider-gateway/apimart/seedance2/private-avatar/assets?group=" + task_group, headers={"Authorization": f"Bearer {other_token}"})
         with urllib.request.urlopen(request) as response:
             self.assertEqual(json.load(response)["data"]["items"], [])
+        for session_token, expected_names in ((headers["Authorization"], ["my_avatar"]), ("Bearer " + other_token, [])):
+            request = urllib.request.Request(self.origin + "/v1/provider-gateway/apimart/seedance2/private-avatar/assets",
+                                             headers={"Authorization": session_token})
+            with urllib.request.urlopen(request) as response:
+                self.assertEqual([item["name"] for item in json.load(response)["data"]["items"]], expected_names)
         calls = len(self.upstream_requests)
         for suffix, expected in (("videos/generations", 405), ("videos/generations?url=https://example.com", 400), ("seedance2/private-avatar/groups", 404), ("seedance2/private-avatar/assets?group=other_customer", 400)):
             request = urllib.request.Request(self.origin + "/v1/provider-gateway/apimart/" + suffix, headers=headers)
