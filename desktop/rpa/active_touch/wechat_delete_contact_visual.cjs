@@ -827,7 +827,7 @@ if ($script:trackSymbolConfirm) {
     elseif (-not $dialog -and $script:symbolConfirmWindow) { 'recurred' }
     else { 'inconclusive' }
   if ($confirmResult.symbol_confirm -eq 'recurred' -and @(Get-Popups) -contains $script:symbolConfirmWindow) {
-    Save-DeleteFrame "confirm_unread" @{ reason = "symbol_name_unread" }
+    Save-DeleteFrame "confirm_unread" @{ confirm_observation = "symbol_name_unread" }
     $script:stopFrameSaved = $true
   }
 }
