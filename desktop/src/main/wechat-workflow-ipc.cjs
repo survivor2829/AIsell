@@ -1,13 +1,13 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createWechatWorkflowController, workflowFailureReason } = require("./wechat-workflow.cjs");
-const { SPRITE_WINDOW, insideWechatAutomationArea, spriteCoversWechat, spriteGround, spritePosition, spriteWalkRange, spriteDockX, spriteDockSide, spritePetSpan } = require("./floating-progress-window.cjs");
+const { SPRITE_WINDOW, insideWechatAutomationArea, spriteOverlapsWechat, spriteFitsOutsideWechat, spriteSafePosition, spriteGround, spritePosition, spriteWalkRange, spriteDockX, spriteDockSide, spritePetSpan } = require("./floating-progress-window.cjs");
 const SPRITE_PET_LEFT = spritePetSpan(0).left;
 // Where the automation puts WeChat's main window (wechat_window_driver.cjs WECHAT_RPA_WINDOW_LAYOUTS.main, logical pixels).
 const WECHAT_AUTOMATION_AREA = require("../../rpa/active_touch/wechat_window_driver.cjs").WECHAT_RPA_WINDOW_LAYOUTS.main;
 
 function registerWechatWorkflowIpc(options) {
-  const { ipcMain, BrowserWindow, screen, Menu } = options.electron || require("electron");
+  const { ipcMain, BrowserWindow, screen, Menu, Tray } = options.electron || require("electron");
   const consumedClicks = new Set();
   let floatingWindow = null;
   let floatingLoad = null;
@@ -15,6 +15,8 @@ function registerWechatWorkflowIpc(options) {
   let contactSync = null;
   let readContactProgress = null;
   let disposed = false;
+  let pausePending = null, openProgressPending = null;
+  let spriteSuppressed = false, progressTray = null, progressTrayState = "", progressTrayRetryAt = 0;
   // 小玺 hidden from its right-click menu until the next launch, and the screen side it is tucked into (or null).
   let spriteHidden = false, spriteDock = null;
   // Where 小玺 was before tucking away from WeChat for a task, and whether the yield guard (not the
@@ -37,6 +39,7 @@ function registerWechatWorkflowIpc(options) {
       },
       tasks: state.tasks.map((task) => task.id === current?.id && moments ? { ...task, progress: moments } : task),
       momentsProgress: moments || null,
+      progressInTaskbar: spriteSuppressed,
       spacePauseReady: Boolean(spaceHotkey.ready?.()),
       // A moments job the workflow is running already shows as the workflow's own task.
       external: [...external.values()].filter((item) => !(state.currentTaskId && item.kind === { publish: "moments-publish", interact: "moments-campaign" }[current?.type]))
@@ -80,7 +83,7 @@ function registerWechatWorkflowIpc(options) {
     options.logger?.event?.("wechat_workflow", "space_pause.requested", { phase: state.phase }, { level: "info" });
     say({ text: "收到！做完这一步就停", sub: "已经发出去的不会重发" });
     try {
-      await controller.pause("space_bar");
+      await pauseRun("space_bar");
       say({ text: "已经暂停啦", sub: "想继续时，回到软件点「启动程序」" });
     } catch (failure) {
       options.logger?.event?.("wechat_workflow", "space_pause.failed", { error: failure }, { level: "warn", code: "space_pause_failed" });
@@ -91,7 +94,10 @@ function registerWechatWorkflowIpc(options) {
   let lastSent = "";
   const broadcast = (state, { onlyChanges = false } = {}) => {
     try { syncSpaceHotkey(state); } catch { /* Pausing by keyboard is a convenience; the run never depends on it. */ }
+    if (disposed) return;
+    parkSpriteForWechat(state);
     const progress = viewState(state);
+    updateTaskbarProgress(progress);
     const text = JSON.stringify(progress);
     if (onlyChanges && text === lastSent) return;
     lastSent = text;
@@ -101,7 +107,15 @@ function registerWechatWorkflowIpc(options) {
   };
   const controller = createWechatWorkflowController({ ...options, onUpdate: broadcast });
 
-  const active = () => controller.status().enabled || controller.status().phase === "pausing" || contactSync?.running;
+  const active = (state = controller.status()) => Boolean(state.enabled || state.phase === "pausing" || pausePending || cleanupRunning || contactSync?.running);
+  function pauseRun(trigger) {
+    if (pausePending) return pausePending;
+    pausePending = Promise.resolve().then(() => controller.pause(trigger)).finally(() => {
+      pausePending = null;
+      broadcast(controller.status());
+    });
+    return pausePending;
+  }
   function showMain(intent) {
     if (["start", "history", "tasks"].includes(intent?.view)) main()?.webContents.send("wechat-workflow:navigate", { view: intent.view });
     main()?.show(); main()?.focus();
@@ -155,7 +169,8 @@ function registerWechatWorkflowIpc(options) {
         clearInterval(spriteCursorTimer); spriteCursorTimer = null;
         stopSpriteWalk();
         // A new window starts where the user last left it, not at a place saved before the task.
-        spriteParked = null; spriteYieldForced = false;
+        spriteParked = null; spriteYieldForced = false; spriteSuppressed = false;
+        clearTaskbarProgress();
       });
       // Above the taskbar and other always-on-top windows, so nothing on the desktop can hide 小玺.
       target.setAlwaysOnTop?.(true, "screen-saver");
@@ -195,14 +210,14 @@ function registerWechatWorkflowIpc(options) {
     }
     await floatingLoad;
     if (disposed || !floatingWindow || floatingWindow.isDestroyed()) throw new Error("进度悬浮窗已关闭，请重新启动应用。");
-    if (typeof floatingWindow.showInactive === "function") floatingWindow.showInactive();
-    else floatingWindow.show();
+    parkSpriteForWechat(controller.status());
+    if (!spriteSuppressed) revealSpriteWindow();
     // A WeChat run hides the main window so it does not cover WeChat; Chrome runs keep it.
     if (request?.keepMain !== true) main()?.hide();
     broadcast(controller.status());
     if (!progressTimer) {
       progressTimer = setInterval(() => {
-        if (floatingWindow && !floatingWindow.isDestroyed() && floatingWindow.isVisible()) broadcast(controller.status(), { onlyChanges: true });
+        if (floatingWindow && !floatingWindow.isDestroyed() && (floatingWindow.isVisible() || spriteSuppressed)) broadcast(controller.status(), { onlyChanges: true });
       }, 750);
       progressTimer.unref?.();
     }
@@ -210,6 +225,7 @@ function registerWechatWorkflowIpc(options) {
   }
 
   async function start() {
+    if (pausePending || openProgressPending) throw new Error("正在打开任务进度，请稍后再启动程序。");
     if (contactSync?.running) throw new Error("联系人正在同步，完成后即可启动程序。");
     contactSync = null;
     // Do not hide the only place that can display a start-preflight error.
@@ -277,7 +293,7 @@ function registerWechatWorkflowIpc(options) {
 
   handle("status", () => controller.refresh());
   handle("start", start, true);
-  handle("pause", () => controller.pause());
+  handle("pause", () => pauseRun());
   handle("choose-touch-images", async () => {
     if (active()) throw new Error("请先暂停微信拓客，再添加图片。");
     const { dialog } = options.electron || require("electron");
@@ -349,8 +365,9 @@ function registerWechatWorkflowIpc(options) {
     for (const item of plan.skipped) if (item.reason !== "wechat_account_mismatch") left.set(item.reason, (left.get(item.reason) || 0) + 1);
     for (const [reason, people] of left) options.logger?.event?.("wechat_workflow", "contact_cleanup.person_failed", { stage: "plan", reason, status: "failed", people }, { level: "error", code: reason });
     if (!plan.wanted.length) return { ...cleanup().list(), removedNow: result.removedNow, wechatStarted: false, wechatReason: "nothing_to_delete", wechatSkipped: plan.skipped.length };
-    showFloating().catch(() => undefined);
     cleanupRunning = true;
+    parkSpriteForWechat(controller.status());
+    showFloating().catch(() => undefined);
     syncSpaceHotkey(controller.status());
     // What 小玺 shows while the vision model looks at a delete step, and how many people it helped with.
     let lastProgress = null, aiHelped = 0, aiPerson = "";
@@ -390,7 +407,7 @@ function registerWechatWorkflowIpc(options) {
       onFailure: (failure) => options.logger?.event?.("wechat_workflow", failure.summary ? "contact_cleanup.summary" : failure.retrying ? "contact_cleanup.retry" : failure.degraded ? "contact_cleanup.id_check_degraded" : "contact_cleanup.person_failed", failure,
         { level: failure.summary ? "info" : failure.retrying ? "warn" : "error", code: failure.reason || "contact_cleanup_failed" })
     });
-    const ended = () => { cleanupRunning = false; syncSpaceHotkey(controller.status()); };
+    const ended = () => { cleanupRunning = false; broadcast(controller.status()); };
     run.then(ended, (failure) => {
       ended();
       options.logger?.event?.("wechat_workflow", "contact_cleanup.failed", { error: failure }, { level: "warn", code: "contact_cleanup_failed" });
@@ -402,7 +419,70 @@ function registerWechatWorkflowIpc(options) {
   handle("add-recipients", (payload) => controller.addRecipients(payload?.contactIds), true);
   handle("set-reply-enabled", (payload) => controller.setReplyEnabled(payload?.enabled));
   handle("show-main", showMain);
-  handle("show-floating", () => showFloating());
+  handle("show-floating", showProgress);
+
+  function showProgress() {
+    if (disposed) throw new Error("程序正在退出。");
+    if (openProgressPending) return openProgressPending;
+    if (!active() || safeSpritePosition()) {
+      return showFloating().then((result) => {
+        if (spriteDock && !spriteSuppressed) dockSprite(null);
+        return result;
+      });
+    }
+    if (contactSync?.running) throw new Error("正在同步微信联系人，完成后可查看详情。");
+    if (cleanupRunning) throw new Error("正在清理无效好友，完成后可查看详情。");
+    openProgressPending = (async () => {
+      await pauseRun("view_progress");
+      if (disposed || active()) throw new Error("微信仍在使用中，请稍后再查看进度。");
+      return showMain({ view: "tasks" });
+    })().finally(() => { openProgressPending = null; });
+    return openProgressPending;
+  }
+
+  function clearTaskbarProgress() {
+    if (!progressTrayState) return;
+    progressTrayState = "";
+    progressTrayRetryAt = 0;
+    progressTray?.destroy();
+    progressTray = null;
+    const target = main();
+    if (target && !target.isDestroyed()) target.setProgressBar?.(-1);
+  }
+
+  function updateTaskbarProgress(state) {
+    if (!spriteSuppressed) { clearTaskbarProgress(); return; }
+    const sync = state.contactSync?.running;
+    const task = state.tasks.find((item) => item.id === (state.currentTaskId || state.waitingTaskId));
+    const cleanupActivity = state.external.find((item) => item.kind === "contactCleanup");
+    const progress = cleanupActivity || task?.progress;
+    const total = Number(progress?.total) || 0, done = Math.min(total, Math.max(0, Number(progress?.done) || 0));
+    const waiting = Boolean(pausePending || openProgressPending || state.phase === "pausing");
+    const title = waiting ? "正在等待当前操作结束" : sync ? "正在同步微信联系人"
+      : cleanupRunning ? "正在清理无效好友" : "微信拓客运行中";
+    const key = JSON.stringify([title, done, total]);
+    if (key === progressTrayState && (!progressTrayRetryAt || Date.now() < progressTrayRetryAt)) return;
+    progressTrayState = key;
+    const target = main();
+    if (target && !target.isDestroyed()) target.setProgressBar?.(total > 0 ? done / total : 2);
+    if (!Tray || !Menu?.buildFromTemplate) return;
+    try {
+      if (!progressTray) progressTray = new Tray(path.join(path.dirname(options.rendererPath), "app-icon.ico"));
+      progressTray.setToolTip(`${title}${total > 0 ? ` ${done}/${total}` : ""}`);
+      progressTray.setContextMenu(Menu.buildFromTemplate([
+        { label: `${title}${total > 0 ? ` · ${done}/${total}` : ""}`, enabled: false },
+        { label: sync || cleanupRunning ? "完成后可查看详情" : "暂停并查看进度", enabled: !sync && !cleanupRunning && !waiting, click: () => {
+          void Promise.resolve().then(showProgress).catch((failure) => {
+            progressTray?.setToolTip(failure.message || "暂时无法打开任务进度");
+          });
+        } }
+      ]));
+      progressTrayRetryAt = 0;
+    } catch (failure) {
+      progressTrayRetryAt = Date.now() + 3000;
+      options.logger?.event?.("wechat_workflow", "progress.tray_unavailable", { error: failure }, { level: "warn" });
+    }
+  }
 
   // Every feature reports what it is doing here, so 小玺 shows it (user decision 2026-10-30).
   function setExternalActivity(kind, activity) {
@@ -485,12 +565,15 @@ function registerWechatWorkflowIpc(options) {
     // Coming out from the left it stands at the left edge of the screen, from the right at its usual place.
     const toX = side ? spriteDockX(area, side) : from === "left" ? area.x : spriteDockX(area, "right", true);
     placeSprite(x, spriteGround(display));
-    slideSprite(toX);
+    if (active() && !side) {
+      clearInterval(spriteSlide);
+      placeSprite(toX, spriteGround(display));
+    } else slideSprite(toX);
     saveSpritePlace(toX);
   }
   function peekSprite(out) {
     if (!spriteDock || spriteDrag || !floatingWindow || floatingWindow.isDestroyed()) return;
-    if (out && spriteYieldsToWechat()) return; // During a task it does not lean out over WeChat.
+    if (out && (spriteSuppressed || spriteYieldsToWechat())) return;
     clearTimeout(spritePeekTimer);
     const move = (revealed) => {
       const [x, y] = floatingWindow.getPosition();
@@ -532,7 +615,7 @@ function registerWechatWorkflowIpc(options) {
       { type: "separator" },
       spriteDock
         ? { label: "从边上出来", click: () => dockSprite(null) }
-        : { label: nearLeft ? "藏到左边" : "藏到右边", click: () => dockSprite(nearLeft ? "left" : "right") },
+        : { label: nearLeft ? "藏到左边" : "藏到右边", enabled: !active(), click: () => { if (!active()) dockSprite(nearLeft ? "left" : "right"); } },
       { label: "先隐藏小玺（重新打开软件会再出来）", click: hideSprite }
     ]).popup({ window: floatingWindow });
   });
@@ -549,26 +632,50 @@ function registerWechatWorkflowIpc(options) {
     if (!active() || !screen.getCursorScreenPoint) return false;
     return insideWechatAutomationArea(screen.getCursorScreenPoint(), screen.getAllDisplays?.() || [screen.getPrimaryDisplay()], WECHAT_AUTOMATION_AREA);
   };
-  // Nor does 小玺 stand on WeChat while a task runs: the automation judges a pasted picture by the send
-  // button turning green, and on the same laptop 小玺 was drawn over that button, so every picture was
-  // "not accepted" and left behind as a draft (90bd8730, image_paste_not_accepted, 1.3.35–1.3.50).
-  // Covering WeChat when a task starts, 小玺 tucks into the left edge (a strip over WeChat's unused
-  // bottom-left corner, no bubble) and goes back to its place when the task ends. Not saved.
-  function parkSpriteForWechat() {
-    if (!floatingWindow || floatingWindow.isDestroyed() || spriteDrag || spriteFall) return;
-    const [x, y] = floatingWindow.getPosition();
-    if (active()) {
-      const display = spriteDisplay(x, y);
-      if (spriteParked || !spriteCoversWechat({ x, y }, spriteDock, spriteRevealed, display.workArea, WECHAT_AUTOMATION_AREA)) return;
-      spriteParked = { x, dock: spriteDock };
+  function revealSpriteWindow() {
+    if (typeof floatingWindow.showInactive === "function") floatingWindow.showInactive();
+    else floatingWindow.show();
+  }
+
+  const displays = () => screen.getAllDisplays?.() || [screen.getPrimaryDisplay()];
+  const spritePositionIsSafe = (position) => displays().some((display) => spriteFitsOutsideWechat(position, display, WECHAT_AUTOMATION_AREA));
+
+  function safeSpritePosition() {
+    const [x, y] = floatingWindow && !floatingWindow.isDestroyed() ? floatingWindow.getPosition() : [0, 0];
+    const display = petDisplay(x, y), area = display.workArea;
+    const anchor = spriteDock ? { x: spriteDockX(area, spriteDock, true), y: spriteGround(display) } : { x, y };
+    const all = displays();
+    return spriteSafePosition([display, ...all.filter((other) => other !== display && (display.id == null || other.id !== display.id))], WECHAT_AUTOMATION_AREA, anchor);
+  }
+
+  // A click-through window still obscures pixels used by WeChat image recognition. Reserve the stable
+  // WeChat viewport on each display so a change of monitor cannot put 小玺 over the send button.
+  function parkSpriteForWechat(state) {
+    if (!floatingWindow || floatingWindow.isDestroyed()) return;
+    const inUse = active(state);
+    if (!inUse && !spriteParked) return;
+    const wasSuppressed = spriteSuppressed;
+    if (inUse) {
+      const [x, y] = floatingWindow.getPosition();
+      const safe = safeSpritePosition(), display = petDisplay(x, y);
+      const same = spriteDock ? safe?.x === spriteDockX(display.workArea, spriteDock, true) && safe?.y === spriteGround(display)
+        : safe?.x === x && safe?.y === y;
+      if (same && !wasSuppressed && !displays().some((other) => spriteOverlapsWechat({ x, y }, other, WECHAT_AUTOMATION_AREA))) return;
+      spriteParked ||= { x, y, dock: spriteDock, displayId: display.id };
       stopSpriteWalk(); clearTimeout(spritePeekTimer); clearInterval(spriteSlide);
-      spriteDock = "left"; spriteRevealed = false;
-      placeSprite(spriteDockX(display.workArea, "left"), spriteGround(display)); tellDock();
+      spriteSuppressed = !safe;
+      if (!safe) { if (!wasSuppressed) floatingWindow.hide(); return; }
+      spriteDock = null; spriteRevealed = false;
+      placeSprite(safe.x, safe.y); tellDock();
     } else if (spriteParked) {
-      const back = spriteParked, display = spriteDisplay(back.x, y);
-      spriteParked = null; spriteDock = back.dock; spriteRevealed = false;
-      placeSprite(back.dock ? spriteDockX(display.workArea, back.dock) : back.x, spriteGround(display)); tellDock();
+      const back = spriteParked;
+      const display = displays().find((item) => back.displayId != null && item.id === back.displayId) || petDisplay(back.x, back.y, back.dock);
+      spriteParked = null; spriteSuppressed = false; spriteDock = back.dock; spriteRevealed = false;
+      clearTimeout(spritePeekTimer); clearInterval(spriteSlide);
+      const restored = spritePosition(display, back);
+      placeSprite(restored.x, restored.y); tellDock();
     }
+    if (wasSuppressed && !spriteSuppressed && !spriteHidden) revealSpriteWindow();
   }
   let spriteYieldTimer = null;
   function startSpriteYield() {
@@ -577,7 +684,9 @@ function registerWechatWorkflowIpc(options) {
       if (!floatingWindow || floatingWindow.isDestroyed()) { clearInterval(spriteYieldTimer); spriteYieldTimer = null; return; }
       if (spriteYieldsToWechat()) { floatingWindow.setIgnoreMouseEvents?.(true, { forward: true }); spriteYieldForced = true; }
       else if (spriteYieldForced) { floatingWindow.setIgnoreMouseEvents?.(!spriteWantsInteractive, { forward: true }); spriteYieldForced = false; }
-      parkSpriteForWechat();
+      const before = spriteSuppressed;
+      parkSpriteForWechat(controller.status());
+      if (before !== spriteSuppressed) broadcast(controller.status());
     }, 200);
     spriteYieldTimer.unref?.();
   }
@@ -625,6 +734,7 @@ function registerWechatWorkflowIpc(options) {
   // The taskbar appears, moves or changes size, or a screen goes away: 小玺 goes back to where it can be seen.
   function regroundSprite() {
     if (disposed || !floatingWindow || floatingWindow.isDestroyed() || spriteDrag || spriteFall) return;
+    if (active()) { broadcast(controller.status()); return; }
     stopSpriteWalk();
     const [x, y] = floatingWindow.getPosition();
     if (spriteDock) {
@@ -636,7 +746,8 @@ function registerWechatWorkflowIpc(options) {
     const right = area.x + area.width - SPRITE_WINDOW.width - SPRITE_WINDOW.rightGap;
     placeSprite(Math.round(Math.min(right, Math.max(area.x, x))), spriteGround(display));
   }
-  for (const event of ["display-metrics-changed", "display-removed"]) screen.on?.(event, regroundSprite);
+  const spriteDisplayEvents = ["display-metrics-changed", "display-added", "display-removed"];
+  for (const event of spriteDisplayEvents) screen.on?.(event, regroundSprite);
   ipcMain.on?.("wechat-workflow:sprite-walk-stop", (event) => { if (fromSprite(event)) stopSpriteWalk(); });
   ipcMain.on?.("wechat-workflow:sprite-interactive", (event, interactive) => {
     if (!fromSprite(event)) return;
@@ -648,8 +759,6 @@ function registerWechatWorkflowIpc(options) {
   let spriteDrag = null, spriteFall = null;
   ipcMain.on?.("wechat-workflow:sprite-drag-start", (event) => {
     if (!fromSprite(event)) return;
-    // Moved by hand during a task: that is its place now, not the one saved when it tucked away.
-    spriteParked = null;
     clearInterval(spriteDrag?.timer);
     stopSpriteWalk();
     clearTimeout(spritePeekTimer);
@@ -663,15 +772,26 @@ function registerWechatWorkflowIpc(options) {
       if (!floatingWindow || floatingWindow.isDestroyed() || Date.now() - drag.started > 60000) { clearInterval(drag.timer); return; }
       const point = screen.getCursorScreenPoint();
       if (!drag.moved && Math.hypot(point.x - drag.from.x, point.y - drag.from.y) < 4) return;
+      const undockOffset = !drag.moved && spriteDock === "left" ? SPRITE_PET_LEFT : 0;
+      let position = { x: Math.round(point.x - drag.dx - undockOffset), y: Math.round(point.y - drag.dy) };
+      if (active()) {
+        if (spriteSuppressed) return;
+        if (!spritePositionIsSafe(position)) {
+          const pullingIn = spriteDock === "left" ? point.x > drag.from.x : point.x < drag.from.x;
+          if (drag.moved || !spriteDock || !pullingIn) return;
+          position = safeSpritePosition();
+          if (!position) return;
+        }
+      }
       if (!drag.moved && spriteDock) {
         // Pulled out of its hiding place (a press without moving, such as a double-click, leaves it tucked).
         clearInterval(spriteSlide);
-        const before = floatingWindow.getPosition()[0];
         setDockSide(null);
-        drag.dx += before - floatingWindow.getPosition()[0];
+        drag.dx = point.x - position.x;
+        drag.dy = point.y - position.y;
       }
       drag.moved = true;
-      placeSprite(Math.round(point.x - drag.dx), Math.round(point.y - drag.dy));
+      placeSprite(position.x, position.y);
       const now = Date.now(), elapsed = Math.max(1, now - drag.lastAt);
       drag.vx = drag.vx * .6 + (point.x - drag.last.x) / elapsed * 400; drag.vy = drag.vy * .6 + (point.y - drag.last.y) / elapsed * 400;
       drag.last = point; drag.lastAt = now;
@@ -685,9 +805,20 @@ function registerWechatWorkflowIpc(options) {
     const drag = spriteDrag; spriteDrag = null;
     clearInterval(drag.timer);
     if (!drag.moved || floatingWindow.isMaximized?.()) return { moved: false };
-    // Let go mostly past the left or right edge of the screen: it tucks in there instead of falling.
+    if (active()) {
+      const [x, y] = floatingWindow.getPosition(), display = petDisplay(x, y, null);
+      const safe = spriteSafePosition([display], WECHAT_AUTOMATION_AREA, { x, y: spriteGround(display) });
+      if (safe && !spriteSuppressed) {
+        spriteParked = null;
+        placeSprite(safe.x, safe.y); saveSpritePlace(safe.x);
+      }
+      return { moved: true, impact: 0 };
+    }
+    spriteParked = null; // A manual drop replaces the previous place.
+    // Tuck only when pushed against the edge, even if a drag back in still leaves some overhang.
     {
-      const [releaseX, releaseY] = floatingWindow.getPosition(), area = petDisplay(releaseX, releaseY, null).workArea, side = spriteDockSide(area, releaseX);
+      const [releaseX, releaseY] = floatingWindow.getPosition(), area = petDisplay(releaseX, releaseY, null).workArea;
+      const side = spriteDockSide(area, releaseX, drag.from.x, screen.getCursorScreenPoint().x);
       if (side && edgeIsFree(area, side, releaseY + SPRITE_WINDOW.height / 2)) { dockSprite(side); return { moved: true, impact: 0, docked: side }; }
     }
     // Let go anywhere else and it falls to the bottom of that screen, carried along by how it was thrown.
@@ -703,6 +834,7 @@ function registerWechatWorkflowIpc(options) {
       };
       const timer = setInterval(() => {
         if (!floatingWindow || floatingWindow.isDestroyed()) { clearInterval(timer); spriteFall = null; resolve({ moved: true, impact: 0 }); return; }
+        if (active()) { clearInterval(timer); spriteFall = null; resolve({ moved: true, impact: 0 }); return; }
         const now = Date.now(), dt = Math.min(.04, (now - last) / 1000); last = now;
         vy += 2400 * dt; y += vy * dt; x += vx * dt;
         if (x < left || x > right) { x = Math.min(right, Math.max(left, x)); vx = -vx * .55; }
@@ -718,8 +850,10 @@ function registerWechatWorkflowIpc(options) {
     dispose: async () => {
       disposed = true;
       spaceHotkey.stop();
-      for (const event of ["display-metrics-changed", "display-removed"]) screen.removeListener?.(event, regroundSprite);
+      for (const event of spriteDisplayEvents) screen.removeListener?.(event, regroundSprite);
       clearInterval(progressTimer); progressTimer = null;
+      clearInterval(spriteYieldTimer);
+      clearTaskbarProgress();
       await controller.dispose(); floatingWindow?.destroy(); floatingWindow = null;
     }
   };

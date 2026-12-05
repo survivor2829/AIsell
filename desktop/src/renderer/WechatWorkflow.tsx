@@ -83,6 +83,7 @@ export type WorkflowState = {
   waitUntil?: number | null;
   nextTaskId: string | null;
   lastTaskId?: string | null;
+  progressInTaskbar?: boolean;
   replyEnabled?: boolean;
   tasks: WorkflowTask[];
   recipients: Array<{ id: string; label: string }>;
@@ -420,7 +421,7 @@ export function WorkflowLauncher({ workflow, onNavigate }: { workflow: WorkflowC
   const api = window.xiaoxiWorkflow;
   const entry = workflowEntry(state);
   return <button type="button" data-xiaoxi-workflow-start={entry === "ready" ? "true" : undefined}
-    className={`launch-button workflow-launcher${entry === "active" ? " is-active" : ""}`} aria-label={entry === "active" ? `微信拓客：${workflowStatusText(state)}，查看进度` : ENTRY_LABEL[entry]}
+    className={`launch-button workflow-launcher${entry === "active" ? " is-active" : ""}`} aria-label={entry === "active" ? `微信拓客：${workflowStatusText(state)}，${state.progressInTaskbar ? "暂停并查看进度" : "查看进度"}` : ENTRY_LABEL[entry]}
     disabled={busy || loading || state.phase === "pausing" || !api}
     onClick={() => { if (!api) return; if (entry === "active" || entry === "ready") { void run(() => entry === "active" ? api.showFloating() : api.start()); } else if (onNavigate) onNavigate(entryView(entry)); else void run(() => api.showMain({ view: entryView(entry) })); }}
   >{busy ? "处理中" : entry === "active" ? <>微信拓客 · {workflowStatusText(state)}<ChevronRight size={14} /></> : ENTRY_LABEL[entry]}</button>;
@@ -712,7 +713,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
       <strong>{loading ? "读取计划中…" : workflowStatusText(state)}</strong>
       <span>{runningDetail}</span>
       {state.enabled && attentionTasks.length > 0 && <span className="workflow-attention-inline">有 {attentionTasks.length} 项需处理，其他可执行任务会继续。</span>}
-      {state.enabled && <button className="text-button" disabled={busy} onClick={() => api && void run(() => api.showFloating())}>查看进度<ChevronRight size={14} /></button>}
+      {state.enabled && <button className="text-button" disabled={busy} onClick={() => api && void run(() => api.showFloating())}>{state.progressInTaskbar ? "暂停并查看进度" : "查看进度"}<ChevronRight size={14} /></button>}
       {!state.enabled && bulkRetryTasks.length > 0 && <button type="button" className="text-button" data-xiaoxi-workflow-start disabled={busy || planLocked} onClick={() => void retryAll()}>全部重新加入并继续（{bulkRetryTasks.length} 项 / {bulkRetryContacts} 人）</button>}
     </div>
 

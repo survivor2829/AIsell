@@ -53,12 +53,13 @@ function spritePetSpan(x, side = null) {
   const left = side === "left" ? x : x + SPRITE_PET.left;
   return { left, right: left + SPRITE_PET.width };
 }
-// Which side a 小玺 let go at window position x (normal layout) should tuck into: it is already partly past
-// that edge of the screen, by the same distance on either side.
-function spriteDockSide(workArea, x) {
+// An outward drag must end at the edge. Grabbing the visible strip and pulling inward can leave
+// most of the pet off-screen at release, so the window overhang alone cannot indicate a tuck.
+function spriteDockSide(workArea, x, startX, cursorX) {
   const area = spriteArea(workArea), pet = spritePetSpan(x);
-  if (pet.left < area.x - 20) return "left";
-  if (pet.right > area.x + area.width + 20) return "right";
+  const edgeZone = 8, right = area.x + area.width, movement = cursorX - startX;
+  if (movement <= -edgeZone && cursorX >= area.x && cursorX < area.x + edgeZone && pet.left < area.x - 20) return "left";
+  if (movement >= edgeZone && cursorX >= right - edgeZone && cursorX < right && pet.right > right + 20) return "right";
   return null;
 }
 function spritePosition(display, saved = null) {
@@ -90,9 +91,35 @@ function spriteCoversWechat({ x, y }, dock, revealed, workArea, wechatArea) {
   return x < right && x + SPRITE_WINDOW.width > area.x && y < bottom && y + SPRITE_WINDOW.height > area.y;
 }
 
+function spriteOverlapsWechat(position, display, wechatArea) {
+  // The Win32 adapter allows a few pixels of rounding at each edge of the stable window.
+  const protectedArea = { width: wechatArea.width + SPRITE_WINDOW.rightGap, height: wechatArea.height + SPRITE_WINDOW.rightGap };
+  return spriteCoversWechat(position, null, false, display.workArea, protectedArea);
+}
+
+function spriteFitsOutsideWechat(position, display, wechatArea) {
+  const { x, y, width, height } = spriteArea(display.workArea);
+  return position.x >= x && position.y >= y
+    && position.x + SPRITE_WINDOW.width <= x + width
+    && position.y + SPRITE_WINDOW.height <= y + height
+    && !spriteOverlapsWechat(position, display, wechatArea);
+}
+
+function spriteSafePosition(displays, wechatArea, preferred) {
+  if (displays.some((display) => spriteFitsOutsideWechat(preferred, display, wechatArea))) return preferred;
+  for (const display of displays) {
+    const position = spritePosition(display);
+    if (spriteFitsOutsideWechat(position, display, wechatArea)) return position;
+  }
+  return null;
+}
+
 module.exports = {
   insideWechatAutomationArea,
   spriteCoversWechat,
+  spriteOverlapsWechat,
+  spriteFitsOutsideWechat,
+  spriteSafePosition,
   FLOATING_PROGRESS_WINDOW,
   floatingProgressPosition,
   SPRITE_WINDOW,

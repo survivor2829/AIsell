@@ -1478,12 +1478,20 @@ async function checkFloatingProgress() {
   const listeners = new Map();
   const cursor = { x: 0, y: 0 };
   const screenDisplay = { workArea: { x: 0, y: 0, width: 1920, height: 1080 } }, screenEvents = new Map();
-  let mainHideCount = 0;
+  let mainHideCount = 0, mainShowCount = 0, finishReplyPause = null;
   const spriteMenus = [], neighbourDisplays = [];
+  const taskbarProgress = [], trays = [];
   const mainWindow = {
     webContents: { send() {} }, isDestroyed: () => false,
-    show() {}, hide() { mainHideCount += 1; }, focus() {}
+    show() { mainShowCount += 1; }, hide() { mainHideCount += 1; }, focus() {},
+    setProgressBar(value) { taskbarProgress.push(value); }
   };
+  class ProgressTray {
+    constructor() { trays.push(this); }
+    setToolTip(text) { this.tooltip = text; }
+    setContextMenu(menu) { this.menu = menu.template; }
+    destroy() { this.destroyed = true; }
+  }
   class ProgressWindow extends EventEmitter {
     constructor(settings) {
       super(); this.settings = settings; this.visible = false; this.destroyed = false;
@@ -1525,10 +1533,11 @@ async function checkFloatingProgress() {
     rootDir, autoReplyDir: path.join(rootDir, "reply"), activeTouchDir: path.join(rootDir, "touch"), momentsDir: path.join(rootDir, "moments"),
     autoSchedule: false, getAccount: () => "test-account", getMainWindow: () => mainWindow,
     executors: { interact: { prepareWorkflowTask: () => ({ payload: { maxPosts: 1 } }) } },
+    reply: { pauseWorkflow: () => finishReplyPause?.promise },
     rendererPath: __filename, preloadPath: __filename,
     spritePlaceFile: path.join(rootDir, "sprite-place.json"),
     electron: { ipcMain: { handle: (name, handler) => handlers.set(name, handler), on: (name, listener) => listeners.set(name, listener) }, BrowserWindow: ProgressWindow,
-      Menu: { buildFromTemplate: (template) => ({ popup: () => { spriteMenus.push(template); } }) },
+      Tray: ProgressTray, Menu: { buildFromTemplate: (template) => ({ template, popup: () => { spriteMenus.push(template); } }) },
       screen: { getPrimaryDisplay: () => screenDisplay, getCursorScreenPoint: () => ({ ...cursor }), getAllDisplays: () => [screenDisplay, ...neighbourDisplays],
         on: (name, listener) => screenEvents.set(name, listener), removeListener: (name, listener) => { if (screenEvents.get(name) === listener) screenEvents.delete(name); } } }
   });
@@ -1665,7 +1674,7 @@ async function checkFloatingProgress() {
   // Customer feedback 2026-11-12「悬浮宠物碍事，需要可以鼠标右键隐藏退出，以及靠近左右侧贴边隐藏」.
   // Dragged mostly past the right edge and let go: it tucks in there, only a strip showing, and stays put.
   listeners.get("wechat-workflow:sprite-drag-start")(spriteEvent);
-  Object.assign(cursor, { x: 1900, y: 700 });
+  Object.assign(cursor, { x: 1918, y: 700 });
   await new Promise((resolve) => setTimeout(resolve, 40));
   sprite.position = [1920 - 400 + 120, 600];
   const tucked = await handlers.get("wechat-workflow:sprite-drag-end")(spriteEvent);
@@ -1707,6 +1716,14 @@ async function checkFloatingProgress() {
   assert.deepEqual(await handlers.get("wechat-workflow:sprite-drag-end")(spriteEvent), { moved: false });
   assert.deepEqual(await dockState(), { side: "right", revealed: false }, "a click leaves it tucked; the page can ask at load");
   assert.equal(sprite.getPosition()[0], 1920 - 254 - 46);
+  Object.assign(cursor, { x: 1918, y: 1000 });
+  listeners.get("wechat-workflow:sprite-drag-start")(spriteEvent);
+  Object.assign(cursor, { x: 1888 });
+  await wait(40);
+  const pulledIn = await handlers.get("wechat-workflow:sprite-drag-end")(spriteEvent);
+  assert.equal(pulledIn.docked, undefined, "an inward drag must open 小玺 even if part of it still overhangs the edge");
+  assert.deepEqual(await dockState(), { side: null, revealed: false });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(rootDir, "sprite-place.json"), "utf8")).dock, undefined);
   // Dragged past the left edge: it tucks in there with the layout mirrored, so leaning out keeps the bubble on screen.
   listeners.get("wechat-workflow:sprite-drag-start")(spriteEvent);
   Object.assign(cursor, { x: 0, y: 700 }); // pushed against the left edge, held a little inside 小玺
@@ -1750,6 +1767,30 @@ async function checkFloatingProgress() {
   assert.equal(sprite.visible, true, "小玺 stays when nothing runs");
   control.say({ text: "视频做好啦～", sub: "去成片中心看看吧", mood: "done" });
   assert.deepEqual(sprite.sent.filter(([channel]) => channel === "wechat-workflow:sprite-say").at(-1)[1], { text: "视频做好啦～", sub: "去成片中心看看吧", mood: "done" });
+  screenDisplay.workArea = { x: 0, y: 0, width: 1120, height: 720 };
+  screenEvents.get("display-metrics-changed")();
+  const beforeRun = sprite.getPosition();
+  assert.equal((await invoke("start", { clickToken: require("node:crypto").randomUUID() })).ok, true);
+  assert.equal(sprite.visible, false, "a full-screen WeChat can use every pixel");
+  assert.match(trays.at(-1).tooltip, /微信拓客运行中/);
+  assert.ok(taskbarProgress.at(-1) >= 0);
+  assert.equal((await invoke("status")).state.progressInTaskbar, true);
+  const showsBeforePause = mainShowCount;
+  finishReplyPause = Promise.withResolvers();
+  trays.at(-1).menu.find((item) => item.label === "暂停并查看进度").click();
+  await wait(0);
+  assert.equal(mainShowCount, showsBeforePause, "do not show details while the reply pause is still pending");
+  assert.equal(sprite.visible, false);
+  finishReplyPause.resolve();
+  await wait(0);
+  assert.equal(mainShowCount, showsBeforePause + 1);
+  assert.equal(sprite.visible, true);
+  assert.deepEqual(sprite.getPosition(), beforeRun);
+  assert.equal(trays.at(-1).destroyed, true);
+  assert.equal(taskbarProgress.at(-1), -1);
+  assert.equal((await invoke("start", { clickToken: require("node:crypto").randomUUID() })).ok, true, "the paused task can resume");
+  await invoke("pause");
+  screenDisplay.workArea = { x: 0, y: 0, width: 1920, height: 1080 };
   await control.dispose();
   assert.equal(screenEvents.size, 0, "screen listeners go away with the window");
   // The place is used again next time.
@@ -1817,14 +1858,14 @@ async function checkRetryAndContinueIpc() {
     const mainWindow = { webContents: { send() {} }, isDestroyed: () => false,
       show() { mainShowCount += 1; }, hide() { mainHideCount += 1; }, focus() {} };
     class ProgressWindow extends EventEmitter {
-      constructor() {
-        super(); this.visible = false; this.destroyed = false;
+      constructor(settings) {
+        super(); this.visible = false; this.destroyed = false; this.position = [settings.x, settings.y];
         this.webContents = Object.assign(new EventEmitter(), { send() {}, setWindowOpenHandler() {}, async executeJavaScript() { return true; } });
         windows.push(this);
       }
       isDestroyed() { return this.destroyed; }
       isVisible() { return this.visible; }
-      setMenu() {} setPosition() {} async loadFile() {}
+      setMenu() {} getPosition() { return this.position; } async loadFile() {}
       showInactive() { this.visible = true; }
       hide() { this.visible = false; }
       destroy() { this.destroyed = true; this.emit("closed"); }

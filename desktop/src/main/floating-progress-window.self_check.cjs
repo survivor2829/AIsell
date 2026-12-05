@@ -42,5 +42,9 @@ assert.equal(spritePosition(withTaskbar, { x: 300 }).x, 300);
   assert.equal(covers({ x: 1000, y: 700 }, null, false, big, wechat), true);
   assert.equal(covers({ x: -100, y: 460 }, "left", false, small, wechat), false, "tucked: a strip, no bubble");
   assert.equal(covers({ x: 0, y: 460 }, "left", true, small, wechat), true, "leaning out over WeChat");
+  const { spriteSafePosition } = require("./floating-progress-window.cjs");
+  assert.equal(spriteSafePosition([{ workArea: small }], wechat, { x: 667, y: 460 }), null);
+  assert.deepEqual(spriteSafePosition([{ workArea: small }, { workArea: { ...big, x: 1120 } }], wechat, { x: 667, y: 460 }),
+    { x: 1120 + 1514, y: 1040 - 260 });
 }
 console.log("sprite floor self-check passed");
