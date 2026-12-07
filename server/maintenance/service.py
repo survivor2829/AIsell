@@ -28,6 +28,8 @@ TOKEN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}\Z")
 HEX = re.compile(r"[a-f0-9]{64}\Z")
 UUID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 VERSION = re.compile(r"(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}\Z")
+TOUCH_SEND_EVENT = "send_point.batch_summary"
+TOUCH_SEND_COUNTS = ("verified_count", "pass_count", "recurrence_count", "partial_count", "unknown_count", "revision")
 CLEANUP_CONFIRM_EVENT = "contact_cleanup.symbol_confirm"
 CLEANUP_CONFIRM_COUNTS = ("confirm_pass_count", "confirm_recurrence_count", "confirm_inconclusive_count", "confirm_delete_unknown_count")
 CLEANUP_LONG_COUNTS = ("long_pass_count", "long_recurrence_count", "long_inconclusive_count", "long_delete_unknown_count")
@@ -109,6 +111,13 @@ def validate_report(body):
                     row["details"].update({key: details[key] for key in CLEANUP_LONG_COUNTS})
             clean["entries"].append(row)
             continue
+        if row["module"] == "active_touch" and row["event"] == TOUCH_SEND_EVENT:
+            if (row["traceId"] and isinstance(details, dict) and type(details.get("complete")) is bool
+                    and all(type(details.get(key)) is int and 0 <= details[key] <= 1000000 for key in TOUCH_SEND_COUNTS)
+                    and details["revision"] >= 1 and details["pass_count"] <= details["verified_count"]):
+                row["details"] = {key: details[key] for key in ("complete", *TOUCH_SEND_COUNTS)}
+            clean["entries"].append(row)
+            continue
         if isinstance(details, dict):
             if type(details.get("ocr_ok")) is bool:
                 row["details"]["ocr_ok"] = details["ocr_ok"]
@@ -185,7 +194,23 @@ class Store(FeedbackStoreMixin, CapsuleStoreMixin):
                 CREATE INDEX IF NOT EXISTS reports_received ON reports(received);
                 CREATE INDEX IF NOT EXISTS reports_issue ON reports(issue);
                 CREATE TABLE IF NOT EXISTS issues (id TEXT PRIMARY KEY, status TEXT, fixed_version TEXT);
+                CREATE TABLE IF NOT EXISTS verification_batches (
+                    install_id TEXT NOT NULL, channel TEXT NOT NULL, version TEXT NOT NULL,
+                    event TEXT NOT NULL, batch_id TEXT NOT NULL, received INTEGER NOT NULL,
+                    revision INTEGER NOT NULL, details TEXT NOT NULL,
+                    PRIMARY KEY(install_id, channel, version, event, batch_id));
+                CREATE INDEX IF NOT EXISTS verification_batches_received ON verification_batches(received);
+                CREATE INDEX IF NOT EXISTS verification_batches_event ON verification_batches(event);
             """)
+            # Preserve still-retained cleanup summaries from deployments predating this table.
+            db.execute("""
+                INSERT OR IGNORE INTO verification_batches
+                SELECT install_id, channel, version, ?,
+                    COALESCE(NULLIF(json_extract(body, '$.entries[0].traceId'), ''), id),
+                    received, 1, json_extract(body, '$.entries[0].details')
+                FROM reports WHERE module='wechat_workflow' AND json_extract(body, '$.entries[0].event')=?
+                    AND json_type(body, '$.entries[0].details.confirm_pass_count')='integer'
+            """, (CLEANUP_CONFIRM_EVENT, CLEANUP_CONFIRM_EVENT))
             self.initialize_feedback(db)
             self.initialize_capsules(db)
     @contextmanager
@@ -202,9 +227,23 @@ class Store(FeedbackStoreMixin, CapsuleStoreMixin):
         with self.connect() as db:
             for row in report["entries"]:
                 issue = hashlib.sha256(f'{report["channel"]}:{row["module"]}:{row["event"]}:{row["code"]}'.encode()).hexdigest()
+                details = row["details"]
+                received = int(time.time())
+                is_cleanup = row["module"] == "wechat_workflow" and row["event"] == CLEANUP_CONFIRM_EVENT
+                is_touch = row["module"] == "active_touch" and row["event"] == TOUCH_SEND_EVENT
+                if details and (is_cleanup or is_touch):
+                    db.execute("""
+                        INSERT INTO verification_batches VALUES (?,?,?,?,?,?,?,?)
+                        ON CONFLICT(install_id, channel, version, event, batch_id) DO UPDATE SET
+                            received=excluded.received, revision=excluded.revision, details=excluded.details
+                        WHERE excluded.revision > verification_batches.revision
+                    """, (report["installId"], report["channel"], report["version"], row["event"],
+                        row["traceId"] or row["id"], received, details.get("revision", 1), json.dumps(details)))
+                    accepted.append(row["id"])
+                    continue
                 full = {**report, "entries": [row]}
                 inserted = db.execute("INSERT OR IGNORE INTO reports VALUES (?,?,?,?,?,?,?,?,?,?)", (
-                    row["id"], int(time.time()), report["installId"], report["version"], report["channel"],
+                    row["id"], received, report["installId"], report["version"], report["channel"],
                     row["module"], row["code"], row["level"], issue, json.dumps(full, ensure_ascii=False)))
                 # A report from the declared fixed version (or newer) reopens the issue.
                 if inserted.rowcount:
@@ -216,7 +255,9 @@ class Store(FeedbackStoreMixin, CapsuleStoreMixin):
     def prune(self):
         with self.connect() as db:
             db.execute("UPDATE feedback SET diagnostics=NULL WHERE diagnostics_expires <= ?", (int(time.time()),))
-            db.execute("DELETE FROM reports WHERE received < ?", (int(time.time()) - 30 * 86400,))
+            cutoff = int(time.time()) - 30 * 86400
+            db.execute("DELETE FROM reports WHERE received < ?", (cutoff,))
+            db.execute("DELETE FROM verification_batches WHERE received < ?", (cutoff,))
             db.execute("DELETE FROM reports WHERE id IN (SELECT id FROM reports ORDER BY received DESC LIMIT -1 OFFSET 50000)")
             db.execute("DELETE FROM issues WHERE id NOT IN (SELECT DISTINCT issue FROM reports)")
         self.prune_capsules()
@@ -249,8 +290,7 @@ class Store(FeedbackStoreMixin, CapsuleStoreMixin):
                 [value for pair in self.SUCCESS_EVENTS for value in pair])]
             cleanup_confirm = [dict(row) for row in db.execute("""
                 WITH batches AS (
-                    SELECT install_id, channel, version, json_extract(body, '$.entries[0].details') AS details
-                    FROM reports WHERE module='wechat_workflow' AND json_extract(body, '$.entries[0].event')=?
+                    SELECT install_id, channel, version, details FROM verification_batches WHERE event=?
                 ), observations AS (
                     SELECT *, 'symbol' AS kind, 'confirm' AS prefix, json_type(details, '$.long_pass_count') IS 'integer' AS currentProof
                     FROM batches WHERE json_type(details, '$.confirm_pass_count')='integer'
@@ -273,7 +313,17 @@ class Store(FeedbackStoreMixin, CapsuleStoreMixin):
                     SUM(CASE WHEN kind='symbol' THEN json_extract(details, '$.confirm_manual_count') END) AS manual
                 FROM counts GROUP BY install_id, channel, version, kind, currentProof
                 """, (CLEANUP_CONFIRM_EVENT,))]
-        return {"successes": successes, "cleanupConfirm": cleanup_confirm}
+            touch_send = [dict(row) for row in db.execute("""
+                SELECT install_id AS installId, channel, version,
+                    COUNT(*) AS receivedBatches, SUM(json_extract(details, '$.complete')) AS completeBatches,
+                    SUM(json_extract(details, '$.verified_count')) AS verified,
+                    SUM(json_extract(details, '$.pass_count')) AS passes,
+                    SUM(json_extract(details, '$.recurrence_count')) AS recurrences,
+                    SUM(json_extract(details, '$.partial_count')) AS partial,
+                    SUM(json_extract(details, '$.unknown_count')) AS unknown
+                FROM verification_batches WHERE event=? GROUP BY install_id, channel, version
+            """, (TOUCH_SEND_EVENT,))]
+        return {"successes": successes, "cleanupConfirm": cleanup_confirm, "touchSend": touch_send}
 
 # When every worker is busy the server answers this itself, before reading anything (user 2026-11-09).
 _BUSY_BODY = b'{"error":"server_busy"}'

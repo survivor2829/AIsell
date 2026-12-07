@@ -1,3 +1,4 @@
+const { FAILURE_SCREEN_SCRIPT } = require("./failure-evidence.cjs");
 const { WECHAT_SCREEN_PIXELS_POWERSHELL } = require("./wechat_screen_pixels.cjs");
 const {
   runPowerShell,
@@ -8,7 +9,7 @@ const { WECHAT_HEADER_TITLE_POWERSHELL, titleNearNamesEnvironment } = require(".
 const { WECHAT_CHAT_EDGE_POWERSHELL } = require("./wechat_chat_edge.cjs");
 const { HEADER_BAND_POWERSHELL, headerBandEnvironment } = require("./wechat_title_strip.cjs");
 
-const WECHAT_SEND_BUTTON_OFFSETS = { right: 64, bottom: 42 };
+const { WECHAT_SEND_BUTTON_OFFSETS, sendPointPowerShell } = require("./wechat_send_point.cjs");
 const CLIPBOARD_TEXT_RETRY_POWERSHELL = `
 function Set-XiaoxiClipboardTextWithRetry([string]$value) {
   $script:inputClipboardWriteAttempts = 0
@@ -281,6 +282,8 @@ function Get-ComposerObservation([System.Windows.Automation.AutomationElement]$f
 }
 `;
 const SEND_MESSAGE_SCRIPT = `${WECHAT_SEND_OBSERVATION_SCRIPT}
+${FAILURE_SCREEN_SCRIPT}
+${sendPointPowerShell("Win32WechatSendMessage")}
 ${CLIPBOARD_TEXT_RETRY_POWERSHELL}
 if ([string]::IsNullOrWhiteSpace($expectedPid) -or [string]::IsNullOrWhiteSpace($expectedHandle) -or [string]::IsNullOrWhiteSpace($expectedConversation) -or [string]::IsNullOrWhiteSpace($expectedMessage)) {
   @{ ok = $false; reason = "atomic_send_context_missing"; rule_id = (Write-XiaoxiFailure "wx2-r006" "atomic_send_context_missing"); sendAttempted = $false } | ConvertTo-Json -Compress
@@ -436,48 +439,10 @@ try {
   }
 
   $clickRect = $windowRect
-  $dpi = 96
-  try {
-    $windowDpi = [int][Win32WechatSendMessage]::GetDpiForWindow([IntPtr][int64]$matched.hWnd)
-    if ($windowDpi -gt 0) { $dpi = $windowDpi }
-  } catch {}
-  $dpiScale = [double]$dpi / 96.0
-  $sendRightOffsetDip = ${WECHAT_SEND_BUTTON_OFFSETS.right}
-  $sendBottomOffsetDip = ${WECHAT_SEND_BUTTON_OFFSETS.bottom}
-  $sendX = [int]($clickRect.Right - [Math]::Round($sendRightOffsetDip * $dpiScale))
-  $sendY = [int]($clickRect.Bottom - [Math]::Round($sendBottomOffsetDip * $dpiScale))
-  $clickWidth = $clickRect.Width
-  $clickHeight = $clickRect.Height
-  # WeChat's side panel (e.g. 搜一搜, opened by a name search with no exact
-  # friend) widens the window, so the send button sits at the chat panel's right
-  # edge, not the window's (field 2026-11-07). The panel is a child of this
-  # WeChat window drawn by WeChat's embedded browser process (WeChatAppEx).
-  # Only then walk left along the send row to where WeChat's own surface
-  # begins; anything else keeps the obscured stop below.
-  $panelProbe = New-Object Win32WechatSendMessage+POINT
-  $panelProbe.X = $sendX
-  $panelProbe.Y = $sendY
-  $panelWindow = [Win32WechatSendMessage]::WindowFromPoint($panelProbe)
-  [uint32]$panelPid = 0
-  if ($panelWindow -ne [IntPtr]::Zero -and [Win32WechatSendMessage]::GetWindowThreadProcessId($panelWindow, [ref]$panelPid) -ne 0 -and
-      $panelPid -ne [uint32][int]$expectedPid -and [Win32WechatSendMessage]::GetAncestor($panelWindow, 2).ToInt64() -eq [int64]$matched.hWnd -and
-      (Get-Process -Id $panelPid -ErrorAction SilentlyContinue).ProcessName -eq "WeChatAppEx") {
-    for ($edgeX = $sendX; $edgeX -gt ($clickRect.Left + $clickWidth * 0.40); $edgeX -= 2) {
-      $panelProbe.X = $edgeX
-      $edgeWindow = [Win32WechatSendMessage]::WindowFromPoint($panelProbe)
-      [uint32]$edgePid = 0
-      if ($edgeWindow -eq [IntPtr]::Zero -or [Win32WechatSendMessage]::GetWindowThreadProcessId($edgeWindow, [ref]$edgePid) -eq 0 -or
-          [Win32WechatSendMessage]::GetAncestor($edgeWindow, 2).ToInt64() -ne [int64]$matched.hWnd) { break }
-      if ($edgePid -eq [uint32][int]$expectedPid) {
-        $sendX = [int]($edgeX + 1 - [Math]::Round($sendRightOffsetDip * $dpiScale))
-        $clickWidth = $edgeX + 1 - $clickRect.Left
-        break
-      }
-    }
-  }
-  $sendPointValid = $sendX -ge ($clickRect.Left + ($clickWidth * 0.70)) -and $sendX -lt $clickRect.Right -and
-    $sendY -ge ($clickRect.Top + ($clickHeight * 0.65)) -and $sendY -lt $clickRect.Bottom
-  if (-not $sendPointValid) {
+  $requestedPoint = Get-WechatSendPoint $clickRect ([IntPtr][int64]$matched.hWnd) ([uint32]$expectedPid)
+  $sendX = $requestedPoint.X
+  $sendY = $requestedPoint.Y
+  if ($null -eq $requestedPoint) {
     @{ ok = $false; reason = "wechat_send_point_invalid"; rule_id = (Write-XiaoxiFailure "wx2-r015" "wechat_send_point_invalid"); conversationVerified = $conversationVerified; draftVerified = $draftVerified; sendAttempted = $false } | ConvertTo-Json -Compress
     exit
   }
@@ -490,7 +455,9 @@ try {
   }
   $pointWindow = [Win32WechatSendMessage]::WindowFromPoint($sendPoint)
   if ($pointWindow -eq [IntPtr]::Zero -or [Win32WechatSendMessage]::GetAncestor($pointWindow, 2).ToInt64() -ne [int64]$matched.hWnd) {
-    @{ ok = $false; reason = "wechat_send_point_obscured"; rule_id = (Write-XiaoxiFailure "wx2-r017" "wechat_send_point_obscured"); conversationVerified = $conversationVerified; draftVerified = $draftVerified; sendAttempted = $false } | ConvertTo-Json -Compress
+    Save-XiaoxiFailureScreen "wx2-r017" "wechat_send_point_obscured" "" $requestedPoint
+    $rule = Write-XiaoxiFailure "wx2-r017" "wechat_send_point_obscured"
+    @{ ok = $false; reason = "wechat_send_point_obscured"; rule_id = $rule; frame_code = $script:XiaoxiFailureScreenFrame; conversationVerified = $conversationVerified; draftVerified = $draftVerified; sendAttempted = $false } | ConvertTo-Json -Compress
     exit
   }
   if (-not [string]::IsNullOrWhiteSpace($expectedIncomingMessage) -and -not [string]::IsNullOrWhiteSpace($expectedIncomingRuntimeId)) {
@@ -542,7 +509,9 @@ try {
     [Win32WechatSendMessage]::GetAncestor($finalPointWindow, 2).ToInt64() -eq [int64]$matched.hWnd
   if (-not $finalCursorVerified -or -not $finalPointOwned -or
       [Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -ne [int64]$matched.hWnd) {
-    @{ ok = $false; reason = "wechat_send_point_obscured"; rule_id = (Write-XiaoxiFailure "wx2-r019" "wechat_send_point_obscured"); conversationVerified = $conversationVerified; draftVerified = $draftVerified; sendAttempted = $false } | ConvertTo-Json -Compress
+    Save-XiaoxiFailureScreen "wx2-r019" "wechat_send_point_obscured" "" $requestedPoint
+    $rule = Write-XiaoxiFailure "wx2-r019" "wechat_send_point_obscured"
+    @{ ok = $false; reason = "wechat_send_point_obscured"; rule_id = $rule; frame_code = $script:XiaoxiFailureScreenFrame; conversationVerified = $conversationVerified; draftVerified = $draftVerified; sendAttempted = $false } | ConvertTo-Json -Compress
     exit
   }
   $sendAttempted = $true

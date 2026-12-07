@@ -3344,7 +3344,7 @@ $r | ConvertTo-Json -Compress`, {}, { ensure: false, timeout: 10_000 });
   assert.equal(driverSource.includes("verifyWechatMessageBubble"), false);
   assert.match(driverSource, /function openWechatSearchResult[\s\S]*\}, \{ ensure: false \}\);/);
   assert.match(driverSource, /function inputWechatMessageDraft[\s\S]*\}, \{ ensure: false \}\);/);
-  assert.match(safeStateMachineSource, /inputDriver\(draft, \{\s*pid: state\.window_pid,\s*hWnd: state\.window_handle\s*\}\)/);
+  assert.match(safeStateMachineSource, /inputDriver\(draft, \{\s*pid: state\.window_pid,\s*hWnd: state\.window_handle,\s*requireVisibleSendPoint: options\.requireVisibleSendPoint === true\s*\}\)/);
   assert.match(messageDraftSource, /SendWait\("\^a"\)[\s\S]*Set-Clipboard -Value \$message[\s\S]*SendWait\("\^v"\)/);
   // 2026-11-17 (user decision, speed): no select-all/copy read-back of the input box; the
   // clipboard must still hold this message after the paste, or the draft is not used.

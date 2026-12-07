@@ -18,7 +18,7 @@ MAX_EVIDENCE_BYTES = 5 * 1024 * 1024
 MAX_EVIDENCE_PER_CAPSULE = 6
 # Flight record (per-step frames, recognition notes) and task passports.
 ATTACHMENT_NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,140}\.(png|jpg|json)\Z")
-CLEANUP_FAILURE_FRAME = re.compile(r"\d{8}t\d{9}-\d+-\d{4,}-cleanup\.[a-z_]+\.(png|jpg)\Z")
+PREFERRED_FAILURE_FRAME = re.compile(r"\d{8}t\d{9}-\d+-\d{4,}-(?:cleanup\.[a-z_]+|failure\.(?:wx1-r049|wx2-r017|wx2-r019))\.(png|jpg)\Z")
 MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
 MAX_ATTACHMENTS_PER_CAPSULE = 60
 MAX_CAPSULES = 20000
@@ -85,7 +85,7 @@ class CapsuleStoreMixin:
 
     def latest_cleanup_attachment(self, capsule_id):
         folder = self.evidence_root / capsule_id / "latest-cleanup-frame"
-        return max((item.name for item in folder.glob("*") if CLEANUP_FAILURE_FRAME.fullmatch(item.name)), default="")
+        return max((item.name for item in folder.glob("*") if PREFERRED_FAILURE_FRAME.fullmatch(item.name)), default="")
 
     def insert_capsule(self, client, capsule, serialized):
         now = int(time.time())
@@ -154,9 +154,12 @@ class CapsuleStoreMixin:
                 capsule = json.loads(row["body"])
                 latest = capsule.get("latest", capsule)
                 details = latest.get("details") if isinstance(latest, dict) else None
-                if (row["module"] != "wechat_workflow" or not CLEANUP_FAILURE_FRAME.fullmatch(name)
-                        or not isinstance(details, dict) or details.get("frame_code") != name
-                        or latest.get("event") not in ("contact_cleanup.person_failed", "contact_cleanup.retry")):
+                cleanup = row["module"] == "wechat_workflow" and "-cleanup." in name and latest.get("event") in (
+                    "contact_cleanup.person_failed", "contact_cleanup.retry")
+                touch = row["module"] == "active_touch" and "-failure." in name and latest.get("event") == "wechat_window_paused" and capsule.get(
+                    "code") == "touch_paused_wechat_send_point_obscured"
+                if (not (cleanup or touch) or not PREFERRED_FAILURE_FRAME.fullmatch(name)
+                        or not isinstance(details, dict) or details.get("frame_code") != name):
                     raise ValueError("attachment_limit")
                 folder = root / "latest-cleanup-frame"
                 target = folder / name
@@ -170,7 +173,7 @@ class CapsuleStoreMixin:
             if reserved:
                 # Keep the historical attachments and rotate only the supplemental slot.
                 for prior in folder.iterdir():
-                    if prior != target and CLEANUP_FAILURE_FRAME.fullmatch(prior.name):
+                    if prior != target and PREFERRED_FAILURE_FRAME.fullmatch(prior.name):
                         prior.unlink()
         return {"ok": True}
 

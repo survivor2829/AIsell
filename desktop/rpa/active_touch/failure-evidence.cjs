@@ -287,23 +287,31 @@ function Get-XiaoxiUiaTree([IntPtr]$hWnd) {
   } catch { return @{ error = $_.Exception.GetType().Name } }
 }
 # Every monitor, so a popup or another program in front of WeChat is visible.
-function Save-XiaoxiFailureScreen([string]$rule, [string]$reason, [string]$evidenceId) {
+function Save-XiaoxiFailureScreen([string]$rule, [string]$reason, [string]$evidenceId, $sendPoint = $null) {
   if (-not $env:XIAOXI_FLIGHT_DIR -or $script:XiaoxiFlightScreenSaved) { return }
   $script:XiaoxiFlightScreenSaved = $true
   try {
     Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-    $windows = @(Get-XiaoxiWindowSnapshot)
-    $wechat = $windows | Where-Object { $_.process -in @('WeChat', 'Weixin') -and -not $_.minimized } | Select-Object -First 1
-    $note = [ordered]@{ rule = $rule; reason = $reason; evidence_id = $evidenceId; windows = $windows
-      uia = $(if ($wechat) { Get-XiaoxiUiaTree ([IntPtr][int64]$wechat.hwnd) } else { $null }) }
+    $note = [ordered]@{ rule = $rule; reason = $reason; evidence_id = $evidenceId }
     $area = [Windows.Forms.SystemInformation]::VirtualScreen
+    if ($null -ne $sendPoint) {
+      # Capture the send controls and the covering surface, without the contact list or chat history.
+      $around = New-Object Drawing.Rectangle(($sendPoint.X - 160), ($sendPoint.Y - 80), 320, 160)
+      $area = [Drawing.Rectangle]::Intersect($area, $around)
+      $note.point = @($sendPoint.X, $sendPoint.Y)
+    } else {
+      $windows = @(Get-XiaoxiWindowSnapshot)
+      $wechat = $windows | Where-Object { $_.process -in @('WeChat', 'Weixin') -and -not $_.minimized } | Select-Object -First 1
+      $note.windows = $windows
+      $note.uia = $(if ($wechat) { Get-XiaoxiUiaTree ([IntPtr][int64]$wechat.hwnd) } else { $null })
+    }
     $screen = New-Object Drawing.Bitmap($area.Width, $area.Height)
     try {
       $g = [Drawing.Graphics]::FromImage($screen)
 ${WECHAT_SCREEN_PIXELS_POWERSHELL}
       try { if (-not [XiaoxiScreenPixels]::Copy($screen, $area.Left, $area.Top)) { throw "screen_copy_failed" } } finally { $g.Dispose() }
       $note.screen = @{ left = $area.Left; top = $area.Top; width = $area.Width; height = $area.Height }
-      Save-XiaoxiFlightFrame ('failure.' + $rule) $screen $note -Force
+      $script:XiaoxiFailureScreenFrame = Save-XiaoxiFlightFrame ('failure.' + $rule) $screen $note -Force -PassThru
     } finally { $screen.Dispose() }
   } catch { Add-XiaoxiFlightNote ('failure.' + $rule) @{ rule = $rule; reason = $reason; capture_error = $_.Exception.GetType().Name } }
 }

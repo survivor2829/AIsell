@@ -1117,6 +1117,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
           updateWorkflowTask: touchTaskController.updateWorkflowTask,
           hasStartedWorkflowTask: touchTaskController.hasStartedWorkflowTask,
           runWorkflowStep: touchTaskController.runWorkflowStep,
+          receiptProgress: touchTaskController.receiptProgress,
           canRetryWorkflowTask: touchTaskController.canRetryWorkflowTask,
           describeUnknownWorkflowTask: touchTaskController.describeUnknownWorkflowTask,
           resolveUnknownWorkflowTask: touchTaskController.resolveUnknownWorkflowTask,

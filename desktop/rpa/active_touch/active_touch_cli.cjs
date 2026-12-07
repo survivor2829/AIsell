@@ -146,7 +146,7 @@ function execute(command, baseDir, args) {
       visionPoint: parseVisionPoint(optionalValueAfter(args, "--vision-point"))
     });
   }
-  if (command === "input-message-dry-run") return inputMessageDryRun(baseDir, valueAfter(args, "--message"));
+  if (command === "input-message-dry-run") return inputMessageDryRun(baseDir, valueAfter(args, "--message"), undefined, { requireVisibleSendPoint: args.includes("--require-visible-send-point") });
   if (command === "queue-dry-run") return queueDryRun(baseDir, valueAfter(args, "--ids").split(",").filter(Boolean), valueAfter(args, "--message"));
   if (command === "verify-send-result-dry-run") return verifySendResultDryRun(baseDir);
   if (command === "verify-window-title") return verifyWindowTitle(baseDir);

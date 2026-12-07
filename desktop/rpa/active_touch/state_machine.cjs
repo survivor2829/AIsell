@@ -1004,7 +1004,7 @@ function openedConversationState(state, { title, mode, pid, hWnd, processName, t
   };
 }
 
-function inputMessageDryRun(baseDir = __dirname, message = "", inputDriver = inputWechatMessageDraft) {
+function inputMessageDryRun(baseDir = __dirname, message = "", inputDriver = inputWechatMessageDraft, options = {}) {
   const operationStartedAt = Date.now();
   const state = loadState(baseDir);
   const draft = String(message ?? "").trim();
@@ -1024,13 +1024,19 @@ function inputMessageDryRun(baseDir = __dirname, message = "", inputDriver = inp
   const inputStartedAt = Date.now();
   const inputResult = inputDriver(draft, {
     pid: state.window_pid,
-    hWnd: state.window_handle
+    hWnd: state.window_handle,
+    requireVisibleSendPoint: options.requireVisibleSendPoint === true
   });
   const timings = {
     input_driver_ms: Date.now() - inputStartedAt,
     total_ms: Date.now() - operationStartedAt,
     draft_attempts: Math.max(0, Number(inputResult.draftAttempts || 0))
   };
+  if (inputResult.reason === "wechat_send_point_obscured") {
+    return block(baseDir, "draft-preflight", state, inputResult.reason, "微信发送区域被遮挡，未写入草稿", {
+      rule_id: inputResult.rule_id, frame_code: inputResult.frame_code, send_attempted: false, send_result: "not_attempted"
+    });
+  }
   if (!inputResult.ok || inputResult.draftVerified !== true) {
     const diagnostic = String(inputResult.draftCheck || inputResult.reason || "").trim();
     const safeDiagnostic = /^[a-z0-9_]+$/.test(diagnostic) ? diagnostic : "";
@@ -1075,7 +1081,7 @@ function inputMessageDryRun(baseDir = __dirname, message = "", inputDriver = inp
   saveState(baseDir, nextState);
   appendLog(baseDir, "消息输入 dry-run", "已输入草稿，未发送");
   timings.total_ms = Date.now() - operationStartedAt;
-  return output(true, "input-message-dry-run", nextState, { baseDir, diagnostics: { timings } });
+  return output(true, "input-message-dry-run", nextState, { baseDir, send_point_checked: inputResult.send_point_checked === true, diagnostics: { timings } });
 }
 
 function queueDryRun(

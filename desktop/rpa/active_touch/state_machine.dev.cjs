@@ -621,7 +621,10 @@ async function sendReal(baseDir = __dirname, options = {}, sendDriver = clickWec
   const snapshotBefore = sendResult?.draftVerified === true ? { ...before.snapshot, draftExact: true } : before.snapshot;
   if (!sendResult?.ok || sendResult.conversationVerified !== true || sendResult.composerVerified === false || sendResult.draftVerified !== true) {
     if (sendResult?.sendAttempted === false) {
-      return persistNotAttempted(baseDir, prepared, sendResult?.reason || "atomic_send_not_verified", options.onTransition, sendResult?.composerDiagnostics || null);
+      return {
+        ...persistNotAttempted(baseDir, prepared, sendResult?.reason || "atomic_send_not_verified", options.onTransition, sendResult?.composerDiagnostics || null),
+        ...(sendResult.rule_id ? { rule_id: sendResult.rule_id, frame_code: sendResult.frame_code } : {})
+      };
     }
     return persistOutcomeUnknown(baseDir, { ...prepared, message_bubble_snapshot_before: snapshotBefore }, sendResult?.reason || "atomic_send_not_verified", sendResult?.sendAttempted === true ? true : null, options.onTransition, sendResult);
   }
@@ -1049,14 +1052,16 @@ async function executeVerifiedContactSendCore(options = {}) {
       return withSendAttempted({ ok: false, action: "send", blocked_reason: "incoming_message_changed", error: "已取消：对方最新消息或当前会话已变化" });
     }
   }
+  let sendPointChecked = false;
   for (const [command, args] of [
-    ["input-message-dry-run", ["--message", message]],
+    ["input-message-dry-run", ["--message", message, ...(options.requireVisibleSendPoint ? ["--require-visible-send-point"] : [])]],
     ["send", ["--dry-run", "--message", message]]
   ]) {
     if (!(await executionMayContinue(options))) return withSendAttempted(cancelVerifiedContactSend(baseDir));
     const result = await options.runStep(command, args);
     if (!(await executionMayContinue(options))) return withSendAttempted(cancelVerifiedContactSend(baseDir));
     if (!result?.ok) return withSendAttempted(result);
+    if (command === "input-message-dry-run") sendPointChecked = result.send_point_checked === true;
   }
   if (!(await executionMayContinue(options))) return withSendAttempted(cancelVerifiedContactSend(baseDir));
   const armed = setRealSendArm(baseDir, true, options.contactsDir || baseDir);
@@ -1073,7 +1078,7 @@ async function executeVerifiedContactSendCore(options = {}) {
     onDiagnostic: options.onDiagnostic,
     freshSession
   }, options.sendDriver || clickWechatSendButtonAsync, options.sessionDriver || verifyWechatCurrentConversationAsync, options.bubbleVerifier || verifyWechatMessageBubbleAsync);
-  return withSessionAnchor(textOutcome, options, baseDir);
+  return withSessionAnchor({ ...textOutcome, send_point_checked: sendPointChecked }, options, baseDir);
 }
 
 function personalWechatBindingValidity(result, expectedPid, expectedHWnd) {

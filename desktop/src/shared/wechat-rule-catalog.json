@@ -436,6 +436,14 @@
     "classification": "environment"
   },
   {
+    "id": "wx1-r049",
+    "file": "desktop/rpa/active_touch/wechat_window_driver.cjs",
+    "reason": "wechat_send_point_obscured",
+    "condition": "send_point_obscured_before_draft",
+    "line": 3543,
+    "classification": "blocker"
+  },
+  {
     "id": "wx2-r001",
     "file": "desktop/rpa/active_touch/wechat_window_driver.dev.cjs",
     "reason": "real_send_session_changed",

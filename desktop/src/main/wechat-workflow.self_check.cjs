@@ -616,7 +616,7 @@ async function checkWechatWindowPause() {
       dataDir: root, now: () => new Date(clock), random: () => 0, readContacts: () => contacts,
       coordinator: { acquire: () => ({ ok: true, lock: { owner: "test" } }), release() {} },
       execute: async () => outcome === "sent" ? { ok: true, state: { real_send_status: "sent_verified" } }
-        : { ok: false, send_attempted: false, blocked_reason: outcome === "window" ? "personal_wechat_main_window_not_found" : "wechat_window_preflight_failed" }
+        : { ok: false, send_attempted: false, blocked_reason: outcome === "window" ? "personal_wechat_main_window_not_found" : outcome === "obscured" ? "wechat_send_point_obscured" : "wechat_window_preflight_failed" }
     });
     const payload = workflow.prepareWorkflowTask({ script: "您好，想了解您的设备需求。", contactIds: contacts.map((contact) => contact.id) });
     const record = { id: "window-pause", payload };
@@ -627,6 +627,13 @@ async function checkWechatWindowPause() {
     assert.equal((await step()).status, "pending");
     assert.equal(loadTaskState(taskDir).results[0].status, "sent_verified");
     // Main window not recognized: a short wait first, then the pause; the contact stays unsent and is not skipped.
+    outcome = "obscured";
+    const blocked = await step();
+    assert.equal(blocked.status, "needs_attention", "a covered send point must stop the current run");
+    assert.equal(blocked.reasonCode, "wechat_send_point_obscured");
+    assert.equal(blocked.progress.verifiedSent, 1);
+    assert.equal(loadTaskState(taskDir).current_index, 1, "the obstruction must never advance to the next chat");
+    assert.equal(loadTaskState(taskDir).results[1].send_attempted, false);
     outcome = "window";
     const waiting = await step();
     assert.equal(waiting.status, "pending", "a passing glitch gets a short wait");

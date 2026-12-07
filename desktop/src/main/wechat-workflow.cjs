@@ -55,8 +55,12 @@ const bulkRetryable = (row) => (row?.bulk_retryable ?? row?.retryable) === true;
 // Executors keep their detailed results in the owning module.
 function workflowProgressSummary(progress) {
   const summary = {};
-  for (const field of ["done", "total", "liked", "alreadyLiked", "commented", "skipped", "scanned", "scrolled", "polishFallback"]) {
+  for (const field of ["done", "total", "verifiedSent", "liked", "alreadyLiked", "commented", "skipped", "scanned", "scrolled", "polishFallback"]) {
     if (Number.isSafeInteger(progress?.[field]) && progress[field] >= 0) summary[field] = progress[field];
+  }
+  if (progress?.verifiedDays && typeof progress.verifiedDays === "object") {
+    summary.verifiedDays = Object.fromEntries(Object.entries(progress.verifiedDays).filter(([day, count]) =>
+      /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isSafeInteger(count) && count > 0));
   }
   return summary;
 }
@@ -64,6 +68,10 @@ function workflowProgressSummary(progress) {
 function recordRun(task) {
   const occurrence = String(task.occurrenceDate || localDate(task.completedAt));
   const run = { occurrence, completedAt: task.completedAt, done: Number(task.progress?.done) || 0, total: Number(task.progress?.total) || 0 };
+  if (Number.isSafeInteger(task.progress?.verifiedSent)) {
+    run.verifiedSent = task.progress.verifiedSent;
+    run.verifiedDays = task.progress.verifiedDays;
+  }
   const runs = Array.isArray(task.runs) ? task.runs.filter((entry) => entry.occurrence !== occurrence) : [];
   task.runs = [...runs, run].slice(-RUN_HISTORY_LIMIT);
 }
@@ -166,6 +174,22 @@ function createWechatWorkflowController(options) {
         savedErrors.set(task.id, task.error);
       }
       if (task.progress) task.progress = workflowProgressSummary(task.progress);
+      if (task.type === "touch" && task.progress && task.progress.verifiedSent === undefined
+        && (task.startedAt || task.completedAt || task.progress.done > 0)) {
+        try {
+          const receipt = executors.touch?.receiptProgress?.(task.id);
+          const occurrence = task.occurrenceDate || localDate(task.startedAt || task.completedAt);
+          if (receipt?.startedAt && [receipt.startedAt, receipt.completedAt].some(at => at && localDate(at) === occurrence)) {
+            task.progress.verifiedSent = receipt.verifiedSent;
+            task.progress.verifiedDays = receipt.verifiedDays;
+            const run = task.runs?.find(entry => entry.occurrence === occurrence && entry.verifiedSent === undefined);
+            if (run && receipt.completedAt) {
+              run.verifiedSent = receipt.verifiedSent;
+              run.verifiedDays = receipt.verifiedDays;
+            }
+          }
+        } catch { /* Leave older runs without readable receipts uncounted. */ }
+      }
       if (task.status === "running") task.status = task.cancelRequested ? "cancelled" : "pending";
     }
     const clean = persistedStore();
@@ -478,7 +502,7 @@ function createWechatWorkflowController(options) {
         if (task.status !== "completed" && Number(task.progress?.done) > 0) {
           const occurrence = String(task.occurrenceDate || localDate(task.startedAt || now()));
           const runs = Array.isArray(task.runs) ? task.runs.filter((entry) => entry.occurrence !== occurrence) : [];
-          task.runs = [...runs, { occurrence, completedAt: task.startedAt || new Date(`${occurrence}T23:59:00`).toISOString(), done: Number(task.progress.done), total: Number(task.progress?.total) || 0, unfinished: true }].slice(-RUN_HISTORY_LIMIT);
+          task.runs = [...runs, { occurrence, completedAt: task.startedAt || new Date(`${occurrence}T23:59:00`).toISOString(), done: Number(task.progress.done), total: Number(task.progress?.total) || 0, verifiedSent: task.progress?.verifiedSent, verifiedDays: task.progress?.verifiedDays, unfinished: true }].slice(-RUN_HISTORY_LIMIT);
         }
         task.status = "pending";
         task.progress = { done: 0, total: payload.maxPosts };
