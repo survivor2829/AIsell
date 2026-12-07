@@ -82,9 +82,11 @@ try:
     health = get("/api/health")
     result["health"] = health["successes"]
     result["cleanupConfirm"] = health.get("cleanupConfirm")
+    result["touchSend"] = health.get("touchSend")
 except Exception:
     result["health"] = []
     result["cleanupConfirm"] = None
+    result["touchSend"] = None
 try:
     with local.open("http://127.0.0.1:8444/v1/gateway-internal/apimart-route", timeout=5) as response:
         result["apimartRoute"] = json.loads(response.read()).get("apimart_route") or {}
@@ -425,7 +427,46 @@ function cleanupConfirmLines(rows, nicknames, capsules, capsuleLinkRoot) {
     ...(failures.length ? failures : ["- 暂无带批次标识的清理失败现场包。"]), ""];
 }
 
-function report(groups, feedback, { now = new Date(), latest = "", health = null, apimartRoute, usageAlerts, cleanupConfirm, cleanupCapsules = [], capsuleLinkRoot = "capsules", nicknames = [] } = {}) {
+function touchSendLines(rows, nicknames, capsules, capsuleLinkRoot) {
+  const lines = ["## 微信触达 · 发送按钮遮挡复验", ""];
+  if (!Array.isArray(rows)) return [...lines, "- 暂未取得复验数据。", ""];
+  const names = new Map(nicknames.map(item => [item.installId, item.nickname]));
+  const label = installId => line(names.get(installId) || installId, 40).replace(/[\x60*_[\]<>]/g, "");
+  const latest = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify([row.installId, row.channel]);
+    if (!latest.has(key) || compareVersions(row.version, latest.get(key).version) > 0) latest.set(key, row);
+  }
+  for (const row of latest.values()) {
+    const status = row.recurrences > 0 ? "发现遮挡，已在当前联系人拦停"
+      : row.passes > 0 ? "已观察到成功发送，继续复验" : "待有效样本";
+    lines.push(`- ${label(row.installId)}（${row.channel} · ${row.version}）${status}。收到 ` +
+      `${row.receivedBatches} 批、完整结束 ${row.completeBatches} 批、有效样本 ${row.passes + row.recurrences}。已核验触达 ` +
+      `${row.verified}、复验通过 ${row.passes}、遮挡拦停 ${row.recurrences}、部分发送 ${row.partial}、结果不明 ${row.unknown}。`);
+  }
+  if (!latest.size) lines.push("- 暂无触达复验批次上报。");
+  for (const { capsule, client, attachments = [] } of capsules) {
+    if (capsule?.module !== "active_touch" || capsule.code !== "touch_paused_wechat_send_point_obscured" || !UUID.test(capsule.id)) continue;
+    const current = latest.get(JSON.stringify([client?.installId, client?.channel]));
+    if (!current) continue;
+    const seen = new Set();
+    for (const item of [capsule.latest, { ...capsule, appVersion: client.version }]) {
+      if (item?.event !== "wechat_window_paused" || item.appVersion !== current.version || !UUID.test(item.traceId || "") || seen.has(item.traceId)) continue;
+      seen.add(item.traceId);
+      const { frame_code: frame, rule_id: rule, batch_code: batch, stage } = item.details || {};
+      const step = stage === "pre_input" ? "写草稿前" : "点击发送前";
+      const base = `${capsuleLinkRoot}/${capsule.id}`;
+      const image = /^\d{8}t\d{9}-\d+-\d{4,}-failure\.(?:wx1-r049|wx2-r017|wx2-r019)\.(?:jpg|png)$/.test(frame || "") && attachments.includes(frame)
+        ? "，[对应截图]("+base+"/attachments/"+frame+")" : "，暂缺该次截图";
+      lines.push("- "+label(client.installId)+" · "+step+
+        (/^wx[12]-r\d{3}$/.test(rule || "") ? "，规则 "+rule : "")+
+        (UUID.test(batch || "") ? "，批次 "+batch : "")+"。[现场包]("+base+"/capsule.json)"+image+"。");
+    }
+  }
+  return [...lines, ""];
+}
+
+function report(groups, feedback, { now = new Date(), latest = "", health = null, apimartRoute, usageAlerts, cleanupConfirm, touchSend, cleanupCapsules = [], capsuleLinkRoot = "capsules", nicknames = [] } = {}) {
   const pending = feedback.filter(item => item.status !== "resolved");
   const lines = [`# 现场问题日报 ${now.toISOString().slice(0, 10)}`, "",
     `问题类别 ${groups.length} 个，本次新增现场包的类别 ${groups.filter(group => group.fresh).length} 个；未解决反馈 ${pending.length} 条。最新版本 ${latest || "—"}。`, "",
@@ -433,6 +474,7 @@ function report(groups, feedback, { now = new Date(), latest = "", health = null
     ...(usageAlerts === undefined ? [] : usageAlertLines(usageAlerts)),
     ...(health ? healthLines(health) : []),
     ...(cleanupConfirm === undefined ? [] : cleanupConfirmLines(cleanupConfirm, nicknames, cleanupCapsules, capsuleLinkRoot)),
+    ...(touchSend === undefined ? [] : touchSendLines(touchSend, nicknames, cleanupCapsules, capsuleLinkRoot)),
     ...fingerprintSummary(groups)];
   for (const group of groups) {
     lines.push(`## ${group.fresh ? "🆕 " : ""}${group.module} · ${group.code}`, "",
@@ -444,7 +486,7 @@ function report(groups, feedback, { now = new Date(), latest = "", health = null
     if (mapped) lines.push(`- 错误码地图：${mapped.kindLabel}；抛出于 ${mapped.sites.slice(0, 3).map(site => `${site.file}:${site.line}`).join("、")}${mapped.sites.length > 3 ? " …" : ""}`);
     for (const message of group.messages.slice(0, 2)) lines.push(`- 客户看到：${line(message, 160)}`);
     lines.push(...fingerprintLines(group.fingerprints));
-    if (group.closure) lines.push(`- 闭环：更新后同类任务已跑通 ${group.closure.fixed} 台，更新后仍复发 ${group.closure.recurring} 台，还没有更新后的记录 ${group.closure.waiting} 台`);
+    if (group.closure && group.code !== "touch_paused_wechat_send_point_obscured") lines.push(`- 闭环：更新后同类任务已跑通 ${group.closure.fixed} 台，更新后仍复发 ${group.closure.recurring} 台，还没有更新后的记录 ${group.closure.waiting} 台`);
     for (const item of group.feedback.slice(0, 3)) lines.push(`- 关联反馈（${item.status}）：${line(item.text, 120)}`);
     lines.push(`- 查看：\`npm.cmd run issues:show -- ${group.capsules.at(-1)}\``, "");
   }
@@ -466,7 +508,7 @@ async function pull({ out = DEFAULT_OUT, collect = remoteCollect, now = new Date
   const latest = capsules.map(item => item.client?.version).filter(Boolean).sort(compareVersions).at(-1) || "";
   const health = versionHealth(capsules, pulled.health || []);
   const reportOptions = { now, latest, health, apimartRoute: pulled.apimartRoute ?? null, usageAlerts: pulled.usageAlerts ?? null,
-    cleanupConfirm: pulled.cleanupConfirm ?? null, cleanupCapsules: capsules, nicknames: pulled.nicknames || [] };
+    cleanupConfirm: pulled.cleanupConfirm ?? null, touchSend: pulled.touchSend ?? null, cleanupCapsules: capsules, nicknames: pulled.nicknames || [] };
   fs.mkdirSync(path.join(out, "reports"), { recursive: true });
   fs.writeFileSync(path.join(out, "reports", `${now.toISOString().slice(0, 10)}.md`), report(groups, pulled.feedback, { ...reportOptions, capsuleLinkRoot: "../capsules" }));
   fs.writeFileSync(path.join(out, "report.md"), report(groups, pulled.feedback, reportOptions));

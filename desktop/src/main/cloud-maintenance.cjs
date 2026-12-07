@@ -86,9 +86,27 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
     releaseHeaders["X-Xiaoxi-Base-Version"] = baseline.base.version;
     releaseHeaders["X-Xiaoxi-Base-Fingerprint"] = baseline.base.fingerprint;
   }
+  // A chatty diagnostic log must not evict the compact verification batches while offline.
+  function batchKey({ report } = {}) {
+    const entry = report?.entries?.[0];
+    if (!entry?.traceId || !["contact_cleanup.symbol_confirm", "send_point.batch_summary"].includes(entry.event)) return "";
+    return JSON.stringify([report.installId, report.channel, report.version, entry.module, entry.event, entry.traceId]);
+  }
+  function retainReports(items) {
+    const cutoff = Date.now() - 30 * 86400000;
+    const batches = new Map();
+    const reports = [];
+    for (const item of items) {
+      if (item.created <= cutoff) continue;
+      const key = batchKey(item);
+      if (key) batches.set(key, item);
+      else reports.push(item);
+    }
+    return [...[...batches.values()].slice(-200), ...reports.slice(-200)];
+  }
   let queue = readJson(queueFile, []);
   if (!Array.isArray(queue)) queue = [];
-  queue = queue.filter((item) => item?.report?.appId === config?.appId).slice(-200);
+  queue = retainReports(queue.filter((item) => item?.report?.appId === config?.appId));
   if (!state.consent) queue = [];
   let checking = false, uploading = false, stopped = false, unsubscribe, updateLaunching = false;
   let retryAt = 0, attempts = 0, checkTimer, uploadTimer, announcementTimer, latestRequest, latestComponentRequest;
@@ -248,7 +266,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
     const sanitized = reportEntry(entry, state);
     if (!sanitized) return;
     queue.push({ report: envelopeFor([sanitized]), created: Date.now() });
-    queue = queue.filter((item) => item.created > Date.now() - 30 * 86400000).slice(-200);
+    queue = retainReports(queue);
     saveQueue(); notify();
   }
   function lifecycle(event, code) {

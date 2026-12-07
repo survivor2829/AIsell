@@ -218,6 +218,116 @@ class CapsuleServiceTest(unittest.TestCase):
         self.assertEqual(404, caught.exception.code)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed for the desktop-to-daily-report integration")
+    def test_touch_send_pause_summary_survives_retry_and_log_pruning(self):
+        repo = Path(__file__).resolve().parents[2]
+        client = {**CLIENT, "version": "1.4.4"}
+        serialized = subprocess.check_output(["node", "-e", """
+            const fs = require("node:fs"), assert = require("node:assert/strict");
+            const { configureDiagnostics } = require("./desktop/src/main/diagnostics.cjs");
+            const { createTouchWorkflow } = require("./desktop/src/main/touch-workflow.cjs");
+            const { reportEntry } = require("./desktop/src/shared/cloud-report.cjs");
+            const root = process.argv[1];
+            const client = JSON.parse(fs.readFileSync(0, "utf8"));
+            const contacts = [1, 2, 3, 4].map(n => ({ id: "receipt-test-"+n, name: "private-contact-"+n,
+              wechatId: "wxid_contact_"+n, wechatAccountId: "test-account" }));
+            const result = { reports: [] };
+            configureDiagnostics({ rootDir: root }).subscribe(entry => {
+              if (entry.event === "send_point.batch_summary") result.reports.push({ ...client, entries: [reportEntry(entry, client)] });
+              if (entry.event === "wechat_window_paused") result.block = { ...entry, details: entry.details };
+            });
+            let clock = Date.now(), mode = "ok";
+            const workflow = createTouchWorkflow({ dataDir: root, appVersion: client.version, random: () => 0,
+              now: () => new Date(clock), readContacts: () => contacts,
+              coordinator: { acquire: () => ({ ok: true, lock: { owner: "test" } }), release() {} },
+              execute: async ({ requireVisibleSendPoint }) => {
+                assert.equal(requireVisibleSendPoint, true);
+                if (mode === "ok") return { ok: true, send_point_checked: true, state: { real_send_status: "sent_verified" } };
+                if (mode === "unknown") return { ok: false, send_attempted: true, blocked_reason: "message_bubble_not_verified" };
+                return { ok: false, send_attempted: false, blocked_reason: "wechat_send_point_obscured",
+                  rule_id: "wx1-r049", frame_code: "20261205T112414077-4524-0005-failure.wx1-r049.jpg" };
+              }
+            });
+            const task = { id: "touch-proof", payload: workflow.prepareWorkflowTask({
+              script: "private-message", contactIds: contacts.map(item => item.id)
+            }) };
+            async function step() {
+              clock += 60 * 60 * 1000;
+              return workflow.runWorkflowStep(task, { isEnabled: () => true });
+            }
+            (async () => {
+              assert.equal((await step()).progress.verifiedSent, 1);
+              mode = "blocked";
+              assert.equal((await step()).status, "needs_attention");
+              assert.equal(workflow.diagnosticSnapshot(task.id).current_index, 1);
+              mode = "ok"; await step();
+              mode = "unknown"; await step();
+              mode = "ok";
+              const completed = await step();
+              assert.equal(completed.status, "completed");
+              assert.equal(completed.progress.verifiedSent, 3);
+              process.stdout.write(JSON.stringify(result));
+            })().catch(error => { console.error(error); process.exitCode = 1; });
+        """, self.directory.name], cwd=repo, input=json.dumps(client).encode("utf-8"))
+        result = json.loads(serialized)
+        paused, completed = result["reports"]
+        self.assertNotIn(b"private-contact", serialized)
+        self.assertNotIn(b"private-message", serialized)
+        self.assertEqual(paused["entries"][0]["traceId"], completed["entries"][0]["traceId"])
+        self.assertEqual({
+            "complete": True, "verified_count": 3, "pass_count": 2,
+            "recurrence_count": 1, "partial_count": 0, "unknown_count": 1, "revision": 2,
+        }, completed["entries"][0]["details"])
+
+        # Delayed and duplicate snapshots must never restore the older paused totals.
+        for report in (completed, paused, completed):
+            self.assertEqual({"accepted": [report["entries"][0]["id"]]}, self.post("/v1/reports", report))
+        # An existing cleanup batch surviving the old deployment is migrated before pruning.
+        old_details = {"complete": True, "confirm_pass_count": 1, "confirm_recurrence_count": 0,
+                       "confirm_inconclusive_count": 0, "confirm_delete_unknown_count": 0}
+        old_envelope = {**CLIENT, "entries": [{"event": "contact_cleanup.symbol_confirm", "details": old_details}]}
+        with self.store.connect() as db:
+            db.execute("INSERT INTO reports VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                "legacy-cleanup", int(time.time())-100, CLIENT["installId"], CLIENT["version"], "test",
+                "wechat_workflow", "ok", "info", "legacy-cleanup", json.dumps(old_envelope)))
+            db.execute("""
+                WITH RECURSIVE detail(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM detail WHERE n<50001)
+                INSERT INTO reports(id, received, body) SELECT 'detail_' || n, ?, '{}' FROM detail
+            """, (int(time.time()),))
+        Store(self.directory.name).prune()
+        health = self.get("/api/health")
+        self.assertEqual(1, health["cleanupConfirm"][0]["passes"])
+        self.assertEqual([{"installId": client["installId"], "channel": client["channel"], "version": client["version"],
+                           "receivedBatches": 1, "completeBatches": 1, "verified": 3, "passes": 2,
+                           "recurrences": 1, "partial": 0, "unknown": 1}], health["touchSend"])
+        block = result["block"]
+        frame = block["details"]["frame_code"]
+        self.post("/v1/capsules", {"client": client, "capsule": capsule(
+            module="active_touch", event=block["event"], code=block["code"], traceId=block["trace_id"], details=block["details"])})
+        jpg = b"\xff\xd8\xfffixture"
+        with mock.patch.object(capsules, "MAX_ATTACHMENTS_PER_CAPSULE", 1):
+            for name in ("old.jpg", frame):
+                self.post("/v1/capsules/attachments", {"client": client, "capsuleId": CAPSULE_ID, "name": name,
+                    "data": base64.b64encode(jpg).decode()})
+        detail = self.get(f"/api/capsules/{CAPSULE_ID}")
+        self.assertCountEqual(["old.jpg", frame], detail["attachments"])
+        self.assertEqual(jpg, self.get(f"/api/capsules/{CAPSULE_ID}/attachments/{frame}", raw=True))
+        report = subprocess.check_output(["node", "-e", """
+            const { report } = require("./desktop/scripts/issues-pull.cjs");
+            const input = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            process.stdout.write(report([], [], { touchSend: input.rows, cleanupCapsules: [input.detail] }));
+        """], cwd=repo, input=json.dumps({"rows": health["touchSend"], "detail": detail}).encode("utf-8")).decode("utf-8")
+        self.assertIn("\u6536\u5230 1 \u6279\u3001\u5b8c\u6574\u7ed3\u675f 1 \u6279\u3001\u6709\u6548\u6837\u672c 3", report)
+        self.assertIn("\u5df2\u6838\u9a8c\u89e6\u8fbe 3\u3001\u590d\u9a8c\u901a\u8fc7 2\u3001\u906e\u6321\u62e6\u505c 1\u3001\u90e8\u5206\u53d1\u9001 0\u3001\u7ed3\u679c\u4e0d\u660e 1", report)
+        self.assertIn(f"\u5199\u8349\u7a3f\u524d\uff0c\u89c4\u5219 wx1-r049\uff0c\u6279\u6b21 {completed['entries'][0]['traceId']}", report)
+        self.assertIn(f"(capsules/{CAPSULE_ID}/attachments/{frame})", report)
+        zero = {**completed, "entries": [{**completed["entries"][0], "id": "f"*64,
+            "traceId": "bcbcbcbc-1234-4234-9234-123456789012",
+            "details": {**dict.fromkeys(("verified_count", "pass_count", "recurrence_count", "partial_count", "unknown_count"), 0),
+                "revision": 1, "complete": True}}]}
+        self.post("/v1/reports", zero)
+        after_zero = self.get("/api/health")["touchSend"][0]
+        self.assertEqual({**health["touchSend"][0], "receivedBatches": 2, "completeBatches": 2}, after_zero)
+
     def test_cleanup_confirmation_from_client_report_to_daily_report(self):
         repo = Path(__file__).resolve().parents[2]
         batches = [

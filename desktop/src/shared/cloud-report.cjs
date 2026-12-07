@@ -20,6 +20,15 @@ function reportEntry(entry, context) {
     result.details = { complete: details.complete, ...Object.fromEntries(keys.map(key => [key, details[key]])) };
     return result;
   }
+  if (result.module === "active_touch" && result.event === "send_point.batch_summary") {
+    const keys = ["verified_count", "pass_count", "recurrence_count", "partial_count", "unknown_count", "revision"];
+    const details = entry.details;
+    if (!result.traceId || typeof details?.complete !== "boolean" || !keys.every(key =>
+      Number.isSafeInteger(details[key]) && details[key] >= 0 && details[key] <= 1000000
+    ) || details.revision < 1 || details.pass_count > details.verified_count) return null;
+    result.details = { complete: details.complete, ...Object.fromEntries(keys.map(key => [key, details[key]])) };
+    return result;
+  }
   Object.assign(result.details, sanitizeFailureDiagnostics(entry.details));
   for (const key of ["action", "task_kind", "reason", "send_status", "verification_mode", "last_verification_reason", "input_read_reason", "input_read_exception_type", "input_read_exception_id", "input_read_exception_hresult", "input_read_exception_category", "exception_code", "wechat_version", "parent_trace_code", "parent_trace_id", "capture_mode", "scan_mode", "trigger_code", "outcome", "side_effect", "retryability", "failure_stage"]) {
     const value = token(entry.details?.[key]);

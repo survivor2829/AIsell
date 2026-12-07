@@ -1,7 +1,8 @@
+const { sendPointPowerShell } = require("./wechat_send_point.cjs");
 const { WECHAT_SCREEN_PIXELS_POWERSHELL } = require("./wechat_screen_pixels.cjs");
 const { WECHAT_SCREEN_OCR_POWERSHELL } = require("./wechat_screen_ocr.cjs");
 const { WECHAT_CLIPBOARD_POWERSHELL } = require("./wechat_clipboard.cjs");
-const { FAILURE_EVIDENCE_SCRIPT, evidenceEnvironment } = require("./failure-evidence.cjs");
+const { FAILURE_EVIDENCE_SCRIPT, FAILURE_SCREEN_SCRIPT, evidenceEnvironment } = require("./failure-evidence.cjs");
 const { WECHAT_RENDER_SURFACE_POWERSHELL } = require("./wechat_render_surface.cjs");
 const { WECHAT_HEADER_TITLE_POWERSHELL, WECHAT_TITLE_CHROME_POWERSHELL, titleNearNamesEnvironment } = require("./wechat_header_title.cjs");
 const { spawn, spawnSync } = require("node:child_process");
@@ -3359,6 +3360,8 @@ function verifyWechatCurrentConversationAsync(expectedTitle, context = {}) {
 }
 
 const MESSAGE_DRAFT_SCRIPT = `
+${FAILURE_SCREEN_SCRIPT}
+${sendPointPowerShell("Win32WechatMessageDraft")}
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 ${WECHAT_CLIPBOARD_POWERSHELL}
@@ -3530,6 +3533,20 @@ $script:draftInputLeaseActive = $exactWindowBinding
 if ($exactWindowBinding -and $script:draftInputLeaseTick -eq [uint32]::MaxValue) { Stop-DraftForActiveUser }
 Start-Sleep -Milliseconds 300
 Assert-ExactDraftLease
+$sendPointChecked = $false
+if ([Environment]::GetEnvironmentVariable("XIAOXI_REQUIRE_VISIBLE_SEND_POINT") -eq "1") {
+  $sendRect = New-Object Win32WechatMessageDraft+RECT
+  if ([Win32WechatMessageDraft]::GetWindowRect($matched.hWnd, [ref]$sendRect)) {
+    $sendPoint = Get-WechatSendPoint $sendRect $matched.hWnd ([uint32]$matched.pid)
+    if ($null -ne $sendPoint -and -not (Test-WechatSendPointOwner $sendPoint $matched.hWnd ([uint32]$matched.pid))) {
+      Save-XiaoxiFailureScreen "wx1-r049" "wechat_send_point_obscured" "" $sendPoint
+      $rule = Write-XiaoxiFailure "wx1-r049" "wechat_send_point_obscured"
+      @{ ok = $false; reason = "wechat_send_point_obscured"; rule_id = $rule; frame_code = $script:XiaoxiFailureScreenFrame } | ConvertTo-Json -Compress
+      exit
+    }
+    $sendPointChecked = $null -ne $sendPoint
+  }
+}
 # Keep and put back only the user's text, as the send step does. Reading every
 # format of another program's clipboard stopped input (78x, unsupported format)
 # and then killed this script before the input click on a customer PC
@@ -3693,7 +3710,7 @@ for ($attempt = 1; $attempt -le $inputPoints.Count; $attempt++) {
   }
 }
 Restore-DraftClipboardIfOwned
-@{ ok = $true; title = $matched.title; focused = $matched.focused; processName = $matched.processName; draftVerified = $draftVerified; draftCheck = $draftCheck; draftAttempts = $attemptUsed; draftPoint = $usedPoint
+@{ ok = $true; title = $matched.title; focused = $matched.focused; processName = $matched.processName; draftVerified = $draftVerified; draftCheck = $draftCheck; draftAttempts = $attemptUsed; draftPoint = $usedPoint; send_point_checked = $sendPointChecked
   safety_diagnostics = $(if ($draftVerified) { $null } else { @{ input_reason = $draftCheck; input_attempts = $attemptUsed; input_dpi = $draftDpi; input_window_height = $draftHeight
     input_points = @($inputPoints | ForEach-Object { $_.yRatio }); input_hit = $draftHit } }) } | ConvertTo-Json -Compress -Depth 5
 `;
@@ -3702,6 +3719,7 @@ function inputWechatMessageDraft(message, context = {}) {
   if (!String(message ?? "").trim()) return { ok: false };
   return runPowerShell(MESSAGE_DRAFT_SCRIPT, {
     XIAOXI_MESSAGE_DRAFT: String(message),
+    XIAOXI_REQUIRE_VISIBLE_SEND_POINT: context.requireVisibleSendPoint === true ? "1" : "",
     XIAOXI_EXPECTED_PID: String(context.pid ?? ""),
     XIAOXI_EXPECTED_HWND: String(context.hWnd ?? "")
   }, { ensure: false });

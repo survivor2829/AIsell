@@ -30,6 +30,40 @@ const {
 } = require("../../rpa/active_touch/touch_task_state.cjs");
 
 const UNCERTAIN_SEND_STATES = new Set(["sending", "prepared", "clicked", "outcome_unknown"]);
+function verifiedTouch(row) {
+  return row?.status === "sent_verified" && row.needs_internal_review !== true
+    && !row.message_parts?.some((part) => part.manual_resolution === "sent" && part.db_confirmed !== true);
+}
+
+function verifiedTouchProgress(rows) {
+  let verifiedSent = 0;
+  const verifiedDays = {};
+  for (const row of rows) {
+    if (!verifiedTouch(row)) continue;
+    verifiedSent += 1;
+    const date = new Date(row.verified_at || row.updated_at || "");
+    if (!Number.isFinite(date.getTime())) continue;
+    const day = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+    verifiedDays[day] = (verifiedDays[day] || 0) + 1;
+  }
+  return { verifiedSent, verifiedDays };
+}
+
+function touchSendSummary(rows, version, complete) {
+  const summary = { complete, verified_count: 0, pass_count: 0, recurrence_count: 0, partial_count: 0, unknown_count: 0 };
+  for (const row of rows) {
+    if (verifiedTouch(row)) summary.verified_count += 1;
+    if (row.send_check_version !== version) continue;
+    if (row.send_point_obstruction) summary.recurrence_count += 1;
+    else if (row.send_point_checked && verifiedTouch(row)) summary.pass_count += 1;
+    if (row.needs_internal_review === true || ["outcome_unknown", "outcome_unknown_skipped", "prepared", "clicked"].includes(row.status)
+      || row.message_parts?.some((part) => ["outcome_unknown", "prepared", "clicked"].includes(part.status))) summary.unknown_count += 1;
+    if (!verifiedTouch(row) && row.status !== "recipient_unreachable_skipped"
+      && row.message_parts?.some((part) => part.status === "sent_verified" && !part.manual_resolution)) summary.partial_count += 1;
+  }
+  return summary;
+}
+
 const COMPLETED_ROW_STATES = new Set(["sent_verified", "identity_skipped", "ai_failed_skipped", "pre_send_skipped", "outcome_unknown_skipped", "partial_sent_skipped", "recipient_unreachable_skipped"]);
 
 // The window a verified send happened in, for the undelivered-notice check.
@@ -62,6 +96,8 @@ const ENVIRONMENT_PAUSE_MESSAGE = "微信现在用不了，后面几位都没有
 // list): after a short wait (a locked screen or a WeChat restart clears by itself) the run pauses on
 // the same contact, which stays unsent.
 const WECHAT_WINDOW_PAUSE_REASONS = new Set(["personal_wechat_main_window_not_found"]);
+const SEND_POINT_OBSCURED = "wechat_send_point_obscured";
+const SEND_POINT_OBSCURED_MESSAGE = "微信发送区域被遮挡，已暂停在当前联系人。请关闭遮挡的弹窗后点「继续」。";
 const WECHAT_WINDOW_PAUSE_AFTER_MS = 60_000;
 const WECHAT_WINDOW_PAUSE_MESSAGE = "没有认出电脑上的微信主窗口，这一位还没有发送。请打开微信并登录，把微信主窗口放在桌面上，再点「继续」。问题已经自动上报。";
 const WECHAT_LOGIN_WAIT_MS = 30_000;
@@ -352,6 +388,7 @@ function finiteSearchEvidence(diagnostics = {}, includeAttempts = true) {
 function createTouchWorkflow(options = {}) {
   const contactsDir = String(options.dataDir || "");
   const coordinator = options.coordinator;
+  const sendCheckVersion = String(options.appVersion || "development");
   const now = options.now || (() => new Date());
   const passport = options.passport || null;
   const passportFailureSignatures = new Set();
@@ -521,6 +558,7 @@ function createTouchWorkflow(options = {}) {
         ? (task.results || []).filter((row) => COMPLETED_ROW_STATES.has(row?.status)).length
         : task?.current_index || 0,
       total: task?.total || contacts.length,
+      ...verifiedTouchProgress(task?.results || []),
       // Messages sent as the original text because the AI polish failed (shown on the task card, user 2026-11-27).
       polishFallback: (task?.results || []).filter((row) => row?.ai_status === 'fixed_script' && row?.ai_reason && row?.status === 'sent_verified').length
     });
@@ -572,6 +610,21 @@ function createTouchWorkflow(options = {}) {
            ruleId: result.status !== "sent_verified" && IDENTITY_SKIP_REASONS.has(result.skip_record?.reasonCode)
              ? result.skip_record?.ruleId || "" : ""
         })));
+      }
+      if ((status === "completed" || status === "needs_attention") && task?.started_at && !task.integrity_error) {
+        const details = touchSendSummary(task.results || [], sendCheckVersion, status === "completed");
+        const signature = JSON.stringify(details);
+        const previous = task.send_check_report;
+        if (previous?.version !== sendCheckVersion || previous.signature !== signature) {
+          const batch = task.send_check_batch ||= crypto.randomUUID();
+          const revision = (previous?.revision || 0) + 1;
+          const event = diagnostics().event("active_touch", "send_point.batch_summary", { ...details, revision },
+            { trace: true, traceId: batch, level: "info", code: "ok" });
+          if (event) {
+            task.send_check_report = { version: sendCheckVersion, signature, revision };
+            persist();
+          }
+        }
       }
       const waiting = status === "pending" && extra.retryAfterMs > 0 && extra.waitingReason && extra.waitingReason !== "touch_safety_interval";
       const nextPart = current.message_parts?.find((part) => part.status !== "sent_verified");
@@ -846,7 +899,13 @@ function createTouchWorkflow(options = {}) {
       current = task.results[index];
       current.status = "preparing";
       current.send_attempted = null;
+      if (current.send_check_version !== sendCheckVersion) {
+        current.send_check_version = sendCheckVersion;
+        delete current.send_point_obstruction;
+        delete current.send_point_checked;
+      }
       persist();
+      current = task.results[index];
       let result;
       const verifiedPartsBefore = new Set(current.message_parts?.flatMap((part, partIndex) => part.status === "sent_verified" ? [partIndex] : []) || []);
       markPrepare("send_ready");
@@ -910,6 +969,7 @@ function createTouchWorkflow(options = {}) {
           current.retry_blocked = true;
           current.send_attempted = true;
           current.db_confirmed = true;
+          current.verified_at = now().toISOString();
           current.reason = "发送成功并已核验";
           current.updated_at = now().toISOString();
           task.current_index = index + 1;
@@ -1029,30 +1089,40 @@ function createTouchWorkflow(options = {}) {
         return repeatSkip ? skipResponse() : earlyFailurePause(count, reasonCode, "", skipResponse, classification);
       };
       const pauseForWechatWindow = (reasonCode) => {
+        const obscured = reasonCode === SEND_POINT_OBSCURED;
+        const message = obscured ? SEND_POINT_OBSCURED_MESSAGE : WECHAT_WINDOW_PAUSE_MESSAGE;
+        const reason = obscured ? reasonCode : "touch_wechat_window_paused";
+        const evidence = preSendEvidence(result);
+        const ruleId = String(result?.rule_id || evidence.rule_id || "");
+        const frame = String(result?.frame_code || "").toLowerCase();
+        const stage = ruleId === "wx1-r049" ? "pre_input" : "pre_send";
+        const batchId = obscured ? (task.send_check_batch ||= crypto.randomUUID()) : "";
         const detail = summarizeSendResult(result || {});
         try {
           diagnostics().event("active_touch", "wechat_window_paused", {
-            task_id: id, skipped_index: index, reason_code: reasonCode,
+            task_id: id, current_index: index, reason_code: reasonCode, rule_id: ruleId,
+            send_attempted: false, stage, ...(batchId ? { batch_code: batchId } : {}), ...(frame ? { frame_code: frame } : {}),
             ...(detail.window_wechat_version ? { wechat_version: detail.window_wechat_version } : {})
           }, { trace: true, traceId: sendOperation.traceId, level: "error", code: `touch_paused_${reasonCode}` });
         } catch { /* Diagnostics never stop the task. */ }
         passport?.recordFailure("active_touch", passportTaskId, {
-          stage: "pre_send", reasonCode, traceId: sendOperation.traceId,
-          rawReading: { reasonCode, deliveryStatus: "not_attempted", paused: true }, expected: { status: "sent_verified" }
+          stage, reasonCode, ruleId, traceId: sendOperation.traceId,
+          rawReading: { reasonCode, deliveryStatus: "not_attempted", paused: true, ...evidence }, expected: { status: "sent_verified" }
         });
         // The same contact is tried again after 继续: nothing was sent, nothing is skipped.
         delete current.environment_recovery_started_at;
         current.status = "generated";
         current.retry_blocked = false;
         current.send_attempted = false;
-        current.reason = WECHAT_WINDOW_PAUSE_MESSAGE;
+        if (obscured) current.send_point_obstruction = { traceId: sendOperation.traceId, ruleId };
+        current.reason = message;
         current.updated_at = now().toISOString();
         delete task.pre_send_skip_streak;
         delete task.identity_skip_streak;
         task.status = "paused";
-        task.pause_reason = WECHAT_WINDOW_PAUSE_MESSAGE;
+        task.pause_reason = message;
         persist();
-        return response("needs_attention", { error: WECHAT_WINDOW_PAUSE_MESSAGE, reasonCode: "touch_wechat_window_paused",
+        return response("needs_attention", { error: message, reasonCode: reason,
           result: { deliveryStatus: "not_attempted", reasonCode } });
       };
       passport?.bindTrace("active_touch", sendOperation.traceId, passportTaskId);
@@ -1120,6 +1190,7 @@ function createTouchWorkflow(options = {}) {
             attemptId: multipart ? `${current.request_id}:${partIndex}` : current.request_id,
             ...(handedWindow || {}),
             authorized: isBatchAuthorized(task),
+            requireVisibleSendPoint: true,
             windowMinIdleMs: 0,
             ...(multipart ? { captureSessionAnchor: true, now,
               ...(partIndex > 0 ? { reuseSession: { partIndex, sourcePartIndex, anchor: sessionAnchor, disabled: !reuseEnabled } } : {}) } : {}),
@@ -1171,6 +1242,10 @@ function createTouchWorkflow(options = {}) {
               persist();
             }
           });
+          if (partOutcome?.send_point_checked === true) {
+            current.send_point_checked = true;
+            task.results[index].send_point_checked = true;
+          }
           // The dropdown the search could not read, or the window's top strip when the opened chat's
           // title could not be confirmed (AI title check included): the picture for the field report.
           const captureFile = String(partOutcome?.diagnostics?.search_capture_file || partOutcome?.diagnostics?.title_capture_file || "");
@@ -1270,6 +1345,7 @@ function createTouchWorkflow(options = {}) {
           recordSkippedResult(current, index, { reasonCode: current.blocked_reason, blockedReason: current.reason, at: now().toISOString() });
         } else {
           current.status = "sent_verified";
+          current.verified_at = now().toISOString();
           current.reason = "发送成功并已核验";
         }
         diagnostics().event("active_touch", "delivery_notice", { checked: Boolean(notice), ok: notice?.ok === true,
@@ -1419,6 +1495,7 @@ function createTouchWorkflow(options = {}) {
             result: { deliveryStatus: "not_attempted", classification: failurePolicy.classification }
           });
         }
+        if (failurePolicy.reasonCode === SEND_POINT_OBSCURED) return pauseForWechatWindow(SEND_POINT_OBSCURED);
         if (failurePolicy.classification === "environment") {
           let environmentStartedAt = Date.parse(current.environment_recovery_started_at);
           if (!Number.isFinite(environmentStartedAt)) {
@@ -1775,6 +1852,13 @@ function createTouchWorkflow(options = {}) {
   }
   return { prepareWorkflowTask, updateWorkflowTask, hasStartedWorkflowTask, runWorkflowStep, canRetryWorkflowTask, describeUnknownWorkflowTask, resolveUnknownWorkflowTask, acknowledgeUnknownWorkflowResolution,
     diagnosticSnapshot: (id) => id ? readWorkflowTask(id) : null,
+    receiptProgress: (id) => {
+      const task = readWorkflowTask(id);
+      return task && !task.integrity_error ? {
+        startedAt: task.started_at, completedAt: task.completed_at,
+        ...verifiedTouchProgress(task.results || [])
+      } : null;
+    },
     describeSkippedWorkflowTask, retrySkippedWorkflowTask, workflowTaskStamp,
     describeImages: (ids = []) => ids.map((id) => options.mediaStore.describe(id)),
     importImages: (paths) => options.mediaStore.importFiles(paths) };

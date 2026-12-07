@@ -35,7 +35,7 @@ const WECHAT_MODULES = /wechat|active_touch|auto_reply|moments|contact_sync/;
 // happening on one computer, which suggests it is a bug after all.
 const ENVIRONMENT_REPEAT_LIMIT = 5;
 const ATTACHMENT_NAME = /^[a-z0-9][a-z0-9_.-]{0,140}\.(png|jpg|json)$/;
-const CLEANUP_FAILURE_FRAME = /^\d{8}t\d{9}-\d+-\d{4,}-cleanup\.[a-z_]+\.(png|jpg)$/;
+const PREFERRED_FAILURE_FRAME = /^\d{8}t\d{9}-\d+-\d{4,}-(?:cleanup\.[a-z_]+|failure\.(?:wx1-r049|wx2-r017|wx2-r019))\.(png|jpg)$/;
 // A page's work logs under more than its own module: 清理无效好友 on the touch page logs as
 // wechat_workflow and the WeChat steps as wechat_adapter. A 吐槽 from the touch page about it found
 // nothing under active_touch and went without evidence (浩阳, 1.3.91, 2026-12-03).
@@ -50,11 +50,14 @@ const RELATED_MODULES = Object.freeze({
 
 function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; } }
 function text(value, limit) { return typeof value === "string" ? value.slice(0, limit) : ""; }
-function cleanupFrame(capsule) {
+function preferredFailureFrame(capsule) {
   const occurrence = capsule.latest || capsule;
   const frame = occurrence.details?.frame_code;
-  return capsule.module === "wechat_workflow" && /^contact_cleanup\.(?:person_failed|retry)$/.test(occurrence.event)
-    && typeof frame === "string" && CLEANUP_FAILURE_FRAME.test(frame) ? frame : "";
+  if (typeof frame !== "string" || !PREFERRED_FAILURE_FRAME.test(frame)) return "";
+  if (capsule.module === "wechat_workflow" && /^contact_cleanup\.(?:person_failed|retry)$/.test(occurrence.event) && frame.includes("-cleanup.")) return frame;
+  if (capsule.module === "active_touch" && occurrence.event === "wechat_window_paused"
+    && capsule.code === "touch_paused_wechat_send_point_obscured" && frame.includes("-failure.")) return frame;
+  return "";
 }
 
 // Usernames appear in every Windows path. Replace the profile directory in
@@ -234,7 +237,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
     return withoutProfilePath(JSON.stringify(scrubInternalDetails(value, { maxBytes: MAX_ATTACHMENT_BYTES }).value), home);
   }
 
-  function attachLatestCleanupFrame(capsule, at, frame) {
+  function attachLatestFailureFrame(capsule, at, frame) {
     if (capsule.attachments?.includes(frame)) return;
     const { files, steps } = collectFlight(rootDir, { at, windowMs: 0, maxSteps: 1, preferredImages: [frame] });
     const image = files.find(item => item.name.toLowerCase() === frame);
@@ -243,7 +246,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
     const slot = path.join(folder, "latest-cleanup-frame");
     fs.mkdirSync(slot, { recursive: true });
     fs.copyFileSync(image.file, path.join(slot, frame));
-    const earlier = fs.readdirSync(slot).filter(name => name !== frame && CLEANUP_FAILURE_FRAME.test(name));
+    const earlier = fs.readdirSync(slot).filter(name => name !== frame && PREFERRED_FAILURE_FRAME.test(name));
     const flightFile = path.join(folder, "flight.json");
     const latest = steps[0];
     const saved = readJson(flightFile, []);
@@ -307,7 +310,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
           if (!evidenced.includes(version)) capsule.evidencedVersions = [...evidenced, version].slice(-5);
           capsule.evidenceRounds = { [version]: rounds + 1 };
         }
-        const pendingFrame = cleanupFrame(capsule);
+        const pendingFrame = preferredFailureFrame(capsule);
         const fullRound = fresh || !(capsule.attachments || []).length && !(capsule.evidence || []).length;
         if (fullRound || pendingFrame && !capsule.attachments?.includes(pendingFrame)) {
           try { write(capsule); } catch {}
@@ -354,12 +357,12 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
         const capsule = readJson(capsuleFile(id), null);
         if (!capsule) return;
         const before = JSON.stringify([capsule.attachments || [], (capsule.evidence || []).map(item => item.id)]);
-        const latest = cleanupFrame(capsule) && capsule.latest;
+        const latest = preferredFailureFrame(capsule) && capsule.latest;
         const evidenceAt = Date.parse(latest?.at) || at;
         let obsolete = [];
         if (latestOnly) {
-          const frame = cleanupFrame(capsule);
-          if (frame) obsolete = attachLatestCleanupFrame(capsule, evidenceAt, frame) || [];
+          const frame = preferredFailureFrame(capsule);
+          if (frame) obsolete = attachLatestFailureFrame(capsule, evidenceAt, frame) || [];
         } else {
           capsule.evidence = evidence(evidenceAt, latest?.traceId || traceId);
           attach(capsule, evidenceAt);
@@ -454,7 +457,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
       try { await network.request("/v1/capsules/evidence", { body: { client, capsuleId, evidenceId: item.id, png: image.toString("base64") } }); }
       catch (error) { if (!refused(error)) throw error; }
     }
-    const latestFrame = cleanupFrame(capsule);
+    const latestFrame = preferredFailureFrame(capsule);
     const attachments = capsule.attachments || [];
     const ordered = latestFrame && attachments.includes(latestFrame) ? new Set([latestFrame, ...attachments]) : attachments;
     for (const name of ordered) {

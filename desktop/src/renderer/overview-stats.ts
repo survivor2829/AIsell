@@ -30,17 +30,22 @@ export function weekCount(items: Dated[], fields: string[], now: number, weight:
 export function taskRuns(tasks: Dated[], type: string): Dated[] {
   return tasks.filter((task) => task.type === type).flatMap((task) => {
     const progress = task.progress as Dated | undefined;
-    const runs = Array.isArray(task.runs) && task.runs.length
-      ? (task.runs as Dated[]).map((run) => ({ completedAt: run.completedAt, done: run.done, occurrence: run.occurrence }))
+    const runs: Dated[] = Array.isArray(task.runs) && task.runs.length
+      ? (task.runs as Dated[]).map((run) => ({ completedAt: run.completedAt, done: run.verifiedSent, verifiedDays: run.verifiedDays, occurrence: run.occurrence }))
       : task.completedAt || task.lastCompletedDate
-        ? [{ completedAt: task.completedAt ?? task.lastCompletedDate, done: Number.isFinite(Number(task.sent_verified_count)) ? task.sent_verified_count : progress?.done }]
+        ? [{ completedAt: task.completedAt ?? task.lastCompletedDate, done: task.sent_verified_count ?? progress?.verifiedSent, verifiedDays: progress?.verifiedDays }]
         : [];
     const legacy = !(Array.isArray(task.runs) && task.runs.length);
     const sameDay = (value: unknown) => typeof value === "string" && typeof task.occurrenceDate === "string" && value.slice(0, 10) === task.occurrenceDate;
     const recorded = task.status === "completed" || (legacy ? runs.length > 0 && (task.occurrenceDate === undefined || sameDay(task.lastCompletedDate) || sameDay(task.completedAt))
       : runs.some((run) => task.occurrenceDate !== undefined && run.occurrence === task.occurrenceDate));
-    const live = !recorded && runDone(progress || {}) > 0
-      ? [{ completedAt: task.startedAt ?? task.updatedAt ?? task.occurrenceDate ?? task.createdAt, done: progress?.done }] : [];
+    const latestRun = runs.find((run) => task.occurrenceDate !== undefined && run.occurrence === task.occurrenceDate);
+    if (latestRun && runDone({ done: progress?.verifiedSent }) > runDone(latestRun)) {
+      latestRun.done = progress?.verifiedSent;
+      latestRun.verifiedDays = progress?.verifiedDays;
+    }
+    const live = !recorded && runDone({ done: progress?.verifiedSent }) > 0
+      ? [{ completedAt: task.startedAt ?? task.updatedAt ?? task.occurrenceDate ?? task.createdAt, done: progress?.verifiedSent, verifiedDays: progress?.verifiedDays }] : [];
     // An older task's only entry is built from its current progress; while today's run is live it is that run.
     return legacy && live.length ? live : [...runs, ...live];
   });
@@ -75,10 +80,24 @@ export type DayCounts = { finished: number; reached: number; leads: number };
 export function dailyActivity(input: Parameters<typeof overviewStats>[0], now = Date.now()): DayCounts[] {
   const start = new Date(now); start.setHours(0, 0, 0, 0);
   const days: DayCounts[] = Array.from({ length: 7 }, () => ({ finished: 0, reached: 0, leads: 0 }));
-  const slot = (ms: number) => { if (!Number.isFinite(ms) || ms > now) return -1; const back = Math.floor((start.getTime() - ms) / DAY) + 1; return ms >= start.getTime() ? 6 : 6 - back; };
+  const boundaries = days.map((_, index) => {
+    const date = new Date(start);
+    date.setDate(start.getDate() - 6 + index);
+    return date.getTime();
+  });
+  const slot = (ms: number) => Number.isFinite(ms) && ms <= now ? boundaries.filter(boundary => ms >= boundary).length - 1 : -1;
   const add = (key: keyof DayCounts, ms: number, amount = 1) => { const index = slot(ms); if (index >= 0 && index < 7) days[index][key] += amount; };
   for (const item of input.finished || []) if (item.available !== false) add("finished", time(item.createdAt));
-  for (const run of taskRuns(input.workflowTasks || [], "touch")) add("reached", time(run.completedAt), runDone(run));
+  for (const run of taskRuns(input.workflowTasks || [], "touch")) {
+    let dated = 0;
+    for (const [day, count] of Object.entries(run.verifiedDays || {})) {
+      const receiptDay = time(day + "T00:00:00");
+      if (!Number.isFinite(receiptDay) || !Number.isSafeInteger(count) || count <= 0) continue;
+      dated += count;
+      add("reached", receiptDay, count);
+    }
+    add("reached", time(run.completedAt), Math.max(0, runDone(run) - dated));
+  }
   // The same dates as the weekly numbers: keyword leads by when they were found, map leads by when they were collected.
   for (const item of input.acquisitionLeads || []) add("leads", time(item.createdAt));
   for (const item of input.mapLeads || []) add("leads", time(item.collectedAt ?? item.createdAt));

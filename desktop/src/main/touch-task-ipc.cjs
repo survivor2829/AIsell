@@ -1406,6 +1406,7 @@ function registerTouchTaskIpc({ getMainWindow, dataDir, coordinator, deepSeekCli
     return fn(...args);
   } : fn;
   const workflow = createTouchWorkflow({
+    appVersion: currentBuildVersion,
     dataDir: activeTouchDir(),
     mediaStore: require("./touch-media.cjs").createTouchMediaStore({ dataDir: activeTouchDir(), nativeImage: require("electron").nativeImage }),
     coordinator: runtimeCoordinator,
