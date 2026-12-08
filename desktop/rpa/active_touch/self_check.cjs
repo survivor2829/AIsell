@@ -3662,7 +3662,8 @@ ${sendMessageSource.slice(sendAddTypeStart, sendAddTypeEnd)}
   assert.doesNotMatch(normalizerSource, /\$hasMainEvidence/);
   assert.match(normalizerSource, /if \(-not \$exactExpectedHandle -and \$layoutRank -eq 0\)/);
   assert.match(normalizerSource, /\$classRank = if \(\$className -ieq "mmui::MainWindow"\)/);
-  assert.match(normalizerSource, /\$layoutRank = if \(\$w -ge 720[\s\S]*\$aspectRatio -ge 1\.15\)/);
+  assert.match(normalizerSource, /function Get-WechatWindowLayoutRank[\s\S]*\$logicalW -ge 720[\s\S]*\$logicalH -ge 500[\s\S]*\$aspectRatio -ge 1\.15/);
+  assert.match(normalizerSource, /\$candidateDpi = \[double\]\[Win32WechatWindow\]::GetDpiForWindow\(\$hWnd\)[\s\S]*\$layoutRank = Get-WechatWindowLayoutRank \$w \$h \$candidateDpi/);
   assert.match(normalizerSource, /\$styleRank = 0[\s\S]*0x00040000[\s\S]*0x00080000[\s\S]*0x00000080/);
   assert.match(normalizerSource, /Test-WechatMainCandidate \$_/, "candidate selection must use main-shell evidence");
   assert.doesNotMatch(normalizerSource, /Sort-Object -Property \$sortRules/, "multiple main candidates remain ambiguous rather than winning by window size");
@@ -3732,6 +3733,40 @@ ${pointRule}
     for (const ratio of pointResult.small.slice(0, 2)) assert.ok(inside(ratio, 728, 728 - 100), `a 768-high laptop box holds ${ratio}`);
     assert.equal(pointResult.field.at(-1), 0.84, "84% stays the last resort");
     assert.deepEqual(pointResult.missing, [0.9, 0.88, 0.84], "no window height: fixed points inside the default box");
+  }
+
+  // Field 2026-12-08 (90bd8730, 225% DPI, WeChat 4.2.0.53): a 292x386 login window (657x868 physical
+  // at 216 DPI) and 330x257 logout alert (743x578 physical) exceeded raw physical >= 600x500 thresholds,
+  // misclassifying the login window as the main window and triggering wechat_window_not_ready instead of
+  // wechat_login_required. Execute Get-WechatWindowLayoutRank directly in PowerShell across 100%/225% DPI.
+  {
+    const rankMatch = normalizerSource.match(/function Get-WechatWindowLayoutRank[\s\S]*?\r?\n\}\r?\n/u);
+    assert.ok(rankMatch, "Get-WechatWindowLayoutRank helper must exist in NORMALIZE_WECHAT_WINDOW_SCRIPT");
+    const rankResult = await runPowerShellAsync(`
+${rankMatch[0]}
+@{
+  ok = $true
+  login225 = Get-WechatWindowLayoutRank 657 868 216
+  alert225 = Get-WechatWindowLayoutRank 743 578 216
+  main225 = Get-WechatWindowLayoutRank 2520 1710 216
+  narrowMain225 = Get-WechatWindowLayoutRank 1575 1125 216
+  main100 = Get-WechatWindowLayoutRank 720 500 96
+  narrowMain100 = Get-WechatWindowLayoutRank 600 500 96
+  login100 = Get-WechatWindowLayoutRank 292 386 96
+  fallbackDpi = Get-WechatWindowLayoutRank 720 500 0
+} | ConvertTo-Json -Compress
+`, {}, { ensure: false, timeout: 5_000 });
+    assert.deepEqual(rankResult, {
+      ok: true,
+      login225: 0,
+      alert225: 0,
+      main225: 2,
+      narrowMain225: 1,
+      main100: 2,
+      narrowMain100: 1,
+      login100: 0,
+      fallbackDpi: 2
+    });
   }
 
   // Field 2026-11-14: a custom WeChat ID account folder ("<username>_<4 hex>", no "wxid_") was never

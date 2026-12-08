@@ -855,6 +855,19 @@ function Test-WechatShellNavigation([object]$window) {
   } catch { return $false }
 }
 ${WECHAT_MAIN_WINDOW_VISUAL_SCRIPT}
+# Field 2026-12-08 (90bd8730, 225% DPI): GetWindowRect returns physical pixels under Per-Monitor V2.
+# Normalize to 96-DPI logical pixels before evaluating main-window layout rank so a 292x386 login
+# window (657x868 physical at 225%) or 330x257 logout alert (743x578 physical) is never classified
+# as a main window candidate and instead falls through to Test-WechatLoginWindowShown.
+function Get-WechatWindowLayoutRank([int]$widthPx, [int]$heightPx, [double]$dpi) {
+  $effectiveDpi = if ($dpi -lt 72) { 96.0 } else { $dpi }
+  $logicalW = [double]$widthPx * 96.0 / $effectiveDpi
+  $logicalH = [double]$heightPx * 96.0 / $effectiveDpi
+  $aspectRatio = $logicalW / [Math]::Max(1.0, $logicalH)
+  if ($logicalW -ge 720 -and $logicalH -ge 500 -and $aspectRatio -ge 1.15) { return 2 }
+  if ($logicalW -ge 600 -and $logicalH -ge 500) { return 1 }
+  return 0
+}
 function Get-WechatWindowCandidate([IntPtr]$hWnd, [bool]$exactExpectedHandle) {
   if (-not [Win32WechatWindow]::IsWindow($hWnd)) { return $null }
   [uint32]$windowProcessId = 0
@@ -898,8 +911,9 @@ function Get-WechatWindowCandidate([IntPtr]$hWnd, [bool]$exactExpectedHandle) {
   $exStyle = [uint32]([int64][Win32WechatWindow]::GetWindowLong($hWnd, -20) -band 4294967295L)
   $owner = [Win32WechatWindow]::GetWindow($hWnd, 4)
   $classRank = if ($className -ieq "mmui::MainWindow") { 3 } elseif ($className -match "(?i)MainWindow") { 2 } else { 0 }
-  $aspectRatio = [double]$w / [Math]::Max(1, $h)
-  $layoutRank = if ($w -ge 720 -and $h -ge 500 -and $aspectRatio -ge 1.15) { 2 } elseif ($w -ge 600 -and $h -ge 500) { 1 } else { 0 }
+  $candidateDpi = [double][Win32WechatWindow]::GetDpiForWindow($hWnd)
+  if ($candidateDpi -lt 72) { $candidateDpi = 96 }
+  $layoutRank = Get-WechatWindowLayoutRank $w $h $candidateDpi
   if (-not $exactExpectedHandle -and $layoutRank -eq 0) { $windowDiagnostic.window_rejected_layout_count++ }
   $styleRank = 0
   if (($style -band [uint32]0x00040000) -ne 0) { $styleRank += 2 }

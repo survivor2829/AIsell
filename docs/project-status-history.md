@@ -2,6 +2,8 @@
 
 按版本的修改记录，新的在上。当前能力与验证状态见 [PROJECT_STATUS.md](../PROJECT_STATUS.md)。2026-11-10 从 PROJECT_STATUS.md 原样移入，内容未删改；文中链接已改为相对 docs/ 目录。
 
+- 1.4.11（2026-12-08）：修复高缩放屏幕下微信退出登录时登录窗/安全退出提示窗被误判为微信主窗口、反复报 `wechat_window_not_ready`（「已找到微信主窗口，但当前尺寸不可操作」并跳过联系人）的现场高频故障（`90bd8730` 72 小时 216 次、`3000×2000 @ 225%` 缩放，微信 `4.2.0.53`）。`NORMALIZE_WECHAT_WINDOW_SCRIPT` 启用了 Per-Monitor V2 感知，`GetWindowRect` 返回物理像素，但 `Get-WechatWindowCandidate` 直接拿物理宽高对比 `720×500`/`600×500`，导致 `292×386` 逻辑像素的登录窗（225% 下为 `657×868` 物理像素）与 `330×257` 退出提示窗（`743×578`）均获判 `layoutRank = 1` 且带 `MMUIRenderSubWindowHW` 子窗而被选为主窗口，绕过 `Test-WechatLoginWindowShown`。新增纯函数 `Get-WechatWindowLayoutRank` 按窗口实时 `GetDpiForWindow` 折算为 96-DPI 逻辑像素后再分级，使高缩放登录窗正确落入 `wechat_login_required` 登录等待流程。已通过 `wechat_window_driver` 225%/100% DPI PowerShell 实测自检、全量自检及测试版构建，客户高缩放实机待更新后复验。
+
 - 1.4.10（2026-12-08）：全分辨率三级自适应悬浮窗。新增窄屏/高缩放屏幕（宽 `< 1278` 逻辑像素，如 `1260×840 @ 200%` 与 `1120×720 @ 225%`）第 3 级 `30px` 顶部居中鼠标穿透细进度条（`SPRITE_STRIP`），配合 Win10 ≥ 19041 `setContentProtection(true)` 从 `BitBlt` 抓屏隐藏，严格位于微信标题识别带（`y >= 34`）上方且避开搜索框与右上窗口按钮；保留托盘与任务栏进度并支持运行中多分辨率实时热切换。已通过几何与工作流自检及测试版构建，客户高缩放实机观感待更新后复验。
 
 - 1.4.9（2026-12-08）：修复精准触达「文字停在微信 `[草稿]` 不发（`atomic_draft_changed`）」与「微信来电等外部弹窗短暂遮挡发送按钮直接硬暂停（`wechat_send_point_obscured` / `wx2-r017`）」两个现场问题。`SEND_MESSAGE_SCRIPT` 增加 Win32 `SendInput` `Ctrl+A`/`Ctrl+C` 复核兜底（避免输入法/安全软件吞掉 `SendWait` 导致误报草稿变化）和发前失败自动清空已归属输入框的 Clean-Abort；`touch-workflow` 对连续 3 次草稿/输入失败启用即使此前已发出也暂停的熔断保护；对 `wechat_send_point_obscured` 改为最多 90 秒（每 5 秒复查）非阻塞等待并用小玺提示「等待外部弹窗消失」，弹窗消失后自动续发同一位联系人。通过自检与模拟验证，客户实机待更新复验。
