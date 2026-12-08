@@ -79,11 +79,20 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     if ($expected.Length -eq 0) { return $false }
     # OCR reads "-" as "一" or "·": when the name itself has a dash, those count as it.
     $expectedHasDash=$expectedTitle -match '[-‐‑‒–—―－]'
+    $expectedHasPipe=$expectedTitle -match '[|｜│┃]'
+    $expectedHasYi=(-not $expectedHasDash) -and $expectedTitle.Contains([string][char]0x4E00)
+    $expandFlagIso={ param([string]$value)
+      [Text.RegularExpressions.Regex]::Replace([string]$value,'\uD83C[\uDDE6-\uDDFF]',{ param($m) [string][char](65 + ([int][char]$m.Value[1] - 0xDDE6)) }) }
     $fold={ param([string]$value)
       $folded=$value.Normalize([Text.NormalizationForm]::FormKC)
       if ($expectedHasDash) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[一·・•]','') }
+      elseif ($expectedHasYi) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[-‐‑‒–—―－]',[string][char]0x4E00) }
+      if ($expectedHasPipe) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,[string][char]0x4E28,'') }
       [Text.RegularExpressions.Regex]::Replace($folded,'[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]','').ToLowerInvariant() }
     $expectedFolded=& $fold $expectedTitle
+    $expectedFlagTitle=& $expandFlagIso $expectedTitle
+    $expectedFlagFolded=& $fold $expectedFlagTitle
+    $hasFlagVariant=($expectedFlagFolded -cne $expectedFolded)
     # One Chinese character misread still confirms the chat (user decision 2026-11-17, first in
     # 1.3.27, dropped with the new reader in 1.3.30, back in 1.3.35: the new reader still misread
     # rare characters such as 燚 and 70 opened chats were skipped on one computer). Only a title
@@ -92,7 +101,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     # within one character of the reading (XIAOXI_TITLE_NEAR_NAMES; without the list it is off).
     $nearCjkNames=$null
     $nearRaw=[Environment]::GetEnvironmentVariable("XIAOXI_TITLE_NEAR_NAMES")
-    if (-not [string]::IsNullOrWhiteSpace($nearRaw) -and -not $expectedHasDash) {
+    if (-not [string]::IsNullOrWhiteSpace($nearRaw)) {
       # Windows PowerShell 5.1 passes a parsed JSON array down the pipeline as ONE object.
       try { $nearParsed=ConvertFrom-Json -InputObject $nearRaw; $nearCjkNames=@(foreach ($nearItem in $nearParsed) { & $fold ([string]$nearItem) }) } catch { $nearCjkNames=$null }
     }
@@ -122,7 +131,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     # Windows' reading below decides as before.
     $lineOcrUrl=[Environment]::GetEnvironmentVariable("XIAOXI_LINE_OCR_URL")
     $lineOcrToken=[Environment]::GetEnvironmentVariable("XIAOXI_LINE_OCR_TOKEN")
-    if ($lineOcrUrl -match '^http://127\.0\.0\.1:\d+/read$' -and $lineOcrToken.Length -ge 32 -and $expectedFolded.Length -ge 2) {
+    if ($lineOcrUrl -match '^http://127\.0\.0\.1:\d+/read$' -and $lineOcrToken.Length -ge 32 -and ($expectedFolded.Length -ge 2 -or ($hasFlagVariant -and $expectedFlagFolded.Length -ge 2))) {
       $band=$null; $pngStream=$null
       try {
         $band=[System.Drawing.Bitmap]::new($right-$left,$bottom-$top)
@@ -138,8 +147,9 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
           $response=$request.GetResponse()
           try { $reader=[IO.StreamReader]::new($response.GetResponseStream(),[Text.Encoding]::UTF8); $reading=($reader.ReadToEnd() | ConvertFrom-Json) } finally { $response.Close() }
           $readFolded=& $fold ([string]$reading.text)
-          $script:headerTitleEvidence.line_ocr=@{ read=$true; observed_length=$readFolded.Length; score=[double]$reading.score; match=($readFolded -ceq $expectedFolded) }
-          if ($readFolded -ceq $expectedFolded) { return $true }
+          $lineMatch=($readFolded -ceq $expectedFolded) -or ($hasFlagVariant -and $readFolded -ceq $expectedFlagFolded)
+          $script:headerTitleEvidence.line_ocr=@{ read=$true; observed_length=$readFolded.Length; score=[double]$reading.score; match=$lineMatch }
+          if ($lineMatch) { return $true }
           if (& $nearCjkMatch $readFolded) { $script:headerTitleEvidence.line_ocr.near_cjk=$true; return $true }
         }
       } catch {
@@ -160,13 +170,22 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     $foldKeepCase={ param([string]$value)
       $folded=$value.Normalize([Text.NormalizationForm]::FormKC)
       if ($expectedHasDash) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[一·・•]','') }
+      elseif ($expectedHasYi) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[-‐‑‒–—―－]',[string][char]0x4E00) }
+      if ($expectedHasPipe) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,[string][char]0x4E28,'') }
       [Text.RegularExpressions.Regex]::Replace($folded,'[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]','') }
     $expectedCase=& $foldKeepCase $expectedTitle
+    $expectedFlagCase=& $foldKeepCase $expectedFlagTitle
     # True when the reading equals the name from its start.
     $readsAsName={ param([string]$reading)
       if ($reading.Length -gt $expectedCase.Length) { return $false }
       for ($k=0; $k -lt $reading.Length; $k++) {
         if ([string]$expectedCase[$k] -ine [string]$reading[$k]) { return $false }
+      }
+      return $true }
+    $readsAsFlagName={ param([string]$reading)
+      if ($reading.Length -gt $expectedFlagCase.Length) { return $false }
+      for ($k=0; $k -lt $reading.Length; $k++) {
+        if ([string]$expectedFlagCase[$k] -ine [string]$reading[$k]) { return $false }
       }
       return $true }
     # Where a mismatch is, without the name itself: lengths, the first differing
@@ -187,7 +206,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
       }
       $text=[string]$found[0].text
       if ($text -ceq $expected) { return $true }
-      if ($expectedFolded.Length -lt 2) { return $false }
+      if ($expectedFolded.Length -lt 2 -and (-not $hasFlagVariant -or $expectedFlagFolded.Length -lt 2)) { return $false }
       $textFolded=& $fold $text
       $diff=0; while ($diff -lt $textFolded.Length -and $diff -lt $expectedFolded.Length -and $textFolded[$diff] -ceq $expectedFolded[$diff]) { $diff++ }
       $script:headerTitleEvidence=@{ lines=1; line_ocr=$script:headerTitleEvidence.line_ocr; expected_length=$expectedFolded.Length; observed_length=$textFolded.Length; first_diff_index=$diff
@@ -197,6 +216,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
       $cut=$text -match '(…|\.\.\.|。。。)$'
       # The whole name, or (not for strict callers) a "…"-cut title of 4+ letters/digits.
       if ((($textCase.Length -eq $expectedCase.Length) -or ($allowCutTitle -and $cut -and $textCase.Length -ge 4)) -and (& $readsAsName $textCase)) { return $true }
+      if ($hasFlagVariant -and (($textCase.Length -eq $expectedFlagCase.Length) -or ($allowCutTitle -and $cut -and $textCase.Length -ge 4)) -and (& $readsAsFlagName $textCase)) { return $true }
       if (-not $cut -and (& $nearCjkMatch $textFolded)) { $script:headerTitleEvidence.near_cjk=$true; return $true }
       return $false
     }
@@ -227,17 +247,31 @@ function foldTitle(value) {
   return String(value ?? "").normalize("NFKC").replace(/[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]/gu, "").toLowerCase();
 }
 
+// Mirror the PowerShell $fold rules (dash / yi / pipe) when finding near-neighbor names.
+function foldTitleForExpected(value, rawExpected) {
+  const expectedText = String(rawExpected ?? "");
+  const hasDash = /[-‐‑‒–—―－]/u.test(expectedText);
+  const hasPipe = /[|｜│┃]/u.test(expectedText);
+  const hasYi = !hasDash && expectedText.includes("一");
+  let folded = String(value ?? "").normalize("NFKC");
+  if (hasDash) folded = folded.replace(/[一·・•]/gu, "");
+  else if (hasYi) folded = folded.replace(/[-‐‑‒–—―－]/gu, "一");
+  if (hasPipe) folded = folded.replace(/丨/gu, "");
+  return folded.replace(/[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]/gu, "").toLowerCase();
+}
+
 // Other contacts' names a one-character OCR misread of this customer's title could equally be:
 // same folded length, at most two characters apart. Only touch passes them; without the list
 // (auto-reply, older callers) the near-character rule is off.
 function titleNearNames(contacts, customer) {
-  const expected = foldTitle(customer?.name);
+  const rawExpected = String(customer?.name ?? "");
+  const expected = foldTitleForExpected(rawExpected, rawExpected);
   if (expected.length < 4) return [];
   const near = new Set();
   for (const row of Array.isArray(contacts) ? contacts : []) {
     if (!row || String(row.id ?? "") === String(customer?.id ?? "")) continue;
     for (const value of [row.name, row.remark, row.nickname]) {
-      const folded = foldTitle(value);
+      const folded = foldTitleForExpected(value, rawExpected);
       if (folded.length !== expected.length) continue;
       let diff = 0;
       for (let index = 0; index < folded.length && diff <= 2; index++) if (folded[index] !== expected[index]) diff++;

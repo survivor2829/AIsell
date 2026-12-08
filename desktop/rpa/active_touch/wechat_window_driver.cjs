@@ -1,5 +1,6 @@
 const { sendPointPowerShell } = require("./wechat_send_point.cjs");
 const { WECHAT_SCREEN_PIXELS_POWERSHELL } = require("./wechat_screen_pixels.cjs");
+const DRAFT_SEND_BUTTON_OFFSETS = { right: 64, bottom: 42 };
 const { WECHAT_SCREEN_OCR_POWERSHELL } = require("./wechat_screen_ocr.cjs");
 const { WECHAT_CLIPBOARD_POWERSHELL } = require("./wechat_clipboard.cjs");
 const { FAILURE_EVIDENCE_SCRIPT, FAILURE_SCREEN_SCRIPT, evidenceEnvironment } = require("./failure-evidence.cjs");
@@ -23,6 +24,53 @@ const { WECHAT_SEARCH_INPUT_GUARD_CSHARP } = require("./wechat_search_input.cjs"
 let cachedWechatExecutable = "";
 let cachedWechatExecutableAt = 0;
 let unconfirmedPowerShellWorkerCount = 0;
+let searchFlightSequence = 0;
+
+function recordSearchFlightStep(observed, identity, fallbackReason, resolution) {
+  try {
+    const flightDir = String(process.env.XIAOXI_FLIGHT_DIR || "").trim();
+    if (!flightDir || !resolution || resolution.status === "selected") return;
+    fs.mkdirSync(flightDir, { recursive: true });
+    const now = new Date();
+    const stamp = now.toISOString().replace(/[-:.Z]/g, "").slice(0, 18);
+    searchFlightSequence = (searchFlightSequence % 9999) + 1;
+    const seq = String(searchFlightSequence).padStart(4, "0");
+    const stem = `${stamp}-${process.pid}-${seq}-touch.search_resolve`;
+    let imageName = "";
+    if (typeof observed?.searchCapturePng === "string" && observed.searchCapturePng.length > 0 && observed.searchCapturePng.length <= 6_000_000) {
+      const png = Buffer.from(observed.searchCapturePng, "base64");
+      if (png.length <= 4 * 1024 * 1024 && png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) {
+        imageName = `${stem}.png`;
+        fs.writeFileSync(path.join(flightDir, imageName), png);
+      }
+    }
+    const meta = {
+      v: 1,
+      ts: now.toISOString(),
+      step: "touch.search_resolve",
+      pid: process.pid,
+      trace: String(process.env.XIAOXI_FAILURE_TRACE || ""),
+      ...(imageName ? { image: imageName, lossless: true } : {}),
+      note: {
+        fn: "resolveWechatSearchResultObservation",
+        observation: observed?.searchResultObservation || {},
+        identity: {
+          query: String(identity?.query || ""),
+          expectedName: String(identity?.expectedName || ""),
+          queryType: String(identity?.queryType || "")
+        },
+        fallbackReason: String(fallbackReason || ""),
+        result: {
+          status: String(resolution.status || ""),
+          mode: String(resolution.mode || ""),
+          rule_id: String(resolution.rule_id || resolution.diagnostics?.rule_id || ""),
+          reason: String(resolution.reason || "")
+        }
+      }
+    };
+    fs.writeFileSync(path.join(flightDir, `${stem}.json`), JSON.stringify(meta), "utf8");
+  } catch { /* Flight recording must never change search resolution. */ }
+}
 
 function wechatExecutableForLaunch() {
   const now = Date.now();
@@ -3133,6 +3181,7 @@ function openWechatSearchResultSlow(query, context = {}) {
       const ruled = firstLocalRowFallback(observed.searchResultObservation, identity, strict, String(context.searchFallbackReason || "")) || strict;
       const resolution = ruled.status === "selected" ? ruled : visionResolution(observed, context.visionPoint) || ruled;
     const searchEvidence = buildSearchEvidence(observed, resolution, query, context);
+    recordSearchFlightStep(observed, identity, context.searchFallbackReason, resolution);
     const capture = detachedSearchCapture(observed, resolution, context.captureSearchFailure === true);
     if (resolution.status !== "selected") {
       if (!context.runner && evidenceEnvironment().XIAOXI_FAILURE_DIR) {
@@ -3178,6 +3227,7 @@ function openWechatSearchResultAsync(query, context = {}) {
       const ruled = firstLocalRowFallback(observed.searchResultObservation, identity, strict, String(context.searchFallbackReason || "")) || strict;
       const resolution = ruled.status === "selected" ? ruled : visionResolution(observed, context.visionPoint) || ruled;
       const searchEvidence = buildSearchEvidence(observed, resolution, query, context);
+      recordSearchFlightStep(observed, identity, context.searchFallbackReason, resolution);
       const capture = detachedSearchCapture(observed, resolution, context.captureSearchFailure === true);
       if (resolution.status !== "selected") {
         if (!context.runner && evidenceEnvironment().XIAOXI_FAILURE_DIR) {
@@ -3363,13 +3413,22 @@ const MESSAGE_DRAFT_SCRIPT = `
 ${FAILURE_SCREEN_SCRIPT}
 ${sendPointPowerShell("Win32WechatMessageDraft")}
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 ${WECHAT_CLIPBOARD_POWERSHELL}
+${WECHAT_SCREEN_PIXELS_POWERSHELL}
 Add-Type @"
 using System;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class Win32WechatMessageDraft {
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public UIntPtr extraInfo; }
+  [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort virtualKey; public ushort scanCode; public uint flags; public uint time; public UIntPtr extraInfo; }
+  [StructLayout(LayoutKind.Explicit)] public struct INPUT {
+    [FieldOffset(0)] public uint type;
+    [FieldOffset(8)] public MOUSEINPUT mouseInput;
+    [FieldOffset(8)] public KEYBDINPUT keyboardInput;
+  }
   [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
@@ -3383,6 +3442,7 @@ public static class Win32WechatMessageDraft {
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
@@ -3391,6 +3451,18 @@ public static class Win32WechatMessageDraft {
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int index);
   [DllImport("user32.dll")] public static extern IntPtr GetThreadDpiAwarenessContext();
   [DllImport("user32.dll")] public static extern int GetAwarenessFromDpiAwarenessContext(IntPtr context);
+  public static bool SendControlChord(ushort key) {
+    if (IntPtr.Size != 8) return false;
+    INPUT[] inputs = new INPUT[4];
+    for (int index = 0; index < inputs.Length; index++) inputs[index].type = 1;
+    inputs[0].keyboardInput.virtualKey = 0x11;
+    inputs[1].keyboardInput.virtualKey = key;
+    inputs[2].keyboardInput.virtualKey = key;
+    inputs[2].keyboardInput.flags = 0x0002u;
+    inputs[3].keyboardInput.virtualKey = 0x11;
+    inputs[3].keyboardInput.flags = 0x0002u;
+    return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) == (uint)inputs.Length;
+  }
   public static uint GetLastInputTick() {
     LASTINPUTINFO info = new LASTINPUTINFO();
     info.cbSize = (uint)Marshal.SizeOf(info);
@@ -3564,6 +3636,45 @@ $draftVerified = $false
 $draftCheck = "clipboard_roundtrip"
 $attemptUsed = 0
 $usedPoint = $null
+$pasteFallbackUsed = $false
+function Test-DraftSendButtonGreen($winRect, [int]$dpi) {
+  try {
+    if ($dpi -lt 72) { $dpi = 96 }
+    $scale = [double]$dpi / 96.0
+    $rightOffset = [int][Math]::Round(${DRAFT_SEND_BUTTON_OFFSETS.right} * $scale)
+    $sx = [int]($winRect.Right - $rightOffset)
+    $sy = [int]($winRect.Bottom - [Math]::Round(${DRAFT_SEND_BUTTON_OFFSETS.bottom} * $scale))
+    $probe = New-Object Win32WechatMessageDraft+POINT
+    $probe.X = $sx; $probe.Y = $sy
+    $pw = [Win32WechatMessageDraft]::WindowFromPoint($probe)
+    [uint32]$ppid = 0
+    if ($pw -ne [IntPtr]::Zero -and [Win32WechatMessageDraft]::GetWindowThreadProcessId($pw, [ref]$ppid) -ne 0 -and
+        [int]$ppid -ne [int]$matched.pid -and [Win32WechatMessageDraft]::GetAncestor($pw, 2) -eq $matched.hWnd) {
+      $w = $winRect.Right - $winRect.Left
+      for ($ex = $sx; $ex -gt ($winRect.Left + $w * 0.40); $ex -= 2) {
+        $probe.X = $ex
+        $ew = [Win32WechatMessageDraft]::WindowFromPoint($probe)
+        [uint32]$epid = 0
+        if ($ew -eq [IntPtr]::Zero -or [Win32WechatMessageDraft]::GetWindowThreadProcessId($ew, [ref]$epid) -eq 0 -or
+            [Win32WechatMessageDraft]::GetAncestor($ew, 2) -ne $matched.hWnd) { break }
+        if ([int]$epid -eq [int]$matched.pid) { $sx = [int]($ex + 1 - $rightOffset); break }
+      }
+    }
+    $halfW = [Math]::Max(6, [int](12 * $scale)); $halfH = [Math]::Max(3, [int](5 * $scale))
+    $sample = New-Object System.Drawing.Bitmap(($halfW * 2), ($halfH * 2))
+    try {
+      if (-not [XiaoxiScreenPixels]::Copy($sample, ($sx - $halfW), ($sy - $halfH))) { return $true }
+      $green = 0; $total = 0
+      for ($py = 0; $py -lt $sample.Height; $py += 2) {
+        for ($px = 0; $px -lt $sample.Width; $px += 2) {
+          $pixel = $sample.GetPixel($px, $py); $total++
+          if ($pixel.G -gt 120 -and $pixel.G -gt $pixel.R + 40 -and $pixel.G -gt $pixel.B + 25) { $green++ }
+        }
+      }
+      return ($total -eq 0) -or ($green -gt ($total * 0.3))
+    } finally { $sample.Dispose() }
+  } catch { return $true }
+}
 # The input box sits on WeChat's bottom toolbar and its height is the user's (WeChat keeps it,
 # and resets it after a new login). Fixed ratios started at 84%: on a 200% laptop whose WeChat
 # had just logged in again (1.3.23, 2026-11-17) the box began at 87%, the first click landed in
@@ -3700,6 +3811,38 @@ for ($attempt = 1; $attempt -le $inputPoints.Count; $attempt++) {
     if ((Normalize-WechatDraftText $pastedSource) -ceq $normalizedMessage) {
       $draftVerified = $true
       $draftCheck = "pasted_owned_clipboard"
+      # Field b65acac6 (1.4.0, Win10 Education + Chinese IME / 360): SendWait("^v") held the clipboard
+      # intact yet left WeChat's composer empty (gray Send button), whereas Win32 SendInput succeeded.
+      # When Send stays gray after ^v, re-paste once via atomic Ctrl+A / Ctrl+V SendInput.
+      if (-not (Test-DraftSendButtonGreen $rect $draftDpi)) {
+        Assert-ExactDraftLease
+        if ([Win32WechatMessageDraft]::GetForegroundWindow() -eq $matched.hWnd) {
+          $pasteFallbackUsed = $true
+          Set-DraftInputPhase "typing_sendinput_fallback"
+          if (-not [Win32WechatMessageDraft]::SendControlChord(0x41)) { $draftVerified = $false; $draftCheck = "clipboard_write_or_paste_failed" }
+          else {
+            Rebase-ExactDraftInputLease
+            Start-Sleep -Milliseconds 60
+            Assert-ExactDraftLease
+            if (-not [Win32WechatMessageDraft]::SendControlChord(0x56)) { $draftVerified = $false; $draftCheck = "clipboard_write_or_paste_failed" }
+            else {
+              Rebase-ExactDraftInputLease
+              Set-DraftInputPhase "after_paste"
+              Start-Sleep -Milliseconds 180
+              Assert-ExactDraftLease
+              if ([Win32WechatMessageDraft]::GetForegroundWindow() -ne $matched.hWnd) {
+                $draftVerified = $false
+                $draftCheck = "wechat_focus_lost_after_paste"
+              } elseif ((Normalize-WechatDraftText ([string](Get-Clipboard -Raw -ErrorAction Stop))) -cne $normalizedMessage) {
+                $draftVerified = $false
+                $draftCheck = "clipboard_changed_before_paste"
+              } else {
+                $draftCheck = "pasted_owned_clipboard_sendinput"
+              }
+            }
+          }
+        }
+      }
     } else {
       $draftCheck = "clipboard_changed_before_paste"
     }
@@ -3710,7 +3853,7 @@ for ($attempt = 1; $attempt -le $inputPoints.Count; $attempt++) {
   }
 }
 Restore-DraftClipboardIfOwned
-@{ ok = $true; title = $matched.title; focused = $matched.focused; processName = $matched.processName; draftVerified = $draftVerified; draftCheck = $draftCheck; draftAttempts = $attemptUsed; draftPoint = $usedPoint; send_point_checked = $sendPointChecked
+@{ ok = $true; title = $matched.title; focused = $matched.focused; processName = $matched.processName; draftVerified = $draftVerified; draftCheck = $draftCheck; pasteFallback = $pasteFallbackUsed; draftAttempts = $attemptUsed; draftPoint = $usedPoint; send_point_checked = $sendPointChecked
   safety_diagnostics = $(if ($draftVerified) { $null } else { @{ input_reason = $draftCheck; input_attempts = $attemptUsed; input_dpi = $draftDpi; input_window_height = $draftHeight
     input_points = @($inputPoints | ForEach-Object { $_.yRatio }); input_hit = $draftHit } }) } | ConvertTo-Json -Compress -Depth 5
 `;

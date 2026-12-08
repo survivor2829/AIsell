@@ -625,6 +625,23 @@ function foldDisplayName(value, expectedHasDash) {
   if (expectedHasDash) text = text.replace(/[一·・•]/gu, "");
   return text.replace(/[\p{P}\p{S}]/gu, "");
 }
+function stripAvatarFromLine(line, column, onUnsegmented) {
+  if (!line) return null;
+  if (isLocalContactSection(line.text) || isOtherSearchSection(line.text)
+    || normalized(line.text).endsWith(POPUP_NETWORK_LABEL) || isNetworkLookupText(line.text)) return line;
+  const inAvatar = (left) => column(left) >= 30 && column(left) <= 72;
+  if (!Array.isArray(line.words) || !line.words.length) {
+    if (inAvatar(line.left)) onUnsegmented?.();
+    return line;
+  }
+  const words = line.words.filter((word) => !inAvatar(word.left));
+  if (!words.length) return null;
+  if (words.length === line.words.length) return line;
+  const left = Math.min(...words.map((word) => Number(word.left)));
+  return { ...line, words, text: words.map((word) => String(word.text || "")).join(" "), left,
+    x: (left + Number(line.right)) / 2 };
+}
+
 function uniqueNamePrefixRow(observation, identity) {
   const popup = validRectangle(observation?.popupBounds);
   const dpi = Number(observation.popupDpi);
@@ -638,15 +655,19 @@ function uniqueNamePrefixRow(observation, identity) {
   const boundaryTops = all.filter((line) => normalized(line.text).includes(POPUP_NETWORK_LABEL) || isNetworkLookupText(line.text)
     || isOtherSearchSection(line.text)).map((line) => Number(line.top));
   const bottom = Math.min(Number(popup.bottom), ...boundaryTops);
-  const rows = distinctCandidates((observation.visualCandidates || []).filter((line) => hasValidBounds(line) && isInside(line, popup)
+  const visualStripped = (observation.visualCandidates || []).map((line) => stripAvatarFromLine(line, column)).filter(Boolean);
+  const rows = distinctCandidates(visualStripped.filter((line) => hasValidBounds(line) && isInside(line, popup)
     && column(line.left) > 60 && Number(line.top) < bottom
     && wechatIdLabelValue(line) === null && !isLocalContactSection(line.text) && !isUnsafeVisualText(line.text)
     // Icon specks (the row's info icon reads as "G)") are not rows.
     && [...foldDisplayName(line.text, hasDash)].length >= 2));
   const matches = rows.filter((line) => {
     const text = foldDisplayName(line.text, hasDash);
-    // Exact, or a cut-off name: at least 10 characters that begin the expected name.
-    return text === expected || ([...text].length >= 10 && expected.startsWith(text));
+    // Exact, or a cut-off name: at least 10 characters that begin the expected name (OCR may read trailing "…" as "一").
+    const trimmed = text.endsWith("一") ? text.slice(0, -1) : text;
+    return text === expected
+      || ([...text].length >= 10 && expected.startsWith(text))
+      || (trimmed !== text && [...trimmed].length >= 10 && expected.startsWith(trimmed));
   });
   if (matches.length !== 1) return null;
   // Without a readable "联系人" caption, a same-named group could sit under an unread
@@ -683,9 +704,12 @@ function firstLocalContactRow(observation, identity) {
   // `bottom` above). A contact found by its name shows exactly the query too, but after the avatar
   // (column ~80): field 47d2578f (2026-11-24), the name line was dropped as an echo, the row's only
   // other box (2 characters at its right end) was pressed, and WeChat did not open the chat.
-  const rows = all.filter((line) => column(line.left) > 60 && Number(line.bottom) <= bottom && !(column(line.left) <= 70 && isQueryEcho(line.text))
-    && !isLocalContactSection(line.text) && !isUnsafeVisualText(line.text) && !isNetworkRowText(line.text)
-    && wechatIdLabelValue(line) === null)
+  const rows = all
+    .filter((line) => !(column(line.left) <= 70 && isQueryEcho(line.text)))
+    .map((line) => stripAvatarFromLine(line, column))
+    .filter((line) => line && column(line.left) > 60 && Number(line.bottom) <= bottom
+      && !isLocalContactSection(line.text) && !isUnsafeVisualText(line.text) && !isNetworkRowText(line.text)
+      && wechatIdLabelValue(line) === null)
     .sort((a, b) => Number(a.top) - Number(b.top));
   if (!rows.length) return null;
   // The row is the topmost line's band, but the press goes to that row's leftmost line (the name).
@@ -756,22 +780,6 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
   }
 
   const column = (left) => (Number(left) - popup.left) / (dpi / 96);
-  const stripAvatar = (line) => {
-    // Preserve section/network labels: they establish the safety boundary.
-    if (isLocalContactSection(line.text) || isOtherSearchSection(line.text)
-      || normalized(line.text).endsWith(POPUP_NETWORK_LABEL) || isNetworkLookupText(line.text)) return line;
-    const inAvatar = (left) => column(left) >= 30 && column(left) <= 72;
-    if (!Array.isArray(line.words) || !line.words.length) {
-      if (inAvatar(line.left)) avatarUnsegmentedLineCount += 1;
-      return line;
-    }
-    const words = line.words.filter((word) => !inAvatar(word.left));
-    if (!words.length) return null;
-    if (words.length === line.words.length) return line;
-    const left = Math.min(...words.map(word => Number(word.left)));
-    return { ...line, words, text: words.map(word => String(word.text || '')).join(' '), left,
-      x: (left + Number(line.right)) / 2 };
-  };
   const all = [...(observation.visualCandidates || []), ...(observation.webSearchCandidates || [])];
   const visual = [];
   const web = [];
@@ -788,7 +796,7 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
         web.push({ ...line, text: POPUP_NETWORK_LABEL, left: words[wordIndex].left });
       } else web.push({ ...line, text: "untrusted_network_boundary" });
     } else {
-      const cleaned = stripAvatar(line);
+      const cleaned = stripAvatarFromLine(line, column, () => { avatarUnsegmentedLineCount += 1; });
       if (cleaned) visual.push(cleaned);
     }
   }
@@ -829,7 +837,7 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
       && Number(line.top) >= Number(firstHeader.bottom)).map(line => Number(line.top)));
     const rows = distinctCandidates(visual.filter(line => hasValidBounds(line) && isInside(line, popup)
       && Number(line.top) >= Number(firstHeader.bottom) && Number(line.bottom) <= end
-      && column(line.left) > 60 && normalized(line.text) === normalized(identity.expectedName)));
+      && column(line.left) > 60 && sameDisplayName(line.text, identity.expectedName)));
     if (rows.length === 1) result = { status: "selected", mode: "exact_name_contact_section_visual", candidate: rows[0] };
     else return withEvidence(reject(rows.length ? "search-r021" : "search-r015",
       rows.length ? "search_result_identity_unverified" : "exact_search_result_not_found"));
@@ -861,17 +869,29 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
 // carry the searched WeChat ID, or the expected name for a name search. The
 // opened chat title is still verified after the click.
 function sameDisplayName(text, expected) {
-  const fold = (value) => normalized(value).replace(/[^\p{L}\p{N}]/gu, "");
-  const left = fold(text);
-  const right = fold(expected);
+  const hasDash = DASH_LIKE.test(String(expected || ""));
+  const left = foldDisplayName(text, hasDash);
+  const right = foldDisplayName(expected, hasDash);
   if (!left || !right) return false;
   if (left === right) return true;
+  // Digits and Latin letters must always match identically (never confuse phones or suffixes).
+  if (left.replace(/\p{Script=Han}/gu, "") !== right.replace(/\p{Script=Han}/gu, "")) return false;
   // Windows OCR misreads about one character in short Chinese names; allow it
   // only for names of three or more characters with equal length.
-  if (right.length < 3 || left.length !== right.length) return false;
-  let differences = 0;
-  for (let index = 0; index < right.length; index += 1) if (left[index] !== right[index]) differences += 1;
-  return differences <= 1;
+  if (right.length >= 3 && left.length === right.length) {
+    let differences = 0;
+    for (let index = 0; index < right.length; index += 1) if (left[index] !== right[index]) differences += 1;
+    return differences <= 1;
+  }
+  // Single Han radical split (e.g. 斌 -> 文武, 陈 -> 阝东): 1 Han character replaced by 2 characters in place.
+  if (right.length >= 6 && left.length === right.length + 1) {
+    let pre = 0;
+    while (pre < right.length && left[pre] === right[pre]) pre += 1;
+    let suf = 0;
+    while (suf < right.length - pre && left[left.length - 1 - suf] === right[right.length - 1 - suf]) suf += 1;
+    return pre + suf === right.length - 1 && /\p{Script=Han}/u.test(right[pre]);
+  }
+  return false;
 }
 
 // An OCR reading of a listed WeChat ID close enough to the query to be the same ID:
