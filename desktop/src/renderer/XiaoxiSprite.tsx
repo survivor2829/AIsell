@@ -70,7 +70,8 @@ export function XiaoxiSprite({ workflow, activity, alert }: { workflow: Workflow
   const pet = useRef<ReturnType<typeof createMascotPet> | null>(null);
   // Tucked into a side of the screen (customer feedback 2026-11-12): only a strip shows, so no bubble until it leans out.
   // compact: a WeChat task on a laptop, 小玺 alone at the bottom-right corner (user 2026-12-07): the card sits above its head.
-  const [dock, setDock] = useState<{ side: "left" | "right" | null; revealed: boolean; compact?: boolean }>({ side: null, revealed: false });
+  // strip: narrow / high-DPI screen (<1278 px), top thin click-through progress strip strictly clear of WeChat controls.
+  const [dock, setDock] = useState<{ side: "left" | "right" | null; revealed: boolean; compact?: boolean; strip?: boolean }>({ side: null, revealed: false });
   useEffect(() => {
     const off = api?.onSpriteDock?.(setDock);
     // Restored into its hiding place at launch: ask, since nothing was sent before this page existed.
@@ -186,6 +187,23 @@ export function XiaoxiSprite({ workflow, activity, alert }: { workflow: Workflow
     if (result?.moved) pet.current?.dragEnd(Number(result.impact) || 0);
     else pet.current?.click(clientX, clientY);
   };
+
+  if (dock.strip) {
+    const currentStep = steps.length > 0 ? steps[steps.length - 1].text : "";
+    const stripTitle = alert ? "遇到点小麻烦" : activity?.title || line?.text || "任务运行中";
+    const stripSub = alert || currentStep || activity?.detail || line?.sub || "";
+    const stripCount = percent !== null ? (activity!.total === 100 ? `${percent}%` : `${activity!.done}/${activity!.total}`) : "";
+    return <main className="floating-shell workflow-floating-shell xiaoxi-shell is-strip">
+      <section className={`xiaoxi-strip${alert ? " is-error" : ""}`} role="status" aria-live="polite">
+        <span className="xiaoxi-ing"><IngDots /></span>
+        <strong className="xiaoxi-strip-title">{stripTitle}</strong>
+        {stripSub && <span className="xiaoxi-strip-sub" {...(activity?.ticking ? { "aria-live": "off" as const, "aria-hidden": true } : {})}>{stripSub}</span>}
+        {stripCount && <b className="xiaoxi-strip-count">{stripCount}</b>}
+        {percent !== null && <span className="xiaoxi-strip-bar" aria-hidden="true"><span style={{ width: `${percent}%` }} /></span>}
+        {activity?.pausable && activity.spacePause && <span className="xiaoxi-strip-hint">双击空格暂停</span>}
+      </section>
+    </main>;
+  }
 
   return <main className={`floating-shell workflow-floating-shell xiaoxi-shell${dock.side === "left" ? " is-dock-left" : ""}${dock.compact ? " is-compact" : ""}`}>
     <div className="xiaoxi-roam">

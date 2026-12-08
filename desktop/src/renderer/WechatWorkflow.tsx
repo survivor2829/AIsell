@@ -121,8 +121,8 @@ declare global {
       spriteWalkStop?: () => void;
       spriteMenu?: () => void;
       spritePeek?: (out: boolean) => void;
-      spriteDockState?: () => Promise<{ side: "left" | "right" | null; revealed: boolean; compact?: boolean }>;
-      onSpriteDock?: (callback: (dock: { side: "left" | "right" | null; revealed: boolean; compact?: boolean }) => void) => () => void;
+      spriteDockState?: () => Promise<{ side: "left" | "right" | null; revealed: boolean; compact?: boolean; strip?: boolean }>;
+      onSpriteDock?: (callback: (dock: { side: "left" | "right" | null; revealed: boolean; compact?: boolean; strip?: boolean }) => void) => () => void;
       onSpriteCursor?: (callback: (point: { x: number; y: number }) => void) => () => void;
       onSpriteDrag?: (callback: (speed: { vx: number; vy: number }) => void) => () => void;
       onSpriteSay?: (callback: (line: { text: string; sub?: string; mood?: "done" | "error" | "" }) => void) => () => void;

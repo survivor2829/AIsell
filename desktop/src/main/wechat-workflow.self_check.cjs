@@ -1786,7 +1786,13 @@ async function checkFloatingProgress() {
   screenEvents.get("display-metrics-changed")();
   const beforeRun = sprite.getPosition();
   assert.equal((await invoke("start", { clickToken: require("node:crypto").randomUUID() })).ok, true);
-  assert.equal(sprite.visible, false, "a full-screen WeChat can use every pixel");
+  assert.equal(sprite.visible, true, "a narrow/full-screen WeChat shows the top thin progress strip instead of hiding");
+  assert.deepEqual(sprite.getPosition(), [330, 0], "strip centered in top band");
+  assert.deepEqual(sprite.sizes.at(-1), [460, 30], "strip fits strictly above WeChat header band");
+  assert.deepEqual(await dockState(), { side: null, revealed: false, strip: true });
+  assert.equal(sprite.ignoringMouse, true, "strip always lets clicks pass through to WeChat");
+  listeners.get("wechat-workflow:sprite-interactive")(spriteEvent, true);
+  assert.equal(sprite.ignoringMouse, true, "strip stays click-through even if hovered");
   assert.match(trays.at(-1).tooltip, /微信拓客运行中/);
   assert.ok(taskbarProgress.at(-1) >= 0);
   assert.equal((await invoke("status")).state.progressInTaskbar, true);
@@ -1795,12 +1801,13 @@ async function checkFloatingProgress() {
   trays.at(-1).menu.find((item) => item.label === "暂停并查看进度").click();
   await wait(0);
   assert.equal(mainShowCount, showsBeforePause, "do not show details while the reply pause is still pending");
-  assert.equal(sprite.visible, false);
+  assert.equal(sprite.visible, true);
   finishReplyPause.resolve();
   await wait(0);
   assert.equal(mainShowCount, showsBeforePause + 1);
   assert.equal(sprite.visible, true);
   assert.deepEqual(sprite.getPosition(), beforeRun);
+  assert.deepEqual(sprite.sizes.at(-1), [400, 260]);
   assert.equal(trays.at(-1).destroyed, true);
   assert.equal(taskbarProgress.at(-1), -1);
   assert.equal((await invoke("start", { clickToken: require("node:crypto").randomUUID() })).ok, true, "the paused task can resume");
@@ -1833,6 +1840,37 @@ async function checkFloatingProgress() {
     assert.deepEqual(sprite.getPosition(), beforeLaptopRun, "back where it was after the task");
     assert.deepEqual(sprite.sizes.at(-1), [400, 260], "with its card beside it again");
     assert.deepEqual(await dockState(), { side: null, revealed: false });
+  }
+  // Narrow high-DPI desktop (1260x840@200%, 792 workArea height): starts in Tier 3 strip,
+  // stays visible + click-through + un-draggable, and upgrades live across Tier 2 <-> Tier 1.
+  {
+    const { SPRITE_COMPACT, SPRITE_STRIP, spriteGround: ground } = require("./floating-progress-window.cjs");
+    screenDisplay.workArea = { x: 0, y: 0, width: 1260, height: 792 };
+    screenEvents.get("display-metrics-changed")();
+    const beforeNarrowRun = sprite.getPosition();
+    assert.equal((await invoke("start", { clickToken: require("node:crypto").randomUUID() })).ok, true);
+    assert.equal(sprite.visible, true);
+    assert.deepEqual(sprite.getPosition(), [400, 0]);
+    assert.deepEqual(sprite.sizes.at(-1), [460, SPRITE_STRIP.height]);
+    assert.equal(sprite.ignoringMouse, true);
+    assert.deepEqual(await dockState(), { side: null, revealed: false, strip: true });
+    listeners.get("wechat-workflow:sprite-drag-start")(spriteEvent);
+    Object.assign(cursor, { x: cursor.x + 120, y: 200 });
+    await wait(60);
+    assert.deepEqual(await handlers.get("wechat-workflow:sprite-drag-end")(spriteEvent), { moved: false }, "strip cannot be dragged");
+    const stripPlaced = sprite.sizes.length;
+    await wait(250);
+    assert.equal(sprite.sizes.length, stripPlaced, "strip does not flicker on yield ticks");
+    screenDisplay.workArea = { x: 0, y: 0, width: 1280, height: 688 };
+    screenEvents.get("display-metrics-changed")();
+    assert.deepEqual(sprite.getPosition(), [1280 - SPRITE_COMPACT.width - 6, ground(screenDisplay)]);
+    assert.deepEqual(await dockState(), { side: null, revealed: false, compact: true });
+    screenDisplay.workArea = { x: 0, y: 0, width: 1920, height: 1040 };
+    screenEvents.get("display-metrics-changed")();
+    assert.deepEqual(sprite.sizes.at(-1), [400, 260]);
+    assert.deepEqual(await dockState(), { side: null, revealed: false });
+    await invoke("pause");
+    assert.deepEqual(sprite.getPosition(), [beforeNarrowRun[0], 1040 - 260], "restores saved x on current display ground after task");
   }
   screenDisplay.workArea = { x: 0, y: 0, width: 1920, height: 1080 };
   await control.dispose();

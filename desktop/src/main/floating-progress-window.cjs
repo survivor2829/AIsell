@@ -133,6 +133,20 @@ function spriteCompactPosition(displays, wechatArea) {
   return null;
 }
 
+const SPRITE_STRIP = Object.freeze({ minWidth: 280, maxWidth: 460, height: 30, sideReserve: 200, minMargin: 8 });
+function spriteStripBounds(displays) {
+  const display = (displays || []).find((item) => {
+    const area = spriteArea(item?.workArea);
+    return area.width > 0 && area.height > 0;
+  });
+  if (!display) return null;
+  const area = spriteArea(display.workArea);
+  const maxFit = Math.max(120, area.width - SPRITE_STRIP.minMargin * 2);
+  const width = Math.min(maxFit, Math.min(SPRITE_STRIP.maxWidth, Math.max(SPRITE_STRIP.minWidth, area.width - SPRITE_STRIP.sideReserve)));
+  const x = area.x + Math.round((area.width - width) / 2);
+  return { x, y: area.y, width, height: SPRITE_STRIP.height };
+}
+
 module.exports = {
   insideWechatAutomationArea,
   spriteCoversWechat,
@@ -141,6 +155,8 @@ module.exports = {
   spriteSafePosition,
   SPRITE_COMPACT,
   spriteCompactPosition,
+  SPRITE_STRIP,
+  spriteStripBounds,
   FLOATING_PROGRESS_WINDOW,
   floatingProgressPosition,
   SPRITE_WINDOW,

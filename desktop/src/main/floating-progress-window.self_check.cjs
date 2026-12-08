@@ -60,5 +60,24 @@ assert.equal(spritePosition(withTaskbar, { x: 300 }).x, 300);
   assert.equal(compact([{ workArea: small }], wechat), null, "225%: WeChat fills the screen, the tray it is");
   assert.equal(compact([{ workArea: { x: 0, y: 0, width: 1270, height: 688 } }], wechat), null, "a few pixels short: never over WeChat");
   assert.deepEqual(compact([{ workArea: small }, { workArea: laptop }], wechat), { x: 1280 - SPRITE_COMPACT.width - 6, y: 688 - 260 }, "the next screen");
+  // Tier 3 top thin strip on narrow / high-DPI screens (< 1278 px, e.g. 1260x840@200%, 1120x720@225%):
+  // sits strictly above WeChat's header band (y + height <= 34) and clear of search/chrome on 1120+.
+  const { SPRITE_STRIP, spriteStripBounds: strip } = require("./floating-progress-window.cjs");
+  assert.equal(SPRITE_STRIP.height, 30);
+  const zhuxinshui = { x: 0, y: 0, width: 1260, height: 792 };
+  const s1260 = strip([{ workArea: zhuxinshui }]);
+  assert.deepEqual(s1260, { x: 400, y: 0, width: 460, height: 30 });
+  assert.ok(s1260.y + s1260.height <= 34, "strictly above WeChat header OCR band");
+  assert.ok(s1260.x > 310 && s1260.x + s1260.width < 980, "clear of WeChat search box and window chrome");
+  const s1120 = strip([{ workArea: small }]);
+  assert.deepEqual(s1120, { x: 330, y: 0, width: 460, height: 30 });
+  assert.ok(s1120.y + s1120.height <= 34 && s1120.x > 310 && s1120.x + s1120.width < 980);
+  for (const area of [{ x: 0, y: 0, width: 1024, height: 768 }, { x: 0, y: 0, width: 800, height: 600 }, { x: 0, y: 0, width: 400, height: 600 }]) {
+    const b = strip([{ workArea: area }]);
+    assert.equal(b.height, 30);
+    assert.ok(b.y === area.y && b.y + b.height <= 34);
+    assert.ok(b.x >= area.x && b.x + b.width <= area.x + area.width);
+  }
+  assert.equal(strip([], wechat), null);
 }
 console.log("sprite floor self-check passed");
