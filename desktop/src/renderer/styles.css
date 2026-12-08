@@ -2839,8 +2839,6 @@ html[data-beat="1"] .floating-pulse:not(.paused):not(.stopped):not(.completed):n
     grid-template-columns: 216px 1fr;
   }
 
-  .nav-role-avatar.is-business + .nav-role-copy strong { font-size: var(--t-small, 14px); }
-
   .topbar {
     left: 216px;
   }
@@ -2945,6 +2943,9 @@ html[data-beat="1"] .floating-pulse:not(.paused):not(.stopped):not(.completed):n
    small print is the shared scale's smallest step, never below it. */
 .nav-role-copy strong { font-size: var(--t-main); font-weight: 900; }
 .nav-role-avatar.is-business + .nav-role-copy strong { font-size: min(var(--t-main), 17px); }
+@media (max-width: 1180px) {
+  .nav-role-avatar.is-business + .nav-role-copy strong { font-size: var(--t-small, 14px); }
+}
 .nav-role-copy small { font-size: var(--t-small); color: rgba(255, 255, 255, .82); }
 .nav-item { font-size: var(--t-body); }
 .sub-nav-item { min-height: 46px; }
