@@ -68,7 +68,7 @@ else {
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
     await capture('map-compact.png');
-    await click('返回精准获客');
+    await click('返回GEO精准获客');
     assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
     await capture('business-overview-compact.png');
     fs.writeFileSync(path.join(directory, 'acceptance.json'), JSON.stringify({ passed: true, network: 'blocked', checks: ['three acquisition framework entries', 'return to acquisition overview', 'real IPC persistence', 'map paid generation gate closed', 'favorite preserved', 'map default range empty', '1024px no horizontal overflow'], runtime: process.versions.electron }, null, 2));

@@ -140,22 +140,20 @@ const BANNER_TEXT: Record<VideoExample['topic'], { result: string; steps: { titl
 };
 // Upload, make, get the video: the three steps every video example shows.
 const STEP_ICONS = [Upload, Sparkles, Film];
-const collapsedKey = (topic: string) => `video-example-banner-collapsed:${topic}`;
-function readCollapsed(topic: string): boolean | undefined { try { const value = localStorage.getItem(collapsedKey(topic)); return value === null ? undefined : value === '1'; } catch { return undefined; } }
-function writeCollapsed(topic: string, value: boolean) { try { localStorage.setItem(collapsedKey(topic), value ? '1' : '0'); } catch { /* Only a convenience. */ } }
 
 // 模块页顶部横幅：左边示例成片（点了在原地播放，不自动播放），右边说明做出来是什么样。
-export function ExampleBanner({ topic, folded = false }: { topic: VideoExample['topic']; folded?: boolean }) {
+// 每次打开都展开（用户 2026-12-07）：「收起」只管这一次，不记住，也不因为用过这个功能就收起。
+export function ExampleBanner({ topic }: { topic: VideoExample['topic'] }) {
   const example: VideoExample = [...VIDEO_EXAMPLES, ...WECHAT_DEMOS, ...BUSINESS_DEMOS].find(item => item.topic === topic)!;
   const text = BANNER_TEXT[topic];
   const wide = isScreenRecording(example);
   const label = wide ? '操作演示' : '成片示例';
   const [enlarged, setEnlarged] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
-  const [collapsed, setCollapsed] = useState(() => readCollapsed(topic) ?? folded);
+  const [collapsed, setCollapsed] = useState(false);
   const [started, setStarted] = useState(false);
   const [failed, setFailed] = useState(false);
-  const toggle = () => { const next = !collapsed; setCollapsed(next); writeCollapsed(topic, next); if (next) video.current?.pause(); };
+  const toggle = () => { const next = !collapsed; setCollapsed(next); if (next) video.current?.pause(); };
   if (collapsed) return <section className="example-banner is-collapsed" aria-label={`${example.module}${label}`}>
     <span><PlayCircle size={17} aria-hidden="true" />{wide ? `${example.module}用起来是什么样？` : `${example.module}做出来是什么样？`}</span>
     <button type="button" onClick={toggle}>{`看${label}`}<ChevronDown size={16} aria-hidden="true" /></button>
@@ -271,7 +269,7 @@ export function ExampleVideoPlayer({ file, onClose }: { file: string; onClose: (
 }
 
 export function WechatDemoReel() { return <DemoReel demos={WECHAT_DEMOS} label="微信拓客" />; }
-export function BusinessDemoReel() { return <DemoReel demos={BUSINESS_DEMOS} label="精准获客" />; }
+export function BusinessDemoReel() { return <DemoReel demos={BUSINESS_DEMOS} label="GEO精准获客" />; }
 
 export function VideoExamples() {
   const [selected, setSelected] = useState<VideoExample | null>(null);

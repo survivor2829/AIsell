@@ -711,7 +711,10 @@ function firstLocalContactRow(observation, identity) {
       && !isLocalContactSection(line.text) && !isUnsafeVisualText(line.text) && !isNetworkRowText(line.text)
       && wechatIdLabelValue(line) === null)
     .sort((a, b) => Number(a.top) - Number(b.top));
-  if (!rows.length) return null;
+  if (!rows.length) {
+    const recovered = observation.recoveredNameRow;
+    return hasValidBounds(recovered) && isInside(recovered, popup) && recovered.bottom <= bottom ? recovered : null;
+  }
   // The row is the topmost line's band, but the press goes to that row's leftmost line (the name).
   // Field 47d2578f (1.3.55, 2026-11-24, passports 06:26/06:27): a 2-character box at the row's right
   // end (x 368-383) sat 2 px above the name (x 136-240) and was taken as "the first line"; the press

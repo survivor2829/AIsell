@@ -192,7 +192,7 @@ function MateCard({ role, index, preferences, mate, live, onOpen }: {
     });
   };
   const rest = () => { card.current?.style.setProperty("--rx", "0deg"); card.current?.style.setProperty("--ry", "0deg"); };
-  return <button ref={card} type="button" className="home-cell home-mate" onClick={onOpen}
+  return <button ref={card} type="button" className={`home-cell home-mate is-${role}`} onClick={onOpen}
     onMouseMove={tilt} onMouseLeave={rest}
     style={{ "--mate-surface": appearance.surface, "--mate-soft": appearance.soft, "--mate-accent": appearance.accent, "--mate-strong": appearance.strong, "--i": index } as CSSProperties}
     aria-label={`${AGENT_ROLE_IDENTITIES[role].responsibility}，${preferences[role].name}，${mate.label} ${mate.value ?? 0} ${mate.unit}`}>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, Clapperboard, Download, Hourglass, ImagePlus, LoaderCircle, Play, Plus, RefreshCw } from "lucide-react";
 import "./ProductVideoPage.css";
-import { UsedExample } from "./used-before";
+import { ExampleBanner } from "./VideoExamples";
 import { AgentStage } from "./AgentStage";
 import { sceneStageModel } from "./scene-stage";
 import { SceneIcon } from "./SceneIcons";
@@ -162,7 +162,7 @@ export function ProductVideoPage() {
   const shotState = (index: number) => ready[index] ? "done" : selected && index === selected.currentShot && running && !finishing(selected) && selected.status !== "transcribing" ? "now" : selected && STUCK.has(selected.status) && index === selected.currentShot ? "stuck" : "wait";
   const history = items.filter(task => task.id !== selected?.id);
   return <div className="product-video-page pv2">
-    <UsedExample topic="product-video" check={async () => Boolean((await api?.list())?.data?.items.length)} />
+    <ExampleBanner topic="product-video" />
     <div className={`pv2-grid${selected && (selected.status === "completed" || (selected.realPipeline && selected.status !== "draft")) ? " is-wide" : ""}`}>
       <section className="pv2-card pv2-form" aria-label="产品资料">
         <div className="pv2-top">

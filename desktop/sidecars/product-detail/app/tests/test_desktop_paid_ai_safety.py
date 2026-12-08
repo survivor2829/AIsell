@@ -206,8 +206,17 @@ with sync_playwright() as pw:
     assert hist.value.ok
     expect(page.locator("#detail_history_overlay")).to_be_hidden()
     page.get_by_role("button", name="选择模板").click()
-    page.locator(".theme-card").last.click()
-    assert page.locator(".theme-card").last.evaluate("(card) => card.classList.contains('selected')")
+    # Grid animation and thumbnail loading can both move the click target.
+    page.locator(".workspace").evaluate("""async el => {
+        await Promise.allSettled([
+            ...el.getAnimations().map(animation => animation.finished),
+            ...Array.from(el.querySelectorAll('#theme_grid img'), img => img.decode())
+        ]);
+    }""")
+    theme_card = page.locator(".theme-card").last
+    theme_id = theme_card.get_attribute("data-theme-id")
+    theme_card.click()
+    expect(page.locator(".theme-card.selected")).to_have_attribute("data-theme-id", theme_id)
     page.get_by_role("button", name="编辑资料").click()
     assert writes == [] and starts == [], (writes, starts)
     page.locator("#product_title_input").fill("全新产品")

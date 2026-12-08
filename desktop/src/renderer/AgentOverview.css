@@ -121,6 +121,9 @@ button.home-phone:focus-visible { outline: 3px solid #ff6a3d; outline-offset: 3p
   .home-reel-cell { display: none; }
   .home-today, .home-week { grid-column: 8 / span 5; }
 }
+@media (1000px < width <= 1160px) {
+  .home-mate.is-business .home-mate-who strong { font-size: var(--t-small, 14px); white-space: nowrap; }
+}
 @media (max-width: 1000px) {
   .home { height: auto; grid-template-rows: auto auto auto auto; }
   .home-hero { grid-column: 1 / -1; grid-row: auto; min-height: 280px; }

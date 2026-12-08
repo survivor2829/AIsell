@@ -159,15 +159,20 @@ const ENGINE_LIFECYCLE_CODES = new Set([
 // the failing step and the steps before it, what the program read, and a
 // replayable recognition record. Anything missing is an evidence gap to fix
 // first, with an evidence-only update, not a guess in business code.
-function completeness(capsule, flight, directory) {
+function assessCompleteness(capsule, flight, directory, { items, document } = {}) {
   const missing = [];
   if (WECHAT_MODULES.test(capsule.module)) {
+    const environment = require("./issues-wechat-history.cjs").environmentEvidence(capsule, flight);
+    if (environment) return { environment: true, missing: environment.complete ? [] : [environment.missing] };
+    const { replayable, belongsToFailure } = require("./issues-replay.cjs");
+    items ??= replayable(directory, { flight, document });
+    items = items.filter(item => !item.replayer.substep && belongsToFailure(item.step, capsule));
     const failure = flight.find(step => /^failure\./.test(step.step));
     if (!failure) missing.push("失败那一刻的整屏截图与窗口列表");
     else if (!failure.note?.uia) missing.push("微信控件结构树（失败时微信不在前台或最小化）");
     if (!flight.some(step => !/^failure\./.test(step.step) && step.image)) missing.push("失败前各步的画面");
-    if (!flight.some(step => step.note && (step.note.fn || step.note.lines))) missing.push("识别中间结果（候选、文字）");
-    if (!require("./issues-replay.cjs").replayable(directory).length) missing.push("可回放的识别记录（无损帧 + 识别输入）");
+    if (!items.length && !flight.some(step => step.note && (step.note.fn || step.note.lines))) missing.push("识别中间结果（候选、文字）");
+    if (!items.length) missing.push("可回放的识别记录（无损帧或完整的识别输入）");
   } else if (capsule.module === "contact_sync") {
     if (!capsule.details?.blocked_reason && !capsule.details?.stage && !capsule.details?.wx_hook_stage) {
       missing.push("联系人同步诊断字段（stage / blocked_reason）");
@@ -206,7 +211,13 @@ function completeness(capsule, flight, directory) {
     // service's own output the cause is still a guess.
     missing.push("堆栈或本地服务的输出原文");
   }
+  return { environment: false, missing };
+}
+
+function completeness(capsule, flight, directory, options) {
+  const { environment, missing } = assessCompleteness(capsule, flight, directory, options);
   return missing.length ? `证据不足：缺${missing.join("、")}。下一步只补取证，不改业务代码。`
+    : environment ? "证据完整：结构化记录可确认状态或环境拦截。"
     : "证据完整：运行 issues:replay 在本机复现后再修改代码。";
 }
 
@@ -218,6 +229,9 @@ function describeStep(step) {
   }
   if (note.fn === "Test-NameOnCard") {
     return `${note.fn} → nameShown=${Boolean(note.result?.nameShown)}`;
+  }
+  if (note.fn === "Test-WechatHeaderTitle" || note.fn === "Select-CardWechatId") {
+    return `${note.fn} → matched=${Boolean(note.result?.matched)}`;
   }
   if (note.fn === "Read-Confirm") {
     const r = note.result || {};
@@ -233,7 +247,8 @@ function describeStep(step) {
 }
 
 function show(directory) {
-  const { capsule, client, evidence = [] } = JSON.parse(fs.readFileSync(path.join(directory, "capsule.json"), "utf8"));
+  const document = JSON.parse(fs.readFileSync(path.join(directory, "capsule.json"), "utf8"));
+  const { capsule, client, evidence = [] } = document;
   const out = [];
   out.push(`${capsule.module} · ${capsule.code}  （${capsule.source}，发生 ${capsule.occurrences} 次）`,
     // client.version is the first occurrence's; a computer can change version the same day (cfe8221b went
@@ -264,37 +279,37 @@ function show(directory) {
   if (evidence.length) out.push("", "截图：", ...evidence.map(id => `  ${path.join(directory, `${id}.png`)}`));
   const notes = (capsule.evidence || []).flatMap(item => item.notes || []);
   if (notes.length) out.push("", "平台页面上的提示：", ...notes.map(note => `  ${note}`));
-  const flightFile = path.join(directory, "attachments", "flight.json");
-  const flight = fs.existsSync(flightFile) ? JSON.parse(fs.readFileSync(flightFile, "utf8")) : [];
+  const { readFlight, replayable } = require("./issues-replay.cjs");
+  const flight = readFlight(directory);
+  const items = replayable(directory, { document, flight });
+  const replayedFlight = new Set(items.filter(item => item.step.source === "attachments/flight.json").map(item => item.step.note));
   if (flight.length) {
     out.push("", `逐步记录（${flight.length}）：`);
     for (const step of flight) {
       const image = step.image ? path.join(directory, "attachments", String(step.image).toLowerCase()) : "";
-      const isReplayable = step.lossless || require("./issues-replay.cjs").REPLAYERS[step.note?.fn]?.needsImage === false;
+      const isReplayable = replayedFlight.has(step.note);
       out.push(`  ${String(step.ts).slice(11, 23)} ${step.step}${isReplayable ? "（可回放）" : ""} ${describeStep(step)}`);
       if (image) out.push(`      ${image}`);
     }
   }
   const attDir = path.join(directory, "attachments");
   const attNames = fs.existsSync(attDir) ? fs.readdirSync(attDir) : [];
-  const domProbes = attNames.filter(name => /^report-.*-dom-probe\.json$/.test(name));
-  if (domProbes.length) {
-    for (const name of domProbes) {
-      try {
-        const p = JSON.parse(fs.readFileSync(path.join(attDir, name), "utf8"));
-        out.push("", `页面结构探针（可回放）：platform=${p.platform || "?"} step=${p.step || "?"} cause=${p.result?.cause || "?"} signals=${JSON.stringify(p.result?.signals || {})}`);
-      } catch {}
-    }
+  for (const { step } of items) {
+    if (step.note.fn !== "classifySocialPageProbe") continue;
+    const p = step.note;
+    out.push("", `页面结构探针（可回放）：platform=${p.platform || "?"} step=${p.step || "?"} cause=${p.result?.cause || "?"} signals=${JSON.stringify(p.result?.signals || {})}`);
   }
   const passports = attNames.filter(name => name.startsWith("passport-"));
   if (passports.length) out.push("", "任务护照：", ...passports.map(name => `  ${path.join(directory, "attachments", name)}`));
+  const historical = items.filter(item => item.step.step.startsWith("history."));
+  if (historical.length) out.push("", "从历史输入恢复的回放：", ...historical.map(({ step }) => `  ${step.note.fn} (${step.source || step.step})`));
   out.push("", require("./error-code-map.cjs").describe(require("./error-code-map.cjs").lookup(capsule.code)));
-  out.push("", completeness(capsule, flight, directory));
+  out.push("", completeness(capsule, flight, directory, { items }));
   return out.join("\n");
 }
 
 // Exported before the command runs: error-code-map.cjs reads REPLAYS back from here.
-module.exports = { show, find, completeness, REPLAYS };
+module.exports = { show, find, completeness, assessCompleteness, REPLAYS };
 
 if (require.main === module) {
   const args = process.argv.slice(2);

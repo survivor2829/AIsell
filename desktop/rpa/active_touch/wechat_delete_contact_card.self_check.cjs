@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs"); const os = require("node:os"); const path = require("node:path");
 const { VISUAL_DELETE_SCRIPT } = require("./wechat_delete_contact_visual.cjs");
+const { FAILURE_EVIDENCE_SCRIPT } = require("./failure-evidence.cjs");
 
 const take = (name) => {
   const source = VISUAL_DELETE_SCRIPT.replace(/\r\n/g, "\n");
@@ -60,13 +61,18 @@ const script = [
   take("Fold"), take("Core"), take("Like"), take("Test-ReadbackTitle"), take("Get-DeleteReadbackKind"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], "$script:labelSet = @()",
   take("Find-CardLabels"), take("Test-IsLabel"), take("Test-Under"), take("Test-Follows"), take("Test-NameOnCard"),
   take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"), take("Get-CardIdBandRect"), take("Select-CardWechatId"), take("Find-WrappedConfirmQuestion"), take("Read-Confirm"), take("Find-Confirm"),
+  FAILURE_EVIDENCE_SCRIPT,
+  take("Save-DeleteFrame").replace("[System.Windows.Forms.SystemInformation]::VirtualScreen", "[Drawing.Rectangle]::new(0, 0, 160, 120)"),
   String.raw`
   function Get-Popups { 22 }
   function Wait-For($probe, $ms) { & $probe }
   function Forced($stage) { $false }
   function Ask-Eyes { throw "A detected wrapped popup cannot use AI to bypass strict confirmation" }
   function Uncover($h) {}
-  function Rect($h) { @{ Left = 0; Top = 0; Right = 100; Bottom = 100 } }
+  function Rect($h) {
+    if ($script:confirmFrameTest -and $h -eq $mainHwnd) { return @{ Left = 0; Top = 0; Right = 160; Bottom = 120 } }
+    @{ Left = 0; Top = 0; Right = 100; Bottom = 100 }
+  }
   function Read-Lines($left,$top,$width,$height,$scale) {
     if ($scale -eq 2) { return $script:secondReadLines }
     $script:confirmLines
@@ -195,7 +201,17 @@ const script = [
   $script:exactConfirmId = $false
   $script:shortRead = @{ text = '删除"清洁设备销售'; score = 0.96 }
   $wrappedMisreadNoId = Read-Confirm
-  $wrappedReplayCaptured = ($null -ne $script:lastConfirmReplay -and $script:lastConfirmReplay.fn -eq 'Read-Confirm' -and $script:lastConfirmReplay.ocr_lines.Count -gt 0)
+  $wrappedReplayCaptured = ($null -ne $script:lastConfirmReplay -and $script:lastConfirmReplay.fn -eq 'Read-Confirm' -and $script:lastConfirmReplay.ocr_line_count -gt 0)
+  # Use a blank bitmap and the real recorder, with no access to the desktop.
+  Add-Type -AssemblyName System.Drawing
+  Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition 'public static class XiaoxiScreenPixels { public static bool Copy(System.Drawing.Bitmap bitmap, int x, int y) { return true; } }'
+  $env:XIAOXI_FLIGHT_DIR = $env:XIAOXI_CONFIRM_TEST_DIR
+  $script:confirmFrameTest = $true
+  $script:lastRead = @{ lines = @($name) }
+  Save-DeleteFrame 'confirm_unread' ($script:lastConfirmReplay + @{ confirm_observation = 'long_confirmation_unread' }) -Lossless -CaptureWindow 22
+  $confirmFrame = $script:deleteFrame
+  $script:confirmFrameTest = $false
+  $env:XIAOXI_FLIGHT_DIR = ''
   $script:exactConfirmId = $true
   $wrappedMisreadOk = Read-Confirm
   $script:shortRead = @{ text = '删除"清洁设备销售'; score = 0.6 }
@@ -228,6 +244,7 @@ const script = [
   `,
   ...Object.entries(cases).map(([key, lines]) => `$${key} = @(${lines.join(", ")})`),
   `$out = [ordered]@{
+    confirmFrame = [string]$confirmFrame
     confirmProof = @([bool]$unreadDialog, [int]$unreadWindow, [bool]$oldDialog, [int]$oldWindow, [bool]$matchedDialog.button)
     shortReplay = @($shortPopup.by, [bool]$shortPopup.button, [bool]$weakShortRead, [bool]$differentShortName, [bool]$shortWithoutId, [bool]$oldShortPopup, [bool]$sameShortCommit.button, [bool]$wrongShortCommit)
     characterInAvatar = [bool]$characterInAvatar
@@ -295,12 +312,32 @@ const script = [
   }
   $out | ConvertTo-Json -Compress`
 ].join("\n");
-const file = path.join(os.tmpdir(), `card-check-${process.pid}.ps1`);
-fs.writeFileSync(file, "\ufeff" + script, "utf8");
-const run = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { encoding: "utf8" });
-fs.rmSync(file, { force: true });
-assert.equal(run.status, 0, run.stderr);
-const out = JSON.parse(run.stdout.trim().split(/\r?\n/).pop());
+const confirmTestDir = fs.mkdtempSync(path.join(os.tmpdir(), "card-check-"));
+let out;
+try {
+  const file = path.join(confirmTestDir, "case.ps1");
+  fs.writeFileSync(file, "\ufeff" + script, "utf8");
+  const run = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], {
+    encoding: "utf8", env: { ...process.env, XIAOXI_CONFIRM_TEST_DIR: confirmTestDir },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  out = JSON.parse(run.stdout.trim().split(/\r?\n/).pop());
+  assert.match(out.confirmFrame, /-cleanup\.confirm_unread\.png$/u);
+  const png = fs.readFileSync(path.join(confirmTestDir, out.confirmFrame));
+  assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  const meta = JSON.parse(fs.readFileSync(path.join(confirmTestDir, out.confirmFrame.replace(/\.png$/u, ".json")), "utf8"));
+  assert.equal(meta.image, out.confirmFrame);
+  assert.equal(meta.lossless, true);
+  assert.deepEqual([meta.width, meta.height], [100, 100], "the lossless frame is limited to the confirmation popup");
+  assert.equal(meta.note.phase, "prepare");
+  assert.equal(meta.note.confirm_observation, "long_confirmation_unread");
+  assert.equal(meta.note.ocr_line_count, 3);
+  assert.deepEqual(Object.keys(meta.note).sort(), [
+    "at", "confirm_observation", "exactConfirmId", "fn", "ocr_line_count", "phase", "popups", "rect", "result", "trackSymbolConfirm",
+  ], "the note records structural evidence without names or OCR text");
+} finally {
+  fs.rmSync(confirmTestDir, { recursive: true, force: true });
+}
 assert.deepEqual(out.confirmProof, [false, 22, false, 0, true], "the fresh unread dialog is evidence without authorizing a click");
 assert.deepEqual(out.shortReplay, ["short_line_ocr", true, false, false, false, false, true, false],
   "short-name recovery requires a confident exact letter, verified ID and the same fresh popup");
