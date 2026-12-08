@@ -508,10 +508,11 @@ function scenarioHealthLines(rows, nicknames) {
   return lines;
 }
 
-function report(groups, feedback, { now = new Date(), latest = "", health = null, apimartRoute, usageAlerts, cleanupConfirm, touchSend, scenarioHealth, cleanupCapsules = [], capsuleLinkRoot = "capsules", nicknames = [] } = {}) {
+function report(groups, feedback, { now = new Date(), latest = "", health = null, apimartRoute, usageAlerts, cleanupConfirm, touchSend, scenarioHealth, cleanupCapsules = [], capsuleLinkRoot = "capsules", nicknames = [], offlineReplay } = {}) {
   const pending = feedback.filter(item => item.status !== "resolved");
   const lines = [`# 现场问题日报 ${now.toISOString().slice(0, 10)}`, "",
     `问题类别 ${groups.length} 个，本次新增现场包的类别 ${groups.filter(group => group.fresh).length} 个；未解决反馈 ${pending.length} 条。最新版本 ${latest || "—"}。`, "",
+    ...(offlineReplay ? ["## 离线回放分诊汇总", "", ...require("./issues-replay.cjs").summaryLines(offlineReplay).map(line => `- ${line}`), ""] : []),
     ...(apimartRoute === undefined ? [] : apimartRouteLines(apimartRoute, now)),
     ...(usageAlerts === undefined ? [] : usageAlertLines(usageAlerts)),
     ...(health ? healthLines(health) : []),
@@ -550,10 +551,12 @@ async function pull({ out = DEFAULT_OUT, collect = remoteCollect, now = new Date
   const groups = cluster(capsules, pulled.feedback, fresh, pulled.health || [], pulled.nicknames || []);
   const latest = capsules.map(item => item.client?.version).filter(Boolean).sort(compareVersions).at(-1) || "";
   const health = versionHealth(capsules, pulled.health || []);
+  const documents = new Map(capsules.map(item => [item.capsule.id, item]));
+  const offlineReplay = require("./issues-replay.cjs").replayAll({ out, documents });
   const reportOptions = { now, latest, health, apimartRoute: pulled.apimartRoute ?? null, usageAlerts: pulled.usageAlerts ?? null,
     cleanupConfirm: pulled.cleanupConfirm ?? null, touchSend: pulled.touchSend ?? null,
     ...(Array.isArray(pulled.scenarioHealth) ? { scenarioHealth: pulled.scenarioHealth } : {}),
-    cleanupCapsules: capsules, nicknames: pulled.nicknames || [] };
+    cleanupCapsules: capsules, nicknames: pulled.nicknames || [], offlineReplay };
   fs.mkdirSync(path.join(out, "reports"), { recursive: true });
   fs.writeFileSync(path.join(out, "reports", `${now.toISOString().slice(0, 10)}.md`), report(groups, pulled.feedback, { ...reportOptions, capsuleLinkRoot: "../capsules" }));
   fs.writeFileSync(path.join(out, "report.md"), report(groups, pulled.feedback, reportOptions));

@@ -12,6 +12,121 @@ function Get-WechatHeaderBounds($rect, [uint32]$dpi) {
   return @{ Left = $left; Top = $top; Right = $right; Bottom = $bottom }
 }
 `;
+const HEADER_EXPECTATION = String.raw`    $expected=[Text.RegularExpressions.Regex]::Replace($expectedTitle.Normalize([Text.NormalizationForm]::FormKC),'\s+','')
+    if ($expected.Length -eq 0) { return $false }
+    # OCR reads "-" as "一" or "·": when the name itself has a dash, those count as it.
+    $expectedHasDash=$expectedTitle -match '[-‐‑‒–—―－]'
+    $expectedHasPipe=$expectedTitle -match '[|｜│┃]'
+    $expectedHasYi=(-not $expectedHasDash) -and $expectedTitle.Contains([string][char]0x4E00)
+    $expandFlagIso={ param([string]$value)
+      [Text.RegularExpressions.Regex]::Replace([string]$value,'\uD83C[\uDDE6-\uDDFF]',{ param($m) [string][char](65 + ([int][char]$m.Value[1] - 0xDDE6)) }) }
+    $fold={ param([string]$value)
+      $folded=$value.Normalize([Text.NormalizationForm]::FormKC)
+      if ($expectedHasDash) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[一·・•]','') }
+      elseif ($expectedHasYi) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[-‐‑‒–—―－]',[string][char]0x4E00) }
+      if ($expectedHasPipe) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,[string][char]0x4E28,'') }
+      [Text.RegularExpressions.Regex]::Replace($folded,'[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]','').ToLowerInvariant() }
+    $expectedFolded=& $fold $expectedTitle
+    $expectedFlagTitle=& $expandFlagIso $expectedTitle
+    $expectedFlagFolded=& $fold $expectedFlagTitle
+    $hasFlagVariant=($expectedFlagFolded -cne $expectedFolded)
+    # One Chinese character misread still confirms the chat (user decision 2026-11-17, first in
+    # 1.3.27, dropped with the new reader in 1.3.30, back in 1.3.35: the new reader still misread
+    # rare characters such as 燚 and 70 opened chats were skipped on one computer). Only a title
+    # of 4+ characters, full length, exactly one differing position with a Chinese character on
+    # both sides, never for strict callers, and only when no other contact in the address book is
+    # within one character of the reading (XIAOXI_TITLE_NEAR_NAMES; without the list it is off).
+    $nearCjkNames=$null
+    $nearRaw=[Environment]::GetEnvironmentVariable("XIAOXI_TITLE_NEAR_NAMES")
+    if (-not [string]::IsNullOrWhiteSpace($nearRaw)) {
+      # Windows PowerShell 5.1 passes a parsed JSON array down the pipeline as ONE object.
+      try { $nearParsed=ConvertFrom-Json -InputObject $nearRaw; $nearCjkNames=@(foreach ($nearItem in $nearParsed) { & $fold ([string]$nearItem) }) } catch { $nearCjkNames=$null }
+    }
+    $nearCjkMatch={ param([string]$reading)
+      if ($null -eq $nearCjkNames -or -not $allowCutTitle -or $expectedFolded.Length -lt 4 -or $reading.Length -ne $expectedFolded.Length) { return $false }
+      $position=-1
+      for ($k=0; $k -lt $reading.Length; $k++) {
+        if ($reading[$k] -ceq $expectedFolded[$k]) { continue }
+        if ($position -ge 0) { return $false }
+        $position=$k
+      }
+      if ($position -lt 0) { return $false }
+      $cjk='^\p{IsCJKUnifiedIdeographs}$'
+      if (-not [regex]::IsMatch([string]$reading[$position],$cjk) -or -not [regex]::IsMatch([string]$expectedFolded[$position],$cjk)) { return $false }
+      foreach ($near in $nearCjkNames) {
+        if ($near.Length -ne $reading.Length) { continue }
+        $distance=0
+        for ($k=0; $k -lt $near.Length -and $distance -le 1; $k++) { if ($near[$k] -cne $reading[$k]) { $distance++ } }
+        if ($distance -le 1) { return $false }
+      }
+      return $true }
+    $script:headerTitleEvidence=@{ lines=0; expected_length=$expectedFolded.Length }
+`;
+const HEADER_LINE_COMPARISON = String.raw`          $readFolded=& $fold ([string]$reading.text)
+          $lineMatch=($readFolded -ceq $expectedFolded) -or ($hasFlagVariant -and $readFolded -ceq $expectedFlagFolded)
+          $script:headerTitleEvidence.line_ocr=@{ read=$true; observed_length=$readFolded.Length; score=[double]$reading.score; match=$lineMatch }
+          if ($lineMatch) { return $true }
+          if (& $nearCjkMatch $readFolded) { $script:headerTitleEvidence.line_ocr.near_cjk=$true; return $true }`;
+const HEADER_WINDOWS_COMPARISON = String.raw`    # Customer names carry emoji, punctuation and spaces that OCR drops or misreads,
+    # and a long name is cut with "…": an exact match skipped about half of the
+    # opened chats (customer 1.2.71, 2026-11-07). Letters and digits must be
+    # identical; only symbols/punctuation/spaces are ignored, and a cut title must
+    # show at least the first 4 letters/digits of the name. The one-Chinese-character
+    # rule above is the only other tolerance (look-alike digits stay off).
+    $foldKeepCase={ param([string]$value)
+      $folded=$value.Normalize([Text.NormalizationForm]::FormKC)
+      if ($expectedHasDash) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[一·・•]','') }
+      elseif ($expectedHasYi) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[-‐‑‒–—―－]',[string][char]0x4E00) }
+      if ($expectedHasPipe) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,[string][char]0x4E28,'') }
+      [Text.RegularExpressions.Regex]::Replace($folded,'[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]','') }
+    $expectedCase=& $foldKeepCase $expectedTitle
+    $expectedFlagCase=& $foldKeepCase $expectedFlagTitle
+    # True when the reading equals the name from its start.
+    $readsAsName={ param([string]$reading)
+      if ($reading.Length -gt $expectedCase.Length) { return $false }
+      for ($k=0; $k -lt $reading.Length; $k++) {
+        if ([string]$expectedCase[$k] -ine [string]$reading[$k]) { return $false }
+      }
+      return $true }
+    $readsAsFlagName={ param([string]$reading)
+      if ($reading.Length -gt $expectedFlagCase.Length) { return $false }
+      for ($k=0; $k -lt $reading.Length; $k++) {
+        if ([string]$expectedFlagCase[$k] -ine [string]$reading[$k]) { return $false }
+      }
+      return $true }
+    # Where a mismatch is, without the name itself: lengths, the first differing
+    # position and the kind of character on each side (customer 1.2.72 skips left no
+    # way to tell which characters OCR got wrong).
+    $charClass={ param([string]$s, [int]$i)
+      if ($i -ge $s.Length) { return 'end' }
+      $c=$s[$i]
+      if ([char]::IsDigit($c)) { return 'digit' }
+      if ($c -match '[a-z]') { return 'latin' }
+      if ($c -match '\p{IsCJKUnifiedIdeographs}') { return $(if ($c -eq [char]0x4E00) { 'han_yi' } else { 'han' }) }
+      return 'other' }
+    $matches={ param($found)
+      # Several readings are tried; keep the one that saw a single title line.
+      if ($found.Count -ne 1) {
+        if ($script:headerTitleEvidence.lines -ne 1) { $script:headerTitleEvidence=@{ lines=[int]$found.Count; expected_length=$expectedFolded.Length; line_ocr=$script:headerTitleEvidence.line_ocr } }
+        return $false
+      }
+      $text=[string]$found[0].text
+      if ($text -ceq $expected) { return $true }
+      if ($expectedFolded.Length -lt 2 -and (-not $hasFlagVariant -or $expectedFlagFolded.Length -lt 2)) { return $false }
+      $textFolded=& $fold $text
+      $diff=0; while ($diff -lt $textFolded.Length -and $diff -lt $expectedFolded.Length -and $textFolded[$diff] -ceq $expectedFolded[$diff]) { $diff++ }
+      $script:headerTitleEvidence=@{ lines=1; line_ocr=$script:headerTitleEvidence.line_ocr; expected_length=$expectedFolded.Length; observed_length=$textFolded.Length; first_diff_index=$diff
+        expected_class=(& $charClass $expectedFolded $diff); observed_class=(& $charClass $textFolded $diff)
+        cut=[bool]($text -match '(…|\.\.\.|。。。)$') }
+      $textCase=& $foldKeepCase $text
+      $cut=$text -match '(…|\.\.\.|。。。)$'
+      # The whole name, or (not for strict callers) a "…"-cut title of 4+ letters/digits.
+      if ((($textCase.Length -eq $expectedCase.Length) -or ($allowCutTitle -and $cut -and $textCase.Length -ge 4)) -and (& $readsAsName $textCase)) { return $true }
+      if ($hasFlagVariant -and (($textCase.Length -eq $expectedFlagCase.Length) -or ($allowCutTitle -and $cut -and $textCase.Length -ge 4)) -and (& $readsAsFlagName $textCase)) { return $true }
+      if (-not $cut -and (& $nearCjkMatch $textFolded)) { $script:headerTitleEvidence.near_cjk=$true; return $true }
+      return $false
+    }
+`;
 const WECHAT_HEADER_TITLE_POWERSHELL = String.raw`
 ${WECHAT_HEADER_BOUNDS_POWERSHELL}
 function Test-WechatHeaderTitle($windowRect, [uint32]$dpi, [string]$expectedTitle, [bool]$allowCutTitle = $true) {
@@ -75,56 +190,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     $bounds = Get-WechatHeaderBounds $windowRect $dpi
     if (-not $bounds) { return $false }
     $left=$bounds.Left; $top=$bounds.Top; $right=$bounds.Right; $bottom=$bounds.Bottom
-    $expected=[Text.RegularExpressions.Regex]::Replace($expectedTitle.Normalize([Text.NormalizationForm]::FormKC),'\s+','')
-    if ($expected.Length -eq 0) { return $false }
-    # OCR reads "-" as "一" or "·": when the name itself has a dash, those count as it.
-    $expectedHasDash=$expectedTitle -match '[-‐‑‒–—―－]'
-    $expectedHasPipe=$expectedTitle -match '[|｜│┃]'
-    $expectedHasYi=(-not $expectedHasDash) -and $expectedTitle.Contains([string][char]0x4E00)
-    $expandFlagIso={ param([string]$value)
-      [Text.RegularExpressions.Regex]::Replace([string]$value,'\uD83C[\uDDE6-\uDDFF]',{ param($m) [string][char](65 + ([int][char]$m.Value[1] - 0xDDE6)) }) }
-    $fold={ param([string]$value)
-      $folded=$value.Normalize([Text.NormalizationForm]::FormKC)
-      if ($expectedHasDash) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[一·・•]','') }
-      elseif ($expectedHasYi) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[-‐‑‒–—―－]',[string][char]0x4E00) }
-      if ($expectedHasPipe) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,[string][char]0x4E28,'') }
-      [Text.RegularExpressions.Regex]::Replace($folded,'[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]','').ToLowerInvariant() }
-    $expectedFolded=& $fold $expectedTitle
-    $expectedFlagTitle=& $expandFlagIso $expectedTitle
-    $expectedFlagFolded=& $fold $expectedFlagTitle
-    $hasFlagVariant=($expectedFlagFolded -cne $expectedFolded)
-    # One Chinese character misread still confirms the chat (user decision 2026-11-17, first in
-    # 1.3.27, dropped with the new reader in 1.3.30, back in 1.3.35: the new reader still misread
-    # rare characters such as 燚 and 70 opened chats were skipped on one computer). Only a title
-    # of 4+ characters, full length, exactly one differing position with a Chinese character on
-    # both sides, never for strict callers, and only when no other contact in the address book is
-    # within one character of the reading (XIAOXI_TITLE_NEAR_NAMES; without the list it is off).
-    $nearCjkNames=$null
-    $nearRaw=[Environment]::GetEnvironmentVariable("XIAOXI_TITLE_NEAR_NAMES")
-    if (-not [string]::IsNullOrWhiteSpace($nearRaw)) {
-      # Windows PowerShell 5.1 passes a parsed JSON array down the pipeline as ONE object.
-      try { $nearParsed=ConvertFrom-Json -InputObject $nearRaw; $nearCjkNames=@(foreach ($nearItem in $nearParsed) { & $fold ([string]$nearItem) }) } catch { $nearCjkNames=$null }
-    }
-    $nearCjkMatch={ param([string]$reading)
-      if ($null -eq $nearCjkNames -or -not $allowCutTitle -or $expectedFolded.Length -lt 4 -or $reading.Length -ne $expectedFolded.Length) { return $false }
-      $position=-1
-      for ($k=0; $k -lt $reading.Length; $k++) {
-        if ($reading[$k] -ceq $expectedFolded[$k]) { continue }
-        if ($position -ge 0) { return $false }
-        $position=$k
-      }
-      if ($position -lt 0) { return $false }
-      $cjk='^\p{IsCJKUnifiedIdeographs}$'
-      if (-not [regex]::IsMatch([string]$reading[$position],$cjk) -or -not [regex]::IsMatch([string]$expectedFolded[$position],$cjk)) { return $false }
-      foreach ($near in $nearCjkNames) {
-        if ($near.Length -ne $reading.Length) { continue }
-        $distance=0
-        for ($k=0; $k -lt $near.Length -and $distance -le 1; $k++) { if ($near[$k] -cne $reading[$k]) { $distance++ } }
-        if ($distance -le 1) { return $false }
-      }
-      return $true }
-    $script:headerTitleEvidence=@{ lines=0; expected_length=$expectedFolded.Length }
-    # The chat-title reader first (PP-OCRv4 recognition, served by the desktop app). Windows' own
+${HEADER_EXPECTATION}    # The chat-title reader first (PP-OCRv4 recognition, served by the desktop app). Windows' own
     # OCR read 26 of 64 field titles exactly, this reader 58 (2026-11-17); most skipped contacts had
     # the right chat open with an unreadable title. Its reading must equal the name exactly (only
     # symbols, punctuation, spaces and case ignored); otherwise, or when the reader is not there,
@@ -146,11 +212,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
           $requestStream=$request.GetRequestStream(); $requestStream.Write($payload,0,$payload.Length); $requestStream.Close()
           $response=$request.GetResponse()
           try { $reader=[IO.StreamReader]::new($response.GetResponseStream(),[Text.Encoding]::UTF8); $reading=($reader.ReadToEnd() | ConvertFrom-Json) } finally { $response.Close() }
-          $readFolded=& $fold ([string]$reading.text)
-          $lineMatch=($readFolded -ceq $expectedFolded) -or ($hasFlagVariant -and $readFolded -ceq $expectedFlagFolded)
-          $script:headerTitleEvidence.line_ocr=@{ read=$true; observed_length=$readFolded.Length; score=[double]$reading.score; match=$lineMatch }
-          if ($lineMatch) { return $true }
-          if (& $nearCjkMatch $readFolded) { $script:headerTitleEvidence.line_ocr.near_cjk=$true; return $true }
+${HEADER_LINE_COMPARISON}
         }
       } catch {
         $script:headerTitleEvidence.line_ocr=@{ read=$false; error=$_.Exception.GetType().Name }
@@ -161,66 +223,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     if ($null -eq $engine) { return $false }
     # A narrow title strip needs surrounding whitespace for WinRT line detection.
     $lines=@(Read-HeaderArea $left $top $right $bottom 3 (($bottom-$top)*2))
-    # Customer names carry emoji, punctuation and spaces that OCR drops or misreads,
-    # and a long name is cut with "…": an exact match skipped about half of the
-    # opened chats (customer 1.2.71, 2026-11-07). Letters and digits must be
-    # identical; only symbols/punctuation/spaces are ignored, and a cut title must
-    # show at least the first 4 letters/digits of the name. The one-Chinese-character
-    # rule above is the only other tolerance (look-alike digits stay off).
-    $foldKeepCase={ param([string]$value)
-      $folded=$value.Normalize([Text.NormalizationForm]::FormKC)
-      if ($expectedHasDash) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[一·・•]','') }
-      elseif ($expectedHasYi) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[-‐‑‒–—―－]',[string][char]0x4E00) }
-      if ($expectedHasPipe) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,[string][char]0x4E28,'') }
-      [Text.RegularExpressions.Regex]::Replace($folded,'[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]','') }
-    $expectedCase=& $foldKeepCase $expectedTitle
-    $expectedFlagCase=& $foldKeepCase $expectedFlagTitle
-    # True when the reading equals the name from its start.
-    $readsAsName={ param([string]$reading)
-      if ($reading.Length -gt $expectedCase.Length) { return $false }
-      for ($k=0; $k -lt $reading.Length; $k++) {
-        if ([string]$expectedCase[$k] -ine [string]$reading[$k]) { return $false }
-      }
-      return $true }
-    $readsAsFlagName={ param([string]$reading)
-      if ($reading.Length -gt $expectedFlagCase.Length) { return $false }
-      for ($k=0; $k -lt $reading.Length; $k++) {
-        if ([string]$expectedFlagCase[$k] -ine [string]$reading[$k]) { return $false }
-      }
-      return $true }
-    # Where a mismatch is, without the name itself: lengths, the first differing
-    # position and the kind of character on each side (customer 1.2.72 skips left no
-    # way to tell which characters OCR got wrong).
-    $charClass={ param([string]$s, [int]$i)
-      if ($i -ge $s.Length) { return 'end' }
-      $c=$s[$i]
-      if ([char]::IsDigit($c)) { return 'digit' }
-      if ($c -match '[a-z]') { return 'latin' }
-      if ($c -match '\p{IsCJKUnifiedIdeographs}') { return $(if ($c -eq [char]0x4E00) { 'han_yi' } else { 'han' }) }
-      return 'other' }
-    $matches={ param($found)
-      # Several readings are tried; keep the one that saw a single title line.
-      if ($found.Count -ne 1) {
-        if ($script:headerTitleEvidence.lines -ne 1) { $script:headerTitleEvidence=@{ lines=[int]$found.Count; expected_length=$expectedFolded.Length; line_ocr=$script:headerTitleEvidence.line_ocr } }
-        return $false
-      }
-      $text=[string]$found[0].text
-      if ($text -ceq $expected) { return $true }
-      if ($expectedFolded.Length -lt 2 -and (-not $hasFlagVariant -or $expectedFlagFolded.Length -lt 2)) { return $false }
-      $textFolded=& $fold $text
-      $diff=0; while ($diff -lt $textFolded.Length -and $diff -lt $expectedFolded.Length -and $textFolded[$diff] -ceq $expectedFolded[$diff]) { $diff++ }
-      $script:headerTitleEvidence=@{ lines=1; line_ocr=$script:headerTitleEvidence.line_ocr; expected_length=$expectedFolded.Length; observed_length=$textFolded.Length; first_diff_index=$diff
-        expected_class=(& $charClass $expectedFolded $diff); observed_class=(& $charClass $textFolded $diff)
-        cut=[bool]($text -match '(…|\.\.\.|。。。)$') }
-      $textCase=& $foldKeepCase $text
-      $cut=$text -match '(…|\.\.\.|。。。)$'
-      # The whole name, or (not for strict callers) a "…"-cut title of 4+ letters/digits.
-      if ((($textCase.Length -eq $expectedCase.Length) -or ($allowCutTitle -and $cut -and $textCase.Length -ge 4)) -and (& $readsAsName $textCase)) { return $true }
-      if ($hasFlagVariant -and (($textCase.Length -eq $expectedFlagCase.Length) -or ($allowCutTitle -and $cut -and $textCase.Length -ge 4)) -and (& $readsAsFlagName $textCase)) { return $true }
-      if (-not $cut -and (& $nearCjkMatch $textFolded)) { $script:headerTitleEvidence.near_cjk=$true; return $true }
-      return $false
-    }
-    if (-not (& $matches $lines)) {
+${HEADER_WINDOWS_COMPARISON}    if (-not (& $matches $lines)) {
       # Windows OCR finds no line at all in a strip holding only a short title (a two-character
       # name on the development machine, WeChat 4.2.0.13, 2026-11-05: the chat was open and the
       # title plain, yet every check failed as atomic_conversation_changed), and misreads one
@@ -240,6 +243,17 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     }
     return (& $matches $lines)
   } catch { return $false }
+}
+`;
+// Evaluate recorded readings with the same rules as the live title check.
+const WECHAT_HEADER_REPLAY_POWERSHELL = String.raw`
+function Test-WechatHeaderTitleReading([string]$expectedTitle, [bool]$allowCutTitle, $lines, $reading) {
+${HEADER_EXPECTATION}
+  if ($reading -and ($expectedFolded.Length -ge 2 -or ($hasFlagVariant -and $expectedFlagFolded.Length -ge 2))) {
+${HEADER_LINE_COMPARISON}
+  }
+${HEADER_WINDOWS_COMPARISON}
+  return (& $matches @($lines))
 }
 `;
 // The title check's own folding (see $fold above), for names compared in JavaScript.
@@ -295,4 +309,4 @@ function Test-WechatTitleChrome([string]$name, [string]$controlType) {
 }
 `;
 
-module.exports = { WECHAT_HEADER_BOUNDS_POWERSHELL, WECHAT_HEADER_TITLE_POWERSHELL, WECHAT_TITLE_CHROME_POWERSHELL, foldTitle, titleNearNames, titleNearNamesEnvironment };
+module.exports = { WECHAT_HEADER_REPLAY_POWERSHELL, WECHAT_HEADER_BOUNDS_POWERSHELL, WECHAT_HEADER_TITLE_POWERSHELL, WECHAT_TITLE_CHROME_POWERSHELL, foldTitle, titleNearNames, titleNearNamesEnvironment };

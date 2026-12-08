@@ -40,6 +40,7 @@ function detail(id, { code = "auto_mix_music_not_audible", module = "content_eng
   assert.ok(fs.readFileSync(path.join(out, "capsules", A, `${evidenceId}.png`)).equals(PNG), "screenshots arrive as originals");
   assert.ok(!fs.readFileSync(path.join(out, "capsules", A, "capsule.json"), "utf8").includes("images"), "image data is stored once, as files");
   const text = fs.readFileSync(path.join(out, "report.md"), "utf8");
+  assert.match(text, /## 离线回放分诊汇总/);
   assert.match(text, /content_engine · auto_mix_music_not_audible/);
   assert.match(text, /影响 2 台电脑/);
   assert.match(text, /未关联现场包的反馈[\s\S]*朋友圈不动/, "feedback without a capsule is still listed");
@@ -80,9 +81,9 @@ function detail(id, { code = "auto_mix_music_not_audible", module = "content_eng
   const wechatView = show(find(out, "dddd"));
   assert.match(wechatView, /moments\.menu_scan（可回放） Find-MomentsMenuDotsDetailed → 0 个候选/);
   assert.match(wechatView, /Weixin「朋友圈」974×998（前台），有结构树/);
-  assert.match(wechatView, /证据完整/);
+  assert.match(wechatView, /证据不足：缺可回放的识别记录/, "menu recognition cannot prove why a post was not found");
   const replays = [];
-  const replayed = replay(find(out, "dddd"), { runPowerShell: request => { replays.push(...request); return request.map(() => ({ ok: true, output: { menus: [] } })); } });
+  const replayed = replay(find(out, "dddd"), { runPowerShell: request => { replays.push(...request); return request.map(({ step }) => ({ step, ok: true, output: { menus: [] } })); } });
   assert.equal(replays[0].inputs.viewport.width, 804, "the replay gets the recorded inputs");
   assert.match(replayed.verdict, /全部与现场一致/);
   assert.match(completeness({ module: "moments" }, flight.slice(0, 1), find(out, "dddd")), /证据不足：缺失败那一刻的整屏截图与窗口列表.*识别中间结果/);

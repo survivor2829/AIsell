@@ -1,7 +1,7 @@
 const { sendPointPowerShell } = require("./wechat_send_point.cjs");
 const { WECHAT_SCREEN_PIXELS_POWERSHELL } = require("./wechat_screen_pixels.cjs");
 const DRAFT_SEND_BUTTON_OFFSETS = { right: 64, bottom: 42 };
-const { WECHAT_SCREEN_OCR_POWERSHELL } = require("./wechat_screen_ocr.cjs");
+const { WECHAT_SCREEN_OCR_POWERSHELL, WECHAT_SEARCH_OCR_ROWS_POWERSHELL } = require("./wechat_screen_ocr.cjs");
 const { WECHAT_CLIPBOARD_POWERSHELL } = require("./wechat_clipboard.cjs");
 const { FAILURE_EVIDENCE_SCRIPT, FAILURE_SCREEN_SCRIPT, evidenceEnvironment } = require("./failure-evidence.cjs");
 const { WECHAT_RENDER_SURFACE_POWERSHELL } = require("./wechat_render_surface.cjs");
@@ -1983,10 +1983,7 @@ $resultAutomationId = [Environment]::GetEnvironmentVariable("XIAOXI_SEARCH_RESUL
 $observeLocalResults = [Environment]::GetEnvironmentVariable("XIAOXI_OBSERVE_LOCAL_RESULTS") -eq "1"
 $script:searchAsTaskMethod = $null
 ${WECHAT_SCREEN_OCR_POWERSHELL}
-function Test-LocalContactSection($value) {
-  $text = [Text.RegularExpressions.Regex]::Replace(([string]$value).Normalize([Text.NormalizationForm]::FormKC), "\\s+", "").ToLowerInvariant()
-  return $text -match '^(?:最)?常.{0,2}用$' -or $text -in @('联系人','最近联系人','好友')
-}
+${WECHAT_SEARCH_OCR_ROWS_POWERSHELL}
 $expectedPid = [Environment]::GetEnvironmentVariable("XIAOXI_EXPECTED_PID")
 $expectedHwnd = [Environment]::GetEnvironmentVariable("XIAOXI_EXPECTED_HWND")
 $exactWindowBinding = -not [string]::IsNullOrWhiteSpace($expectedPid) -and -not [string]::IsNullOrWhiteSpace($expectedHwnd)
@@ -2198,6 +2195,7 @@ $cellCandidates = New-Object System.Collections.Generic.List[object]
 # so a group or a chat-history row named like the person is never taken for the contact.
 $cellHeaders = New-Object System.Collections.Generic.List[object]
 $visualCandidates = New-Object System.Collections.Generic.List[object]
+$recoveredNameRow = $null
 $webSearchCandidates = New-Object System.Collections.Generic.List[object]
 $ocrOk = $false
 $webSearchVisible = $false
@@ -2296,21 +2294,10 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
       $ocrResult = Read-SearchOcrBitmap $ocrBitmap $engine
       $ocrReadings = @(@{ result=$ocrResult; boundaryOnly=$false })
       if (@($ocrResult.Lines | Where-Object { Test-LocalContactSection $_.Text }).Count -eq 0) {
-        $contrastBitmap = $null; $contrastGraphics = $null; $attributes = $null
         try {
-          $contrastBitmap = [System.Drawing.Bitmap]::new($ocrBitmap.Width, $ocrBitmap.Height)
-          $contrastGraphics = [System.Drawing.Graphics]::FromImage($contrastBitmap)
-          $attributes = [System.Drawing.Imaging.ImageAttributes]::new()
-          $matrix = [System.Drawing.Imaging.ColorMatrix]::new([single[][]]@(
-            @(.897,.897,.897,0,0), @(1.761,1.761,1.761,0,0), @(.342,.342,.342,0,0), @(0,0,0,1,0), @(-2,-2,-2,0,1)))
-          $attributes.SetColorMatrix($matrix)
-          $contrastGraphics.DrawImage($ocrBitmap, [System.Drawing.Rectangle]::new(0,0,$ocrBitmap.Width,$ocrBitmap.Height),
-            0,0,$ocrBitmap.Width,$ocrBitmap.Height,[System.Drawing.GraphicsUnit]::Pixel,$attributes)
-          $ocrReadings += @{ result=(Read-SearchOcrBitmap $contrastBitmap $engine); boundaryOnly=$true }
+          $ocrReadings += @{ result=(Read-XiaoxiSearchCaptionContrast $ocrBitmap $engine); boundaryOnly=$true }
         } catch {
           # Optional boundary enhancement must not discard the original OCR reading.
-        } finally {
-          if ($attributes) { $attributes.Dispose() }; if ($contrastGraphics) { $contrastGraphics.Dispose() }; if ($contrastBitmap) { $contrastBitmap.Dispose() }
         }
       }
       foreach ($reading in $ocrReadings) {
@@ -2321,21 +2308,18 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
         if ($reading.boundaryOnly -and -not (Test-LocalContactSection $text) -and
           $compactText -notin @('群聊','聊天记录','公众号','小程序','文件','文件传输')) { continue }
         $words = @($line.Words); if ($words.Count -eq 0) { continue }
-        $left = ($words | ForEach-Object { [double]$_.BoundingRect.X } | Measure-Object -Minimum).Minimum
-        $top = ($words | ForEach-Object { [double]$_.BoundingRect.Y } | Measure-Object -Minimum).Minimum
-        $right = ($words | ForEach-Object { [double]($_.BoundingRect.X + $_.BoundingRect.Width) } | Measure-Object -Maximum).Maximum
-        $bottom = ($words | ForEach-Object { [double]($_.BoundingRect.Y + $_.BoundingRect.Height) } | Measure-Object -Maximum).Maximum
+        $box = Get-XiaoxiOcrBounds $words
         $candidate = @{
           text = $text
           words = @($words | ForEach-Object { @{ text = [string]$_.Text;
             left = [int]($cropLeft + ($_.BoundingRect.X / $ocrScale));
             right = [int]($cropLeft + (($_.BoundingRect.X + $_.BoundingRect.Width) / $ocrScale)) } })
-          left = [int]($cropLeft + ($left / $ocrScale))
-          top = [int]($cropTop + ($top / $ocrScale))
-          right = [int]($cropLeft + ($right / $ocrScale))
-          bottom = [int]($cropTop + ($bottom / $ocrScale))
-          x = [int]($cropLeft + (($left + $right) / (2 * $ocrScale)))
-          y = [int]($cropTop + (($top + $bottom) / (2 * $ocrScale)))
+          left = [int]($cropLeft + ($box.left / $ocrScale))
+          top = [int]($cropTop + ($box.top / $ocrScale))
+          right = [int]($cropLeft + ($box.right / $ocrScale))
+          bottom = [int]($cropTop + ($box.bottom / $ocrScale))
+          x = [int]($cropLeft + (($box.left + $box.right) / (2 * $ocrScale)))
+          y = [int]($cropTop + (($box.top + $box.bottom) / (2 * $ocrScale)))
         }
         # A "微信号：…" caption (Windows may read 微信.号, or avatar specks before it): read its
         # pixels again from the label to the right edge, and keep that reading when it is one.
@@ -2345,11 +2329,11 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
         if (-not $reading.boundaryOnly -and $captionMatch.Success -and $captionMatch.Groups[1].Value -notmatch '[\\p{L}\\p{N}]' -and
           -not ($compactQuery -and $captionMatch.Groups[2].Value -ceq $compactQuery)) {
           $labelWord = @($words | Where-Object { ([string]$_.Text).Contains('微') }) | Select-Object -First 1
-          $labelX = $(if ($labelWord) { [double]$labelWord.BoundingRect.X } else { $left })
+          $labelX = $(if ($labelWord) { [double]$labelWord.BoundingRect.X } else { $box.left })
           $bandLeft = [Math]::Max(0, [int][Math]::Floor($labelX / $ocrScale) - 4)
-          $bandTop = [Math]::Max(0, [int][Math]::Floor($top / $ocrScale) - 5)
-          $bandRight = [Math]::Min([int]$cropWidth, [int][Math]::Ceiling($right / $ocrScale) + 80)
-          $bandBottom = [Math]::Min([int]$cropHeight, [int][Math]::Ceiling($bottom / $ocrScale) + 5)
+          $bandTop = [Math]::Max(0, [int][Math]::Floor($box.top / $ocrScale) - 5)
+          $bandRight = [Math]::Min([int]$cropWidth, [int][Math]::Ceiling($box.right / $ocrScale) + 80)
+          $bandBottom = [Math]::Min([int]$cropHeight, [int][Math]::Ceiling($box.bottom / $ocrScale) + 5)
           $lineReading = Read-SearchLineOcr $bitmap $bandLeft $bandTop ($bandRight - $bandLeft) ($bandBottom - $bandTop)
           if ($lineReading) {
             $script:lineOcrIdRows++
@@ -2388,6 +2372,10 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
         } else { [void]$localVisual.Add($candidate) }
       }
       $visualCandidates = $localVisual
+      if ($captureSource -eq "popup" -and $popupBounds -and $env:XIAOXI_SEARCH_REREAD_CONTACT_NAME -eq "1") {
+        $allSearchRows = @($visualCandidates.ToArray() + $webSearchCandidates.ToArray())
+        $recoveredNameRow = Find-XiaoxiContactNameInSearchCrop $bitmap $cropBounds $popupDpi $allSearchRows $query $networkSearchPattern $engine
+      }
       $ocrOk = $true
     } catch {
       $ocrOk = $false
@@ -2396,7 +2384,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     }
   }
   Assert-ExactSearchForeground
-  @{ ok = $true; title = $matched.title; focused = $matched.focused; processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd; searchQuery = $query; cursorParked = [bool]$script:searchCursorParked; inputLeaseTick = [uint64]$script:inputLeaseTick; searchCapturePng = $searchCapturePng; searchResultObservation = @{ uiaCandidates = $uiaCandidates.ToArray(); cellCandidates = $cellCandidates.ToArray(); visualCandidates = $visualCandidates.ToArray(); webSearchCandidates = $webSearchCandidates.ToArray(); webSearchTop = $webSearchTop; cropBounds = $cropBounds; popupBounds = $popupBounds; popupDpi = $popupDpi; popupCandidateCount = [int]$script:searchPopupCandidateCount; captureSource = $captureSource; ocrOk = $ocrOk; webSearchVisible = $webSearchVisible; lineOcrIdRows = [int]$script:lineOcrIdRows; lineOcrIdReplaced = [int]$script:lineOcrIdReplaced; lineOcrIdErrors = [int]$script:lineOcrIdErrors; lineOcrIdError = [string]$script:lineOcrIdError } } | ConvertTo-Json -Compress -Depth 8
+  @{ ok = $true; title = $matched.title; focused = $matched.focused; processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd; searchQuery = $query; cursorParked = [bool]$script:searchCursorParked; inputLeaseTick = [uint64]$script:inputLeaseTick; searchCapturePng = $searchCapturePng; searchResultObservation = @{ uiaCandidates = $uiaCandidates.ToArray(); cellCandidates = $cellCandidates.ToArray(); visualCandidates = $visualCandidates.ToArray(); webSearchCandidates = $webSearchCandidates.ToArray(); webSearchTop = $webSearchTop; cropBounds = $cropBounds; popupBounds = $popupBounds; popupDpi = $popupDpi; popupCandidateCount = [int]$script:searchPopupCandidateCount; captureSource = $captureSource; ocrOk = $ocrOk; webSearchVisible = $webSearchVisible; recoveredNameRow = $recoveredNameRow; lineOcrIdRows = [int]$script:lineOcrIdRows; lineOcrIdReplaced = [int]$script:lineOcrIdReplaced; lineOcrIdErrors = [int]$script:lineOcrIdErrors; lineOcrIdError = [string]$script:lineOcrIdError } } | ConvertTo-Json -Compress -Depth 8
   exit
 } elseif (-not [string]::IsNullOrWhiteSpace($resultAutomationId)) {
   # Kept for the explicitly named File Transfer Assistant flow.
@@ -3089,6 +3077,11 @@ function searchCapturePath(result) {
     && /^xiaoxi-search-capture-[a-f0-9]{32}\.png$/u.test(path.basename(resolved)) ? resolved : "";
 }
 
+function searchRereadContactName(context) {
+  return ["name", "name_fallback"].includes(context.searchQueryType)
+    && context.searchFallbackReason !== "wechat_id_unverified" ? "1" : "";
+}
+
 function discardSearchCapture(result) {
   const file = searchCapturePath(result);
   if (file) { try { fs.unlinkSync(file); } catch {} }
@@ -3171,6 +3164,7 @@ function openWechatSearchResultSlow(query, context = {}) {
     const observed = runner(SEARCH_SCRIPT, {
       XIAOXI_SEARCH_QUERY: String(query),
       XIAOXI_OBSERVE_LOCAL_RESULTS: "1",
+      XIAOXI_SEARCH_REREAD_CONTACT_NAME: searchRereadContactName(context),
       XIAOXI_EXPECTED_PID: String(context.pid ?? ""),
       XIAOXI_EXPECTED_HWND: String(context.hWnd ?? ""),
       XIAOXI_WECHAT_MIN_IDLE_MS: String(context.minIdleMs ?? 0)
@@ -3217,6 +3211,7 @@ function openWechatSearchResultAsync(query, context = {}) {
       const observed = await runner(SEARCH_SCRIPT, {
         XIAOXI_SEARCH_QUERY: String(query),
         XIAOXI_OBSERVE_LOCAL_RESULTS: "1",
+        XIAOXI_SEARCH_REREAD_CONTACT_NAME: searchRereadContactName(context),
         XIAOXI_EXPECTED_PID: String(context.pid ?? ""),
         XIAOXI_EXPECTED_HWND: String(context.hWnd ?? ""),
         XIAOXI_WECHAT_MIN_IDLE_MS: String(context.minIdleMs ?? 0)

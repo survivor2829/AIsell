@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { replay, replayable } = require("./issues-replay.cjs");
+const { replay, replayAll, replayable } = require("./issues-replay.cjs");
 const { keep, verify } = require("./issues-verify.cjs");
 const { show } = require("./issues-show.cjs");
 const { openWechatSearchResult } = require("../rpa/active_touch/wechat_window_driver.cjs");
@@ -123,6 +123,34 @@ try {
   assert.equal(cardReplay.results[0].now.nameShown, false);
   assert.match(show(cardCapDir), /cleanup\.card（可回放） Test-NameOnCard → nameShown=false/);
   keep(cardCapDir, outDir, cardReplay);
+
+  // Explicit historical inputs are replayed with the live comparison rules, in one batch per kind.
+  {
+    const recent = "88888888-0000-4000-8000-000000000808";
+    const different = "99999999-0000-4000-8000-000000000909";
+    const unrelated = "99999999-0000-4000-8000-000000000910";
+    for (const [id, observed] of [[recent, "合成联系人127"], [different, "合成联系人128"]]) {
+      const directory = writeCapsule(outDir, id, "wechat_adapter", "search_result_not_opened", []);
+      const file = path.join(directory, "capsule.json");
+      const document = JSON.parse(fs.readFileSync(file, "utf8"));
+      document.capsule.details.titleComparison = {
+        expectedTitle: "合成联系人127", allowCutTitle: false, ocr_lines: [{ text: observed }], result: { matched: false }
+      };
+      fs.writeFileSync(file, JSON.stringify(document));
+    }
+    writeCapsule(outDir, unrelated, "wechat_adapter", "search_result_not_opened", [{
+      ts: "2026-12-07T00:00:00.000Z", step: "touch.header", trace: "another-operation",
+      note: { fn: "Test-WechatHeaderTitle", expectedTitle: "合成联系人127", allowCutTitle: false,
+        ocr_lines: [{ text: "合成联系人127" }], result: { matched: false } }
+    }]);
+    const report = replayAll({ out: outDir, ids: new Set([recent, different, unrelated]) });
+    assert.equal(report.batchCount, 1, "run the three capsules in one PowerShell invocation");
+    assert.equal(report.recent.total, 3);
+    assert.equal(report.total.counts.replay_error, 0);
+    assert.equal(report.rows.find(row => row.id === recent).status, "healed_on_head");
+    assert.equal(report.rows.find(row => row.id === different).status, "reproduces", "a different digit must remain rejectable");
+    assert.equal(report.rows.find(row => row.id === unrelated).status, "not_replayable", "another operation cannot close this capsule");
+  }
 
   // 3. Real customer confirmation dialog OCR from 森妮张卓丽 1.4.1 (b3d9553e): reproduce unread offline, plus symbolConfirmWindow & short_line_ocr rescue.
   const confirmId = "cccccccc-0000-4000-8000-000000000303";

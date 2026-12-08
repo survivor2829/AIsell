@@ -6,10 +6,14 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { parseArgs } = require("node:util");
 const { DEFAULT_OUT } = require("./issues-pull.cjs");
-const { find, REPLAYS: ENGINE_REPLAYS } = require("./issues-show.cjs");
+const { find, assessCompleteness, REPLAYS: ENGINE_REPLAYS } = require("./issues-show.cjs");
+const searchPhoto = require("./issues-wechat-search-photo.cjs");
+const { historicalSteps, normalizeWechatFailureReason } = require("./issues-wechat-history.cjs");
 const { classifySocialPageProbe } = require("../src/main/social-page-probe.cjs");
 const { MOMENTS_VISUAL_READONLY_POWERSHELL } = require("../rpa/active_touch/moments_visual_probe.dev.cjs");
+const { WECHAT_HEADER_REPLAY_POWERSHELL } = require("../rpa/active_touch/wechat_header_title.cjs");
 const { resolveWechatSearchResultObservation, firstLocalRowFallback } = require("../rpa/active_touch/wechat_search_result_resolver.cjs");
 
 const BOOT = Buffer.from('$ProgressPreference="SilentlyContinue";$raw=[Console]::In.ReadToEnd();$text=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($raw));. ([ScriptBlock]::Create($text))', "utf16le").toString("base64");
@@ -60,9 +64,11 @@ function pickConfirmSummary(value) {
 
 // Recognition functions a flight step can name, with how to execute and compare them.
 const REPLAYERS = {
+  [searchPhoto.FN]: { kind: "ps_search_photo", needsImage: true, substep: true, compare: searchPhoto.comparePhoto },
   "Find-MomentsMenuDotsDetailed": {
     kind: "ps_bitmap",
     needsImage: true,
+    substep: true,
     call: "Find-MomentsMenuDotsDetailed $frame (ConvertTo-ReplayValue $inputs.viewport) (ConvertTo-ReplayValue $inputs.avatars) (ConvertTo-ReplayValue $inputs.localBounds)",
     compare(recorded, replayed) {
       const centres = list => (list || []).map(menu => [Math.round(Number(menu.centerX)), Math.round(Number(menu.centerY))]).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
@@ -109,6 +115,7 @@ const REPLAYERS = {
   "Test-NameOnCard": {
     kind: "ps_delete",
     needsImage: false,
+    substep: true,
     hasInputs: (note) => Array.isArray(note?.ocr_lines) && typeof note?.expectedCore === "string",
     compare(recorded, replayed) {
       const field = { nameShown: Boolean(recorded.result?.nameShown) };
@@ -116,9 +123,21 @@ const REPLAYERS = {
       return { same: field.nameShown === now.nameShown, field, now };
     }
   },
+  "Test-WechatHeaderTitle": {
+    kind: "ps_header",
+    needsImage: false,
+    hasInputs: note => typeof note.expectedTitle === "string" && typeof note.allowCutTitle === "boolean"
+      && Array.isArray(note.ocr_lines) && typeof note.result?.matched === "boolean",
+    compare(recorded, replayed) {
+      const field = { matched: recorded.result.matched };
+      const now = { matched: Boolean(replayed?.matched) };
+      return { same: field.matched === now.matched, field, now };
+    }
+  },
   "Select-CardWechatId": {
     kind: "ps_delete",
     needsImage: false,
+    substep: true,
     hasInputs: (note) => typeof note?.ocrId === "string" && typeof note?.wechatId === "string",
     compare(recorded, replayed) {
       const field = {
@@ -143,7 +162,7 @@ const REPLAYERS = {
       const field = pickConfirmSummary(recorded.result);
       const now = pickConfirmSummary(replayed);
       const same = Object.keys(field).every((key) => field[key] === now[key]);
-      return { same, field, now };
+      return { same: recorded.comparison === "decision" ? field.matched === now.matched : same, field, now };
     }
   },
   "classifySocialPageProbe": {
@@ -176,6 +195,8 @@ const REPLAYERS = {
 };
 
 const HARNESS = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 function ConvertTo-ReplayValue($value) {
   if ($null -eq $value) { return $null }
   if ($value -is [System.Management.Automation.PSCustomObject]) {
@@ -186,11 +207,12 @@ function ConvertTo-ReplayValue($value) {
   if ($value -is [System.Collections.IEnumerable] -and $value -isnot [string]) { return ,@($value | ForEach-Object { ConvertTo-ReplayValue $_ }) }
   return $value
 }
-$request = [IO.File]::ReadAllText($env:XIAOXI_REPLAY_REQUEST, [Text.Encoding]::UTF8) | ConvertFrom-Json
-$results = @()
-foreach ($item in $request) {
-  $bitmap = [System.Drawing.Bitmap]::new($item.image)
+$request = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($env:XIAOXI_REPLAY_REQUEST, [Text.Encoding]::UTF8))
+$results = @(foreach ($item in $request) {
+  $bitmap = $null
+  $copy = $null
   try {
+    $bitmap = [System.Drawing.Bitmap]::new($item.image)
     $copy = $bitmap.Clone([System.Drawing.Rectangle]::new(0, 0, $bitmap.Width, $bitmap.Height), [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $data = $copy.LockBits([System.Drawing.Rectangle]::new(0, 0, $copy.Width, $copy.Height), [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     try {
@@ -200,16 +222,19 @@ foreach ($item in $request) {
     $frame = @{ ok = $true; bitmap = $copy; bytes = $bytes; stride = $stride; width = $copy.Width; height = $copy.Height; screenLeft = 0; screenTop = 0 }
     $inputs = $item.inputs
     $output = Invoke-Expression $item.call
-    $results += ,@{ step = $item.step; ok = $true; output = $output }
+    @{ step = $item.step; ok = $true; output = $output }
   } catch {
-    $results += ,@{ step = $item.step; ok = $false; error = $_.Exception.Message }
-  } finally { $bitmap.Dispose() }
-}
+    @{ step = $item.step; ok = $false; error = $_.Exception.Message }
+  } finally {
+    if ($copy) { $copy.Dispose() }
+    if ($bitmap) { $bitmap.Dispose() }
+  }
+})
 ConvertTo-Json @($results) -Depth 8 -Compress
 `;
 
 const DELETE_HARNESS = String.raw`
-$OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 function Get-Popups { @(22) }
 function Wait-For($probe, $ms) { & $probe }
@@ -229,22 +254,21 @@ function Read-ConfirmLineText($line,$rect) {
   return $script:replayShortRead
 }
 $mainHwnd = 11
-$request = [IO.File]::ReadAllText($env:XIAOXI_REPLAY_REQUEST, [Text.Encoding]::UTF8) | ConvertFrom-Json
-$results = @()
-foreach ($item in $request) {
+$request = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($env:XIAOXI_REPLAY_REQUEST, [Text.Encoding]::UTF8))
+$results = @(foreach ($item in $request) {
   try {
     $inputs = $item.inputs
     if ($item.fn -eq "Test-NameOnCard") {
       $lines = @($inputs.ocr_lines | ForEach-Object { [pscustomobject]@{ text = [string]$_.text; left = [double]$_.left; top = [double]$_.top; right = [double]$_.right; bottom = [double]$_.bottom } })
       $shown = [bool](Test-NameOnCard $lines ([string]$inputs.expectedCore))
-      $results += ,@{ step = $item.step; ok = $true; output = @{ nameShown = $shown } }
+      @{ step = $item.step; ok = $true; output = @{ nameShown = $shown } }
     } elseif ($item.fn -eq "Select-CardWechatId") {
       $wechatId = [string]$inputs.wechatId
       $idTail = [string]$inputs.idTail
       $selected = Select-CardWechatId ([string]$inputs.ocrId) ([string]$inputs.lineId) $wechatId
       $exact = [bool]($wechatId -and (Fold $selected).ToLowerInvariant() -eq (Fold $wechatId).ToLowerInvariant())
       $sameShape = [bool]($wechatId -and (Get-IdShape $selected) -eq (Get-IdShape $wechatId))
-      $results += ,@{ step = $item.step; ok = $true; output = @{ selected = [string]$selected; exact = $exact; sameShape = $sameShape; matched = ($exact -or $sameShape) } }
+      @{ step = $item.step; ok = $true; output = @{ selected = [string]$selected; exact = $exact; sameShape = $sameShape; matched = ($exact -or $sameShape) } }
     } elseif ($item.fn -eq "Read-Confirm") {
       $phase = if ($inputs.phase) { [string]$inputs.phase } else { "prepare" }
       $name = [string]$inputs.name
@@ -274,101 +298,131 @@ foreach ($item in $request) {
         symbolConfirmWindow = [bool]$script:symbolConfirmWindow
         wrappedConfirmWindow = [bool]$script:wrappedConfirmWindow
       }
-      $results += ,@{ step = $item.step; ok = $true; output = $out }
+      @{ step = $item.step; ok = $true; output = $out }
     } else {
-      $results += ,@{ step = $item.step; ok = $false; error = "unsupported_delete_fn" }
+      @{ step = $item.step; ok = $false; error = "unsupported_delete_fn" }
     }
   } catch {
-    $results += ,@{ step = $item.step; ok = $false; error = $_.Exception.Message }
+    @{ step = $item.step; ok = $false; error = $_.Exception.Message }
   }
-}
+})
 ConvertTo-Json @($results) -Depth 8 -Compress
 `;
 
-function replayable(directory) {
+const HEADER_HARNESS = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$request = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($env:XIAOXI_REPLAY_REQUEST, [Text.Encoding]::UTF8))
+$results = @(foreach ($item in $request) {
+  try {
+    $inputs = $item.inputs
+    $env:XIAOXI_TITLE_NEAR_NAMES = if ($null -ne $inputs.nearCjkNames) { ConvertTo-Json -InputObject @($inputs.nearCjkNames) -Compress } else { '' }
+    $reading = if ($inputs.lineOcrReading -is [string]) { @{ text = $inputs.lineOcrReading } } else { $inputs.lineOcrReading }
+    $attempts = if ($inputs.ocrAttempts) { $inputs.ocrAttempts } else { @{ lines = @($inputs.ocr_lines) } }
+    $matched = $false
+    foreach ($attempt in $attempts) {
+      $matched = Test-WechatHeaderTitleReading $inputs.expectedTitle $inputs.allowCutTitle @($attempt.lines) $reading
+      if ($matched) { break }
+      $reading = $null
+    }
+    @{ step = $item.step; ok = $true; output = @{ matched = [bool]$matched } }
+  } catch {
+    @{ step = $item.step; ok = $false; error = $_.Exception.Message }
+  }
+})
+ConvertTo-Json -InputObject @($results) -Depth 8 -Compress
+`;
+
+function readFlight(directory) {
+  const file = path.join(directory, "attachments", "flight.json");
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+}
+
+function replayable(directory, { flight = readFlight(directory), document } = {}) {
   const attDir = path.join(directory, "attachments");
-  const flightFile = path.join(attDir, "flight.json");
   const items = [];
-  if (fs.existsSync(flightFile)) {
-    const steps = JSON.parse(fs.readFileSync(flightFile, "utf8"));
-    for (const step of steps) {
-      const replayer = REPLAYERS[step.note?.fn];
-      if (!replayer) continue;
-      const image = step.image ? path.join(attDir, String(step.image).toLowerCase()) : "";
-      if (replayer.needsImage !== false) {
-        if (step.lossless === true && Boolean(image) && fs.existsSync(image)) items.push({ step, replayer, image });
-      } else if (typeof replayer.hasInputs !== "function" || replayer.hasInputs(step.note)) {
-        items.push({ step, replayer, image });
-      }
-    }
-  }
-  if (fs.existsSync(attDir)) {
-    for (const name of fs.readdirSync(attDir).filter((n) => /^report-.*-dom-probe\.json$/.test(n))) {
-      try {
-        const probeDoc = JSON.parse(fs.readFileSync(path.join(attDir, name), "utf8"));
-        const replayer = REPLAYERS.classifySocialPageProbe;
-        if (replayer.hasInputs(probeDoc)) {
-          items.push({ step: { ts: probeDoc.ts || "", step: `${probeDoc.module || "social"}.dom_probe`, note: probeDoc }, replayer, image: "" });
-        }
-      } catch {}
-    }
-  }
   const capFile = path.join(directory, "capsule.json");
-  if (fs.existsSync(capFile)) {
+  document ??= fs.existsSync(capFile) ? JSON.parse(fs.readFileSync(capFile, "utf8")) : {};
+  const attNames = fs.existsSync(attDir) ? fs.readdirSync(attDir) : [];
+  const steps = [
+    ...flight.map(step => ({ ...step, source: "attachments/flight.json" })),
+    ...historicalSteps(document, flight, attDir, attNames)
+  ];
+  for (const step of steps) {
+    const replayer = Object.hasOwn(REPLAYERS, step.note?.fn) ? REPLAYERS[step.note.fn] : null;
+    if (!replayer) continue;
+    const imageName = String(step.image || "");
+    const image = imageName && !/[\\/:]/.test(imageName) && ![".", ".."].includes(imageName) ? path.join(attDir, imageName.toLowerCase()) : "";
+    if (replayer.needsImage !== false) {
+      if (step.lossless === true && image && fs.existsSync(image)) items.push({ step, replayer, image });
+    } else if (!replayer.hasInputs || replayer.hasInputs(step.note)) {
+      items.push({ step, replayer, image });
+    }
+  }
+  for (const name of attNames.filter(n => /^report-.*-dom-probe\.json$/.test(n))) {
     try {
-      const doc = JSON.parse(fs.readFileSync(capFile, "utf8"));
-      const cap = doc?.capsule || {};
-      const replayer = REPLAYERS[cap.code];
-      const note = { fn: cap.code, details: cap.details || {}, result: { verdict: "当前规则下仍会失败" } };
-      if (replayer && replayer.hasInputs(note)) {
-        items.push({ step: { ts: cap.createdAt || cap.lastSeenAt || "", step: `engine.${cap.code}`, note }, replayer, image: "" });
+      const probeDoc = JSON.parse(fs.readFileSync(path.join(attDir, name), "utf8"));
+      const replayer = REPLAYERS.classifySocialPageProbe;
+      if (replayer.hasInputs(probeDoc)) {
+        items.push({ step: { ts: probeDoc.ts || "", step: `${probeDoc.module || "social"}.dom_probe`, source: `attachments/${name}`, note: probeDoc }, replayer, image: "" });
       }
-    } catch {}
+    } catch (error) { throw new Error(`读取页面探针 ${name} 失败`, { cause: error }); }
+  }
+  const cap = document.capsule;
+  if (Object.hasOwn(ENGINE_REPLAYS, cap?.code)) {
+    const replayer = REPLAYERS[cap.code];
+    const note = { fn: cap.code, details: cap.details || {}, result: { verdict: "当前规则下仍会失败" } };
+    if (replayer.hasInputs(note)) items.push({ step: { ts: cap.createdAt || cap.lastSeenAt || "", step: `engine.${cap.code}`, source: "capsule.json", note }, replayer, image: "" });
   }
   return items;
 }
 
-function replay(directory, { runPowerShell = runHarness, runDeletePowerShell = runDeleteHarness } = {}) {
-  const items = replayable(directory);
-  if (!items.length) return { replayed: 0, results: [], verdict: "这个现场包没有可回放的识别记录（缺无损帧或识别输入），只能看截图，不能证实根因。" };
-
+function runItems(items, { runPowerShell = runHarness, runDeletePowerShell = runDeleteHarness, runHeaderPowerShell = runHeaderHarness } = {}) {
   const outputs = new Array(items.length);
-  const bitmapIndices = [], bitmapRequest = [];
-  const deleteIndices = [], deleteRequest = [];
+  const runners = { ps_bitmap: runPowerShell, ps_delete: runDeletePowerShell, ps_header: runHeaderPowerShell,
+    ps_search_photo: request => executePowerShellBatch(searchPhoto.HARNESS, request) };
+  const batches = new Map();
 
   items.forEach(({ step, replayer, image }, index) => {
-    const stepLabel = `${step.ts} ${step.step}`;
     if (replayer.kind === "js") {
-      try { outputs[index] = { step: stepLabel, ok: true, output: replayer.run(step.note) }; }
-      catch (error) { outputs[index] = { step: stepLabel, ok: false, error: error.message }; }
-    } else if (replayer.kind === "ps_delete") {
-      deleteIndices.push(index);
-      deleteRequest.push({ step: stepLabel, fn: step.note.fn, inputs: step.note });
+      try { outputs[index] = { ok: true, output: replayer.run(step.note) }; }
+      catch (error) { outputs[index] = { error: error.message }; }
     } else {
-      bitmapIndices.push(index);
-      bitmapRequest.push({ step: stepLabel, image, call: replayer.call, inputs: step.note });
+      if (!batches.has(replayer.kind)) batches.set(replayer.kind, []);
+      batches.get(replayer.kind).push({ index, request: { step: index, fn: step.note.fn, image, call: replayer.call, inputs: step.note } });
     }
   });
 
-  if (bitmapRequest.length) {
-    const batch = runPowerShell(bitmapRequest);
-    bitmapIndices.forEach((origIndex, batchPos) => { outputs[origIndex] = batch[batchPos]; });
-  }
-  if (deleteRequest.length) {
-    const batch = runDeletePowerShell(deleteRequest);
-    deleteIndices.forEach((origIndex, batchPos) => { outputs[origIndex] = batch[batchPos]; });
+  for (const [kind, batch] of batches) {
+    try {
+      const replies = runners[kind](batch.map(item => item.request));
+      if (!Array.isArray(replies) || replies.length !== batch.length) throw new Error(`${kind} 返回的步骤数量不符`);
+      batch.forEach(({ index, request }, pos) => {
+        outputs[index] = replies[pos]?.step === request.step ? replies[pos] : { error: `${kind} 返回的步骤标识不符` };
+      });
+    } catch (error) {
+      for (const { index } of batch) outputs[index] = { error: error.message };
+    }
   }
 
-  const results = items.map((item, index) => {
-    const stepLabel = `${item.step.ts} ${item.step.step}`;
+  return { batchCount: batches.size, results: items.map(({ step, replayer }, index) => {
+    const result = { step: `${step.ts} ${step.step}`, fn: step.note.fn, source: step.source, ...(replayer.substep ? { substep: true } : {}) };
     const output = outputs[index];
-    if (!output?.ok) return { step: stepLabel, error: output?.error || "replay_failed" };
-    return { step: stepLabel, ...item.replayer.compare(item.step.note, output.output) };
-  });
+    if (!output?.ok) return { ...result, error: output?.error || "replay_failed" };
+    try { return { ...result, ...replayer.compare(step.note, output.output) }; }
+    catch (error) { return { ...result, error: error.message }; }
+  }) };
+}
+
+function replay(directory, options) {
+  const { results } = runItems(replayable(directory), options);
+  if (!results.length) return { replayed: 0, results, verdict: "这个现场包没有可回放的识别记录（缺无损帧或识别输入），只能看现场证据。" };
   const failed = results.filter(result => result.error);
-  const different = results.filter(result => !result.error && !result.same);
+  const unverifiable = results.filter(result => result.unverifiable);
+  const different = results.filter(result => !result.error && !result.unverifiable && !result.same);
   const verdict = failed.length ? `有 ${failed.length} 步回放出错，先修回放本身。`
-    : different.length ? `${different.length}/${results.length} 步用今天的代码得到不同结果：代码已改变这里的判断（修复生效），或现场与代码版本不符。`
+    : unverifiable.length ? `${unverifiable.length}/${results.length} 步的现场输入未能复原，请查看已验证的步骤。`
+    : different.length ? `${different.length}/${results.length} 步用当前代码得到不同结果。请核对是否从现场失败转为通过。`
       : `${results.length} 步全部与现场一致：在本机复现了客户电脑上的识别结果。`;
   return { replayed: results.length, results, verdict };
 }
@@ -383,7 +437,8 @@ function executePowerShellBatch(script, request) {
       env: { ...process.env, XIAOXI_FLIGHT_DIR: "", XIAOXI_REPLAY_REQUEST: requestFile }
     });
   } finally { fs.rmSync(requestFile, { force: true }); }
-  if (child.status !== 0) throw new Error(`replay harness failed: ${String(child.stderr || child.error).slice(-600)}`);
+  if (child.error) throw child.error;
+  if (child.status !== 0 || child.stderr.trim()) throw new Error(`replay harness failed (${child.status}): ${child.stderr.slice(-600)}`);
   return JSON.parse(child.stdout.trim());
 }
 
@@ -395,21 +450,159 @@ function runDeleteHarness(request) {
   return executePowerShellBatch(`${buildDeletePrelude()}\n${DELETE_HARNESS}`, request);
 }
 
-module.exports = { replay, replayable, REPLAYERS, HARNESS, DELETE_HARNESS, buildDeletePrelude };
+function runHeaderHarness(request) {
+  return executePowerShellBatch(`${WECHAT_HEADER_REPLAY_POWERSHELL}\n${HEADER_HARNESS}`, request);
+}
+
+function decision(fn, value) {
+  if (fn === "resolveWechatSearchResultObservation") return value.status ? value.status === "selected" : null;
+  if (fn === searchPhoto.FN) return value.selected;
+  if (fn === "Test-NameOnCard") return value.nameShown;
+  if (fn === "Read-Confirm") return value.matched && value.hasButton;
+  if (fn === "Select-CardWechatId" || fn === "Test-WechatHeaderTitle") return value.matched;
+  if (Object.hasOwn(ENGINE_REPLAYS, fn)) return value.verdict === "当前规则下会通过";
+  return null;
+}
+
+function belongsToFailure(step, capsule) {
+  if (step.source !== "attachments/flight.json") return true;
+  return [capsule, capsule.latest].filter(Boolean).some(occurrence => (step.trace && step.trace === occurrence.traceId)
+    || (typeof step.image === "string" && step.image && step.image.toLowerCase() === String(occurrence.details?.frame_code || "").toLowerCase()));
+}
+
+function isFailingDecision(step, fn, field, capsule) {
+  if (!belongsToFailure(step, capsule)) return false;
+  const marked = step.relatedFailure ?? step.note.relatedFailure;
+  if (marked !== undefined) return marked;
+  const reason = normalizeWechatFailureReason(capsule.code);
+  if (fn === "resolveWechatSearchResultObservation") return field.reason === reason;
+  if (fn === "Test-WechatHeaderTitle") return ["chat_title_mismatch", "search_result_not_opened", "atomic_conversation_changed"].includes(reason);
+  if (fn === "Read-Confirm") return ["confirm_dialog_not_shown", "confirm_dialog_unreadable"].includes(reason);
+  return fn === reason && Object.hasOwn(ENGINE_REPLAYS, fn);
+}
+
+function classify(items, results, capsule) {
+  if (results.some(result => result.error)) return "replay_error";
+  if (!results.length) return "not_replayable";
+  const failures = results.filter((result, index) => !result.substep && !result.unverifiable && isFailingDecision(items[index].step, result.fn, result.field, capsule)
+    && decision(result.fn, result.field) === false);
+  if (!failures.length) return "not_replayable";
+  if (failures.every(result => decision(result.fn, result.now) === true)) return "healed_on_head";
+  // A changed fingerprint or result details alone cannot prove a repair.
+  return "reproduces";
+}
+
+const STATUS_LABELS = { healed_on_head: "已自愈", reproduces: "仍会复现", env_classified: "外部事件", not_replayable: "缺回放证据", replay_error: "回放器报错" };
+
+function summarize(rows) {
+  const counts = Object.fromEntries(Object.keys(STATUS_LABELS).map(status => [status, 0]));
+  let complete = 0, replayableCount = 0, partial = 0;
+  for (const row of rows) {
+    counts[row.status]++;
+    if (row.complete) complete++;
+    if (row.replayable) {
+      replayableCount++;
+      if (row.status === "not_replayable") partial++;
+    }
+  }
+  return { total: rows.length, complete, replayable: replayableCount, partial, counts };
+}
+
+function replayAll({ out = DEFAULT_OUT, module, code, limit = Infinity, documents, ids, runners } = {}) {
+  const start = performance.now();
+  const root = path.join(out, "capsules");
+  const rows = [];
+  const allItems = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (rows.length >= limit) break;
+    if (!entry.isDirectory() || (ids && !ids.has(entry.name)) || (documents && !documents.has(entry.name))) continue;
+    const directory = path.join(root, entry.name);
+    const file = path.join(directory, "capsule.json");
+    if (!fs.existsSync(file)) continue;
+    const row = { id: entry.name, complete: false, replayable: false, results: [] };
+    try {
+      const document = documents?.get(entry.name) ?? JSON.parse(fs.readFileSync(file, "utf8"));
+      const capsule = document.capsule;
+      if ((module && capsule.module !== module) || (code && capsule.code !== code)) continue;
+      Object.assign(row, { module: capsule.module, code: capsule.code, version: capsule.latest?.appVersion || document.client?.version || "" });
+      const flight = readFlight(directory);
+      const items = replayable(directory, { flight, document });
+      const assessment = assessCompleteness(capsule, flight, directory, { items });
+      row.complete = assessment.missing.length === 0;
+      row.missing = assessment.missing;
+      if (assessment.environment && row.complete) row.status = "env_classified";
+      row.itemRange = { from: allItems.length, to: allItems.length + items.length, capsule };
+      allItems.push(...items);
+    } catch (error) {
+      row.status = "replay_error";
+      row.error = error.message;
+    }
+    rows.push(row);
+  }
+  const { results, batchCount } = runItems(allItems, runners);
+  for (const row of rows) {
+    if (!row.itemRange) continue;
+    const { from, to, capsule } = row.itemRange;
+    delete row.itemRange;
+    row.results = results.slice(from, to);
+    row.replayable = row.results.some(result => !result.error && !result.unverifiable);
+    const status = classify(allItems.slice(from, to), row.results, capsule);
+    if (!row.status || status === "replay_error") row.status = status;
+  }
+  const recent = rows.filter(row => /^1\.(?:3\.9\d|4\.\d+)(?:$|[-+])/.test(row.version));
+  const failures = new Map();
+  for (const row of rows.filter(row => row.status === "reproduces")) {
+    const key = `${row.module}.${row.code}`;
+    failures.set(key, (failures.get(key) || 0) + 1);
+  }
+  const reproduced = Array.from(failures, ([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
+  return { total: summarize(rows), recent: summarize(recent), batchCount, elapsedMs: Math.round(performance.now() - start), reproduced, rows };
+}
+
+function summaryLines(summary) {
+  const metric = (count, total) => `${count}/${total} (${total ? (count * 100 / total).toFixed(1) : "0.0"}%)`;
+  return [
+    ...[["全库", summary.total], ["1.3.9x–1.4.x", summary.recent]].map(([scope, stats]) =>
+      `${scope}：证据完整 ${metric(stats.complete, stats.total)}，离线可回放 ${metric(stats.replayable, stats.total)}${stats.partial ? `（其中 ${stats.partial} 个只能回放子步骤）` : ""}`),
+    `${Object.entries(STATUS_LABELS).map(([key, label]) => `${label} ${summary.total.counts[key]}`).join("，")}。PowerShell ${summary.batchCount} 批，耗时 ${(summary.elapsedMs / 1000).toFixed(2)} 秒。`,
+    ...summary.reproduced.slice(0, 3).map(({ key, count }) => `仍会复现 ${key} (${count} 个)`)
+  ];
+}
+
+module.exports = { replay, replayAll, summaryLines, replayable, readFlight, belongsToFailure, REPLAYERS, HARNESS, DELETE_HARNESS, buildDeletePrelude };
 
 if (require.main === module) {
-  const args = process.argv.slice(2);
-  const index = args.indexOf("--out");
-  const out = index >= 0 ? args[index + 1] : DEFAULT_OUT;
-  const query = args.find((value, position) => !value.startsWith("--") && position !== index + 1) || "";
   try {
+    const { values, positionals: [query = "", ...extra] } = parseArgs({ allowPositionals: true, options: {
+      all: { type: "boolean" }, out: { type: "string", default: DEFAULT_OUT }, module: { type: "string" },
+      code: { type: "string" }, json: { type: "boolean" }, limit: { type: "string" }, keep: { type: "boolean" }
+    } });
+    const { out } = values;
+    const limit = values.limit === undefined ? Infinity : Number(values.limit);
+    if (extra.length || (values.limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1))) throw new Error("请指定一个现场包 ID 或 --all；--limit 必须是正整数。");
+    if (values.all) {
+      if (query || values.keep) throw new Error("--all 不接受现场包 ID 或 --keep。");
+      const summary = replayAll({ ...values, limit });
+      console.log(values.json ? JSON.stringify(summary) : summaryLines(summary).join("\n"));
+      if (summary.total.counts.replay_error) process.exitCode = 1;
+      return;
+    }
+    if (values.module || values.code || values.limit !== undefined) throw new Error("--module、--code 和 --limit 需要 --all。");
     const directory = find(out, query);
     const result = replay(directory);
-    for (const item of result.results) console.log(item.error ? `✗ ${item.step} ${item.error}` : `${item.same ? "=" : "≠"} ${item.step} 现场 ${JSON.stringify(item.field)} 现在 ${JSON.stringify(item.now)}`);
-    console.log(result.verdict);
-    // After a fix is verified, keep this field case so issues:verify reruns it.
-    if (args.includes("--keep") && result.replayed && !result.results.some(item => item.error)) {
-      console.log(`已保存为现场回放用例：${require("./issues-verify.cjs").keep(directory, out, result)}`);
+    if (values.json) console.log(JSON.stringify(result));
+    else {
+      for (const item of result.results) {
+        if (item.error || item.unverifiable) console.log(`✗ ${item.step} ${item.error || item.unverifiable}`);
+        else console.log(`${item.same ? "=" : "≠"} ${item.step} ${item.fn} 现场 ${JSON.stringify(item.field)} 现在 ${JSON.stringify(item.now)}`);
+      }
+      console.log(result.verdict);
     }
+    // After a fix is verified, keep this field case so issues:verify reruns it.
+    if (values.keep && result.replayed && !result.results.some(item => item.error || item.unverifiable)) {
+      const kept = require("./issues-verify.cjs").keep(directory, out, result);
+      if (!values.json) console.log(`已保存为现场回放用例：${kept}`);
+    }
+    if (result.results.some(item => item.error)) process.exitCode = 1;
   } catch (error) { console.error(error.message); process.exit(1); }
 }

@@ -17,13 +17,17 @@ function Initialize-XiaoxiOcr {
   $null = [Windows.Storage.Streams.DataWriter, Windows.Foundation, ContentType=WindowsRuntime]
   return [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new("zh-Hans-CN"))
 }
-function Wait-SearchWinRt($operation, [Type]$resultType, [int]$timeoutMs = 1800) {
+function Wait-SearchWinRt($operation, [Type]$resultType, [int]$timeoutMs = 1800, $watch = $null, [int]$budgetMs = 0) {
   if ($script:searchAsTaskMethod -eq $null) { throw "windows_runtime_as_task_missing" }
+  if ($watch) {
+    $timeoutMs = [Math]::Min($timeoutMs, $budgetMs - [int]$watch.ElapsedMilliseconds)
+    if ($timeoutMs -le 0) { throw "windows_runtime_task_timeout" }
+  }
   $task = $script:searchAsTaskMethod.MakeGenericMethod($resultType).Invoke($null, @($operation))
   if (-not $task.Wait($timeoutMs)) { throw "windows_runtime_task_timeout" }
   return $task.Result
 }
-function Read-SearchOcrBitmap($bitmap, $engine) {
+function Read-SearchOcrBitmap($bitmap, $engine, $watch = $null, [int]$budgetMs = 0) {
   $memory = $null; $random = $null; $software = $null; $writer = $null
   try {
     $memory = [IO.MemoryStream]::new()
@@ -31,14 +35,91 @@ function Read-SearchOcrBitmap($bitmap, $engine) {
     $random = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
     $writer = [Windows.Storage.Streams.DataWriter]::new($random)
     $writer.WriteBytes($memory.ToArray())
-    [void](Wait-SearchWinRt ($writer.StoreAsync()) ([uint32]))
-    [void](Wait-SearchWinRt ($writer.FlushAsync()) ([bool]))
+    [void](Wait-SearchWinRt ($writer.StoreAsync()) ([uint32]) 1800 $watch $budgetMs)
+    [void](Wait-SearchWinRt ($writer.FlushAsync()) ([bool]) 1800 $watch $budgetMs)
     [void]$writer.DetachStream(); $writer.Dispose(); $writer = $null; $random.Seek(0)
-    $decoder = Wait-SearchWinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($random)) ([Windows.Graphics.Imaging.BitmapDecoder])
-    $software = Wait-SearchWinRt ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-    return (Wait-SearchWinRt ($engine.RecognizeAsync($software)) ([Windows.Media.Ocr.OcrResult]) 2200)
+    $decoder = Wait-SearchWinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($random)) ([Windows.Graphics.Imaging.BitmapDecoder]) 1800 $watch $budgetMs
+    $software = Wait-SearchWinRt ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]) 1800 $watch $budgetMs
+    return (Wait-SearchWinRt ($engine.RecognizeAsync($software)) ([Windows.Media.Ocr.OcrResult]) 2200 $watch $budgetMs)
   } finally {
     if ($writer) { $writer.Dispose() }; if ($software) { $software.Dispose() }; if ($random) { $random.Dispose() }; if ($memory) { $memory.Dispose() }
+  }
+}
+
+function Read-XiaoxiSearchCaptionContrast($bitmap, $engine) {
+  $enhanced = $null; $graphics = $null; $attributes = $null
+  try {
+    $enhanced = [System.Drawing.Bitmap]::new($bitmap.Width, $bitmap.Height)
+    $graphics = [System.Drawing.Graphics]::FromImage($enhanced)
+    $attributes = [System.Drawing.Imaging.ImageAttributes]::new()
+    $matrix = [System.Drawing.Imaging.ColorMatrix]::new([single[][]]@(
+      @(.897,.897,.897,0,0), @(1.761,1.761,1.761,0,0), @(.342,.342,.342,0,0), @(0,0,0,1,0), @(-2,-2,-2,0,1)))
+    $attributes.SetColorMatrix($matrix)
+    $graphics.DrawImage($bitmap, [System.Drawing.Rectangle]::new(0,0,$bitmap.Width,$bitmap.Height),
+      0,0,$bitmap.Width,$bitmap.Height,[System.Drawing.GraphicsUnit]::Pixel,$attributes)
+    return (Read-SearchOcrBitmap $enhanced $engine)
+  } finally {
+    foreach ($resource in @($attributes,$graphics,$enhanced)) { if ($resource) { $resource.Dispose() } }
+  }
+}
+
+# Before the first click, recover an exact text row when the 2x read saw a
+# contact heading and the network boundary but no name in between.
+function Find-XiaoxiContactNameInSearchCrop($source, $origin, [double]$dpi, $rows, [string]$query, $networkLabels, $engine) {
+  if ($dpi -le 0 -or $query.Length -lt 2) { return }
+  $fold = { param($text) ([string]$text).Normalize([Text.NormalizationForm]::FormKC) -replace '\s', '' }
+  $wanted = & $fold $query
+  if ($wanted.Length -lt 2) { return }
+  $columns = $dpi / 96.0
+  $contactLabels = @('常用','最常使用','联系人','最近联系人','好友','聯絡人','最近聯絡人')
+  $otherLabels = @('群聊','聊天记录','公众号','小程序','文件','文件传输','群組','聊天記錄','公眾號','檔案','檔案傳輸')
+  $header = $rows | Where-Object {
+    $column = ($_.left - $origin.left) / $columns
+    $column -ge 24 -and $column -le 60 -and (& $fold $_.text) -in $contactLabels
+  } | Sort-Object top | Select-Object -First 1
+  if (-not $header) { return }
+  $ends = @(foreach ($row in $rows) {
+    $text = & $fold $row.text
+    if ($text -in $otherLabels -or $text.Contains('查找') -or ($networkLabels | Where-Object { $text.Contains([string]$_) })) { [int]$row.top }
+  })
+  if (-not $ends.Count) { return }
+  $bottom = ($ends | Measure-Object -Minimum).Minimum
+  $height = $bottom - $origin.top
+  if ($bottom -le $header.bottom -or $height -gt $source.Height -or
+      @($rows | Where-Object { $_.top -ge $header.bottom -and $_.top -lt $bottom }).Count) { return }
+
+  $scale = 5
+  $maxDimension = [Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+  if ($source.Width * $scale -gt $maxDimension -or $height * $scale -gt $maxDimension) { return }
+  $scaled = $null; $graphics = $null
+  try {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $scaled = [System.Drawing.Bitmap]::new($source.Width * $scale, $height * $scale)
+    $graphics = [System.Drawing.Graphics]::FromImage($scaled)
+    $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $graphics.DrawImage($source, [System.Drawing.Rectangle]::new(0, 0, $scaled.Width, $scaled.Height),
+      0, 0, $source.Width, $height, [System.Drawing.GraphicsUnit]::Pixel)
+    $ocr = Read-SearchOcrBitmap $scaled $engine $watch 1800
+    $matches = @(foreach ($line in $ocr.Lines) {
+      if ((& $fold $line.Text) -cne $wanted) { continue }
+      $words = @($line.Words)
+      if (-not $words.Count) { continue }
+      $box = Get-XiaoxiOcrBounds $words
+      $left = $origin.left + $box.left / $scale
+      $top = $origin.top + $box.top / $scale
+      $right = $origin.left + $box.right / $scale
+      $lineBottom = $origin.top + $box.bottom / $scale
+      if ($top -lt $header.bottom -or $lineBottom -gt $bottom -or $left -le $origin.left + 60 * $columns -or
+        $left -gt $origin.left + $source.Width * 0.8 -or $right -gt $origin.left + $source.Width) { continue }
+      @{ left = $left; top = $top; right = $right; bottom = $lineBottom
+        x = [int](($left + $right) / 2); y = [int](($top + $lineBottom) / 2) }
+    })
+    if ($matches.Count -eq 1) { return $matches[0] }
+  } catch {
+    # A failed optional read cannot authorize a click.
+  } finally {
+    if ($graphics) { $graphics.Dispose() }
+    if ($scaled) { $scaled.Dispose() }
   }
 }
 # The "微信号：…" caption read again by the chat-title reader (PP-OCRv4, served by the desktop
@@ -70,4 +151,20 @@ function Read-SearchLineOcr($source, [int]$x, [int]$y, [int]$width, [int]$height
 }
 `;
 
-module.exports = { WECHAT_SCREEN_OCR_POWERSHELL };
+const WECHAT_SEARCH_OCR_ROWS_POWERSHELL = String.raw`
+function Test-LocalContactSection($value) {
+  $text = [Text.RegularExpressions.Regex]::Replace(([string]$value).Normalize([Text.NormalizationForm]::FormKC), '\s+', '').ToLowerInvariant()
+  return $text -match '^(?:最)?常.{0,2}用$' -or $text -in @('联系人','最近联系人','好友')
+}
+
+function Get-XiaoxiOcrBounds($words) {
+  return @{
+    left = ($words | ForEach-Object { [double]$_.BoundingRect.X } | Measure-Object -Minimum).Minimum
+    top = ($words | ForEach-Object { [double]$_.BoundingRect.Y } | Measure-Object -Minimum).Minimum
+    right = ($words | ForEach-Object { [double]($_.BoundingRect.X + $_.BoundingRect.Width) } | Measure-Object -Maximum).Maximum
+    bottom = ($words | ForEach-Object { [double]($_.BoundingRect.Y + $_.BoundingRect.Height) } | Measure-Object -Maximum).Maximum
+  }
+}
+`;
+
+module.exports = { WECHAT_SCREEN_OCR_POWERSHELL, WECHAT_SEARCH_OCR_ROWS_POWERSHELL };
