@@ -9,7 +9,7 @@ const CATEGORIES = [
   { id: 'short-video' as const, label: '短视频获客', icon: Film },
   { id: 'wechat' as const, label: '微信拓客', icon: MessageCircle },
   { id: 'accounts' as const, label: '账号矩阵', icon: Smartphone },
-  { id: 'business' as const, label: '精准获客', icon: Target },
+  { id: 'business' as const, label: 'GEO精准获客', icon: Target },
   { id: 'product-detail' as const, label: '产品详情图', icon: Image },
   { id: 'materials' as const, label: '场景素材库', icon: FolderOpen }
 ];

@@ -3,10 +3,10 @@ import { appearanceStyle, type RoleAppearance } from "./role-appearance";
 import { MapAcquisitionPanel } from './MapAcquisitionPanel';
 import { AcquisitionPage } from './AcquisitionPage';
 import { GeoPanel } from './GeoPanel';
-import { UsedExample } from './used-before';
+import { ExampleBanner } from './VideoExamples';
 import "./BusinessAssistantPage.css";
 
-// GEO first under 精准获客 (user 2026-11-07).
+// GEO first under GEO精准获客 (user 2026-11-07; renamed from 精准获客 2026-12-07).
 export const BUSINESS_MODULES = {
   "business-geo": {
     label: "GEO推广", icon: Globe2, available: true,
@@ -40,20 +40,14 @@ export function BusinessAssistantPage({ module, appearance, onPersonalize, onOpe
     <header className="business-page-head"><div />
       <button type="button" className="business-personalize" onClick={onPersonalize}><Settings2 size={16} />形象与名字</button>
     </header>
-    {!current && <nav className="business-module-nav" aria-label="精准获客功能">{Object.entries(BUSINESS_MODULES).map(([key, item]) => {
+    {!current && <nav className="business-module-nav" aria-label="GEO精准获客功能">{Object.entries(BUSINESS_MODULES).map(([key, item]) => {
       const Icon = item.icon;
       return <button type="button" key={key} aria-label={`打开${item.label}`} onClick={() => onOpenModule(key as BusinessModule)}><Icon size={27} /><span><strong>{item.label}{!item.available && <small className="business-stage">待开放</small>}</strong><span>{item.description}</span></span><ArrowRight size={18} /></button>;
     })}</nav>}
     {/* Each module opens with its recorded example under the title, like the other modules (user 2026-11-09). */}
-    {module && <UsedExample key={module} topic={module} check={USED[module]} />}
+    {module && <ExampleBanner key={module} topic={module} />}
     {module === "business-map" && <MapAcquisitionPanel />}
     {module === "business-keyword" && <AcquisitionPage />}
     {module === "business-geo" && <GeoPanel />}
   </section>;
 }
-
-const USED: Record<BusinessModule, () => Promise<boolean>> = {
-  "business-keyword": async () => { const state = (await window.xiaoxiSocialAcquisition?.status())?.state; return Boolean(state?.tasks.length || state?.leads.length); },
-  "business-geo": async () => { const state = (await window.xiaoxiGeo?.invoke("status"))?.state; return Boolean(state?.articles.length || state?.visibilityRuns.length); },
-  "business-map": async () => Boolean(((await window.xiaoxiMapAcquisition?.invoke("status")) as { state?: { tasks?: unknown[] } } | undefined)?.state?.tasks?.length)
-};
