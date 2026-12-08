@@ -18,7 +18,11 @@ const DEFAULT_STATE = {
   wechat_exe_path: "",
   wechat_root: "",
   wx_hook_stage: "",
-  wx_hook_error: ""
+  wx_hook_error: "",
+  wechat_root_candidates_count: 0,
+  wechat_root_existing_count: 0,
+  wechat_root_discovery_mode: "",
+  post_key_wait_ms: 0
 };
 
 function statePath(baseDir) {
@@ -168,7 +172,11 @@ function saveState(baseDir, state) {
       restart_requested: state.restart_requested,
       had_running_process: state.had_running_process,
       stop_verified: state.stop_verified,
-      launch_deferred: state.launch_deferred
+      launch_deferred: state.launch_deferred,
+      wechat_root_candidates_count: state.wechat_root_candidates_count,
+      wechat_root_existing_count: state.wechat_root_existing_count,
+      wechat_root_discovery_mode: state.wechat_root_discovery_mode,
+      post_key_wait_ms: state.post_key_wait_ms
     };
     const signature = JSON.stringify(details);
     if (signature !== lastProgressSignature) {
@@ -186,33 +194,139 @@ function readContacts(baseDir = __dirname, options = {}) {
   return Array.isArray(raw) ? raw : Array.isArray(raw.contacts) ? raw.contacts : [];
 }
 
+let cachedWindowsDocumentsDir = null;
+let cachedRegistryWechatRoots = null;
+let cachedDriveWechatRoots = null;
+
+function expandWindowsEnvVars(value) {
+  return String(value || "").replace(/%([^%]+)%/g, (match, name) => {
+    const key = Object.keys(process.env).find((envKey) => envKey.toLowerCase() === String(name).toLowerCase());
+    return key ? String(process.env[key] || "") : match;
+  });
+}
+
+function queryWindowsRegistryValue(keyPath, valueName) {
+  if (process.platform !== "win32") return "";
+  const result = spawnSync("reg.exe", ["query", keyPath, "/v", valueName], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 1500
+  });
+  if (result.status !== 0 || !result.stdout) return "";
+  const escaped = valueName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = result.stdout.match(new RegExp(`^\\s*${escaped}\\s+REG_(?:SZ|EXPAND_SZ)\\s+(.+)$`, "im"));
+  return match ? expandWindowsEnvVars(match[1].trim()) : "";
+}
+
+function resolveWindowsDocumentsDir(options = {}) {
+  if (Object.prototype.hasOwnProperty.call(options, "documentsDir")) {
+    return String(options.documentsDir || "").trim();
+  }
+  if (cachedWindowsDocumentsDir !== null) return cachedWindowsDocumentsDir;
+  const fallback = path.join(os.homedir(), "Documents");
+  if (process.platform !== "win32") {
+    cachedWindowsDocumentsDir = fallback;
+    return cachedWindowsDocumentsDir;
+  }
+  const userShellPersonal = queryWindowsRegistryValue(
+    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders",
+    "Personal"
+  );
+  const shellPersonal = userShellPersonal || queryWindowsRegistryValue(
+    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",
+    "Personal"
+  );
+  cachedWindowsDocumentsDir = shellPersonal && path.isAbsolute(shellPersonal) ? path.normalize(shellPersonal) : fallback;
+  return cachedWindowsDocumentsDir;
+}
+
+function registryWechatRoots(options = {}) {
+  if (Object.prototype.hasOwnProperty.call(options, "registryWechatRoots")) {
+    const provided = options.registryWechatRoots;
+    return (Array.isArray(provided) ? provided : [provided]).map((item) => String(item || "").trim()).filter(Boolean);
+  }
+  if (cachedRegistryWechatRoots !== null) return cachedRegistryWechatRoots;
+  if (process.platform !== "win32") {
+    cachedRegistryWechatRoots = [];
+    return cachedRegistryWechatRoots;
+  }
+  const roots = [
+    queryWindowsRegistryValue("HKCU\\Software\\Tencent\\WeChat", "FileSavePath"),
+    queryWindowsRegistryValue("HKCU\\Software\\Tencent\\Weixin", "FileSavePath")
+  ].map((value) => String(value || "").trim()).filter(Boolean);
+  cachedRegistryWechatRoots = roots;
+  return cachedRegistryWechatRoots;
+}
+
 function defaultWechatRoot() {
   return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "Tencent", "WeChat");
 }
 
-function normalizeWechatRootCandidate(candidate) {
-  const value = String(candidate || "").trim().replace(/^\uFEFF/, "").replace(/^(["'])(.*)\1$/, "$2");
-  if (!value || !path.isAbsolute(value)) return "";
+function normalizeWechatRootCandidate(candidate, documentsDir = "") {
+  let value = String(candidate || "").trim().replace(/^\uFEFF/, "").replace(/^(["'])(.*)\1$/, "$2");
+  if (!value) return "";
+  if (/^mydocument:/iu.test(value)) {
+    const baseDocs = documentsDir || path.join(os.homedir(), "Documents");
+    const suffix = value.replace(/^mydocument:[\\/]*/iu, "");
+    value = suffix ? path.join(baseDocs, suffix) : baseDocs;
+  }
+  if (!path.isAbsolute(value)) return "";
   const normalized = path.normalize(value);
-  if (path.basename(normalized).toLowerCase() === "xwechat_files") return normalized;
+  const baseName = path.basename(normalized).toLowerCase();
+  if (baseName === "xwechat_files" || baseName === "wechat files") return normalized;
   const nested = path.join(normalized, "xwechat_files");
-  return fs.existsSync(nested) ? nested : normalized;
+  if (fs.existsSync(nested)) return nested;
+  const nestedLegacy = path.join(normalized, "WeChat Files");
+  return fs.existsSync(nestedLegacy) ? nestedLegacy : normalized;
 }
 
-function configuredWechatRoots(options = {}) {
+function extractPathsFromConfigBuffer(buffer, documentsDir) {
+  if (!buffer || !buffer.length) return [];
+  const texts = [buffer.toString("utf8")];
+  if (buffer.length >= 4) {
+    texts.push(buffer.toString("utf16le"));
+    texts.push(buffer.subarray(1).toString("utf16le"));
+  }
+  const found = [];
+  for (const text of texts) {
+    for (const match of text.matchAll(/(?:[A-Za-z]:\\|MyDocument:)[^\x00-\x1f"<>|?*]{2,180}/giu)) {
+      const raw = match[0];
+      const normalized = normalizeWechatRootCandidate(raw, documentsDir);
+      if (normalized && fs.existsSync(normalized)) found.push(normalized);
+      const rootTail = raw.match(/^(.*?(?:xwechat_files|WeChat Files))(?:[\\/]|$)/iu);
+      if (rootTail) {
+        const trimmed = normalizeWechatRootCandidate(rootTail[1], documentsDir);
+        if (trimmed && fs.existsSync(trimmed)) found.push(trimmed);
+      }
+    }
+  }
+  return found;
+}
+
+function configuredWechatRoots(options = {}, documentsDir = resolveWindowsDocumentsDir(options)) {
   const appDataDir = options.appDataDir ?? process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming");
   const configDir = path.join(appDataDir, "Tencent", "xwechat", "config");
   if (!fs.existsSync(configDir)) return [];
   try {
     return fs.readdirSync(configDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && path.extname(entry.name).toLowerCase() === ".ini")
+      .filter((entry) => entry.isFile())
       .flatMap((entry) => {
-        const buffer = fs.readFileSync(path.join(configDir, entry.name));
-        const content = buffer[0] === 0xff && buffer[1] === 0xfe ? buffer.toString("utf16le") : buffer.toString("utf8");
-        return content.split(/\r?\n/)
-          .map((line) => line.includes("=") ? line.slice(line.indexOf("=") + 1) : line)
-          .map(normalizeWechatRootCandidate)
-          .filter(Boolean);
+        const filePath = path.join(configDir, entry.name);
+        if (path.extname(entry.name).toLowerCase() === ".ini") {
+          const buffer = fs.readFileSync(filePath);
+          const content = buffer[0] === 0xff && buffer[1] === 0xfe ? buffer.toString("utf16le") : buffer.toString("utf8");
+          return content.split(/\r?\n/)
+            .map((line) => line.includes("=") ? line.slice(line.indexOf("=") + 1) : line)
+            .map((line) => normalizeWechatRootCandidate(line, documentsDir))
+            .filter(Boolean);
+        }
+        try {
+          const stat = fs.statSync(filePath);
+          if (stat.size <= 0 || stat.size > 256 * 1024) return [];
+          return extractPathsFromConfigBuffer(fs.readFileSync(filePath), documentsDir);
+        } catch {
+          return [];
+        }
       });
   } catch {
     return [];
@@ -511,10 +625,65 @@ function prepareWechatLogin(options = {}) {
   return readJsonFromString(result.stdout, { ok: false, reason: "wechat_start_failed" });
 }
 
-function candidateWechatRoots(options = {}) {
+const DRIVE_SCAN_SKIP_DIRS = new Set([
+  "windows", "program files", "program files (x86)", "programdata",
+  "$recycle.bin", "system volume information", "recovery",
+  "node_modules", ".git", ".xiaoxi-build", "windowsapps", "msocache", "perflogs"
+]);
+
+function scanDriveWechatRoots(options = {}) {
+  if (Object.prototype.hasOwnProperty.call(options, "driveScanRoots")) {
+    const documentsDir = resolveWindowsDocumentsDir(options);
+    const provided = options.driveScanRoots;
+    return (Array.isArray(provided) ? provided : [provided])
+      .map((item) => normalizeWechatRootCandidate(item, documentsDir))
+      .filter(Boolean);
+  }
+  if (process.platform !== "win32") return [];
+  if (cachedDriveWechatRoots !== null) return cachedDriveWechatRoots;
+  const deadline = Date.now() + Math.max(100, Number(options.driveScanBudgetMs ?? 1500));
+  const results = [];
+  const checkDataChild = (dirPath) => {
+    for (const folderName of ["xwechat_files", "WeChat Files"]) {
+      const candidate = path.join(dirPath, folderName);
+      if (fs.existsSync(candidate)) results.push(candidate);
+    }
+  };
+  for (const drive of "CDEFGHIJKLMNOPQRSTUVWXYZ".split("")) {
+    if (Date.now() >= deadline) break;
+    const driveRoot = `${drive}:\\`;
+    if (!fs.existsSync(driveRoot)) continue;
+    checkDataChild(driveRoot);
+    let topEntries = [];
+    try { topEntries = fs.readdirSync(driveRoot, { withFileTypes: true }); } catch { continue; }
+    for (const entry of topEntries) {
+      if (Date.now() >= deadline) break;
+      if (!entry.isDirectory()) continue;
+      const lower = entry.name.toLowerCase();
+      if (lower.startsWith(".") || lower.startsWith("$") || DRIVE_SCAN_SKIP_DIRS.has(lower)) continue;
+      const dir1 = path.join(driveRoot, entry.name);
+      checkDataChild(dir1);
+      let subEntries = [];
+      try { subEntries = fs.readdirSync(dir1, { withFileTypes: true }); } catch { continue; }
+      for (const sub of subEntries) {
+        if (Date.now() >= deadline) break;
+        if (!sub.isDirectory()) continue;
+        const subLower = sub.name.toLowerCase();
+        if (subLower.startsWith(".") || subLower.startsWith("$") || DRIVE_SCAN_SKIP_DIRS.has(subLower)) continue;
+        checkDataChild(path.join(dir1, sub.name));
+      }
+    }
+  }
+  cachedDriveWechatRoots = results;
+  return cachedDriveWechatRoots;
+}
+
+function candidateWechatRootEntries(options = {}) {
+  const documentsDir = resolveWindowsDocumentsDir(options);
   const explicit = options.wechatRoot ?? process.env.XIAOXI_WECHAT_ROOT ?? "";
-  const driveRoots =
-    process.platform === "win32"
+  const driveRoots = Array.isArray(options.driveRoots)
+    ? options.driveRoots
+    : process.platform === "win32"
       ? "CDEFGHIJKLMNOPQRSTUVWXYZ"
           .split("")
           .flatMap((drive) => [
@@ -524,32 +693,88 @@ function candidateWechatRoots(options = {}) {
             `${drive}:\\Weixin\\xwechat_files`
           ])
       : [];
-  const candidates = [
-    explicit,
-    ...configuredWechatRoots(options),
-    path.join(os.homedir(), "xwechat_files"),
-    path.join(os.homedir(), "Documents", "xwechat_files"),
-    process.env.OneDrive ? path.join(process.env.OneDrive, "Documents", "xwechat_files") : "",
-    defaultWechatRoot(),
-    path.join(os.homedir(), "Documents", "WeChat Files"),
-    ...runningWeixinDataRoots(options),
-    ...driveRoots
-  ].map(normalizeWechatRootCandidate).filter(Boolean);
-  return candidates.filter((candidate, index) =>
-    candidates.findIndex((other) => other.toLowerCase() === candidate.toLowerCase()) === index
+  const entries = [
+    ...(explicit ? [{ path: explicit, source: "explicit" }] : []),
+    ...configuredWechatRoots(options, documentsDir).map((item) => ({ path: item, source: "config" })),
+    ...[
+      path.join(os.homedir(), "xwechat_files"),
+      path.join(os.homedir(), "Documents", "xwechat_files"),
+      documentsDir ? path.join(documentsDir, "xwechat_files") : "",
+      documentsDir ? path.join(documentsDir, "WeChat Files") : "",
+      process.env.OneDrive ? path.join(process.env.OneDrive, "Documents", "xwechat_files") : "",
+      process.env.OneDrive ? path.join(process.env.OneDrive, "文档", "xwechat_files") : "",
+      defaultWechatRoot(),
+      path.join(os.homedir(), "Documents", "WeChat Files")
+    ].map((item) => ({ path: item, source: "documents" })),
+    ...registryWechatRoots(options).map((item) => ({ path: item, source: "registry" })),
+    ...runningWeixinDataRoots(options).map((item) => ({ path: item, source: "running_process" })),
+    ...driveRoots.map((item) => ({ path: item, source: "drive_roots" }))
+  ]
+    .map((entry) => ({ path: normalizeWechatRootCandidate(entry.path, documentsDir), source: entry.source }))
+    .filter((entry) => Boolean(entry.path));
+  return entries.filter((entry, index) =>
+    entries.findIndex((other) => other.path.toLowerCase() === entry.path.toLowerCase()) === index
   );
 }
 
-function findWechatRoot(options = {}) {
+function candidateWechatRoots(options = {}) {
+  return candidateWechatRootEntries(options).map((entry) => entry.path);
+}
+
+function inspectWechatRootDiscovery(options = {}) {
+  const documentsDir = resolveWindowsDocumentsDir(options);
   const explicit = options.wechatRoot ?? process.env.XIAOXI_WECHAT_ROOT ?? "";
-  const normalizedExplicit = normalizeWechatRootCandidate(explicit);
-  const candidates = normalizedExplicit && fs.existsSync(normalizedExplicit)
-    ? [normalizedExplicit]
-    : candidateWechatRoots({ ...options, wechatRoot: "" });
-  return candidates.filter((root) => root && fs.existsSync(root)).find((root) => {
-    const account = findAccount(root);
-    return account.hasContact || account.hasKey;
-  }) ?? "";
+  const normalizedExplicit = normalizeWechatRootCandidate(explicit, documentsDir);
+  let entries = normalizedExplicit && fs.existsSync(normalizedExplicit)
+    ? [{ path: normalizedExplicit, source: "explicit" }]
+    : candidateWechatRootEntries({ ...options, wechatRoot: "" });
+  const existing = [];
+  for (const entry of entries) {
+    if (!fs.existsSync(entry.path)) continue;
+    existing.push(entry);
+    const account = findAccount(entry.path);
+    if (account.hasContact || account.hasKey) {
+      return {
+        root: entry.path,
+        existingRoot: entry.path,
+        discoveryMode: entry.source,
+        candidatesCount: entries.length,
+        existingCount: existing.length
+      };
+    }
+  }
+  if (options.allowDriveScan && !(normalizedExplicit && fs.existsSync(normalizedExplicit))) {
+    const known = new Set(entries.map((entry) => entry.path.toLowerCase()));
+    const scanned = scanDriveWechatRoots(options)
+      .filter((candidate) => candidate && !known.has(candidate.toLowerCase()))
+      .map((candidate) => ({ path: candidate, source: "drive_scan" }));
+    entries = [...entries, ...scanned];
+    for (const entry of scanned) {
+      if (!fs.existsSync(entry.path)) continue;
+      existing.push(entry);
+      const account = findAccount(entry.path);
+      if (account.hasContact || account.hasKey) {
+        return {
+          root: entry.path,
+          existingRoot: entry.path,
+          discoveryMode: "drive_scan",
+          candidatesCount: entries.length,
+          existingCount: existing.length
+        };
+      }
+    }
+  }
+  return {
+    root: "",
+    existingRoot: existing[0]?.path || "",
+    discoveryMode: "none",
+    candidatesCount: entries.length,
+    existingCount: existing.length
+  };
+}
+
+function findWechatRoot(options = {}) {
+  return inspectWechatRootDiscovery(options).root;
 }
 
 function listAccountDirs(wechatRoot) {
@@ -943,6 +1168,7 @@ function inspectDecryptedContacts(baseDir, dbPath, options = {}) {
 function capture(baseDir = __dirname, options = {}) {
   const timeoutMs = Number(options.timeoutMs ?? 90000);
   const pollIntervalMs = Number(options.pollIntervalMs ?? 1000);
+  const postKeyRootTimeoutMs = Math.max(50, Number(options.postKeyRootTimeoutMs ?? 20000));
   const deadline = Date.now() + timeoutMs;
   const helper = resolveHelper(baseDir, options);
   const tools = resolveCaptureTools(options);
@@ -954,6 +1180,8 @@ function capture(baseDir = __dirname, options = {}) {
   let wxHookAttempts = 0;
   let lastWxHookStage = "";
   let wxHookKeyCaptured = false;
+  let wxKeyCapturedAt = 0;
+  let driveScanAttempted = false;
   let pendingWxKeyHex = "";
   let restartWechatExe = "";
   const pendingKeyAttempts = new Map();
@@ -971,7 +1199,11 @@ function capture(baseDir = __dirname, options = {}) {
     stop_verified: null,
     launch_deferred: null,
     wechat_version: "",
-    process_count: null
+    process_count: null,
+    wechat_root_candidates_count: 0,
+    wechat_root_existing_count: 0,
+    wechat_root_discovery_mode: "",
+    post_key_wait_ms: 0
   });
 
   if (!tools.keyToolPath && !hasKeyInfoReader && !hasMemoryKeyReader && !hasWxKeyReader) {
@@ -1130,9 +1362,10 @@ function capture(baseDir = __dirname, options = {}) {
     const pollStartedAt = Date.now();
     const processes = runningWeixinProcesses(options);
     const hookProcesses = processes.filter((processInfo) => processInfo.moduleReady !== false);
-    const discoveryOptions = { ...options, weixinProcesses: processes };
+    const discoveryOptions = { ...options, weixinProcesses: processes, ...(driveScanAttempted ? { allowDriveScan: true } : {}) };
 
-    const wechatRoot = findWechatRoot(discoveryOptions);
+    const rootDiscovery = inspectWechatRootDiscovery(discoveryOptions);
+    const wechatRoot = rootDiscovery.root;
     const account = wechatRoot && fs.existsSync(wechatRoot) ? findAccount(wechatRoot) : {};
     const accounts = wechatRoot ? contactAccounts(wechatRoot) : [];
     const wechatExePath = processes[0]?.path || findWechatExecutable(discoveryOptions);
@@ -1146,7 +1379,11 @@ function capture(baseDir = __dirname, options = {}) {
       helper_configured: helper.helperConfigured,
       wechat_exe_path: wechatExePath || restartWechatExe,
       process_count: processes.length,
-      wechat_root: wechatRoot ?? ""
+      wechat_root: wechatRoot ?? "",
+      wechat_root_candidates_count: rootDiscovery.candidatesCount,
+      wechat_root_existing_count: rootDiscovery.existingCount,
+      wechat_root_discovery_mode: rootDiscovery.discoveryMode,
+      post_key_wait_ms: wxKeyCapturedAt ? Math.max(0, Date.now() - wxKeyCapturedAt) : 0
     });
 
     if (pendingWxKeyHex) {
@@ -1249,9 +1486,16 @@ function capture(baseDir = __dirname, options = {}) {
       }
       if (wxKeyHex) {
         wxHookKeyCaptured = true;
+        if (!wxKeyCapturedAt) wxKeyCapturedAt = Date.now();
         pendingWxKeyHex = wxKeyHex;
       }
-      return verifyCapturedKey(pendingWxKeyHex, discoveryOptions);
+      const verified = verifyCapturedKey(pendingWxKeyHex, discoveryOptions);
+      if (verified) return verified;
+      if (pendingWxKeyHex && !wechatRoot && !driveScanAttempted) {
+        driveScanAttempted = true;
+        return verifyCapturedKey(pendingWxKeyHex, { ...discoveryOptions, allowDriveScan: true });
+      }
+      return null;
     };
 
     const captureAttempts = options.restartWechat ? [captureFromWxHook] : [captureFromKeyInfo, captureFromMemory, captureFromWxHook];
@@ -1278,28 +1522,48 @@ function capture(baseDir = __dirname, options = {}) {
       }
     }
 
+    if (wxKeyCapturedAt && Date.now() - wxKeyCapturedAt >= postKeyRootTimeoutMs) {
+      break;
+    }
+
     waitForNextPoll(pollStartedAt);
   }
 
   const finalProcesses = runningWeixinProcesses(options);
-  const finalWechatRoot = findWechatRoot({ ...options, weixinProcesses: finalProcesses });
-  if (!finalWechatRoot) {
+  const finalDiscovery = inspectWechatRootDiscovery({ ...options, weixinProcesses: finalProcesses, allowDriveScan: true });
+  const postKeyWaitMs = wxKeyCapturedAt ? Math.max(0, Date.now() - wxKeyCapturedAt) : 0;
+  const discoveryState = {
+    wechat_root_candidates_count: finalDiscovery.candidatesCount,
+    wechat_root_existing_count: finalDiscovery.existingCount,
+    wechat_root_discovery_mode: finalDiscovery.discoveryMode,
+    post_key_wait_ms: postKeyWaitMs
+  };
+  const finalWechatRoot = finalDiscovery.root;
+  const fallbackWechatDir = !finalWechatRoot && finalDiscovery.existingRoot
+    && (fs.existsSync(path.join(finalDiscovery.existingRoot, "all_users", "login"))
+      || fs.existsSync(path.join(finalDiscovery.existingRoot, "db_storage")))
+    ? finalDiscovery.existingRoot
+    : "";
+  if (!finalWechatRoot && !fallbackWechatDir) {
     return block(baseDir, "wechat_root_not_found", "未找到微信数据目录，请确认微信已登录或手动选择 xwechat_files", {
       helperConfigured: helper.helperConfigured,
-      activeTouchDir: options.activeTouchDir
+      activeTouchDir: options.activeTouchDir,
+      state: discoveryState
     });
   }
-  const finalAccount = findAccount(finalWechatRoot);
+  const finalAccount = findAccount(finalWechatRoot || fallbackWechatDir);
   if (!finalAccount.contactDb || !fs.existsSync(finalAccount.contactDb)) {
     return block(baseDir, "contact_db_not_found", "微信数据目录中未找到 contact.db", {
       helperConfigured: helper.helperConfigured,
-      activeTouchDir: options.activeTouchDir
+      activeTouchDir: options.activeTouchDir,
+      state: discoveryState
     });
   }
   if (!finalProcesses.length) {
     return block(baseDir, "weixin_process_not_found", "未找到正在运行的微信主进程", {
       helperConfigured: helper.helperConfigured,
-      activeTouchDir: options.activeTouchDir
+      activeTouchDir: options.activeTouchDir,
+      state: discoveryState
     });
   }
 
@@ -1330,7 +1594,7 @@ function capture(baseDir = __dirname, options = {}) {
   return block(baseDir, "capture_timeout", timeoutMessage, {
     helperConfigured: helper.helperConfigured,
     activeTouchDir: options.activeTouchDir,
-    state: { last_stage: timeoutStage }
+    state: { last_stage: timeoutStage, ...discoveryState }
   });
 }
 
@@ -1474,6 +1738,8 @@ module.exports = {
   findWechatExecutable,
   findWechatExecutableDetails,
   findWechatRoot,
+  inspectWechatRootDiscovery,
+  resolveWindowsDocumentsDir,
   capture,
   captureKeyFromWxKeyDll,
   decryptSqlcipher4Raw,

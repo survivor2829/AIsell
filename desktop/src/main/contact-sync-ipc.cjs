@@ -210,6 +210,10 @@ function executeContactSync(args) {
         wechat_exe_registry_candidate_found: result?.state?.wechat_exe_registry_candidate_found,
         wechat_exe_discovery_mode: result?.state?.wechat_exe_discovery_mode || "",
         wechat_root_configured: Boolean(settings.wechatRoot || result?.state?.wechat_root),
+        wechat_root_candidates_count: Number(result?.state?.wechat_root_candidates_count) || 0,
+        wechat_root_existing_count: Number(result?.state?.wechat_root_existing_count) || 0,
+        wechat_root_discovery_mode: String(result?.state?.wechat_root_discovery_mode || ""),
+        post_key_wait_ms: Number(result?.state?.post_key_wait_ms) || 0,
         identity_nickname_specific: !["", "微信用户"].includes(identity?.nickname || ""),
         identity_avatar_available: Boolean(identity?.avatar_url),
         // Whether the own row was found and what kind of account folder it was (no names or IDs).
