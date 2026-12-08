@@ -185,7 +185,15 @@ const workflowPolicies = Object.freeze({
   workflow_scope_excluded: { classification: "recoverable", attentionScope: "global" },
   workflow_scan_hourly: { classification: "environment", attentionScope: "global" },
   workflow_step_busy: { classification: "environment", attentionScope: "global" },
-  workflow_window_changed: { classification: "blocker", attentionScope: "global" }
+  workflow_window_changed: { classification: "blocker", attentionScope: "global" },
+  touch_binding_signature_mismatch: { classification: "blocker", attentionScope: "task" },
+  touch_task_file_missing: { classification: "blocker", attentionScope: "task" },
+  touch_binding_missing: { classification: "blocker", attentionScope: "task" },
+  touch_paused_not_resumable: { classification: "blocker", attentionScope: "task" },
+  touch_step_exception: { classification: "blocker", attentionScope: "task" },
+  task_state_corrupt: { classification: "blocker", attentionScope: "task" },
+  task_snapshot_changed: { classification: "blocker", attentionScope: "task" },
+  unsupported_task_version: { classification: "blocker", attentionScope: "task" }
 });
 
 const reasonPolicies = new Map(Object.entries(workflowPolicies));

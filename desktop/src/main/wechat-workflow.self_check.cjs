@@ -720,11 +720,11 @@ async function checkLoginWaitRetryRoundAndPreparing() {
     assert.equal((await login.step()).status, "completed");
 
     // Identity skips get one more round once the list is done.
-    plan = { "customer-1": ["identity"], "customer-2": ["identity", "identity"] };
+    plan = { "customer-1": ["identity", "identity"], "customer-2": ["identity", "identity", "identity", "identity"] };
     for (const key of Object.keys(calls)) delete calls[key];
     const retry = run("auto-retry-round");
     const steps = [];
-    for (let i = 0; i < 12 && steps.at(-1)?.status !== "completed"; i++) steps.push(await retry.step());
+    for (let i = 0; i < 16 && steps.at(-1)?.status !== "completed"; i++) steps.push(await retry.step());
     assert.equal(steps.at(-1).status, "completed", JSON.stringify(steps.map((item) => item.status)));
     assert.ok(steps.some((item) => item.result?.autoRetryQueued === 2), "both skipped contacts are queued again");
     const retriedTask = loadTaskState(retry.taskDir);
@@ -3910,6 +3910,7 @@ async function main() {
   await checkUnknownTouchResolution();
   await checkUnknownTouchResolutionRecovery();
   await checkUnknownReasonQualityCounter();
+  await checkReleaseTrainTouchUpgrades();
   const traceRoot = path.join(rootDir, "waiting-diagnostics");
   const traceLogger = require("./diagnostics.cjs").createDiagnosticLogger({ rootDir: traceRoot });
   let waitingForNextStep = true;
@@ -3934,6 +3935,136 @@ async function main() {
   await waitingControl.dispose();
   process.stdout.write("Workflow checks passed: priority, continuation, daily reset, restart, audience, unknown result, pause, expert drafts.\n");
   process.exitCode = 0;
+}
+
+async function checkReleaseTrainTouchUpgrades() {
+  const root = trackedMkdtemp(path.join(os.tmpdir(), "xiaoxi-release-train-"));
+  const touchDir = path.join(root, "touch");
+  const replyDir = path.join(root, "reply");
+  const momentsDir = path.join(root, "moments");
+  fs.mkdirSync(touchDir, { recursive: true });
+  fs.mkdirSync(replyDir, { recursive: true });
+  fs.mkdirSync(momentsDir, { recursive: true });
+  const diagEvents = [];
+  const logger = {
+    event: (module, name, details, meta) => diagEvents.push({ module, name, details, meta }),
+    begin: () => ({ end() {}, fail() {} })
+  };
+
+  let clock = Date.parse("2026-12-08T01:00:00.000Z");
+  const contacts = Array.from({ length: 10 }, (_, idx) => ({
+    id: `rt-${idx + 1}`,
+    name: `客户${idx + 1}`,
+    wechatId: `wx_rt_${idx + 1}`,
+    wechatAccountId: "acct-rt",
+    allowed: true
+  }));
+  fs.writeFileSync(path.join(touchDir, "contacts.json"), JSON.stringify(contacts));
+
+  const sendAttempts = {};
+  let mode = "normal";
+  const touchWorkflow = createTouchWorkflow({
+    dataDir: touchDir,
+    now: () => new Date(clock),
+    random: () => 0,
+    readContacts: () => contacts,
+    autoRetryCheckpointInterval: 4,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "test" } }), release() {} },
+    execute: async ({ contactId }) => {
+      sendAttempts[contactId] = (sendAttempts[contactId] || 0) + 1;
+      if (mode === "checkpoint") {
+        if (contactId === "rt-2" && sendAttempts[contactId] <= 2) {
+          return { ok: false, send_attempted: false, blocked_reason: "search_result_not_opened" };
+        }
+        return { ok: true, state: { real_send_status: "sent_verified" } };
+      }
+      if (contactId === "rt-2" && mode === "pause_second") {
+        return { ok: false, send_attempted: false, blocked_reason: "batch_authorization_missing" };
+      }
+      return { ok: true, state: { real_send_status: "sent_verified" } };
+    }
+  });
+
+  // (a) search_result_not_opened immediate 1-retry + (b) micro-batch checkpoint auto-retry at index 4 without jumping progress backward
+  mode = "checkpoint";
+  const cpPayload = touchWorkflow.prepareWorkflowTask({ script: "您好，想了解您的设备需求。", contactIds: contacts.map((c) => c.id) });
+  const cpRecord = { id: "checkpoint-10", payload: cpPayload };
+  const cpTaskDir = path.join(touchDir, "workflow-tasks", require("node:crypto").createHash("sha256").update(cpRecord.id).digest("hex"));
+  let maxDoneSeen = 0;
+  let checkpointSawRewind = false;
+  let doneAfterCheckpoint = false;
+  for (let i = 0; i < 30; i += 1) {
+    clock += 60_000;
+    const step = await touchWorkflow.runWorkflowStep(cpRecord, { isEnabled: () => true });
+    assert.ok(step.progress.done >= maxDoneSeen, `progress.done must stay monotonic (${step.progress.done} < ${maxDoneSeen})`);
+    maxDoneSeen = step.progress.done;
+    const saved = loadTaskState(cpTaskDir);
+    if (saved.last_auto_retry_checkpoint === 4 && saved.auto_retry_resume_index === 4) checkpointSawRewind = true;
+    if (saved.results[1].status === "sent_verified" && saved.current_index < 10) doneAfterCheckpoint = true;
+    if (step.status === "completed") break;
+  }
+  assert.equal(checkpointSawRewind, true, "micro-batch checkpoint must trigger at index 4 before reaching the end of the 10-contact list");
+  assert.equal(doneAfterCheckpoint, true, "rt-2 must be retried and verified during checkpoint before reaching contact 10");
+  const finalCp = loadTaskState(cpTaskDir);
+  assert.equal(finalCp.status, "completed");
+  for (const contact of contacts) {
+    if (contact.id !== "rt-2") assert.equal(sendAttempts[contact.id], 1, `${contact.id} must only be sent once`);
+  }
+
+  // (c) Silent blocker logs error-level attention + cancel emits task.cancelled + canResume resumes without double-sending
+  mode = "pause_second";
+  for (const k of Object.keys(sendAttempts)) delete sendAttempts[k];
+  const controller = createWechatWorkflowController({
+    rootDir: root,
+    activeTouchDir: touchDir,
+    autoReplyDir: replyDir,
+    momentsDir,
+    now: () => new Date(clock),
+    logger,
+    autoSchedule: false,
+    getAccount: () => "acct-rt",
+    executors: { touch: { ...touchWorkflow, prepareWorkflowTask: (_id, payload) => touchWorkflow.prepareWorkflowTask(payload) } }
+  });
+  await controller.setReplyEnabled(false);
+  const added = await controller.addTask({ type: "touch", payload: { contactIds: contacts.slice(0, 4).map((c) => c.id), script: "您好，想了解您的设备需求。" } });
+  await controller.start();
+  await controller.tick(); // rt-1 sent
+  clock += 60_000;
+  await controller.tick(); // rt-2 hits silent blocker -> needs_attention
+  const localErr = diagEvents.find((e) => e.name === "task.local_attention");
+  assert.ok(localErr, "task.local_attention must be logged");
+  assert.equal(localErr.meta.level, "error", "non-pre-capsuled pause must log at error level to generate a failure capsule");
+  await controller.pause();
+
+  await controller.cancelTask(added.task.id);
+  const cancelEvt = diagEvents.find((e) => e.name === "task.cancelled");
+  assert.ok(cancelEvt, "cancelTask must log task.cancelled");
+  assert.equal(cancelEvt.details.previous_status, "needs_attention");
+  assert.equal(cancelEvt.details.done, 1);
+  assert.equal(cancelEvt.details.total, 4);
+  assert.equal(cancelEvt.details.remaining, 3);
+
+  const cancelledView = controller.status().tasks.find((t) => t.id === added.task.id);
+  assert.equal(cancelledView.status, "cancelled");
+  assert.equal(cancelledView.canResume, true, "cancelled unfinished touch task must expose canResume");
+  assert.equal(cancelledView.canRetry, false, "canRetry remains false so retryAll ignores cancelled tasks");
+  await assert.rejects(() => controller.retryAll(false), /没有可重新加入/);
+
+  mode = "normal";
+  await controller.retryTask(added.task.id, true);
+  assert.equal(controller.status().tasks.find((t) => t.id === added.task.id).status, "pending");
+  await controller.start();
+  for (let i = 0; i < 8 && controller.status().tasks[0].status !== "completed"; i += 1) {
+    clock += 60_000;
+    await controller.tick();
+  }
+  assert.equal(controller.status().tasks[0].status, "completed");
+  assert.equal(sendAttempts["rt-1"], 1, "already sent rt-1 must never be sent twice after resuming cancelled task");
+  assert.equal(sendAttempts["rt-2"], 2, "rt-2 retried once after mode cleared and succeeded");
+  assert.equal(sendAttempts["rt-3"], 1);
+  assert.equal(sendAttempts["rt-4"], 1);
+  await controller.dispose();
+  assert.equal(require("../shared/wechat-failure-policy.cjs").classifyWechatFailureReason("touch_binding_signature_mismatch").known, true);
 }
 
 main().catch((error) => { process.stderr.write(`${error.stack}\n`); process.exitCode = 1; }).finally(() => {

@@ -81,6 +81,14 @@ const PRE_SEND_NO_AUTO_RETRY_REASONS = new Set(["contact_name_not_unique", "cont
   "contact_disabled", "wechat_id_missing", "wechat_account_identity_missing", "wechat_account_ambiguous", "contact_snapshot_changed",
   "powershell_blocked_by_antivirus"]);
 const AUTO_RETRY_PRE_SEND_GIVE_UP_COUNT = 5;
+const DEFAULT_AUTO_RETRY_CHECKPOINT_INTERVAL = 200;
+function eligibleAutoRetryIds(rows, startIndex = 0, endIndex = rows.length) {
+  return (rows || []).slice(startIndex, endIndex).filter((row) => !row?.auto_retried && !row?.poisoned && (
+    (row?.status === "identity_skipped" && AUTO_RETRY_REASONS.has(String(row.skip_record?.reasonCode || "")))
+    || (row?.status === "pre_send_skipped" && nothingSent(row)
+      && !PRE_SEND_NO_AUTO_RETRY_REASONS.has(String(row.skip_record?.reasonCode || "")))))
+    .map((row) => String(row.id));
+}
 // A contact skipped before anything of it went out (every part still pending or not attempted).
 function nothingSent(row) {
   return row?.send_attempted === false && (row.message_parts || []).every((part) => ["pending", "not_attempted"].includes(String(part?.status || "pending")));
@@ -407,6 +415,9 @@ function createTouchWorkflow(options = {}) {
   const sendPointObscuredMaxWaitMs = Number.isFinite(Number(options.sendPointObscuredMaxWaitMs)) && Number(options.sendPointObscuredMaxWaitMs) >= 0
     ? Math.floor(Number(options.sendPointObscuredMaxWaitMs))
     : SEND_POINT_OBSCURED_MAX_WAIT_MS;
+  const autoRetryCheckpointInterval = Number.isInteger(options.autoRetryCheckpointInterval) && options.autoRetryCheckpointInterval >= 0
+    ? options.autoRetryCheckpointInterval
+    : DEFAULT_AUTO_RETRY_CHECKPOINT_INTERVAL;
   const passport = options.passport || null;
   const passportFailureSignatures = new Set();
   // WeChat may still show the Moments page a Moments task left open; contact search only works
@@ -571,7 +582,7 @@ function createTouchWorkflow(options = {}) {
     // During the end-of-list retry round current_index rewinds to the first retried contact; count
     // finished contacts instead, so the progress does not jump back toward zero.
     const progress = () => ({
-      done: task?.auto_retry_round_done && task.status !== "completed"
+      done: (task?.auto_retry_round_done || Number.isSafeInteger(task?.auto_retry_resume_index)) && task.status !== "completed"
         ? (task.results || []).filter((row) => COMPLETED_ROW_STATES.has(row?.status)).length
         : task?.current_index || 0,
       total: task?.total || contacts.length,
@@ -664,18 +675,16 @@ function createTouchWorkflow(options = {}) {
       // A list whose index reached the end may still say "running" (an exit between the two
       // writes): it is finished, and retrySkippedResults only reopens a finished task.
       if (task.current_index >= task.total && task.status === "running") task.status = "completed";
-      const ids = (task.results || []).filter((row) => !row?.poisoned && (
-        (row?.status === "identity_skipped" && AUTO_RETRY_REASONS.has(String(row.skip_record?.reasonCode || "")))
-        || (row?.status === "pre_send_skipped" && nothingSent(row)
-          && !PRE_SEND_NO_AUTO_RETRY_REASONS.has(String(row.skip_record?.reasonCode || "")))))
-        .map((row) => String(row.id));
+      const ids = eligibleAutoRetryIds(task.results || []);
       const nextSendNotBefore = task.next_send_not_before;
       const retriedFrom = new Map((task.results || []).map((row) => [String(row?.id), String(row?.status || "")]));
       const retried = ids.length && new Set(ids).size === ids.length ? retrySkippedResults(task, ids, now().toISOString()) : null;
       task.auto_retry_round_done = true;
+      delete task.auto_retry_resume_index;
       if (!retried?.ok) { persist(); return 0; }
       task = retried.task;
       task.auto_retry_round_done = true;
+      delete task.auto_retry_resume_index;
       task.next_send_not_before = nextSendNotBefore || "";
       delete task.identity_skip_streak;
       delete task.pre_send_skip_streak;
@@ -693,6 +702,58 @@ function createTouchWorkflow(options = {}) {
         diagnostics().event("active_touch", "auto_retry_round", { task_id: id, retried: ids.length }, { level: "info", code: "touch_auto_retry_round" });
       } catch { /* Diagnostics never stop the task. */ }
       return ids.length;
+    };
+    const settleCheckpointProgress = () => {
+      if (!task) return;
+      if (Number.isSafeInteger(task.auto_retry_resume_index)) {
+        while (task.current_index < task.auto_retry_resume_index
+          && COMPLETED_ROW_STATES.has(task.results[task.current_index]?.status)) {
+          task.current_index += 1;
+        }
+        if (task.current_index >= task.auto_retry_resume_index) delete task.auto_retry_resume_index;
+        if (task.current_index >= task.total) {
+          task.status = "completed";
+          task.completed_at ||= now().toISOString();
+        }
+        return;
+      }
+      if (autoRetryCheckpointInterval > 0 && task.status !== "completed" && !task.auto_retry_round_done && task.current_index < task.total) {
+        const lastCheckpoint = Math.max(0, Number(task.last_auto_retry_checkpoint) || 0);
+        if (task.current_index >= lastCheckpoint + autoRetryCheckpointInterval) {
+          const checkpointBoundary = task.current_index;
+          task.last_auto_retry_checkpoint = checkpointBoundary;
+          const ids = eligibleAutoRetryIds(task.results || [], lastCheckpoint, checkpointBoundary);
+          if (ids.length > 0 && new Set(ids).size === ids.length) {
+            const nextSendNotBefore = task.next_send_not_before;
+            const prevStatus = task.status;
+            const retriedFrom = new Map((task.results || []).map((row) => [String(row?.id), String(row?.status || "")]));
+            task.status = "paused";
+            const retried = retrySkippedResults(task, ids, now().toISOString());
+            if (retried?.ok) {
+              task = retried.task;
+              task.last_auto_retry_checkpoint = checkpointBoundary;
+              task.auto_retry_resume_index = checkpointBoundary;
+              task.next_send_not_before = nextSendNotBefore || "";
+              delete task.identity_skip_streak;
+              delete task.pre_send_skip_streak;
+              for (const row of task.results) {
+                if (!ids.includes(String(row.id)) || row.status !== "generated") continue;
+                row.auto_retried = true;
+                row.auto_retry_from = retriedFrom.get(String(row.id)) || "";
+                row.reason = "分段自动再试一次";
+                if (row.search_evidence) delete row.search_evidence.fingerprint;
+              }
+              task.status = "running";
+              task.pause_reason = "";
+              try {
+                diagnostics().event("active_touch", "auto_retry_checkpoint", { task_id: id, checkpoint: task.auto_retry_resume_index, retried: ids.length }, { level: "info", code: "touch_auto_retry_checkpoint" });
+              } catch { /* Diagnostics never stop the task. */ }
+            } else {
+              task.status = prevStatus;
+            }
+          }
+        }
+      }
     };
     // A contact that ends unsent (skipped, needs attention, outcome unknown) becomes one
     // field capsule: the final reason code, the recoveries tried before it, the steps
@@ -717,6 +778,16 @@ function createTouchWorkflow(options = {}) {
           { trace: true, ...(traceId ? { traceId } : {}), level: "error", code: `touch_${kind}_${reason}` });
       } catch { /* Diagnostics never stop the task. */ }
     };
+    const reportWorkflowBlock = (reasonCode, extraDetails = {}) => {
+      try {
+        diagnostics().event("active_touch", "workflow_step_blocked", {
+          task_id: id,
+          current_index: task?.current_index ?? fallback.done,
+          reason_code: reasonCode,
+          ...extraDetails
+        }, { trace: true, level: "error", code: reasonCode });
+      } catch { /* Diagnostics never stop the task. */ }
+    };
     const attention = (error, result, reasonCode = "") => {
       if (task) reportContact("needs_attention", reasonCode || result?.reasonCode || "unspecified", { delivery_status: String(result?.deliveryStatus || "") });
       task.status = "paused";
@@ -729,15 +800,18 @@ function createTouchWorkflow(options = {}) {
         const binding = JSON.parse(fs.readFileSync(bindingFile, "utf8"));
         legacyCopyMode = !binding.copyMode;
         if (binding.taskId !== id || binding.signature !== signature) {
-          return response("needs_attention", { error: "任务内容与已启动的冻结记录不一致，请添加新任务" });
+          reportWorkflowBlock("touch_binding_signature_mismatch", { binding_matches_id: binding.taskId === id });
+          return response("needs_attention", { reasonCode: "touch_binding_signature_mismatch", error: "任务内容与已启动的冻结记录不一致，请添加新任务" });
         }
         if (!fs.existsSync(path.join(taskDir, "touch_task.json"))) {
-          return response("needs_attention", { error: "触达进度文件缺失，无法安全判断已发送范围" });
+          reportWorkflowBlock("touch_task_file_missing");
+          return response("needs_attention", { reasonCode: "touch_task_file_missing", error: "触达进度文件缺失，无法安全判断已发送范围" });
         }
         task = loadWorkflowTask(id);
       } else {
         if (fs.existsSync(path.join(taskDir, "touch_task.json"))) {
-          return response("needs_attention", { error: "触达任务绑定记录缺失，无法安全重建进度" });
+          reportWorkflowBlock("touch_binding_missing");
+          return response("needs_attention", { reasonCode: "touch_binding_missing", error: "触达任务绑定记录缺失，无法安全重建进度" });
         }
         task = createTask(script, contacts, now().toISOString(), {
           executionMode: "real_send",
@@ -749,7 +823,11 @@ function createTouchWorkflow(options = {}) {
         writeJsonAtomic(bindingFile, { taskId: id, signature, copyMode: aiPolish ? 'polish' : 'original' });
         recoveredTaskIds.add(id);
       }
-      if (task.integrity_error) return response("needs_attention", { error: task.pause_reason || "触达任务进度已损坏" });
+      if (task.integrity_error) {
+        const integrityReason = String(task.integrity_error || "task_state_corrupt");
+        reportWorkflowBlock(integrityReason);
+        return response("needs_attention", { reasonCode: integrityReason, error: task.pause_reason || "触达任务进度已损坏" });
+      }
       // Preserve older task snapshots until an explicit edit applies the current
       // partial-delivery skip rule. Never silently swap an in-flight sequence.
       const deliveryMedia = task.results[task.current_index]?.delivery_media;
@@ -769,6 +847,9 @@ function createTouchWorkflow(options = {}) {
         // Step over every finished contact at once: the automatic retry round starts from the
         // first retried contact, possibly hundreds of finished rows before the next one.
         while (task.current_index < task.total && COMPLETED_ROW_STATES.has(task.results[task.current_index]?.status)) task.current_index += 1;
+        if (Number.isSafeInteger(task.auto_retry_resume_index) && task.current_index >= task.auto_retry_resume_index) {
+          delete task.auto_retry_resume_index;
+        }
         if (task.current_index >= task.total) task.status = "completed";
         persist();
         return response(task.status === "completed" ? "completed" : "pending");
@@ -804,7 +885,10 @@ function createTouchWorkflow(options = {}) {
         current = task.results[task.current_index];
       }
       if (task.status === "paused") {
-        if (!resumableFreshEdit(task, multipart) && !canContinueTouchResult(current, multipart)) return response("needs_attention", { error: task.pause_reason || "触达任务需要处理" });
+        if (!resumableFreshEdit(task, multipart) && !canContinueTouchResult(current, multipart)) {
+          reportWorkflowBlock("touch_paused_not_resumable", { current_status: String(current?.status || ""), retry_blocked: current?.retry_blocked === true });
+          return response("needs_attention", { reasonCode: "touch_paused_not_resumable", error: task.pause_reason || "触达任务需要处理" });
+        }
         task.status = "running";
         task.pause_reason = "";
         if (multipart) current.status = "generated";
@@ -841,6 +925,7 @@ function createTouchWorkflow(options = {}) {
         });
         task.current_index += 1;
         if (task.current_index >= task.total) task.status = "completed";
+        else settleCheckpointProgress();
         persist();
         return response(task.status === "completed" ? "completed" : "pending", { result: { deliveryStatus, skipped: true } });
       }
@@ -991,7 +1076,7 @@ function createTouchWorkflow(options = {}) {
           current.updated_at = now().toISOString();
           task.current_index = index + 1;
           if (task.current_index >= task.total) { task.status = "completed"; task.completed_at = now().toISOString(); }
-          else task.next_send_not_before = new Date(now().getTime() + sendDelayMs()).toISOString();
+          else { task.next_send_not_before = new Date(now().getTime() + sendDelayMs()).toISOString(); settleCheckpointProgress(); }
           persist();
           return response(task.status === "completed" ? "completed" : "pending", task.status === "completed"
             ? { result: { deliveryStatus: "sent_verified", contactId: current.id, confirmedBy: "database" } }
@@ -1013,7 +1098,7 @@ function createTouchWorkflow(options = {}) {
         });
         task.current_index = index + 1;
         if (task.current_index >= task.total) { task.status = "completed"; task.completed_at = now().toISOString(); }
-        else task.next_send_not_before = new Date(now().getTime() + sendDelayMs()).toISOString();
+        else { task.next_send_not_before = new Date(now().getTime() + sendDelayMs()).toISOString(); settleCheckpointProgress(); }
         persist();
         return response(task.status === "completed" ? "completed" : "pending", {
           result: { deliveryStatus: "outcome_unknown", skipped: true, reasonCode: "outcome_unknown", assumedSent: true }
@@ -1100,9 +1185,12 @@ function createTouchWorkflow(options = {}) {
         task.current_index = index + 1;
         if (task.current_index >= task.total) { task.status = "completed"; task.completed_at = now().toISOString(); }
         persist();
-        const skipResponse = () => response(task.status === "completed" ? "completed" : "pending", {
-          result: { deliveryStatus, skipped: true, reasonCode, ...(classification ? { classification } : {}) }
-        });
+        const skipResponse = () => {
+          if (task.status !== "completed") { settleCheckpointProgress(); persist(); }
+          return response(task.status === "completed" ? "completed" : "pending", {
+            result: { deliveryStatus, skipped: true, reasonCode, ...(classification ? { classification } : {}) }
+          });
+        };
         // A repeat in the retry round never pauses the run: it is about to finish.
         return repeatSkip ? skipResponse() : earlyFailurePause(count, reasonCode, "", skipResponse, classification);
       };
@@ -1376,6 +1464,8 @@ function createTouchWorkflow(options = {}) {
         if (task.current_index >= task.total) {
           task.status = "completed";
           task.completed_at = now().toISOString();
+        } else {
+          settleCheckpointProgress();
         }
         persist();
         return response(task.status === "completed" ? "completed" : "pending", task.status === "completed"
@@ -1416,7 +1506,7 @@ function createTouchWorkflow(options = {}) {
           persist();
           return attention(current.reason, { deliveryStatus: "not_attempted" }, failureReason);
         }
-        if (reasonCode === "search_result_identity_unverified"
+        if (["search_result_identity_unverified", "search_result_not_opened"].includes(reasonCode)
           && !(fingerprint && fingerprint === previousFingerprint)
           && Math.max(0, Number(current.identity_recovery_attempts) || 0) < IDENTITY_RECOVERY_ATTEMPTS) {
           current.identity_recovery_attempts = Math.max(0, Number(current.identity_recovery_attempts) || 0) + 1;
@@ -1476,9 +1566,12 @@ function createTouchWorkflow(options = {}) {
             rawReading: { diagnostics: current.search_evidence }, expected: { identity: "verified_before_click" },
             ...(/^search-r\d+$/u.test(ruleId) && (searchCaptureBytes || ruleId === 'search-r015') ? { screenshotBytes: searchCaptureBytes } : {})
           });
-          const skipResponse = () => response(task.status === "completed" ? "completed" : "pending", {
-            result: { deliveryStatus, skipped: true, reasonCode }
-          });
+          const skipResponse = () => {
+            if (task.status !== "completed") { settleCheckpointProgress(); persist(); }
+            return response(task.status === "completed" ? "completed" : "pending", {
+              result: { deliveryStatus, skipped: true, reasonCode }
+            });
+          };
           // A repeat in the retry round never pauses the run: it is about to finish.
           return repeatSkip ? skipResponse() : earlyFailurePause(nextStreak, reasonCode, ruleId, skipResponse);
         }
@@ -1611,7 +1704,8 @@ function createTouchWorkflow(options = {}) {
       return unknownSkip(String(result?.blocked_reason || result?.reason || "send_not_verified"));
     } catch (error) {
       recoveredTaskIds.delete(id);
-      return { status: "needs_attention", progress: task ? progress() : fallback, error: String(error?.message || "触达任务读取失败") };
+      reportWorkflowBlock("touch_step_exception", { error_name: String(error?.name || "Error") });
+      return { status: "needs_attention", reasonCode: "touch_step_exception", progress: task ? progress() : fallback, error: String(error?.message || "触达任务读取失败") };
     } finally {
       try {
         if (owner) coordinator.release(owner);
@@ -1623,11 +1717,19 @@ function createTouchWorkflow(options = {}) {
 
   function canRetryWorkflowTask(record, payload) {
     const task = loadWorkflowTask(record.id);
-    const media = task.results[task.current_index]?.delivery_media || payload;
+    const current = task.results[task.current_index];
+    const media = current?.delivery_media || payload;
     const multipart = media ? (Array.isArray(media.imageIds) && media.imageIds.length > 0 || Boolean(media.link)) : undefined;
-    return !task.integrity_error && task.status === "paused"
-      && (COMPLETED_ROW_STATES.has(task.results[task.current_index]?.status)
-        || resumableFreshEdit(task, multipart) || canContinueTouchResult(task.results[task.current_index], multipart));
+    const resumableStatus = task.status === "paused"
+      || (record?.status === "cancelled" && task.status === "running" && task.current_index < task.total);
+    return !task.integrity_error && resumableStatus
+      && (COMPLETED_ROW_STATES.has(current?.status)
+        || resumableFreshEdit(task, multipart) || canContinueTouchResult(current, multipart)
+        || (record?.status === "cancelled" && Boolean(current
+          && ["pending", "generated", "not_attempted"].includes(current.status)
+          && current.retry_blocked === false && current.send_attempted === false
+          && (!Array.isArray(current.message_parts)
+            || current.message_parts.every((part) => ["pending", "not_attempted", "sent_verified"].includes(part?.status))))));
   }
 
   function describeUnknownWorkflowTask(record) {

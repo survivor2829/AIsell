@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ImagePlus, PlayCircle, Plus, ThumbsUp } from "lucide-react";
 import { runDone, taskRuns, weekCount } from "./overview-stats";
 import { atTutorialSpeed } from "./SpeedVideo";
+import type { TouchReportOverview } from "./TouchReportPanel";
 import { DemoPlayer } from "./VideoExamples";
 import "./TouchHero.css";
 
@@ -47,19 +48,42 @@ export function PageHero({ label, title, lead, actions, kpis, video, seconds, co
   </section>;
 }
 
-export function TouchHero({ tasks, contactCount, planned, toggle, onAdd, addDisabled }: {
+export function TouchHero({ tasks, contactCount, planned, toggle, onAdd, addDisabled, reportOverview }: {
   tasks: Loose[]; contactCount: number; planned: number; toggle: ReactNode; onAdd: () => void; addDisabled: boolean;
+  reportOverview?: TouchReportOverview | null;
 }) {
   const numbers = runNumbers(tasks, "touch");
+  const showOutcomes = Boolean(reportOverview && reportOverview.sent > 0);
+  const blockDenominator = reportOverview ? Math.max(1, reportOverview.sent + reportOverview.blocked) : 1;
+  const kpis = showOutcomes && reportOverview
+    ? [
+        { value: numbers.week, unit: "人", label: "本周已触达" },
+        {
+          value: reportOverview.dbAvailable ? reportOverview.feedback : "—",
+          unit: reportOverview.dbAvailable ? `人 (${((reportOverview.feedback / Math.max(1, reportOverview.sent)) * 100).toFixed(1)}%)` : "",
+          label: "客户反馈"
+        },
+        {
+          value: reportOverview.dbAvailable ? reportOverview.inquiry : "—",
+          unit: reportOverview.dbAvailable ? "人" : "",
+          label: "有效询盘"
+        },
+        {
+          value: ((reportOverview.blocked / blockDenominator) * 100).toFixed(1),
+          unit: "%",
+          label: "拉黑率"
+        }
+      ]
+    : [
+        { value: numbers.week, unit: "人", label: "本周已触达" },
+        { value: numbers.today, unit: "人", label: "今天已触达" },
+        { value: contactCount, unit: "位", label: "已同步联系人" },
+        { value: planned, unit: "项", label: "计划中任务" }
+      ];
   return <PageHero compact={ranBefore(tasks, "touch") || planned > 0} label="精准触达" title={<>选好客户，<br /><em>AI 帮你</em>挨个聊</>}
     lead="按你的话术和图片，一个个发给选定的客户，发完自动接着跟进。" video="wechat-touch" seconds={68}
     actions={<><button type="button" className="touch-add" onClick={onAdd} disabled={addDisabled}><Plus size={20} />新建触达任务</button><div className="touch-toggle">{toggle}</div></>}
-    kpis={[
-      { value: numbers.week, unit: "人", label: "本周已触达" },
-      { value: numbers.today, unit: "人", label: "今天已触达" },
-      { value: contactCount, unit: "位", label: "已同步联系人" },
-      { value: planned, unit: "项", label: "计划中任务" }
-    ]} />;
+    kpis={kpis} />;
 }
 
 export function MomentsHero({ tasks, planned, toggle, onAdd, addDisabled }: {

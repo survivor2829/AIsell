@@ -1083,6 +1083,19 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         if (fresh.length) fs.writeFileSync(seenFile, JSON.stringify([...seen, ...fresh.map((row) => `${row.place}:${row.state}:${row.missing || ""}`)].slice(-50)));
       } catch { /* The icon is a convenience; the app runs without it. */ }
     }, 15_000).unref?.();
+    const getWorkflowAccount = () => {
+      try { return String(JSON.parse(fs.readFileSync(path.join(runtime.contactSyncDir, "state.json"), "utf8")).account_name || ""); }
+      catch { return ""; }
+    };
+    const touchReportService = require("./touch-report.cjs").createTouchReportService({
+      activeTouchDir: runtime.activeTouchDir,
+      dataRoot: runtime.rootDir,
+      getAccount: getWorkflowAccount,
+      getTasks: () => workflowController?.status({ reconcile: false })?.tasks || [],
+      readWorkflowTask: (id) => touchTaskController.diagnosticSnapshot(id),
+      getReceipts: () => require("../../rpa/wechat_db/wechat-db.cjs").receiptsForDataRoot(runtime.rootDir),
+      classifyInquiries: (input) => deepSeekClient.classifyTouchInquiries(input)
+    });
     workflowController = registerWechatWorkflowIpc({
       ...runtime,
       logger,
@@ -1097,10 +1110,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       preloadPath: path.join(__dirname, preloadFile),
       rendererPath: path.join(__dirname, `../../${rendererDir}/index.html`),
       spritePlaceFile: path.join(runtime.rootDir, "sprite-place.json"),
-      getAccount: () => {
-        try { return String(JSON.parse(fs.readFileSync(path.join(runtime.contactSyncDir, "state.json"), "utf8")).account_name || ""); }
-        catch { return ""; }
-      },
+      getAccount: getWorkflowAccount,
+      touchReport: touchReportService,
       // Deleting a friend in WeChat is a real WeChat write: shipped where the other real operations are.
       deleteWechatContact: internalRealSend ? require("../../rpa/active_touch/wechat_delete_contact.cjs").deleteWechatContact : undefined,
       readCleanupFriendState: internalRealSend ? (contact) =>

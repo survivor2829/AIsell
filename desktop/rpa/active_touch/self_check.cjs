@@ -3699,6 +3699,7 @@ ${sendMessageSource.slice(sendAddTypeStart, sendAddTypeEnd)}
 
   // Execute only the shared composer-point helper; no window or WeChat operation.
   const imageScript = require("./wechat_image_send.dev.cjs").IMAGE_SEND_SCRIPT;
+  assert.match(imageScript, /\$clipAttempt = 0; \$clipAttempt -lt 5; \$clipAttempt\+\+/, "clipboard_backup must retry transient clipboard locks");
   const composerPointProbe = imageScript.match(/function Get-ComposerInputPoint[\s\S]*?(?=function Normalize-WechatDraftText)/u)[0];
   const composerPointResult = await runPowerShellAsync(`
 ${composerPointProbe}

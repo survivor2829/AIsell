@@ -363,6 +363,12 @@ function registerWechatWorkflowIpc(options) {
   // Contacts a touch found blocked or deleted: list them, take the confirmed ones out of the contact list, or put one back.
   const cleanup = () => require("./touch-cleanup.cjs").createTouchCleanup(options.activeTouchDir);
   handle("unreachable-list", () => cleanup().list());
+  handle("touch-report", (payload) => options.touchReport
+    ? options.touchReport.getReport({ taskId: String(payload?.taskId || ""), refreshDb: payload?.refreshDb !== false, runAi: false })
+    : { ok: false, error: "触达报告服务暂不可用。" });
+  handle("touch-report-analyze", (payload) => options.touchReport
+    ? options.touchReport.getReport({ taskId: String(payload?.taskId || ""), refreshDb: true, runAi: true })
+    : { ok: false, error: "触达报告服务暂不可用。" }, true);
   handle("remove-unreachable", (payload) => {
     const result = cleanup().remove(payload?.entries);
     if (payload?.deleteInWechat !== true) return result;
