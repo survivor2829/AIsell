@@ -558,12 +558,14 @@ trap {
 # Records only: nothing here reads, moves or presses anything for the delete itself.
 # One frame per step, a handful per person: never dropped by the 400 ms throttle meant for screens read in a loop (the
 # confirm frame comes about 450 ms after the menu frame, dev test account 2026-12-03).
-function Save-DeleteFrame([string]$step, $note = @{}, [switch]$Lossless) {
+function Save-DeleteFrame([string]$step, $note = @{}, [switch]$Lossless, [int64]$CaptureWindow = 0) {
   $script:deleteFrame = $null
   if (-not $env:XIAOXI_FLIGHT_DIR -or -not (Get-Command Save-XiaoxiFlightFrame -ErrorAction SilentlyContinue)) { return }
   try {
     $handles = @($mainHwnd) + @(if ($script:baselineReady) { Get-Popups })
-    $rects = @($handles | ForEach-Object { Rect $_ } | Where-Object { ($_.Right - $_.Left) -gt 0 -and ($_.Bottom - $_.Top) -gt 0 })
+    $confirmDiagnostic = $step -eq 'confirm_unread' -or $note.fn -eq 'Read-Confirm'
+    $rects = @(if ($CaptureWindow) { Rect $CaptureWindow } elseif ($confirmDiagnostic -and $Lossless) { $note.rect } else { $handles | ForEach-Object { Rect $_ } }) |
+      Where-Object { ($_.Right - $_.Left) -gt 0 -and ($_.Bottom - $_.Top) -gt 0 }
     if (-not $rects.Count) { return }
     $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
     $l = [Math]::Max($screen.Left, ($rects | ForEach-Object { $_.Left } | Measure-Object -Minimum).Minimum)
@@ -571,8 +573,11 @@ function Save-DeleteFrame([string]$step, $note = @{}, [switch]$Lossless) {
     $r = [Math]::Min($screen.Right, ($rects | ForEach-Object { $_.Right } | Measure-Object -Maximum).Maximum)
     $b = [Math]::Min($screen.Bottom, ($rects | ForEach-Object { $_.Bottom } | Measure-Object -Maximum).Maximum)
     if (($r - $l) -lt 8 -or ($b - $t) -lt 8) { return }
-    $note = @{ phase = $phase; popups = @($handles).Count - 1; at = @([int]$l, [int]$t) } + $note
-    if ($script:lastRead -and -not $note.ContainsKey('read')) { $note.read = $script:lastRead }
+    $note = $note.Clone()
+    $note.phase = [string]$phase
+    $note.popups = $handles.Count - 1
+    $note.at = @([int]$l, [int]$t)
+    if (-not $confirmDiagnostic -and $script:lastRead -and -not $note.ContainsKey('read')) { $note.read = $script:lastRead }
     $bitmap = New-Object System.Drawing.Bitmap ([int]($r - $l)), ([int]($b - $t))
     if ($Lossless) {
       try { if ([XiaoxiScreenPixels]::Copy($bitmap, [int]$l, [int]$t)) { $script:deleteFrame = Save-XiaoxiFlightFrame ("cleanup." + $step) $bitmap $note -Force -Lossless -PassThru } }
@@ -608,7 +613,6 @@ function Find-WrappedConfirmQuestion($lines, [string]$expectedName, $rect) {
     $buttonLabels = @($lines | Where-Object { $_.top -gt $next.bottom } | ForEach-Object { Fold $_.text })
     if (-not ($buttonLabels -contains '删除' -or $buttonLabels -contains '取消删除' -or $buttonLabels -contains '删除取消')) { continue }
     $script:wrappedConfirmCandidate = $script:confirmReadHwnd
-    $script:wrappedConfirmRead = $script:lastRead
     if ($nextFold -notmatch '.+["“”]\?$') { continue }
     if ((Fold ($first.text + $next.text)) -notmatch $quotedQuestion) { continue }
     # Observation only: a fresh popup with a two-line question and its own delete button can be reported even if OCR missed the name.
@@ -619,14 +623,14 @@ function Find-WrappedConfirmQuestion($lines, [string]$expectedName, $rect) {
       # Windows OCR can misread characters or drop a dash in the wrapped name. The second engine must read the complete quoted name exactly.
       if (-not $rect) { continue }
       $firstRead = Read-ConfirmLineText $first $rect
-      if ($firstRead) { $script:confirmShortReads += ,@{ line = [string]$first.text; reading = $firstRead } }
+      if ($firstRead) { $script:confirmShortReadCount++ }
       if ($firstRead -and [double]$firstRead.score -ge 0.8 -and
           (Fold ($firstRead.text + $next.text)) -match $quotedQuestion -and $Matches.contact -ceq $expected) {
         $script:wrappedConfirmExact = $script:confirmReadHwnd
         return $next
       }
       $nextRead = Read-ConfirmLineText $next $rect
-      if ($nextRead) { $script:confirmShortReads += ,@{ line = [string]$next.text; reading = $nextRead } }
+      if ($nextRead) { $script:confirmShortReadCount++ }
       if (-not $nextRead -or [double]$nextRead.score -lt 0.8) { continue }
       $firstText = if ($firstRead -and [double]$firstRead.score -ge 0.8) { @($first.text, $firstRead.text) } else { @($first.text) }
       if (-not ($firstText | Where-Object {
@@ -680,23 +684,23 @@ function Read-Confirm([switch]$Still) {
     $width = $r.Right - $r.Left; $height = $r.Bottom - $r.Top
     $scale = if ($wrappedCommit -and $env:XIAOXI_VDEL_CONFIRM_SCALE -ne "3") { 2 } else { 3 }
     $lines = @(Read-Lines $r.Left $r.Top $width $height $scale | Sort-Object { $_.top })
-    $confirmLinesPrimary = @($lines | Select-Object -First 40 | ForEach-Object { @{ text = [string]$_.text; left = [int]$_.left; top = [int]$_.top; right = [int]$_.right; bottom = [int]$_.bottom } })
-    $confirmLines2x = $null
-    $script:confirmShortReads = @()
+    $confirmLineCount = $lines.Count
+    $confirmLineCount2x = $null
+    $script:confirmShortReadCount = 0
     $recordConfirmMiss = {
       if ($h -ne $mainHwnd) {
         $replayNote = @{
           fn = "Read-Confirm"
-          name = [string]$name
           phase = [string]$phase
           exactConfirmId = [bool]$script:exactConfirmId
           trackSymbolConfirm = [bool]$script:trackSymbolConfirm
           rect = @{ Left = [int]$r.Left; Top = [int]$r.Top; Right = [int]$r.Right; Bottom = [int]$r.Bottom }
-          ocr_lines = $confirmLinesPrimary
+          # Keep the decision and OCR counts; contact names and OCR text stay in memory.
+          ocr_line_count = $confirmLineCount
           result = @{ matched = $false; by = ""; hasButton = $false; hasCancel = $false; symbolConfirmWindow = [bool]$script:symbolConfirmWindow; wrappedConfirmWindow = [bool]$script:wrappedConfirmWindow }
         }
-        if ($null -ne $confirmLines2x) { $replayNote.ocr_lines_2x = $confirmLines2x }
-        if ($script:confirmShortReads.Count) { $replayNote.shortReads = $script:confirmShortReads }
+        if ($null -ne $confirmLineCount2x) { $replayNote.ocr_line_count_2x = $confirmLineCount2x }
+        if ($script:confirmShortReadCount) { $replayNote.short_read_count = $script:confirmShortReadCount }
         $script:lastConfirmReplay = $replayNote
       }
     }
@@ -732,7 +736,7 @@ function Read-Confirm([switch]$Still) {
       elseif ($script:exactConfirmId -and (-not $question -or $script:wrappedConfirmCandidate -eq $h)) {
         $scale = 2
         $lines = @(Read-Lines $r.Left $r.Top $width $height 2 | Sort-Object { $_.top })
-        $confirmLines2x = @($lines | Select-Object -First 40 | ForEach-Object { @{ text = [string]$_.text; left = [int]$_.left; top = [int]$_.top; right = [int]$_.right; bottom = [int]$_.bottom } })
+        $confirmLineCount2x = $lines.Count
         $question = Find-WrappedConfirmQuestion $lines $name $r
         $fromWrappedRead = [bool]$question
       }
@@ -745,7 +749,7 @@ function Read-Confirm([switch]$Still) {
       $hint = $lines | Where-Object { (Fold $_.text) -match '^删除(?:["“”].{1,24}|.{1,24}\?)$' } | Select-Object -First 1
       if ($hint -and @($lines | Where-Object { (Fold $_.text) -eq '删除' -and $_.top -gt $hint.bottom }).Count) {
         $reading = Read-ConfirmLineText $hint $r
-        if ($reading) { $script:confirmShortReads += ,@{ line = [string]$hint.text; reading = $reading } }
+        if ($reading) { $script:confirmShortReadCount++ }
         if ($reading -and [double]$reading.score -ge 0.8 -and (Fold $reading.text) -match $shortQuestion -and
             (Core $Matches.contact) -ceq $coreName) { $question = $hint; $fromShortLineRead = $true }
       }
@@ -1102,9 +1106,9 @@ if ($confirm -and $script:exactConfirmId -and $script:wrappedConfirmCandidate) {
     elseif ($script:wrappedConfirmWindow -and (-not $dialog -or ($dialog.hwnd -eq $script:wrappedConfirmWindow -and -not $dialog.button))) { 'recurred' }
     else { 'inconclusive' }
   if (-not $dialog -and @(Get-Popups) -contains $script:wrappedConfirmCandidate) {
-    $note = @{ confirm_observation = "long_confirmation_unread"; read = $script:wrappedConfirmRead }
+    $note = @{ confirm_observation = "long_confirmation_unread" }
     if ($script:lastConfirmReplay) { $note = $script:lastConfirmReplay + $note }
-    Save-DeleteFrame "confirm_unread" $note -Lossless
+    Save-DeleteFrame "confirm_unread" $note -Lossless -CaptureWindow $script:wrappedConfirmCandidate
     $script:stopFrameSaved = $true
   }
 }
@@ -1115,7 +1119,7 @@ if ($script:trackSymbolConfirm) {
   if ($confirmResult.symbol_confirm -eq 'recurred' -and @(Get-Popups) -contains $script:symbolConfirmWindow) {
     $note = @{ confirm_observation = "symbol_name_unread" }
     if ($script:lastConfirmReplay) { $note = $script:lastConfirmReplay + $note }
-    Save-DeleteFrame "confirm_unread" $note -Lossless
+    Save-DeleteFrame "confirm_unread" $note -Lossless -CaptureWindow $script:symbolConfirmWindow
     $script:stopFrameSaved = $true
   }
 }
