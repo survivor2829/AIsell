@@ -114,12 +114,33 @@ function spriteSafePosition(displays, wechatArea, preferred) {
   return null;
 }
 
+// 小玺 on its own, no card beside it (user 2026-12-07「宠物始终在…放到最右边，不会挡到微信触达」): on a
+// laptop (1920 at 150% = 1280 logical, 1366 at 100%) the 400 px window does not fit right of WeChat's
+// 1120 px and 小玺 used to disappear into the tray, where nobody looked. 小玺 itself is SPRITE_PET.width
+// wide: a window that narrow stands at the bottom-right corner, clear of WeChat, with a short card above
+// its head. The same protected margin as spriteOverlapsWechat. Null when even that does not fit (a
+// screen narrower than about 1280: WeChat fills it, and 小玺 would stand on its send button).
+const SPRITE_COMPACT = Object.freeze({ width: SPRITE_PET.width, height: SPRITE_WINDOW.height });
+function spriteCompactPosition(displays, wechatArea) {
+  for (const display of displays || []) {
+    const area = spriteArea(display?.workArea);
+    const position = { x: area.x + area.width - SPRITE_COMPACT.width - SPRITE_WINDOW.rightGap, y: spriteGround(display) };
+    if (position.x < area.x || position.y < area.y) continue;
+    const wechatRight = area.x + Math.min(area.width, wechatArea.width + SPRITE_WINDOW.rightGap);
+    const wechatBottom = area.y + Math.min(area.height, wechatArea.height + SPRITE_WINDOW.rightGap);
+    if (position.x >= wechatRight || position.y >= wechatBottom) return position;
+  }
+  return null;
+}
+
 module.exports = {
   insideWechatAutomationArea,
   spriteCoversWechat,
   spriteOverlapsWechat,
   spriteFitsOutsideWechat,
   spriteSafePosition,
+  SPRITE_COMPACT,
+  spriteCompactPosition,
   FLOATING_PROGRESS_WINDOW,
   floatingProgressPosition,
   SPRITE_WINDOW,

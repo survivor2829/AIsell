@@ -69,7 +69,8 @@ export function XiaoxiSprite({ workflow, activity, alert }: { workflow: Workflow
   const host = useRef<HTMLDivElement>(null);
   const pet = useRef<ReturnType<typeof createMascotPet> | null>(null);
   // Tucked into a side of the screen (customer feedback 2026-11-12): only a strip shows, so no bubble until it leans out.
-  const [dock, setDock] = useState<{ side: "left" | "right" | null; revealed: boolean }>({ side: null, revealed: false });
+  // compact: a WeChat task on a laptop, 小玺 alone at the bottom-right corner (user 2026-12-07): the card sits above its head.
+  const [dock, setDock] = useState<{ side: "left" | "right" | null; revealed: boolean; compact?: boolean }>({ side: null, revealed: false });
   useEffect(() => {
     const off = api?.onSpriteDock?.(setDock);
     // Restored into its hiding place at launch: ask, since nothing was sent before this page existed.
@@ -186,7 +187,7 @@ export function XiaoxiSprite({ workflow, activity, alert }: { workflow: Workflow
     else pet.current?.click(clientX, clientY);
   };
 
-  return <main className={`floating-shell workflow-floating-shell xiaoxi-shell${dock.side === "left" ? " is-dock-left" : ""}`}>
+  return <main className={`floating-shell workflow-floating-shell xiaoxi-shell${dock.side === "left" ? " is-dock-left" : ""}${dock.compact ? " is-compact" : ""}`}>
     <div className="xiaoxi-roam">
       {/* The work card mounts once and updates in place: keyed by "work", not by its changing text, so it
           no longer pops again on every step (customer complaint 2026-11-24). One-off lines still pop. */}
