@@ -1,6 +1,10 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { spawnSync: nativeSpawnSync } = require("node:child_process");
+const {
+  runPowerShellJsonFixture,
+  runPowerShellSpawnShim,
+  stopPowerShellTestHost
+} = require("./powershell_test_runner.cjs");
 const { MOMENTS_VISUAL_READONLY_POWERSHELL } = require("./moments_visual_probe.dev.cjs");
 const {
   AUTO_REPLY_VISUAL_SCRIPT,
@@ -8,32 +12,11 @@ const {
 } = require("./wechat_auto_reply_visual_driver.dev.cjs");
 
 function spawnSync(command, args, options) {
-  const encodedCommandIndex = command === "powershell.exe" && Array.isArray(args)
-    ? args.indexOf("-EncodedCommand")
-    : -1;
-  if (encodedCommandIndex < 0) return nativeSpawnSync(command, args, options);
-
-  const originalProgram = Buffer.from(String(args[encodedCommandIndex + 1] || ""), "base64").toString("utf16le");
-  // Production function fixtures can exceed Windows' command-line length limit.
-  // Pass their unchanged source over stdin, not a larger base64 argument.
-  const inputArgs = [...args.slice(0, encodedCommandIndex), "-Command",
-    "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Invoke-Expression ([Console]::In.ReadToEnd())"];
-  return nativeSpawnSync(command, inputArgs, { ...options, input: originalProgram, windowsHide: true });
+  return runPowerShellSpawnShim(command, args, options);
 }
 
 function runPowerShellJson(program) {
-  const encoded = Buffer.from(program, "utf16le").toString("base64");
-  const result = spawnSync("powershell.exe", [
-    "-NoLogo",
-    "-NoProfile",
-    "-NonInteractive",
-    "-ExecutionPolicy",
-    "Bypass",
-    "-EncodedCommand",
-    encoded
-  ], { encoding: "utf8", windowsHide: true });
-  assert.equal(result.status, 0, String(result.stderr || result.stdout || "PowerShell fixture failed"));
-  return JSON.parse(String(result.stdout || "").trim());
+  return runPowerShellJsonFixture(program);
 }
 
 async function main() {
@@ -63,7 +46,7 @@ assert.match(AUTO_REPLY_VISUAL_SCRIPT, /if \(\$script:AutoReplyVisualExactConver
 const strictHeaderFunctionsStart = AUTO_REPLY_VISUAL_SCRIPT.indexOf("function Normalize-AutoReplyVisualText");
 const strictHeaderFunctionsEnd = AUTO_REPLY_VISUAL_SCRIPT.indexOf("function Scale-AutoReplyVisualMetric", strictHeaderFunctionsStart);
 assert.ok(strictHeaderFunctionsStart >= 0 && strictHeaderFunctionsEnd > strictHeaderFunctionsStart);
-const strictHeaderResults = runPowerShellJson(`
+const strictHeaderResults = await runPowerShellJson(`
 $script:AutoReplyVisualExactConversationMatch = $true
 ${AUTO_REPLY_VISUAL_SCRIPT.slice(strictHeaderFunctionsStart, strictHeaderFunctionsEnd)}
 $allowed = @("张总")
@@ -85,7 +68,7 @@ assert.deepEqual(strictHeaderResults.map((result) => ({
   { ok: false, reason: "conversation_title_unresolved", conversation: "", conversationEvidence: "", messageDriven: true, strictConversationVerified: false },
   { ok: false, reason: "conversation_title_mismatch", conversation: "", conversationEvidence: "", messageDriven: true, strictConversationVerified: false }
 ]);
-const headerRecovery = runPowerShellJson(`
+const headerRecovery = await runPowerShellJson(`
 $ErrorActionPreference = "Stop"
 ${AUTO_REPLY_VISUAL_SCRIPT.slice(strictHeaderFunctionsStart, AUTO_REPLY_VISUAL_SCRIPT.indexOf('$mode = [Environment]::GetEnvironmentVariable("XIAOXI_AUTO_REPLY_MODE")'))}
 $script:AutoReplyVisualExactConversationMatch = $true
@@ -282,7 +265,7 @@ $exact = Resolve-AutoReplyVisualSidebarConversation "A1ZZ" $allowed
   exactOk = [bool]$exact.ok
 } | ConvertTo-Json -Compress
 `;
-const similarContactProbe = spawnSync("powershell.exe", [
+const similarContactProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(similarContactProgram, "utf16le").toString("base64")
@@ -320,7 +303,7 @@ const sidebarProgram = `${sidebarFunction}
   wide150 = Get-AutoReplyVisualSidebarRight 1320 144
   oversized100 = Get-AutoReplyVisualSidebarRight 1400 96
 } | ConvertTo-Json -Compress`;
-const sidebarProbe = spawnSync("powershell.exe", [
+const sidebarProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(sidebarProgram, "utf16le").toString("base64")
@@ -390,7 +373,7 @@ $plainFrame = New-RoleFrame
   rightOutgoingFallback = Get-AutoReplyVisualMessageRole $plainFrame (New-RoleLine 700 300 285 22) $sidebar @{ left = 688; top = 292; width = 309; height = 38 }
 } | ConvertTo-Json -Compress
 `;
-const roleProbe = spawnSync("powershell.exe", [
+const roleProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(roleProgram, "utf16le").toString("base64")
@@ -474,7 +457,7 @@ $physicalDetected = Get-AutoReplyVisualChatBottom $physicalFrame 375.0
   excludesComposerDraft = [bool](430 -gt [double]$detected.bottom)
 } | ConvertTo-Json -Compress
 `;
-const chatBoundaryProbe = spawnSync("powershell.exe", [
+const chatBoundaryProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(chatBoundaryProgram, "utf16le").toString("base64")
@@ -569,7 +552,7 @@ $recoveredRead = $script:AutoReplyVisualMessageRead
   incomingBatchCount = [int]$recoveredRead.incomingBatchCount
 } | ConvertTo-Json -Compress
 `;
-const latestEvidenceProbe = spawnSync("powershell.exe", [
+const latestEvidenceProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(latestEvidenceProgram, "utf16le").toString("base64")
@@ -627,7 +610,7 @@ $separateBlocks = @(Get-AutoReplyVisualMessageBlocks $frame @(
   separateLatest = [string]$separateBlocks[-1].compact
 } | ConvertTo-Json -Compress
 `;
-const messageAggregationProbe = spawnSync("powershell.exe", [
+const messageAggregationProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(messageAggregationProgram, "utf16le").toString("base64")
@@ -658,7 +641,7 @@ function Get-AutoReplyVisualLatestMessageEvidence($frame, $lines, [double]$sideb
 }
 Get-AutoReplyVisualLatestIncoming @{} @() "fragment" 375.0 | ConvertTo-Json -Compress
 `;
-const unknownIncomingProbe = spawnSync("powershell.exe", [
+const unknownIncomingProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(unknownIncomingProgram, "utf16le").toString("base64")
@@ -717,7 +700,7 @@ function Test-UnreadAtScale([double]$scale) {
   dpi144 = Test-UnreadAtScale 1.2
 } | ConvertTo-Json -Compress
 `;
-const unreadProbe = spawnSync("powershell.exe", [
+const unreadProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(unreadProgram, "utf16le").toString("base64")
@@ -738,7 +721,7 @@ ${normalizationFunction}
   empty = (Normalize-AutoReplyVisualText " ` + "`t" + ` ")
 } | ConvertTo-Json -Compress
 `;
-const normalizationProbe = spawnSync("powershell.exe", [
+const normalizationProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(normalizationProgram, "utf16le").toString("base64")
@@ -775,7 +758,7 @@ $script:AutoReplyVisualExactConversationMatch = $false
   strictExact = [bool]$strictExact.ok
 } | ConvertTo-Json -Compress
 `;
-const conversationMatchProbe = spawnSync("powershell.exe", [
+const conversationMatchProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(conversationMatchProgram, "utf16le").toString("base64")
@@ -810,7 +793,7 @@ $partialShort = $shortPrefix + [char]28165 + [char]27905 + [char]22791
   refinedPartialRejected = (Resolve-AutoReplyVisualRefinedBubbleText $wrongShort $partialShort) -ceq $wrongShort
 } | ConvertTo-Json -Compress
 `;
-const messageTextProbe = spawnSync("powershell.exe", [
+const messageTextProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(messageTextProgram, "utf16le").toString("base64")
@@ -825,7 +808,7 @@ assert.deepEqual(JSON.parse(messageTextProbe.stdout.trim().split(/\r?\n/u).filte
 });
 
 const parserCommand = "$source=[Console]::In.ReadToEnd(); $tokens=$null; $errors=$null; [void][System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors); if($errors.Count){$errors | ForEach-Object {$_.ToString()}; exit 1}";
-const syntaxProbe = spawnSync("powershell.exe", ["-NoProfile", "-Command", parserCommand], {
+const syntaxProbe = await spawnSync("powershell.exe", ["-NoProfile", "-Command", parserCommand], {
   input: AUTO_REPLY_VISUAL_SCRIPT,
   encoding: "utf8"
 });
@@ -860,7 +843,7 @@ $changedSecond = [pscustomobject]@{ hasMessage = $true; latestRole = "user"; mes
   changedEvidence = [bool](Test-AutoReplyVisualStableIncomingEvidence $sameFirst $changedSecond)
 } | ConvertTo-Json -Compress
 `;
-const stableIncomingProbe = spawnSync("powershell.exe", [
+const stableIncomingProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(stableIncomingProgram, "utf16le").toString("base64")
@@ -885,7 +868,7 @@ ${stableIncomingFunction}
   invalidBinding = [bool](Test-AutoReplyVisualBoundIncomingEvidence "${driftedRuntime}" "${changedStableSignature}" "bad" "${stableSignature}" 1)
 } | ConvertTo-Json -Compress
 `;
-const boundIncomingProbe = spawnSync("powershell.exe", [
+const boundIncomingProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(boundIncomingProgram, "utf16le").toString("base64")
@@ -912,7 +895,7 @@ ${stableIncomingFunction}
   missingPreview = [bool](Test-AutoReplyVisualCurrentMessageTransition "" "${previewAfterTransition}" "${messageBeforeTransition}" "${messageAfterTransition}")
 } | ConvertTo-Json -Compress
 `;
-const currentTransitionProbe = spawnSync("powershell.exe", [
+const currentTransitionProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(currentTransitionProgram, "utf16le").toString("base64")
@@ -992,7 +975,7 @@ $draftBoth = Resolve-AutoReplyVisualCurrentTransition "${previewBeforeTransition
   draftBothReason = [string]$draftBoth.reason
 } | ConvertTo-Json -Compress
 `;
-const atomicTransitionProbe = spawnSync("powershell.exe", [
+const atomicTransitionProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(atomicTransitionProgram, "utf16le").toString("base64")
@@ -1034,7 +1017,7 @@ $result = Resolve-AutoReplyVisualCurrentTransition "${previewBeforeTransition}" 
   hasAdvance = [bool]($result.baselineAdvance -ne $null -or $result.messageBaselineAdvance -ne $null)
 } | ConvertTo-Json -Compress
 `;
-const outgoingSettlingProbe = spawnSync("powershell.exe", [
+const outgoingSettlingProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(outgoingSettlingProgram, "utf16le").toString("base64")
@@ -1073,7 +1056,7 @@ $secondFrame = [pscustomobject]@{
   mismatchStabilizesWithSecondFrame = [bool](Test-AutoReplyVisualStableIncomingEvidence $mismatch $secondFrame)
 } | ConvertTo-Json -Compress
 `;
-const mismatchedStableProbe = spawnSync("powershell.exe", [
+const mismatchedStableProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-EncodedCommand",
   Buffer.from(mismatchedStableProgram, "utf16le").toString("base64")
@@ -1978,7 +1961,7 @@ assert.equal(captureFallbackCalls[3].XIAOXI_FORCE_SCREEN_CAPTURE, "");
 const startupBoundaryCalls = [];
 const unreadSelectionStart = AUTO_REPLY_VISUAL_SCRIPT.indexOf("  $candidates = New-Object System.Collections.Generic.List[object]");
 const unreadSelectionEnd = AUTO_REPLY_VISUAL_SCRIPT.indexOf("  # An unread dot", unreadSelectionStart);
-const startupUnreadSelection = runPowerShellJson(`
+const startupUnreadSelection = await runPowerShellJson(`
 $mode = "prime_confirm"
 $rows = @(
   [pscustomobject]@{ conversation="UnreadCustomer"; unread=$true; draft=$false; preview="待回复问题"; signature="${"a".repeat(64)}" },
@@ -2437,7 +2420,7 @@ const observePowerShell = AUTO_REPLY_VISUAL_SCRIPT.slice(
 assert.match(observePowerShell, /no_unread_message/u);
 assert.doesNotMatch(observePowerShell, /Open-AutoReplyVisualConversation|New-AutoReplyVisualScreenFrame|SetCursorPos|mouse_event/u,
   "observe must exit before any click or foreground screenshot");
-const observeBadgeFixture = runPowerShellJson(`
+const observeBadgeFixture = await runPowerShellJson(`
 function Write-AutoReplyVisualResult($value) { $value | ConvertTo-Json -Compress; exit }
 function Get-AutoReplyVisualUnreadBadges { return @(@{ unread = $true }) }
 $mode = "observe"
@@ -2446,7 +2429,7 @@ $process = @{ Id = 141 }; $hWnd = [IntPtr]142
 ${observePowerShell}
 `);
 assert.equal(observeBadgeFixture.reason, "no_unread_message", "an unread badge outside the allowlist must not trigger a foreground scan");
-const allowedBadgeFixture = runPowerShellJson(`
+const allowedBadgeFixture = await runPowerShellJson(`
 function Write-AutoReplyVisualResult($value) { $value | ConvertTo-Json -Compress; exit }
 $mode = "observe"; $rows = @(@{ unread = $true; draft = $false })
 $currentConversation = @{ active = $false }; $currentMessage = $null
@@ -2460,7 +2443,7 @@ const frameFunction = AUTO_REPLY_VISUAL_SCRIPT.slice(
   AUTO_REPLY_VISUAL_SCRIPT.indexOf("function Get-AutoReplyVisualFrame"),
   AUTO_REPLY_VISUAL_SCRIPT.indexOf("function Test-AutoReplyVisualPointOwned")
 );
-const observeFrame = runPowerShellJson(`
+const observeFrame = await runPowerShellJson(`
 Add-Type -TypeDefinition 'public static class Win32WechatMomentsVisualReadOnly { public static bool IsWindowVisible(System.IntPtr h) { return true; } public static bool IsIconic(System.IntPtr h) { return false; } }'
 function New-AutoReplyVisualPrintWindowFrame { return @{ ok = $false; reason = "visual_capture_failed" } }
 function New-AutoReplyVisualScreenFrame { return @{ ok = $true; captureMethod = "foreground_screen" } }
@@ -2476,7 +2459,7 @@ const minimizedGuard = AUTO_REPLY_VISUAL_SCRIPT.slice(
   AUTO_REPLY_VISUAL_SCRIPT.indexOf("$process = $resolvedWindow.process"),
   AUTO_REPLY_VISUAL_SCRIPT.indexOf("$nativeWindowRect = New-Object Win32WechatAutoReplyVisual+RECT")
 );
-const minimizedObservation = runPowerShellJson(`
+const minimizedObservation = await runPowerShellJson(`
 # The class that really declares IsIconic (the guard used to call it on Win32WechatAutoReplyVisual, which
 # has none, so a minimized window was never caught; dev PC 2026-11-22).
 Add-Type -TypeDefinition 'public static class Win32WechatMomentsVisualReadOnly { public static bool IsIconic(System.IntPtr h) { return true; } }'
@@ -2542,7 +2525,7 @@ assert.match(AUTO_REPLY_VISUAL_SCRIPT, /function Test-AutoReplyVisualHeaderBlock
   const pick = (name) => AUTO_REPLY_VISUAL_SCRIPT.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}\\n`, "u"))?.[0] || "";
   const functions = ["Normalize-AutoReplyVisualText", "Get-AutoReplyVisualEditDistance", "Test-AutoReplyVisualTitleClearlyDifferent"].map(pick);
   assert.ok(functions.every(Boolean), "title comparison functions are present");
-  const verdict = runPowerShellJson(`${functions.join("\n")}
+  const verdict = await runPowerShellJson(`${functions.join("\n")}
 @{
   oneGlyph = Test-AutoReplyVisualTitleClearlyDifferent "城月生" "城胜"
   sameName = Test-AutoReplyVisualTitleClearlyDifferent "城胜" "城胜"
@@ -2553,10 +2536,12 @@ assert.match(AUTO_REPLY_VISUAL_SCRIPT, /function Test-AutoReplyVisualHeaderBlock
   assert.match(AUTO_REPLY_VISUAL_SCRIPT, /-not \(Test-AutoReplyVisualTitleClearlyDifferent \(\[string\]\$header\.conversation\) \$unreadSender\)\) \{\s*\$header = @\{ ok = \$false; state = "unresolved"/u);
 }
 
+stopPowerShellTestHost();
 console.log("wechat auto-reply visual driver self-check passed");
 }
 
 main().catch((error) => {
+  stopPowerShellTestHost();
   console.error(error);
   process.exitCode = 1;
 });

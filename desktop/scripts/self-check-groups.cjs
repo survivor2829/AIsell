@@ -1,5 +1,6 @@
 const checks = [
   "scripts/run-self-checks.self_check.cjs",
+  "scripts/affected-checks.self_check.cjs",
   "scripts/release-sop.self_check.cjs",
   "scripts/handoff-scope.self_check.cjs",
   "scripts/minify-app-source.self_check.cjs",
@@ -208,14 +209,37 @@ const exclusivePatterns = [
   /^scripts\/(?:update-helper\.|component-update-selftest\.|product-detail-download\.electron\.)/,
   /^scripts\/(?:artifact-retention|build-renderer|dev-electron|build-product-detail-sidecar|build-content-engine-sidecar|product-detail-release-runtime|content-engine-release-runtime|remotion-packaging|installer-release|customer-edition|internal-release|development-launcher)\.self_check\.cjs$/
 ];
-const isExclusive = check => exclusivePatterns.some(pattern => pattern.test(check));
+// Pure in-memory JS unit tests under rpa/ (zero child_process, PowerShell, Win32,
+// Electron, clipboard, or OS-clock mutations) may run safely in the parallel pool.
+const parallelSafeRpaChecks = new Set([
+  "rpa/active_touch/file_helper_send.self_check.cjs",
+  "rpa/active_touch/moments_action.self_check.cjs",
+  "rpa/active_touch/moments_action_cli.self_check.cjs",
+  "rpa/active_touch/moments_action_driver.self_check.cjs",
+  "rpa/active_touch/moments_comment_readback_proof.self_check.cjs",
+  "rpa/active_touch/moments_dry_run_cli.self_check.cjs",
+  "rpa/active_touch/session_title_rebind.self_check.cjs",
+  "rpa/active_touch/vision_rescue.self_check.cjs",
+  "rpa/active_touch/wechat_auto_reply_driver.self_check.cjs",
+  "rpa/active_touch/wechat_chat_edge.self_check.cjs",
+  "rpa/active_touch/wechat_clipboard.self_check.cjs",
+  "rpa/active_touch/wechat_delivery_notice.self_check.cjs",
+  "rpa/active_touch/wechat_search_42.self_check.cjs",
+  "rpa/active_touch/wechat_search_capture_chain.self_check.cjs",
+  "rpa/active_touch/wechat_window_layout.self_check.cjs",
+  "rpa/active_touch/wechat_window_visual.self_check.cjs",
+  "rpa/active_touch/worker_antivirus_block.self_check.cjs",
+  "rpa/wechat_db/self_check.cjs"
+]);
+const isExclusive = check => !parallelSafeRpaChecks.has(check) && exclusivePatterns.some(pattern => pattern.test(check));
 
-const groupNames = Object.freeze(["core", "moments-visual", "reply-visual", "rpa", "runtime"]);
+const groupNames = Object.freeze(["core", "core-touch", "moments-visual", "reply-visual", "rpa", "runtime"]);
 function groupFor(check) {
   if (check === "rpa/active_touch/moments_visual.self_check.cjs") return "moments-visual";
   if (/^rpa\/active_touch\/wechat_auto_reply_visual_(?:driver|send)\.self_check\.cjs$/.test(check)) return "reply-visual";
   if (check.startsWith("rpa/")) return "rpa";
-  if (check.startsWith("scripts/") && !/\/(?:run-self-checks|artifact-retention|wechat-failure-policy-review|analyze-diagnostics)/.test(check)) return "runtime";
+  if (check.startsWith("scripts/") && !/\/(?:run-self-checks|affected-checks|artifact-retention|wechat-failure-policy-review|analyze-diagnostics)/.test(check)) return "runtime";
+  if (/^src\/main\/(?:touch-message-sequence|wechat-workflow|touch-task-ipc|touch-report|failure-capsule)\.self_check\.cjs$/.test(check)) return "core-touch";
   return "core";
 }
 const groups = Object.fromEntries(groupNames.map(name => [name, Object.freeze(checks.filter(check => groupFor(check) === name))]));
@@ -224,5 +248,11 @@ function checksForGroup(name) {
   if (!Object.hasOwn(groups, name)) throw Error("Unknown self-check group: " + name);
   return groups[name];
 }
-const requiredCiJobs = Object.freeze([...groupNames.map(name => "source-" + name), "source-and-renderer", "service-and-content"]);
+const requiredCiJobs = Object.freeze([
+  ...groupNames.map(name => "source-" + name),
+  "source-and-renderer",
+  "service-and-content",
+  "service-gateway-maintenance",
+  "service-content-engine"
+]);
 module.exports = { checks, groups, checksForGroup, isExclusive, requiredCiJobs };

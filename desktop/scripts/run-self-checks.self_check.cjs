@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { checks, concurrencyFor, isExclusive, runPool, runScheduled, checkResult, checkEnvironment, groups, checksForGroup } = require("./run-self-checks.cjs");
 
 async function main() {
-  assert.deepEqual(Object.keys(groups), ["core", "moments-visual", "reply-visual", "rpa", "runtime"]);
+  assert.deepEqual(Object.keys(groups), ["core", "core-touch", "moments-visual", "reply-visual", "rpa", "runtime"]);
   const assigned = Object.keys(groups).flatMap(checksForGroup);
   assert.deepEqual([...assigned].sort(), [...checks].sort(), "every active check executes exactly once across CI groups");
   assert.equal(new Set(assigned).size, checks.length);

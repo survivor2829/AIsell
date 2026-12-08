@@ -1,24 +1,22 @@
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
+const {
+  runPowerShellFixture,
+  runPowerShellSpawnShim,
+  stopPowerShellTestHost
+} = require("./powershell_test_runner.cjs");
 const {
   WECHAT_VISUAL_AUTO_REPLY_POWERSHELL,
   createVisualAutoReplySender,
   sanitizeVisualSendReceipt
 } = require("./wechat_auto_reply_visual_send.dev.cjs");
 
-function runPowerShellProgram(program, name) {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-visual-send-self-check-"));
-  const scriptFile = path.join(tempDir, name + ".ps1");
-  try {
-    fs.writeFileSync(scriptFile, "\uFEFF" + program, "utf8");
-    return spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptFile], { encoding: "utf8" });
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
+function spawnSync(command, args, options) {
+  return runPowerShellSpawnShim(command, args, options);
+}
+
+function runPowerShellProgram(program, _name) {
+  return runPowerShellFixture(program);
 }
 
 assert.match(WECHAT_VISUAL_AUTO_REPLY_POWERSHELL, /GetWindowThreadProcessId\(\$hWnd, \[ref\]\$actualPid\)[\s\S]*\[int\]\$actualPid -ne \$expectedPid[\s\S]*@\("Weixin", "WeChat"\) -notcontains \$process\.ProcessName/u);
@@ -93,8 +91,10 @@ assert.match(WECHAT_VISUAL_AUTO_REPLY_POWERSHELL, /\$sendAttempted = \$true[\s\S
 assert.match(WECHAT_VISUAL_AUTO_REPLY_POWERSHELL, /draft_consumed_same_header/u);
 assert.match(createVisualAutoReplySender.toString(), /catch \{[\s\S]*visual_send_outcome_unknown[\s\S]*sendAttempted: true/u, "a rejected final send phase must be fenced as possibly clicked");
 
+(async () => {
+try {
 const parserCommand = "[Console]::InputEncoding=[Text.Encoding]::UTF8; $source=[Console]::In.ReadToEnd(); $tokens=$null; $errors=$null; [void][System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors); if($errors.Count){$errors | ForEach-Object {$_.ToString()}; exit 1}";
-const syntaxProbe = spawnSync("powershell.exe", ["-NoProfile", "-Command", parserCommand], {
+const syntaxProbe = await spawnSync("powershell.exe", ["-NoProfile", "-Command", parserCommand], {
   input: WECHAT_VISUAL_AUTO_REPLY_POWERSHELL,
   encoding: "utf8"
 });
@@ -151,7 +151,7 @@ foreach ($case in $cases) {
 }
 $results | ConvertTo-Json -Compress -Depth 5
 `;
-const receiptProbe = runPowerShellProgram(receiptProgram, "send-receipt");
+const receiptProbe = await runPowerShellProgram(receiptProgram, "send-receipt");
 assert.equal(receiptProbe.status, 0, receiptProbe.stderr || receiptProbe.stdout);
 const receipts = JSON.parse(receiptProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1));
 assert.equal(receipts.immediate.ok, true, "empty consumed draft must confirm before an OCR delay can invalidate the input lease");
@@ -194,15 +194,7 @@ ${WECHAT_VISUAL_AUTO_REPLY_POWERSHELL.slice(evidenceStart, evidenceEnd)}
   assistant = Get-VisualSendIncomingEvidenceSignature "bubble-ocr" "assistant" 96.0
 } | ConvertTo-Json -Compress
 `;
-const evidenceTemp = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-visual-send-evidence-"));
-const evidenceFile = path.join(evidenceTemp, "evidence.ps1");
-let evidenceProbe;
-try {
-  fs.writeFileSync(evidenceFile, "\uFEFF" + evidenceProgram, "utf8");
-  evidenceProbe = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", evidenceFile], { encoding: "utf8" });
-} finally {
-  fs.rmSync(evidenceTemp, { recursive: true, force: true });
-}
+const evidenceProbe = await runPowerShellProgram(evidenceProgram, "evidence");
 assert.equal(evidenceProbe.status, 0, evidenceProbe.stderr || evidenceProbe.stdout);
 const evidenceResult = JSON.parse(evidenceProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1));
 assert.equal(evidenceResult.user96, createHash("sha256").update("visual-message-semantic-v1\nbubble-ocr\nuser", "utf8").digest("hex"));
@@ -223,7 +215,7 @@ $ocrDrift = "1諏子,您汶条消患我没太看B.月臼,方便冉说一下体�
   unrelated = (Get-VisualSendReplyMatchEvidence "这是另一条完全不同的历史回复内容并且不应被误认成刚才发送的消息" $expected)
 } | ConvertTo-Json -Compress -Depth 5
 `;
-const receiptMatchProbe = runPowerShellProgram(receiptMatchProgram, "receipt-ocr-drift");
+const receiptMatchProbe = await runPowerShellProgram(receiptMatchProgram, "receipt-ocr-drift");
 assert.equal(receiptMatchProbe.status, 0, receiptMatchProbe.stderr || receiptMatchProbe.stdout);
 const receiptMatches = JSON.parse(receiptMatchProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1));
 assert.equal(receiptMatches.exact.ok, true);
@@ -242,7 +234,7 @@ $frame = @{ width = 1000; height = 1000; stride = 4000; bytes = (New-Object byte
 $bottom = Get-VisualSendChatBottom $frame 300.0 1.0
 @{ bottom = $bottom; bubbleAt68PercentEligible = (680.0 -le $bottom) } | ConvertTo-Json -Compress
 `;
-const chatBottomProbe = runPowerShellProgram(chatBottomProgram, "chat-bottom-fallback");
+const chatBottomProbe = await runPowerShellProgram(chatBottomProgram, "chat-bottom-fallback");
 assert.equal(chatBottomProbe.status, 0, chatBottomProbe.stderr || chatBottomProbe.stdout);
 const chatBottomResult = JSON.parse(chatBottomProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1));
 assert.equal(chatBottomResult.bottom, 740);
@@ -255,7 +247,7 @@ ${WECHAT_VISUAL_AUTO_REPLY_POWERSHELL.slice(normalizeStart, lockStart)}
   unrelated = Test-VisualSendConversationMatch ("A" + [char]27979 + [char]35797 + [char]23458 + [char]25143) ("B" + [char]27979 + [char]35797 + [char]23458 + [char]25143)
 } | ConvertTo-Json -Compress
 `;
-const conversationMatchProbe = runPowerShellProgram(conversationMatchProgram, "conversation-match");
+const conversationMatchProbe = await runPowerShellProgram(conversationMatchProgram, "conversation-match");
 assert.equal(conversationMatchProbe.status, 0, conversationMatchProbe.stderr || conversationMatchProbe.stdout);
 assert.deepEqual(JSON.parse(conversationMatchProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1)), {
   drift: true,
@@ -283,7 +275,7 @@ $strictExact = Resolve-VisualSendAllowedConversation "A1ZZ"
   strictExactOk = [bool]$strictExact.ok
 } | ConvertTo-Json -Compress
 `;
-const uniqueConversationProbe = runPowerShellProgram(uniqueConversationProgram, "unique-conversation");
+const uniqueConversationProbe = await runPowerShellProgram(uniqueConversationProgram, "unique-conversation");
 assert.equal(uniqueConversationProbe.status, 0, uniqueConversationProbe.stderr || uniqueConversationProbe.stdout);
 assert.deepEqual(JSON.parse(uniqueConversationProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1)), {
   ambiguous: true,
@@ -338,7 +330,7 @@ $script:headerCase = "failed"; $failed = Test-VisualSendConversation $frame
   failed = $failed.state
 } | ConvertTo-Json -Compress
 `;
-const conversationStateProbe = runPowerShellProgram(conversationStateProgram, "conversation-state");
+const conversationStateProbe = await runPowerShellProgram(conversationStateProgram, "conversation-state");
 assert.equal(conversationStateProbe.status, 0, conversationStateProbe.stderr || conversationStateProbe.stdout);
 assert.deepEqual(JSON.parse(conversationStateProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1)), {
   ambiguous: "unresolved",
@@ -371,7 +363,7 @@ $draft = [pscustomobject]@{ text = "[草稿]你好"; bounds = @{ left = 80.0; to
   ambiguous = Test-VisualSendSelectedSidebarPreview $frame @($name, $name, $matching) 300.0 1.0
 } | ConvertTo-Json -Compress
 `;
-const previewHelperProbe = runPowerShellProgram(previewHelperProgram, "preview-helper");
+const previewHelperProbe = await runPowerShellProgram(previewHelperProgram, "preview-helper");
 assert.equal(previewHelperProbe.status, 0, previewHelperProbe.stderr || previewHelperProbe.stdout);
 assert.deepEqual(JSON.parse(previewHelperProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1)), {
   ambiguous: false,
@@ -445,15 +437,7 @@ $matchedHeader = Get-VisualSendConversationBinding $frame 300.0 96.0
   matchedHeaderProof = $matchedHeader.proof
 } | ConvertTo-Json -Compress
 `;
-const selectedRowTemp = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-visual-send-self-check-"));
-const selectedRowFile = path.join(selectedRowTemp, "selected-row.ps1");
-fs.writeFileSync(selectedRowFile, "\uFEFF" + selectedRowProgram, "utf8");
-let selectedRowProbe;
-try {
-  selectedRowProbe = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", selectedRowFile], { encoding: "utf8" });
-} finally {
-  fs.rmSync(selectedRowTemp, { recursive: true, force: true });
-}
+const selectedRowProbe = await runPowerShellProgram(selectedRowProgram, "selected-row");
 assert.equal(selectedRowProbe.status, 0, selectedRowProbe.stderr || selectedRowProbe.stdout);
 assert.deepEqual(JSON.parse(selectedRowProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1)), {
   ambiguousExpected: false,
@@ -476,7 +460,7 @@ const sidebarProgram = `${sidebarFunction}
   wide125 = Get-VisualSendSidebarRight 1100 120
   wide150 = Get-VisualSendSidebarRight 1320 144
 } | ConvertTo-Json -Compress`;
-const sidebarProbe = runPowerShellProgram(sidebarProgram, "sidebar");
+const sidebarProbe = await runPowerShellProgram(sidebarProgram, "sidebar");
 assert.equal(sidebarProbe.status, 0, sidebarProbe.stderr || sidebarProbe.stdout);
 assert.deepEqual(JSON.parse(sidebarProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1)), {
   narrow100: 297,
@@ -545,7 +529,7 @@ $fallback = Get-VisualSendChatBottom $noDividerFrame 150.0
   excludesComposerDraft = [bool](249 -gt $detected)
 } | ConvertTo-Json -Compress
 `;
-const chatProbe = runPowerShellProgram(chatProgram, "chat");
+const chatProbe = await runPowerShellProgram(chatProgram, "chat");
 assert.equal(chatProbe.status, 0, chatProbe.stderr || chatProbe.stdout);
 const chatResult = JSON.parse(chatProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1));
 assert.equal(chatResult.detected, 246);
@@ -621,7 +605,7 @@ $historyNonGreenLines = @(
   historicalSameLatestNonGreen = Test-VisualSendOutgoingLineEvidence $historyNonGreenFrame $historyNonGreenLines "target" $sidebar
 } | ConvertTo-Json -Compress
 `;
-const greenRoleProbe = runPowerShellProgram(greenRoleProgram, "green-role");
+const greenRoleProbe = await runPowerShellProgram(greenRoleProgram, "green-role");
 assert.equal(greenRoleProbe.status, 0, greenRoleProbe.stderr || greenRoleProbe.stdout);
 assert.deepEqual(JSON.parse(greenRoleProbe.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-1)), {
   bottomShortBubble: true,
@@ -657,7 +641,7 @@ const sender = createVisualAutoReplySender({
   }
 });
 
-(async () => {
+{
   let beforeSendCalled = false;
   const transitions = [];
   const result = await sender({
@@ -907,7 +891,12 @@ const sender = createVisualAutoReplySender({
   assert.match(WECHAT_VISUAL_AUTO_REPLY_POWERSHELL, /\$liveIncomingVerified = \[string\]\$liveIncoming\.state -ceq "matched" -or\s*\(\$incomingConfirmedByRecords -and \[string\]\$liveIncoming\.state -ceq "ocr_unresolved"\)/u);
   assert.match(WECHAT_VISUAL_AUTO_REPLY_POWERSHELL, /\$incomingConfirmedByRecords = \[Environment\]::GetEnvironmentVariable\("XIAOXI_VISUAL_SEND_INCOMING_CONFIRMED"\) -eq "1"/u);
   console.log("wechat auto-reply visual send self-check passed");
+}
+} finally {
+  stopPowerShellTestHost();
+}
 })().catch((error) => {
+  stopPowerShellTestHost();
   console.error(error);
   process.exitCode = 1;
 });
