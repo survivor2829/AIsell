@@ -362,20 +362,21 @@ function responseOutputMetrics(payload) {
 const { API_BALANCE_MESSAGE, creditMessage, supplierBalanceRefused } = require("./provider-balance.cjs");
 
 async function responseError(response) {
-  if (response.status === 401 || response.status === 403) return new DeepSeekApiError("API_KEY_INVALID", "DeepSeek API Key 无效或已失效，请检查后重新填写。");
+  const withStatus = (err) => Object.assign(err, { httpStatus: response.status });
+  if (response.status === 401 || response.status === 403) return withStatus(new DeepSeekApiError("API_KEY_INVALID", "DeepSeek API Key 无效或已失效，请检查后重新填写。"));
   if (response.status === 402) {
     // The company gateway answers 402 credit_exhausted when this customer's 算力 is used up.
     let body = null;
     try { body = await response.json(); } catch {}
-    return new DeepSeekApiError("AI_BALANCE_INSUFFICIENT", body?.error === "credit_exhausted" ? creditMessage(body) : API_BALANCE_MESSAGE);
+    return withStatus(new DeepSeekApiError("AI_BALANCE_INSUFFICIENT", body?.error === "credit_exhausted" ? creditMessage(body) : API_BALANCE_MESSAGE));
   }
-  if (response.status === 408) return new DeepSeekApiError("AI_REQUEST_TIMEOUT", "DeepSeek 请求超时，请稍后重试。");
-  if (response.status === 429) return new DeepSeekApiError("AI_RATE_LIMITED", "DeepSeek 请求过于频繁，请稍后再试。");
-  if (response.status >= 500) return new DeepSeekApiError("AI_REQUEST_FAILED", "DeepSeek 服务暂时不可用，请稍后重试。");
+  if (response.status === 408) return withStatus(new DeepSeekApiError("AI_REQUEST_TIMEOUT", "DeepSeek 请求超时，请稍后重试。"));
+  if (response.status === 429) return withStatus(new DeepSeekApiError("AI_RATE_LIMITED", "DeepSeek 请求过于频繁，请稍后再试。"));
+  if (response.status >= 500) return withStatus(new DeepSeekApiError("AI_REQUEST_FAILED", "DeepSeek 服务暂时不可用，请稍后重试。"));
   let text = "";
   try { text = JSON.stringify(await response.json()).toLowerCase(); } catch {}
-  if (supplierBalanceRefused(text)) return new DeepSeekApiError("AI_BALANCE_INSUFFICIENT", API_BALANCE_MESSAGE);
-  return new DeepSeekApiError("AI_REQUEST_REJECTED", "DeepSeek 拒绝了本次请求，请检查模型和请求配置。");
+  if (supplierBalanceRefused(text)) return withStatus(new DeepSeekApiError("AI_BALANCE_INSUFFICIENT", API_BALANCE_MESSAGE));
+  return withStatus(new DeepSeekApiError("AI_REQUEST_REJECTED", "DeepSeek 拒绝了本次请求，请检查模型和请求配置。"));
 }
 
 function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetch, requestTimeoutMs = REQUEST_TIMEOUT_MS } = {}) {
@@ -460,20 +461,29 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
         return payload;
       } catch (error) {
         if (error?.name === "AbortError") throw error;
-        throw new DeepSeekApiError("AI_RESPONSE_INVALID", "DeepSeek 返回的数据无法解析，请稍后重试。");
+        throw Object.assign(new DeepSeekApiError("AI_RESPONSE_INVALID", "DeepSeek 返回的数据无法解析，请稍后重试。"), { httpStatus: response.status });
       }
     } catch (error) {
+      const diagMeta = (err) => ({
+        ok: false,
+        code: err.code,
+        http_status: Number.isFinite(Number(err?.httpStatus)) ? Number(err.httpStatus) : 0,
+        provider_mode: useGateway ? "gateway" : "direct",
+        billing_kind: String(billingFeature || "wechat"),
+        error_cause_code: String(error?.cause?.code || err?.code || error?.name || "").toLowerCase().replace(/[^a-z0-9_.:-]/g, "").slice(0, 64),
+        outcome_unknown: Boolean(err?.outcomeUnknown)
+      });
       if (error instanceof DeepSeekApiError) {
-        operation.end({ ok: false, error }, { ok: false, code: error.code });
+        operation.end({ ok: false, error, ...diagMeta(error) }, diagMeta(error));
         throw error;
       }
       if (error?.name === "AbortError") {
         const failure = new DeepSeekApiError("AI_REQUEST_TIMEOUT", "DeepSeek 请求超时，请检查网络后重试。");
-        operation.end({ ok: false, error: failure }, { ok: false, code: failure.code });
+        operation.end({ ok: false, error: failure, ...diagMeta(failure) }, diagMeta(failure));
         throw failure;
       }
       const failure = new DeepSeekApiError("AI_NETWORK_ERROR", "无法连接 DeepSeek，请检查网络后重试。");
-      operation.end({ ok: false, error: failure }, { ok: false, code: failure.code });
+      operation.end({ ok: false, error: failure, ...diagMeta(failure) }, diagMeta(failure));
       throw failure;
     } finally {
       clearTimeout(timer);

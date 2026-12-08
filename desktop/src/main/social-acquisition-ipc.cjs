@@ -3,6 +3,7 @@ const { createSocialAcquisition } = require("./social-acquisition.cjs");
 const { DRIVERS } = require("./social-acquire-drivers.cjs");
 
 const { reportSocialFailure } = require("./social-publish-ipc.cjs");
+const { reportFeatureOutcome } = require("./feature-outcome.cjs");
 
 function registerSocialAcquisitionIpc({ ipcMain, dialog, shell, dataDir, accounts, getMainWindow, logger, evidenceDir, options = {} }) {
   let acquisition; let initializationError;
@@ -10,7 +11,9 @@ function registerSocialAcquisitionIpc({ ipcMain, dialog, shell, dataDir, account
     if (!accounts) throw Object.assign(new Error("accounts unavailable"), { code: "ACQUIRE_ACCOUNTS_UNAVAILABLE" });
     acquisition = createSocialAcquisition({ dataDir, accounts,
       // Failed or unknown actions reach the failure report like 一键分发's (user 2026-11-25: no silent failures).
-      onFailure: (failure) => reportSocialFailure({ logger, evidenceDir }, "social_acquisition", failure), ...options,
+      onFailure: (failure) => reportSocialFailure({ logger, evidenceDir }, "social_acquisition", failure),
+      onSuccess: (info) => reportFeatureOutcome(logger, { module: "social_acquisition", taskKind: info?.kind === "actions" ? "social_acquisition_action" : "social_acquisition", status: "succeeded", done: info?.done }),
+      ...options,
       onChange: (state) => { const window = getMainWindow(); if (window && !window.isDestroyed()) window.webContents.send("social-acquisition:update", state); } });
   } catch (error) { initializationError = { ok: false, code: error.code || "ACQUIRE_UNAVAILABLE", error: error.code === "ACQUIRE_STATE_INVALID" ? error.message : "关键词获客暂时无法打开，请重新打开软件。" }; }
   const id = (payload) => String(payload?.id || "");

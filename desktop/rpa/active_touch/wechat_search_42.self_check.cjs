@@ -256,3 +256,158 @@ console.log("WeChat 4.2 search popup self-check passed");
     ["测试", "王总", "Tom", "李[强]", "[重要]张总", "[VIP]客户甲"], "only real WeChat emoji codes are left out; remark tags stay");
   console.log("echo row, namesake guard and name cleaning passed");
 }
+
+// Empirical 1.4.0 search field regressions (passports 587676e9, 02441731, 1909651e, 86331f7f).
+{
+  const { firstLocalRowFallback } = require("./wechat_search_result_resolver.cjs");
+  const withCenter = (item) => ({ ...item, x: Math.round((item.left + item.right) / 2), y: Math.round((item.top + item.bottom) / 2) });
+  // 1. 587676e9: DPI=192, avatar glyph '氐@col=49' glued onto truncated long name with trailing '一' ('…').
+  const p587 = {
+    captureSource: "popup",
+    ocrOk: true,
+    popupDpi: 192,
+    popupBounds: { left: 110, top: 126, right: 846, bottom: 514 },
+    cropBounds: { left: 110, top: 126, right: 846, bottom: 514 },
+    uiaCandidates: [],
+    visualCandidates: [
+      withCenter({
+        text: "联 系 人",
+        left: 182, top: 165, right: 254, bottom: 188,
+        words: [
+          { text: "联", left: 182, top: 165, right: 206, bottom: 188 },
+          { text: "系", left: 206, top: 165, right: 230, bottom: 188 },
+          { text: "人", left: 231, top: 165, right: 254, bottom: 188 }
+        ]
+      }),
+      withCenter({
+        text: "氐 康 诚 ， 智 慧 城 市 北 京 重 点 ， 声 讯 一",
+        left: 208, top: 252, right: 681, bottom: 285,
+        words: [
+          { text: "氐", left: 208, top: 252, right: 238, bottom: 285 },
+          { text: "康", left: 270, top: 257, right: 298, bottom: 285 },
+          { text: "诚", left: 298, top: 257, right: 326, bottom: 285 },
+          { text: "，", left: 330, top: 262, right: 342, bottom: 285 },
+          { text: "智", left: 355, top: 257, right: 382, bottom: 285 },
+          { text: "慧", left: 383, top: 257, right: 410, bottom: 285 },
+          { text: "城", left: 410, top: 257, right: 438, bottom: 285 },
+          { text: "市", left: 439, top: 257, right: 466, bottom: 285 },
+          { text: "北", left: 466, top: 257, right: 494, bottom: 285 },
+          { text: "京", left: 495, top: 257, right: 522, bottom: 285 },
+          { text: "重", left: 522, top: 257, right: 550, bottom: 285 },
+          { text: "点", left: 551, top: 257, right: 578, bottom: 285 },
+          { text: "，", left: 582, top: 262, right: 594, bottom: 285 },
+          { text: "声", left: 607, top: 257, right: 634, bottom: 285 },
+          { text: "讯", left: 634, top: 257, right: 662, bottom: 285 },
+          { text: "一", left: 664, top: 262, right: 681, bottom: 285 }
+        ]
+      })
+    ]
+  };
+  const r587 = resolveWechatSearchResultObservation(p587, {
+    query: "康诚，智慧城市北京重点，声讯电子", expectedName: "康诚，智慧城市北京重点，声讯电子", queryType: "name_fallback"
+  });
+  assert.equal(r587.status, "selected");
+  assert.equal(r587.mode, "name_prefix_visual");
+
+  // 2. 02441731: Contacts section with web search + avatar-glued 1-char Han misread ('江原' vs '江厦').
+  const p024 = {
+    captureSource: "popup",
+    ocrOk: true,
+    popupDpi: 120,
+    popupBounds: { left: 69, top: 80, right: 529, bottom: 323 },
+    cropBounds: { left: 69, top: 80, right: 529, bottom: 323 },
+    uiaCandidates: [],
+    visualCandidates: [
+      withCenter({
+        text: "联 系 人",
+        left: 114, top: 104, right: 159, bottom: 118,
+        words: [{ text: "联系人", left: 114, top: 104, right: 159, bottom: 118 }]
+      }),
+      withCenter({
+        text: "画 江 原 机 电 韦 总 （ 洗 地 机 ）",
+        left: 116, top: 160, right: 350, bottom: 181,
+        words: [
+          { text: "画", left: 116, top: 160, right: 138, bottom: 181 },
+          { text: "江原机电韦总（洗地机）", left: 169, top: 162, right: 350, bottom: 180 }
+        ]
+      }),
+      withCenter({
+        text: "八 搜 索 网 络 结 果",
+        left: 114, top: 224, right: 236, bottom: 238,
+        words: [
+          { text: "八", left: 114, top: 224, right: 128, bottom: 238 },
+          { text: "搜索", left: 146, top: 224, right: 176, bottom: 238 },
+          { text: "网络", left: 176, top: 224, right: 206, bottom: 238 },
+          { text: "结果", left: 206, top: 224, right: 236, bottom: 238 }
+        ]
+      })
+    ]
+  };
+  const r024 = resolveWechatSearchResultObservation(p024, {
+    query: "江厦机电韦总（洗地机）", expectedName: "江厦机电韦总（洗地机）", queryType: "name_fallback"
+  });
+  assert.equal(r024.status, "selected");
+  assert.equal(r024.mode, "exact_name_contact_section_visual");
+
+  // 3. 1909651e: dash read as '一' + single Han radical split ('斌' -> '文武') in Contacts section.
+  const p190 = {
+    captureSource: "popup",
+    ocrOk: true,
+    popupDpi: 192,
+    popupBounds: { left: 110, top: 126, right: 846, bottom: 514 },
+    cropBounds: { left: 110, top: 126, right: 846, bottom: 514 },
+    uiaCandidates: [],
+    visualCandidates: [
+      withCenter({ text: "联 系 人", left: 182, top: 165, right: 254, bottom: 188, words: [{ text: "联系人", left: 182, top: 165, right: 254, bottom: 188 }] }),
+      withCenter({ text: "丹 东 用 友 软 件 一 郭 永 文 武", left: 270, top: 257, right: 558, bottom: 285, words: [{ text: "丹东用友软件一郭永文武", left: 270, top: 257, right: 558, bottom: 285 }] }),
+      withCenter({ text: "八 搜 索 网 络 结 果", left: 184, top: 356, right: 378, bottom: 380, words: [{ text: "八", left: 184, top: 356, right: 200, bottom: 380 }, { text: "搜索", left: 234, top: 356, right: 280, bottom: 380 }, { text: "网络", left: 280, top: 356, right: 330, bottom: 380 }, { text: "结果", left: 330, top: 356, right: 378, bottom: 380 }] })
+    ]
+  };
+  const r190 = resolveWechatSearchResultObservation(p190, {
+    query: "丹东用友软件---郭永斌", expectedName: "丹东用友软件---郭永斌", queryType: "name_fallback"
+  });
+  assert.equal(r190.status, "selected");
+  assert.equal(r190.mode, "exact_name_contact_section_visual");
+
+  // 4. 86331f7f: symbol name whose row glues avatar glyph '一@col=36' above 群聊.
+  const p863 = {
+    captureSource: "popup",
+    ocrOk: true,
+    popupDpi: 120,
+    popupBounds: { left: 69, top: 80, right: 529, bottom: 523 },
+    cropBounds: { left: 69, top: 80, right: 529, bottom: 523 },
+    uiaCandidates: [],
+    visualCandidates: [
+      withCenter({
+        text: "一 *o 囗",
+        left: 114, top: 163, right: 230, bottom: 180,
+        words: [
+          { text: "一", left: 114, top: 163, right: 126, bottom: 177 },
+          { text: "*o", left: 171, top: 163, right: 196, bottom: 177 },
+          { text: "囗", left: 221, top: 163, right: 230, bottom: 177 }
+        ]
+      }),
+      withCenter({ text: "群 聊", left: 114, top: 225, right: 143, bottom: 238, words: [{ text: "群聊", left: 114, top: 225, right: 143, bottom: 238 }] })
+    ]
+  };
+  const r863Strict = resolveWechatSearchResultObservation(p863, { query: "ༀོༀོ", expectedName: "ༀོༀོ", queryType: "name_fallback" });
+  const r863Fb = firstLocalRowFallback(p863, { query: "ༀོༀོ", expectedName: "ༀོༀོ", queryType: "name_fallback" }, r863Strict, "wechat_id_empty");
+  assert.equal(r863Fb?.status, "selected");
+  assert.equal(r863Fb?.mode, "name_first_local_row");
+  assert.ok(r863Fb.candidate.y < 225, "selects contact row above 群聊");
+
+  // 5. Negative safety guards: digits, Latin, short names, and short trailing-'一' prefixes MUST stay rejected.
+  const negDigit = structuredClone(p024);
+  negDigit.visualCandidates[1] = withCenter({ text: "北 京 王 总 18600001", left: 169, top: 162, right: 350, bottom: 180, words: [{ text: "北京王总18600001", left: 169, top: 162, right: 350, bottom: 180 }] });
+  assert.equal(resolveWechatSearchResultObservation(negDigit, { query: "北京王总18600002", expectedName: "北京王总18600002", queryType: "name_fallback" }).rule_id, "search-r015");
+  const negLatin = structuredClone(p024);
+  negLatin.visualCandidates[1] = withCenter({ text: "丹 东 用 友 软 件 A 郭 永 斌", left: 169, top: 162, right: 350, bottom: 180, words: [{ text: "丹东用友软件A郭永斌", left: 169, top: 162, right: 350, bottom: 180 }] });
+  assert.equal(resolveWechatSearchResultObservation(negLatin, { query: "丹东用友软件B郭永斌", expectedName: "丹东用友软件B郭永斌", queryType: "name_fallback" }).rule_id, "search-r015");
+  const negShort = structuredClone(p024);
+  negShort.visualCandidates[1] = withCenter({ text: "张 三", left: 169, top: 162, right: 220, bottom: 180, words: [{ text: "张三", left: 169, top: 162, right: 220, bottom: 180 }] });
+  assert.equal(resolveWechatSearchResultObservation(negShort, { query: "张四", expectedName: "张四", queryType: "name_fallback" }).rule_id, "search-r015");
+  const negShortPrefix = structuredClone(p587);
+  negShortPrefix.visualCandidates[1] = withCenter({ text: "康 诚 智 慧 城 市 一", left: 270, top: 257, right: 450, bottom: 285, words: [{ text: "康诚智慧城市一", left: 270, top: 257, right: 450, bottom: 285 }] });
+  assert.equal(resolveWechatSearchResultObservation(negShortPrefix, { query: "康诚智慧城市北京重点", expectedName: "康诚智慧城市北京重点", queryType: "name_fallback" }).status, "not_found");
+  console.log("1.4.0 empirical search regressions + strict digit/Latin/short-prefix guards passed");
+}

@@ -7,11 +7,15 @@ import { NicknameGate } from "./NicknameDialog";
 import "./feedback-center.css";
 
 // Each page's logs are kept under a module name; the feedback carries the page and the logs of its module.
-const PAGE_MODULES: Record<string, string> = {
+export const PAGE_MODULES: Record<string, string> = {
   touch: "active_touch", reply: "auto_reply", moments: "moments", "contact-sync": "contact_sync", workflow: "wechat_workflow",
-  workspace: "content_engine", "ai-video": "content_engine", "product-video": "content_engine", finished: "content_engine",
-  publish: "social_publish", "product-detail": "product_detail"
+  workspace: "content_engine", "ai-video": "content_engine", "product-video": "product_video", finished: "content_engine",
+  materials: "content_engine", production: "content_engine",
+  publish: "social_publish", nurture: "social_nurture", accounts: "social_accounts", "phone-matrix": "phone_matrix",
+  "product-detail": "product_detail", operations: "operations",
+  "business-geo": "geo_publish", "business-keyword": "social_acquisition", "business-map": "map_acquisition"
 };
+export const GENERAL_PAGES = new Set(["overview", "agent", "expert", "guide", "diagnostics", "account-admin"]);
 const CATEGORIES: [string, string][] = [["problem", "遇到问题"], ["suggestion", "功能建议"], ["experience", "体验吐槽"]];
 type Draft = { id: string; text: string; category: string; includeDiagnostics: boolean; visibility: "public" | "private"; context: FeedbackContext | null; images?: string[] };
 
@@ -33,7 +37,8 @@ function FeedbackQuickInner({ page, pageTitle, onClose, onOpenCenter }: { page: 
     if (!api) { setError("当前版本未连接反馈功能，请重新打开软件后重试。"); return; }
     void api.status().then((result) => {
       if (!result.ok || !result.data) throw new Error(result.error || "读取反馈草稿失败");
-      const context = { module: PAGE_MODULES[page] || page, page, label: pageTitle };
+      const module = Object.hasOwn(PAGE_MODULES, page) ? PAGE_MODULES[page] : GENERAL_PAGES.has(page) ? "" : page;
+      const context = { module, page, label: pageTitle };
       setDraft({ ...(result.data.draft as Draft), context });
       setTimeout(() => textRef.current?.focus(), 0);
     }).catch((reason) => setError(String(reason?.message || reason)));

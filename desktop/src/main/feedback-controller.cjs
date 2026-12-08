@@ -6,6 +6,7 @@ const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { createTransport } = require("./cloud-transport.cjs");
 const { token, UUID } = require("../shared/cloud-contract.cjs");
 const { reportEntry } = require("../shared/cloud-report.cjs");
+const { RELATED_MODULES } = require("./failure-capsule.cjs");
 
 const CATEGORIES = new Set(["problem", "suggestion", "experience"]);
 const STATUSES = new Set(["pending", "in_progress", "resolved"]);
@@ -45,7 +46,7 @@ function cleanContext(value) {
   if (!value || typeof value !== "object") return null;
   const module = token(value.module), taskId = token(value.taskId), page = token(value.page);
   // `page` is the screen the feedback came from (the 吐槽 button on every page); `module` picks its logs.
-  return module || taskId ? { module, taskId, ...(page ? { page } : {}) } : null;
+  return module || taskId || page ? { module, taskId, ...(page ? { page } : {}) } : null;
 }
 function cleanImages(value) {
   const images = Array.isArray(value) ? value : [];
@@ -235,8 +236,11 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
       .filter(entry => clock() - Date.parse(entry.ts) >= 0 && clock() - Date.parse(entry.ts) < 86400000) : [];
     const all = input.includeDiagnostics ? [...evidence, ...(logger?.readRecent?.(200) || [])]
       .sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)) : [];
+    const relatedModuleSet = input.context?.module
+      ? new Set([input.context.module, ...((Object.hasOwn(RELATED_MODULES, input.context.module) ? RELATED_MODULES[input.context.module] : []) || [])])
+      : null;
     const failures = all.filter((entry) => ["warn", "error", "fatal"].includes(entry.level)
-      && (!input.context?.module || entry.module === input.context.module));
+      && (!relatedModuleSet || relatedModuleSet.has(entry.module)));
     const relatedTraces = new Set(failures.map(entry => entry.trace_id).filter(Boolean));
     // Empty scans can still explain a slow or missed reply. Keep a bounded
     // sample from the latest reply run; reportEntry still strips private data.
@@ -247,8 +251,8 @@ function createFeedbackController({ rootDir, config, version, buildId, logger, s
     const recentScans = scanEvents.filter(entry => entry.trace_id === scanEvents[0]?.trace_id).slice(0, 6);
     const related = all.filter(entry => failures.includes(entry)
       || (entry.level === "info" && relatedTraces.has(entry.trace_id)));
-    const priority = evidence.filter(entry => !input.context?.module
-      || input.context.module === 'wechat_adapter' || relatedTraces.has(entry.trace_id)).slice(0, 8);
+    const priority = evidence.filter(entry => !relatedModuleSet
+      || relatedModuleSet.has('wechat_adapter') || relatedTraces.has(entry.trace_id)).slice(0, 8);
     const selected = new Set([...priority, ...recentScans,
       ...related.filter(entry => !recentScans.includes(entry) && !priority.includes(entry)).slice(0, 20 - recentScans.length - priority.length)]);
     const installId = currentInstallId();

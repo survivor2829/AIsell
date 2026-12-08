@@ -57,7 +57,7 @@ ${detector}
 {
   const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wechat-window-parse-")), "normalize.ps1");
-  fs.writeFileSync(file, NORMALIZE_WECHAT_WINDOW_SCRIPT, "utf8");
+  fs.writeFileSync(file, "\uFEFF" + NORMALIZE_WECHAT_WINDOW_SCRIPT, "utf8");
   const parsed = runPowerShell("$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:XIAOXI_PARSE_FILE, [ref]$null, [ref]$errors); @{ ok = $true; errors = @($errors | ForEach-Object { '{0}: {1}' -f $_.Extent.StartLineNumber, $_.Message }) } | ConvertTo-Json -Compress",
     { XIAOXI_PARSE_FILE: file }, { ensure: false, timeout: 60_000 });
   fs.rmSync(path.dirname(file), { recursive: true, force: true });

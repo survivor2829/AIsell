@@ -56,11 +56,13 @@ const noticesOf = (text, job = {}) => {
 // The page as it was when a publish stopped or could not be confirmed: what a diagnosis needs and a message cannot hold.
 // A page that no longer answers does not hold the failure back: after 8 seconds it goes without a picture.
 async function pageEvidence(page, step, job) {
-  const evidence = { step, pageUrl: "", screenshot: "", notices: [] };
+  const { collectSocialPageProbe } = require("./social-page-probe.cjs");
+  const evidence = { step, pageUrl: "", screenshot: "", notices: [], domProbe: null };
   const look = (async () => {
     evidence.pageUrl = String(await page.url()).replace(/[?#].*$/, "");
     evidence.notices = noticesOf(await shownText(page), job);
     evidence.screenshot = (await page.send("Page.captureScreenshot", { format: "png" }))?.data || "";
+    evidence.domProbe = await collectSocialPageProbe(page, { module: "geo_publish", platform: job?.platform || "", step });
   })().catch(() => { /* A closed page leaves the failure without a picture. */ });
   let timer;
   await Promise.race([look, new Promise((resolve) => { timer = setTimeout(resolve, 8000); })]);

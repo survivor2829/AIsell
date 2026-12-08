@@ -131,7 +131,7 @@ def validate_report(body):
             for key in INPUT_METRICS:
                 if type(details.get(key)) is int and 0 <= details[key] <= 9007199254740991:
                     row["details"][key] = details[key]
-            for key in ("receipt_stage", "receipt_code", "receipt_draft_read_stage", "state", "status", "phase", "reason_code", "error_code", "stage", "wx_hook_stage", "wx_hook_error_code", "blocked_reason", "action", "task_kind", "reason", "send_status", "verification_mode", "input_read_reason", "exception_code", "wechat_version", "parent_trace_code", "service_kind", "rollback_code", "failure_code"):
+            for key in ("receipt_stage", "receipt_code", "receipt_draft_read_stage", "state", "status", "phase", "reason_code", "error_code", "stage", "wx_hook_stage", "wx_hook_error_code", "blocked_reason", "action", "task_kind", "scenario", "outcome", "reason", "send_status", "verification_mode", "input_read_reason", "exception_code", "wechat_version", "parent_trace_code", "service_kind", "rollback_code", "failure_code"):
                 if safe_token(details.get(key)):
                     row["details"][key] = details[key]
             for key in ("receipt_conversation_verified", "receipt_draft_read_ok", "receipt_draft_consumed", "receipt_input_lease_valid", "receipt_bubble_verified", "helper_configured", "wechat_exe_configured", "wechat_root_configured", "ok", "send_attempted", "send_clicked", "exact_match", "outgoing", "is_latest", "is_new", "same_window", "input_cleared", "before_exact", "input_read_ok", "input_empty", "session_verified", "composer_verified", "input_verified", "restart_requested", "had_running_process", "stop_verified", "launch_deferred", "handled", "busy", "reply_enabled", "window_recovery_attempted", "window_recovery_succeeded"):
@@ -274,18 +274,19 @@ class Store(FeedbackStoreMixin, CapsuleStoreMixin):
             reports = [json.loads(row["body"]) for row in db.execute("SELECT body FROM reports ORDER BY received DESC LIMIT 200")]
             versions = [dict(row) for row in db.execute("SELECT channel,version,COUNT(DISTINCT install_id) AS installations,MAX(received) AS last_seen FROM reports GROUP BY channel,version ORDER BY last_seen DESC")]
         return {"issues": issues, "reports": reports, "versions": versions}
-    # Success events: WeChat workflow tasks, content-engine tasks and batches.
+    # Success events: WeChat workflow tasks, content-engine tasks/batches, and unified feature.outcome.
     SUCCESS_EVENTS = (("wechat_workflow", "task.succeeded"), ("content_engine", "task_completed"), ("content_engine", "batch_completed"))
     def task_health(self):
         """Successes per computer, version, module and task kind. Next to the
         failure capsules they show whether a version made a kind of task worse,
         and whether the computers that failed complete it after a fix."""
         condition = " OR ".join("(module=? AND json_extract(body, '$.entries[0].event')=?)" for _ in self.SUCCESS_EVENTS)
+        outcome_cond = "(json_extract(body, '$.entries[0].event')='feature.outcome' AND json_extract(body, '$.entries[0].details.outcome')='succeeded')"
         with self.connect() as db:
             successes = [dict(row) for row in db.execute(f"""
                 SELECT install_id AS installId, version, module, json_extract(body, '$.entries[0].details.task_kind') AS taskKind,
                   COUNT(*) AS successes, MIN(received) AS firstSeen, MAX(received) AS lastSeen
-                FROM reports WHERE {condition}
+                FROM reports WHERE {condition} OR {outcome_cond}
                 GROUP BY install_id, version, module, taskKind ORDER BY lastSeen DESC LIMIT 5000""",
                 [value for pair in self.SUCCESS_EVENTS for value in pair])]
             cleanup_confirm = [dict(row) for row in db.execute("""
@@ -323,7 +324,23 @@ class Store(FeedbackStoreMixin, CapsuleStoreMixin):
                     SUM(json_extract(details, '$.unknown_count')) AS unknown
                 FROM verification_batches WHERE event=? GROUP BY install_id, channel, version
             """, (TOUCH_SEND_EVENT,))]
-        return {"successes": successes, "cleanupConfirm": cleanup_confirm, "touchSend": touch_send}
+            scenario_health = [dict(row) for row in db.execute("""
+                SELECT install_id AS installId, channel, version, module,
+                    json_extract(body, '$.entries[0].details.scenario') AS scenario,
+                    COUNT(*) AS batches,
+                    SUM(CASE WHEN json_extract(body, '$.entries[0].details.complete') THEN 1 ELSE 0 END) AS completeBatches,
+                    SUM(CASE WHEN json_extract(body, '$.entries[0].details.outcome')='succeeded' THEN 1 ELSE 0 END) AS succeeded,
+                    SUM(CASE WHEN json_extract(body, '$.entries[0].details.outcome')='failed' THEN 1 ELSE 0 END) AS failed,
+                    SUM(CASE WHEN json_extract(body, '$.entries[0].details.outcome')='unknown' THEN 1 ELSE 0 END) AS unknown,
+                    SUM(CASE WHEN json_extract(body, '$.entries[0].details.outcome')='degraded' THEN 1 ELSE 0 END) AS degraded
+                FROM reports
+                WHERE json_extract(body, '$.entries[0].event')='feature.outcome'
+                  AND json_type(body, '$.entries[0].details.scenario')='text'
+                  AND json_extract(body, '$.entries[0].details.scenario') != ''
+                GROUP BY install_id, channel, version, module, scenario
+                ORDER BY MAX(received) DESC LIMIT 2000
+                """)]
+        return {"successes": successes, "cleanupConfirm": cleanup_confirm, "touchSend": touch_send, "scenarioHealth": scenario_health}
 
 # When every worker is busy the server answers this itself, before reading anything (user 2026-11-09).
 _BUSY_BODY = b'{"error":"server_busy"}'

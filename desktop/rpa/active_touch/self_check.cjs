@@ -3379,6 +3379,11 @@ $r | ConvertTo-Json -Compress`, {}, { ensure: false, timeout: 10_000 });
     assert.equal(kept.input_hit.thread_dpi_awareness, 2);
   }
   assert.match(messageDraftSource, /for \(\$attempt = 1; \$attempt -le \$inputPoints\.Count; \$attempt\+\+\)[\s\S]*SendWait\("\^a"\)[\s\S]*SendWait\("\^v"\)[\s\S]*if \(\$draftVerified\) \{[\s\S]*break/);
+  assert.match(messageDraftSource, /public static bool SendControlChord\(ushort key\)/);
+  assert.match(messageDraftSource, /function Test-DraftSendButtonGreen\(/);
+  assert.match(messageDraftSource, /if \(-not \(Test-DraftSendButtonGreen \$rect \$draftDpi\)\)[\s\S]*SendControlChord\(0x41\)[\s\S]*SendControlChord\(0x56\)/,
+    "if SendKeys ^v leaves the Send button gray, draft input must retry once with atomic Win32 SendInput");
+  assert.match(messageDraftSource, /pasteFallback = \$pasteFallbackUsed/);
   assert.match(messageDraftSource, /draftPoint = \$usedPoint/);
   assert.match(messageDraftSource, /wechat_focus_lost_after_paste/);
   assert.match(messageDraftSource, /clipboard_check_failed/);
@@ -3427,6 +3432,22 @@ $r | ConvertTo-Json -Compress`, {}, { ensure: false, timeout: 10_000 });
   assert.match(developmentDriverSource, /atomic_conversation_changed/);
   assert.match(developmentDriverSource, /atomic_draft_changed/);
   assert.match(developmentDriverSource, /function Normalize-WechatDraftText/);
+  assert.match(sendMessageSource, /SendWait\("\^a"\)\s*Start-Sleep -Milliseconds 50[\s\S]*SendWait\("\^c"\)\s*Start-Sleep -Milliseconds 150/);
+  assert.match(sendMessageSource, /if \(-not \$draftVerified -and \$copiedDraft -ceq \$probe[\s\S]*SendWait\("\^a"\)[\s\S]*SendWait\("\^c"\)/,
+    "pre-send draft verification must settle and retry once when clipboard still holds the sentinel probe");
+  assert.match(sendMessageSource, /input_read_mismatch_kind[\s\S]*copied_was_probe[\s\S]*copy_retried/);
+  assert.doesNotMatch(sendMessageSource.slice(sendMessageSource.indexOf("proofDiagnostics =")), /\bdraft_[a-z]+ = /u,
+    "proofDiagnostics on atomic_draft_changed must not use any key name containing draft");
+  if (process.platform === "win32") {
+    const draftAddTypeEnd = messageDraftSource.indexOf("\"@\r\n$MOUSEEVENTF_LEFTDOWN") >= 0
+      ? messageDraftSource.indexOf("\"@\r\n$MOUSEEVENTF_LEFTDOWN") + 2
+      : messageDraftSource.indexOf("\"@\n$MOUSEEVENTF_LEFTDOWN") + 2;
+    const draftCompiled = await runPowerShellAsync(`
+${messageDraftSource.slice(messageDraftSource.indexOf("Add-Type -AssemblyName System.Drawing"), draftAddTypeEnd).replace("${WECHAT_CLIPBOARD_POWERSHELL}", "").replace("${WECHAT_SCREEN_PIXELS_POWERSHELL}", "")}
+@{ ok = $true; inputSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type][Win32WechatMessageDraft+INPUT]) } | ConvertTo-Json -Compress`, {}, { ensure: false, timeout: 15_000 });
+    assert.equal(draftCompiled.ok, true, JSON.stringify(draftCompiled));
+    assert.equal(draftCompiled.inputSize, 40, "Win32WechatMessageDraft+INPUT must stay 40 bytes on x64");
+  }
   assert.match(sendMessageSource, /\$conversationBefore = Get-ConversationObservation[\s\S]*\$draftVerified = \(Normalize-WechatDraftText \$copiedDraft\) -ceq \$normalizedExpectedMessage[\s\S]*\$conversationAfterDraft = Get-ConversationObservation/);
   assert.match(sendMessageSource, /atomic_expected_window_not_found/);
   assert.match(sendMessageSource, /reason = "wechat_window_not_foreground";[^\r\n]*sendAttempted = \$false/);

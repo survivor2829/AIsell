@@ -19,6 +19,7 @@ const sceneCatalog = require('./scene-video-catalog.cjs');
 // Prompt wording is stored on the server; limits count the stored wording (promptLength), not the tokens.
 const { promptLength } = require("../shared/prompt-ref.cjs");
 const { estimateTask, recordTiming, readTimings } = require('./product-video-eta.cjs');
+const { reportFeatureOutcome } = require('./feature-outcome.cjs');
 // Shots of one video made at the same time (each is its own Wan3 task); more wait for a free slot.
 const SHOT_SLOTS = 3, IMAGE_SLOTS = 4;
 const ASR_RETRY_ERRORS = new Set(['product_video_asr_failed', 'product_video_caption_timing_missing', 'product_video_caption_words_missing',
@@ -1114,9 +1115,13 @@ function createProductVideoService(options = {}) {
     const promise = withBillingJob(job, 'product_video', () => Promise.resolve().then(async () => {
       const task = read(id); if (!runnable(task)) return;
       try {
+        const wasRunning = RUNNING.has(task.status);
         if (task.status === 'outcome_unknown') await recoverReceipt(task);
         if (RUNNING.has(task.status)) await advance(task);
-        if (task.status === 'completed') void options.gatewayClient?.settleBillingJob?.(job, 'succeeded');
+        if (task.status === 'completed') {
+          void options.gatewayClient?.settleBillingJob?.(job, 'succeeded');
+          if (wasRunning) reportFeatureOutcome(options.logger, { module: 'product_video', taskKind: 'product_video', status: 'succeeded' });
+        }
       } catch (error) {
         if (error.code === 'product_video_update_pending') return;
         if (task.autoRetryFailedVideo && error.code === 'product_video_video_failed' && (task.videoRetryCount || 0) < 1) {

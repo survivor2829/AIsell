@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { findBrowser, launchBrowser } = require("./social-browser.cjs");
 const { attachPage, sleep } = require("./social-page.cjs");
+const { collectSocialPageProbe } = require("./social-page-probe.cjs");
 const drivers = require("./social-publish-drivers.cjs");
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -72,7 +73,7 @@ function watchNetwork(page) {
 // `coverFirst(video, cover)` gives a copy of the video that opens with its cover, for
 // platforms without a cover step (they take the first frame); without it the video goes as it is.
 function createSocialPublisher({ dataDir, accounts, launch = launchBrowser, executable = findBrowser(), driverFor = drivers.driverFor, attach = attachPage, steps = drivers,
-  coverFirst = null, onChange = () => {}, onFailure = () => {}, now = () => Date.now(), dailyLimit = 10, timing = {} }) {
+  coverFirst = null, onChange = () => {}, onFailure = () => {}, onSuccess = () => {}, now = () => Date.now(), dailyLimit = 10, timing = {} }) {
   const wait = { upload: 15 * 60_000, result: 10 * 60_000, pageOpen: 30_000, settle: 3000, poll: 2000, button: 3000, react: 20_000, busyRetry: 30_000, stall: 3 * 60_000, ...timing };
   wait.job = timing.job ?? wait.upload + wait.result + 5 * 60_000;
   const stateFile = path.join(dataDir, "state.json");
@@ -242,22 +243,26 @@ function createSocialPublisher({ dataDir, accounts, launch = launchBrowser, exec
       update(job, { status: "clicked", step: "核对作品" });
       if (await steps.listed(page, driver, marker(job))) {
         try { accounts.clearUploadTrouble?.(job.accountId); } catch { /* The mark only warns; the post is published either way. */ }
-        return update(job, { status: "published", step: "", reason: "", finishedAt: stamp() });
+        update(job, { status: "published", step: "", reason: "", finishedAt: stamp() });
+        try { onSuccess({ platform: job.platform }); } catch {}
+        return;
       }
       update(job, { status: "unknown", step: "", reason: done ? "平台显示已提交，但作品管理里暂时没找到这条，请稍后到平台核对；不会自动重发。" : "点击发布后没有等到平台的结果，请到平台核对是否已发出；不会自动重发。", finishedAt: stamp() });
     } catch (error) {
       const reason = job.timedOut ? "发布用时过长，已停止。" : userMessage(error, "发布过程中出错。");
       if (error?.code === "SOCIAL_LOGIN_REQUIRED") { try { accounts.markSignedOut?.(job.accountId); } catch { /* The job result below still says what to do. */ } }
       // The page as it was when the job stopped: what a diagnosis needs and a log line cannot hold.
-      let screenshot = "", pageUrl = "", notices = [];
+      const failureCode = job.timedOut ? "SOCIAL_JOB_TIMEOUT" : String(error?.code || "SOCIAL_UNEXPECTED");
+      let screenshot = "", pageUrl = "", notices = [], domProbe = null;
       try {
         if (page && !browser?.isClosed?.()) {
           pageUrl = String(await page.url()).replace(/[?#].*$/, "");
           screenshot = (await page.send("Page.captureScreenshot", { format: "png" }))?.data || "";
           notices = await platformNotices(page);
+          domProbe = await collectSocialPageProbe(page, { module: "social_publish", platform: job.platform, step: job.step, code: failureCode });
         }
       } catch { /* A closed or hung page leaves the failure without a picture. */ }
-      try { onFailure({ platform: job.platform, code: job.timedOut ? "SOCIAL_JOB_TIMEOUT" : String(error?.code || "SOCIAL_UNEXPECTED"), step: job.step, clicked: Boolean(job.clickedAt), pageUrl, screenshot, ...(error?.cause ? { cause: error.cause } : {}),
+      try { onFailure({ platform: job.platform, code: failureCode, step: job.step, clicked: Boolean(job.clickedAt), pageUrl, screenshot, ...(domProbe ? { domProbe } : {}), ...(error?.cause ? { cause: error.cause } : {}),
         network: network?.summary() || { failed: [], slow: [], rejected: [] }, notices }); }
       catch { /* Diagnostics never change the job result. */ }
       if (job.clickedAt) update(job, { status: "unknown", step: "", reason: `${reason} 已经点过发布，请到平台核对；不会自动重发。`, finishedAt: stamp() });
@@ -307,6 +312,7 @@ function createSocialPublisher({ dataDir, accounts, launch = launchBrowser, exec
     const job = find(id);
     if (job.status !== "unknown") throw fail("SOCIAL_JOB_NOT_UNKNOWN", "这条发布不需要核对。");
     update(job, published ? { status: "published", reason: "已由你在平台核对为已发出。" } : { status: "failed", clickedAt: "", reason: "已由你在平台核对为没有发出，可以重新发起。" });
+    if (published) { try { onSuccess({ platform: job.platform }); } catch {} }
     return snapshot();
   }
   function remove(id) {

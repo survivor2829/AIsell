@@ -766,7 +766,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     }
     if (internalRealSend) disarmRealSend = () => internalRealSend.setRealSendArm(runtime.activeTouchDir, false);
     registerContactSyncIpc({
-      dataDir: runtime.contactSyncDir, activeTouchDir: runtime.activeTouchDir, coordinator,
+      dataDir: runtime.contactSyncDir, activeTouchDir: runtime.activeTouchDir, coordinator, logger,
       withProgress: (operation, readProgress) => workflowController.runContactSync(operation, readProgress)
     });
     // 体检 in the background: once per computer, what every feature needs is checked and only problems are
@@ -908,7 +908,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       onState: (state) => workflowController?.setExternalActivity?.("nurture", nurtureActivity(state)),
       publish: (payload) => socialPublishRegistration.submitFinished(payload) });
     businessWorkbenchRegistration = registerBusinessWorkbenchIpc({ ipcMain, BrowserWindow, session, dialog, shell,
-      dataDir: runtime.rootDir, getMainWindow: () => mainWindow, deepSeekClient, gatewayClient: providerGatewayClient, clipboard, getLicenseStatus: identityStatus });
+      dataDir: runtime.rootDir, getMainWindow: () => mainWindow, deepSeekClient, gatewayClient: providerGatewayClient, clipboard, logger, getLicenseStatus: identityStatus });
     const usedDigitalHumanClicks = new Set();
     const readVideoPrices = createPriceReader({ fetch: net.fetch.bind(net), gatewayClient: providerGatewayClient });
     const prepareWorkbenchNarration = async (payload) => {
@@ -966,7 +966,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     });
     const usedProductVideoClicks = new Set();
     productVideoRegistration = registerProductVideoIpc({
-      ipcMain, dialog, getMainWindow: () => mainWindow,
+      ipcMain, dialog, getMainWindow: () => mainWindow, logger,
       rootDir: path.join(runtime.rootDir, "product_video"),
       writeStory: (messages) => deepSeekClient.videoStory(messages),
       listVoices: async () => { await contentEngineController.start(); return contentEngineController.listAutoMixVoicePersonas(); },

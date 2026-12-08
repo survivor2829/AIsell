@@ -39,13 +39,29 @@ const PREFERRED_FAILURE_FRAME = /^\d{8}t\d{9}-\d+-\d{4,}-(?:cleanup\.[a-z_]+|fai
 // A page's work logs under more than its own module: 清理无效好友 on the touch page logs as
 // wechat_workflow and the WeChat steps as wechat_adapter. A 吐槽 from the touch page about it found
 // nothing under active_touch and went without evidence (浩阳, 1.3.91, 2026-12-03).
-const WECHAT_SHARED = ["wechat_adapter", "wechat_workflow", "line_ocr"];
+const WECHAT_SHARED = ["wechat_adapter", "wechat_workflow", "line_ocr", "touch_cleanup"];
 const RELATED_MODULES = Object.freeze({
   active_touch: WECHAT_SHARED,
+  touch_cleanup: ["wechat_workflow", "active_touch", "wechat_adapter", "line_ocr"],
   auto_reply: WECHAT_SHARED,
   moments: WECHAT_SHARED,
   contact_sync: ["wechat_adapter", "line_ocr"],
-  wechat_workflow: ["active_touch", "moments", "wechat_adapter", "line_ocr"]
+  wechat_workflow: ["active_touch", "touch_cleanup", "moments", "wechat_adapter", "line_ocr"],
+  operations: ["geo_publish", "social_acquisition", "map_acquisition"],
+  "business-geo": ["geo_publish"],
+  "business-keyword": ["social_acquisition"],
+  "business-map": ["map_acquisition"],
+  geo_publish: ["social_accounts"],
+  social_acquisition: ["social_accounts"],
+  map_acquisition: ["map_acquisition"],
+  social_accounts: ["social_publish", "social_nurture", "social_acquisition", "geo_publish"],
+  social_publish: ["social_accounts", "content_engine"],
+  social_nurture: ["social_accounts", "social_publish"],
+  content_engine: ["product_video", "digital_human"],
+  product_video: ["content_engine"],
+  digital_human: ["content_engine"],
+  product_detail: ["product_detail"],
+  phone_matrix: ["phone_matrix"]
 });
 
 function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; } }
@@ -538,11 +554,14 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
 
   // Feedback carries the capsules of the task, or the module, it is about.
   function related({ module = "", taskId = "", withinMs = 86400000 } = {}) {
-    const since = clock() - withinMs;
+    const nowMs = clock();
+    const since = nowMs - withinMs;
     const known = fs.readdirSync(dir).filter(name => /^[a-f0-9-]{36}\.json$/.test(name)).map(name => readJson(path.join(dir, name), null))
       .filter(capsule => capsule && Date.parse(capsule.lastSeenAt) >= since).sort((a, b) => Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt));
     const byTask = taskId ? known.filter(capsule => capsule.taskId === taskId || Object.values(capsule.context || {}).includes(taskId)) : [];
-    const byModule = known.filter(capsule => !module || capsule.module === module);
+    const recentKnown = !module && !taskId ? known.filter(capsule => Date.parse(capsule.lastSeenAt) >= nowMs - 2 * 3600_000) : [];
+    const byModule = module ? known.filter(capsule => capsule.module === module)
+      : (recentKnown.length ? recentKnown : known);
     // Then the modules the page's work also logs under, newest first.
     const family = new Set((Object.hasOwn(RELATED_MODULES, module) ? RELATED_MODULES[module] : []) || []);
     const byFamily = known.filter(capsule => family.has(capsule.module));
@@ -565,4 +584,4 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
   return { start, stop, record, pollJournal, flush, related, status, directory: dir };
 }
 
-module.exports = { createFailureCapsules, withoutProfilePath };
+module.exports = { createFailureCapsules, withoutProfilePath, RELATED_MODULES };

@@ -121,7 +121,19 @@ if (process.platform === "win32") (async () => {
     ["one more character", "城胜", "城胜胜", true, false],
     ["cut title, 4+ letters", name, "示例维护张三138…", true, true],
     ["cut title, strict caller", name, "示例维护张三138…", false, false],
-    ["strict: exact still passes", name, name, false, true]
+    ["strict: exact still passes", name, name, false, true],
+    // Field 0b8c5f55 / 7967a91b: PP-OCRv4 reads 一 as "-" and Win10 renders regional-indicator flags as ASCII ISO letters.
+    ["han yi read as dash (0b8c5f55)", "陈汉庭13828774325（永一DW2078S）", "陈汉庭13828774325（永-DW2078S）", true, true],
+    ["han yi dropped still fails", "陈汉庭13828774325（永一DW2078S）", "陈汉庭13828774325（永DW2078S）", true, false],
+    ["different han digit still fails", "张一", "张二", true, false],
+    ["flag emoji read as ISO (0b8c5f55)", "🇨🇳Arjen", "CNArjen", true, true],
+    ["flag emoji stripped still passes", "🇨🇳Arjen", "Arjen", true, true],
+    ["flag emoji wrong country fails", "🇨🇳Arjen", "USArjen", true, false],
+    ["flag emoji CJK read as ISO (61317283)", "🇨🇳王新友", "CN王新友", true, true],
+    ["flag emoji CJK wrong char fails", "🇨🇳王新友", "CN王新明", true, false],
+    // Field e2fc76de / b3534cfe: PP-OCRv4 reads ASCII "|" as CJK U+4E28 丨.
+    ["pipe read as CJK vertical bar (e2fc76de)", "杨彦武 | 78CIO 创始人北京", "杨彦武丨78CIO创始人北京", true, true],
+    ["non-pipe CJK vertical bar fails", "杨彦武78CIO创始人北京", "杨彦武丨78CIO创始人北京", true, false]
   ];
   const result = runPowerShell(`
 $cases = [Environment]::GetEnvironmentVariable("T_CASES") | ConvertFrom-Json
@@ -206,6 +218,31 @@ $verdict = & {
     replyText = "济南屣迪";
     read = await runReader("济南展迪", { XIAOXI_LINE_OCR_URL: url, XIAOXI_LINE_OCR_TOKEN: token });
     assert.equal(read.verdict, "fallthrough", "without the list (auto-reply and other callers) the rule is off");
+    // Field 0b8c5f55 / e2fc76de / 4cf43434 in line_ocr path too + JS titleNearNames consistency
+    replyText = "陈汉庭13828774325（永-DW2078S）";
+    read = await runReader("陈汉庭13828774325（永一DW2078S）", { XIAOXI_LINE_OCR_URL: url, XIAOXI_LINE_OCR_TOKEN: token });
+    assert.equal(read.verdict, "True", "line_ocr confirms 一 read as dash");
+    replyText = "CNArjen";
+    read = await runReader("🇨🇳Arjen", { XIAOXI_LINE_OCR_URL: url, XIAOXI_LINE_OCR_TOKEN: token });
+    assert.equal(read.verdict, "True", "line_ocr confirms flag emoji read as ISO");
+    replyText = "USArjen";
+    read = await runReader("🇨🇳Arjen", { XIAOXI_LINE_OCR_URL: url, XIAOXI_LINE_OCR_TOKEN: token });
+    assert.equal(read.verdict, "fallthrough", "line_ocr rejects wrong flag ISO");
+    replyText = "杨彦武丨78CIO创始人北京";
+    read = await runReader("杨彦武 | 78CIO 创始人北京", { XIAOXI_LINE_OCR_URL: url, XIAOXI_LINE_OCR_TOKEN: token });
+    assert.equal(read.verdict, "True", "line_ocr confirms pipe read as U+4E28 丨");
+    const { titleNearNames } = require("./wechat_header_title.cjs");
+    const dashCustomer = { id: "c-dash", name: "C-国药控股 陶臻崚 DW560" };
+    const dashPeer = { id: "c-peer", name: "C-国药控股 陶臻峰 DW560" };
+    const dashNearNone = titleNearNames([], dashCustomer);
+    const dashNearPeer = titleNearNames([dashPeer], dashCustomer);
+    assert.ok(dashNearPeer.some((n) => n.includes("陶臻峰")), "titleNearNames tracks near neighbors even with dash");
+    replyText = "C-国药控股 陶臻峰 DW560";
+    read = await runReader(dashCustomer.name, { XIAOXI_LINE_OCR_URL: url, XIAOXI_LINE_OCR_TOKEN: token, XIAOXI_TITLE_NEAR_NAMES: JSON.stringify(dashNearNone) });
+    assert.equal(read.verdict, "True", "4cf43434: dashed 1-CJK misread confirms when no peer near");
+    assert.equal(read.evidence.near_cjk, true);
+    read = await runReader(dashCustomer.name, { XIAOXI_LINE_OCR_URL: url, XIAOXI_LINE_OCR_TOKEN: token, XIAOXI_TITLE_NEAR_NAMES: JSON.stringify(dashNearPeer) });
+    assert.equal(read.verdict, "fallthrough", "dashed 1-CJK misread still refuses when peer collides");
     replyText = "崔情情";
     read = await runReader("崔情情🍀🌻", { XIAOXI_LINE_OCR_URL: url, XIAOXI_LINE_OCR_TOKEN: token });
     assert.equal(read.verdict, "True", "emoji in the name are ignored like everywhere else");

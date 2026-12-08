@@ -558,7 +558,7 @@ trap {
 # Records only: nothing here reads, moves or presses anything for the delete itself.
 # One frame per step, a handful per person: never dropped by the 400 ms throttle meant for screens read in a loop (the
 # confirm frame comes about 450 ms after the menu frame, dev test account 2026-12-03).
-function Save-DeleteFrame([string]$step, $note = @{}) {
+function Save-DeleteFrame([string]$step, $note = @{}, [switch]$Lossless) {
   $script:deleteFrame = $null
   if (-not $env:XIAOXI_FLIGHT_DIR -or -not (Get-Command Save-XiaoxiFlightFrame -ErrorAction SilentlyContinue)) { return }
   try {
@@ -574,8 +574,13 @@ function Save-DeleteFrame([string]$step, $note = @{}) {
     $note = @{ phase = $phase; popups = @($handles).Count - 1; at = @([int]$l, [int]$t) } + $note
     if ($script:lastRead -and -not $note.ContainsKey('read')) { $note.read = $script:lastRead }
     $bitmap = New-Object System.Drawing.Bitmap ([int]($r - $l)), ([int]($b - $t))
-    try { if ([XiaoxiScreenPixels]::Copy($bitmap, [int]$l, [int]$t)) { $script:deleteFrame = Save-XiaoxiFlightFrame ("cleanup." + $step) $bitmap $note -Force -PassThru } }
-    finally { $bitmap.Dispose() }
+    if ($Lossless) {
+      try { if ([XiaoxiScreenPixels]::Copy($bitmap, [int]$l, [int]$t)) { $script:deleteFrame = Save-XiaoxiFlightFrame ("cleanup." + $step) $bitmap $note -Force -Lossless -PassThru } }
+      finally { $bitmap.Dispose() }
+    } else {
+      try { if ([XiaoxiScreenPixels]::Copy($bitmap, [int]$l, [int]$t)) { $script:deleteFrame = Save-XiaoxiFlightFrame ("cleanup." + $step) $bitmap $note -Force -PassThru } }
+      finally { $bitmap.Dispose() }
+    }
   } catch { }
 }
 # Every stop closes what was opened: the picture is taken first, while the card, menu or confirm is still there.
@@ -593,31 +598,35 @@ function Find-WrappedConfirmQuestion($lines, [string]$expectedName, $rect) {
   $quotedQuestion = '^删除["“”](?<contact>.+)["“”]\?$'
   for ($i = 0; $i + 1 -lt $lines.Count; $i++) {
     $first = $lines[$i]
-    if ($first.text -notmatch '^删除["“”].+' -or $first.text -match '["“”]\?$') { continue }
+    $firstFold = Fold $first.text
+    if ($firstFold -notmatch '^删除["“”].+' -or $firstFold -match '["“”]\?$') { continue }
     # The capture can include chat labels at the left edge of the popup's native window.
     $next = $lines | Select-Object -Skip ($i + 1) | Where-Object { $_.right -gt $first.left -and $_.left -lt $first.right } | Select-Object -First 1
+    $nextFold = if ($next) { Fold $next.text } else { "" }
     if (-not $next -or $next.top -le $first.top -or $next.top - $first.bottom -gt [Math]::Max(1, $first.bottom - $first.top) -or
-        $next.text -in @('取消', '删除', '取消删除')) { continue }
+        $nextFold -in @('取消', '删除', '取消删除')) { continue }
     $buttonLabels = @($lines | Where-Object { $_.top -gt $next.bottom } | ForEach-Object { Fold $_.text })
     if (-not ($buttonLabels -contains '删除' -or $buttonLabels -contains '取消删除' -or $buttonLabels -contains '删除取消')) { continue }
     $script:wrappedConfirmCandidate = $script:confirmReadHwnd
     $script:wrappedConfirmRead = $script:lastRead
-    if ($next.text -notmatch '.+["“”]\?$') { continue }
+    if ($nextFold -notmatch '.+["“”]\?$') { continue }
     if ((Fold ($first.text + $next.text)) -notmatch $quotedQuestion) { continue }
     # Observation only: a fresh popup with a two-line question and its own delete button can be reported even if OCR missed the name.
     $script:wrappedConfirmWindow = $script:confirmReadHwnd
     if ($buttonLabels -notcontains '删除') { continue }
     $observed = $Matches.contact
     if ($observed -cne $expected) {
-      # Windows OCR can drop a dash in the wrapped name. The second engine must read the complete quoted name exactly.
-      if (-not $rect -or -not $expected.Contains('-')) { continue }
+      # Windows OCR can misread characters or drop a dash in the wrapped name. The second engine must read the complete quoted name exactly.
+      if (-not $rect) { continue }
       $firstRead = Read-ConfirmLineText $first $rect
+      if ($firstRead) { $script:confirmShortReads += ,@{ line = [string]$first.text; reading = $firstRead } }
       if ($firstRead -and [double]$firstRead.score -ge 0.8 -and
           (Fold ($firstRead.text + $next.text)) -match $quotedQuestion -and $Matches.contact -ceq $expected) {
         $script:wrappedConfirmExact = $script:confirmReadHwnd
         return $next
       }
       $nextRead = Read-ConfirmLineText $next $rect
+      if ($nextRead) { $script:confirmShortReads += ,@{ line = [string]$next.text; reading = $nextRead } }
       if (-not $nextRead -or [double]$nextRead.score -lt 0.8) { continue }
       $firstText = if ($firstRead -and [double]$firstRead.score -ge 0.8) { @($first.text, $firstRead.text) } else { @($first.text) }
       if (-not ($firstText | Where-Object {
@@ -671,15 +680,35 @@ function Read-Confirm([switch]$Still) {
     $width = $r.Right - $r.Left; $height = $r.Bottom - $r.Top
     $scale = if ($wrappedCommit -and $env:XIAOXI_VDEL_CONFIRM_SCALE -ne "3") { 2 } else { 3 }
     $lines = @(Read-Lines $r.Left $r.Top $width $height $scale | Sort-Object { $_.top })
+    $confirmLinesPrimary = @($lines | Select-Object -First 40 | ForEach-Object { @{ text = [string]$_.text; left = [int]$_.left; top = [int]$_.top; right = [int]$_.right; bottom = [int]$_.bottom } })
+    $confirmLines2x = $null
+    $script:confirmShortReads = @()
+    $recordConfirmMiss = {
+      if ($h -ne $mainHwnd) {
+        $replayNote = @{
+          fn = "Read-Confirm"
+          name = [string]$name
+          phase = [string]$phase
+          exactConfirmId = [bool]$script:exactConfirmId
+          trackSymbolConfirm = [bool]$script:trackSymbolConfirm
+          rect = @{ Left = [int]$r.Left; Top = [int]$r.Top; Right = [int]$r.Right; Bottom = [int]$r.Bottom }
+          ocr_lines = $confirmLinesPrimary
+          result = @{ matched = $false; by = ""; hasButton = $false; hasCancel = $false; symbolConfirmWindow = [bool]$script:symbolConfirmWindow; wrappedConfirmWindow = [bool]$script:wrappedConfirmWindow }
+        }
+        if ($null -ne $confirmLines2x) { $replayNote.ocr_lines_2x = $confirmLines2x }
+        if ($script:confirmShortReads.Count) { $replayNote.shortReads = $script:confirmShortReads }
+        $script:lastConfirmReplay = $replayNote
+      }
+    }
     # Wrapped names go through the exact two-line check below.
     $question = $null
     $fromWrappedRead = $wrappedCommit
     $fromShortLineRead = $false
     for ($i = 0; -not $wrappedCommit -and -not $shortLineCommit -and $i -lt $lines.Count -and -not $question; $i++) {
       $text = $lines[$i].text
-      if ($text -notmatch '删除' -or $text -eq '删除联系人' -or $text -eq '删除') { continue }
+      $folded = Fold $text
+      if ($folded -notmatch '删除' -or $folded -eq '删除联系人' -or $folded -eq '删除') { continue }
       if ($short) {
-        $folded = Fold $text
         $looksLikeQuestion = $folded -match '^删除["“”＂]' -or $folded -match '^删除.{1,24}[?？]$'
         # The row under the question may be text below the avatar; it cannot identify the subject of 删除.
         $named = $folded -match $shortQuestion -and (Core $Matches.contact) -ceq $coreName
@@ -703,29 +732,31 @@ function Read-Confirm([switch]$Still) {
       elseif ($script:exactConfirmId -and (-not $question -or $script:wrappedConfirmCandidate -eq $h)) {
         $scale = 2
         $lines = @(Read-Lines $r.Left $r.Top $width $height 2 | Sort-Object { $_.top })
+        $confirmLines2x = @($lines | Select-Object -First 40 | ForEach-Object { @{ text = [string]$_.text; left = [int]$_.left; top = [int]$_.top; right = [int]$_.right; bottom = [int]$_.bottom } })
         $question = Find-WrappedConfirmQuestion $lines $name $r
         $fromWrappedRead = [bool]$question
       }
       # A detected wrapped question must satisfy the full-name and ID checks before any delete.
-      if (-not $fromWrappedRead -and $script:wrappedConfirmCandidate -eq $h) { return $null }
+      if (-not $fromWrappedRead -and $script:wrappedConfirmCandidate -eq $h) { & $recordConfirmMiss; return $null }
     }
     # The Windows engine read 删除"O®"? as 删除°C@"?. Re-read only the question line after an exact card ID check.
     if (-not $question -and $short -and ($shortLineCommit -or ($phase -eq 'prepare' -and $script:exactConfirmId)) -and
         $name -match '[\p{P}\p{S}]') {
-      $hint = $lines | Where-Object { $_.text -match '^删除(?:["“”].{1,24}|.{1,24}\?)$' } | Select-Object -First 1
-      if ($hint -and @($lines | Where-Object { $_.text -eq '删除' -and $_.top -gt $hint.bottom }).Count) {
+      $hint = $lines | Where-Object { (Fold $_.text) -match '^删除(?:["“”].{1,24}|.{1,24}\?)$' } | Select-Object -First 1
+      if ($hint -and @($lines | Where-Object { (Fold $_.text) -eq '删除' -and $_.top -gt $hint.bottom }).Count) {
         $reading = Read-ConfirmLineText $hint $r
+        if ($reading) { $script:confirmShortReads += ,@{ line = [string]$hint.text; reading = $reading } }
         if ($reading -and [double]$reading.score -ge 0.8 -and (Fold $reading.text) -match $shortQuestion -and
             (Core $Matches.contact) -ceq $coreName) { $question = $hint; $fromShortLineRead = $true }
       }
     }
-    if (-not $question) { continue }
+    if (-not $question) { & $recordConfirmMiss; continue }
     # The buttons may be read as one line (取消删除).
     $below = @($lines | Where-Object { $_.top -gt $question.bottom })
     # A line reading exactly 删除 first; else the lowest short line holding it (the buttons sit at the bottom).
-    $button = $below | Where-Object { $_.text -eq '删除' } | Select-Object -Last 1
+    $button = $below | Where-Object { (Fold $_.text) -eq '删除' } | Select-Object -Last 1
     if (-not $button -and -not $fromWrappedRead -and -not $fromShortLineRead) { $button = Find-Label @($below | Sort-Object { $_.top } -Descending) '删除' 6 }
-    $cancel = $below | Where-Object { $_.text -eq '取消' } | Select-Object -Last 1
+    $cancel = $below | Where-Object { (Fold $_.text) -eq '取消' } | Select-Object -Last 1
     if (-not $cancel) { $cancel = Find-Label @($below | Sort-Object { $_.top } -Descending) '取消' 6 }
     return @{ hwnd = $h; button = $button; cancel = $cancel; scale = $scale; by = $(if ($fromWrappedRead) { "wrapped_ocr" } elseif ($fromShortLineRead) { "short_line_ocr" } else { "ocr" }) }
   }
@@ -905,6 +936,34 @@ $cr = Rect $card; $cw = $cr.Right - $cr.Left; $ch = $cr.Bottom - $cr.Top
 $cardLines = @(Read-Lines $cr.Left $cr.Top $cw $ch)
 # The whole line, or the line with one extra character (the card's small person icon read as a character).
 $nameShown = Test-NameOnCard $cardLines $coreName
+$nameByLineOcr = $false
+if (-not $nameShown -and $coreName.Length -ge 2 -and $script:labelSet.Count -gt 0 -and $env:XIAOXI_LINE_OCR_URL) {
+  $column = @($script:labelSet | ForEach-Object { $_.left } | Sort-Object)[0]
+  $firstLabelObj = @($script:labelSet | Sort-Object { $_.top })[0]
+  $firstLabel = $firstLabelObj.top
+  $labelHeight = [Math]::Max(12, [int]($firstLabelObj.bottom - $firstLabelObj.top))
+  # Only when Windows OCR read zero text in the card's name column above the labels (never overrides a different read name).
+  $aboveInCol = @($cardLines | Where-Object { $_ -and $_.text -and (Core $_.text) -and $_.bottom -le $firstLabel + $labelHeight / 2 -and [Math]::Abs($_.left - $column) -le $labelHeight * 2.5 })
+  if (-not $aboveInCol.Count) {
+    $nameLeft = [Math]::Max([int]$cr.Left + 4, [int]$column - 6)
+    $nameRight = [int]$cr.Right - [Math]::Max(64, [int][Math]::Ceiling($cw * 0.16))
+    $nameTop = [Math]::Max([int]$cr.Top + 16, [int]($firstLabel - $labelHeight * 2.7))
+    $nameBottom = [Math]::Max($nameTop + 8, [int]($firstLabel - 3))
+    if (($nameRight - $nameLeft) -ge 20 -and ($nameBottom - $nameTop) -ge 10) {
+      $nameBitmap = New-Object System.Drawing.Bitmap ($nameRight - $nameLeft), ($nameBottom - $nameTop)
+      try {
+        if ([XiaoxiScreenPixels]::Copy($nameBitmap, $nameLeft, $nameTop)) {
+          $script:lineOcrBudget.Restart(); $script:lineOcrIdErrors = 0
+          $nameReading = Read-SearchLineOcr $nameBitmap 0 0 $nameBitmap.Width $nameBitmap.Height
+          if ($nameReading -and [double]$nameReading.score -ge 0.8 -and (Core ([string]$nameReading.text)) -ceq $coreName) {
+            $nameShown = $true
+            $nameByLineOcr = $true
+          }
+        }
+      } finally { $nameBitmap.Dispose() }
+    }
+  }
+}
 $idLine = $cardLines | Where-Object { $_.text -match '^微信号[:：]?(.+)$' } | Select-Object -First 1
 $idTail = Get-IdTail $cardLines $idLine
 # The tail is taken only where it completes a reading that the stored 微信号 starts with: a line below that is not the
@@ -915,29 +974,59 @@ function Add-IdTail([string]$read) {
   if ($idTail -and $base -and ($base + (Fold $idTail).ToLowerInvariant()) -eq $stored) { return $read + $idTail }
   return $read
 }
-$shownId = if ($idLine) { Add-IdTail ([regex]::Match($idLine.text, '^微信号[:：]?(.+)$').Groups[1].Value) } else { "" }
+function Get-CardIdBandRect($idLine, $cardRect, [int]$padRight = 40) {
+  $cardWidth = [Math]::Max(1, [int]($cardRect.Right - $cardRect.Left))
+  # WeChat's Qt profile popup includes a ~30px transparent drop shadow on the right edge; stay inside the white card.
+  $innerRight = [int]$cardRect.Right - [Math]::Max(34, [int][Math]::Ceiling($cardWidth * 0.09))
+  $left = [Math]::Max([int]$cardRect.Left + 4, [int]$idLine.left - 6)
+  $right = [Math]::Min([int]$idLine.right + $padRight, $innerRight)
+  $right = [Math]::Max($left + 20, $right)
+  $top = [Math]::Max([int]$cardRect.Top + 4, [int]$idLine.top - 5)
+  $bottom = [Math]::Min([int]$cardRect.Bottom - 4, [int]$idLine.bottom + 5)
+  return @{ Left = $left; Top = $top; Right = $right; Bottom = $bottom; Width = [Math]::Max(1, $right - $left); Height = [Math]::Max(1, $bottom - $top) }
+}
+function Select-CardWechatId([string]$ocrId, [string]$lineId, [string]$wechatId) {
+  $candidates = @($lineId, $ocrId) | Where-Object { $_ } | ForEach-Object { Add-IdTail $_ }
+  if (-not $candidates.Count) { return "" }
+  if ($wechatId) {
+    $stored = (Fold $wechatId).ToLowerInvariant()
+    foreach ($candidate in $candidates) {
+      if ((Fold $candidate).ToLowerInvariant() -eq $stored) { return $candidate }
+    }
+    $storedShape = Get-IdShape $wechatId
+    foreach ($candidate in $candidates) {
+      if ((Get-IdShape $candidate) -eq $storedShape) { return $candidate }
+    }
+  }
+  return $candidates[0]
+}
+$ocrShownId = if ($idLine) { Add-IdTail ([regex]::Match($idLine.text, '^微信号[:：]?(.+)$').Groups[1].Value) } else { "" }
+$shownId = $ocrShownId
+$idBand = $null
+$lineIdRead = ""
 $normal = { param($text) ([string]$text -replace '[\s​-‏﻿]', '').ToLowerInvariant() }
 # The 微信号 is small gray text that Windows' OCR can shorten (14 characters read as 12 on the dev machine): its line
 # alone is read again at larger scales, and a reading equal to the stored 微信号 counts. An exact match cannot be
 # made up from another person's 微信号, so extra readings never let a different person through.
 # First the desktop app's PP-OCRv4 line reader (the one touch uses for this caption), when it runs.
 if ($idLine -and $wechatId -and (& $normal $shownId) -ne (& $normal $wechatId)) {
-  $bandWidth = [int]($idLine.right - $idLine.left) + 60; $bandHeight = [int]($idLine.bottom - $idLine.top) + 10
-  $bandBitmap = New-Object System.Drawing.Bitmap $bandWidth, $bandHeight
+  $idBand = Get-CardIdBandRect $idLine $cr 40
+  $bandBitmap = New-Object System.Drawing.Bitmap $idBand.Width, $idBand.Height
   try {
-    if ([XiaoxiScreenPixels]::Copy($bandBitmap, [int]$idLine.left - 6, [int]$idLine.top - 5)) {
+    if ([XiaoxiScreenPixels]::Copy($bandBitmap, $idBand.Left, $idBand.Top)) {
       $script:lineOcrBudget.Restart(); $script:lineOcrIdErrors = 0
-      $lineReading = Read-SearchLineOcr $bandBitmap 0 0 $bandWidth $bandHeight
+      $lineReading = Read-SearchLineOcr $bandBitmap 0 0 $idBand.Width $idBand.Height
       if ($lineReading -and [double]$lineReading.score -ge 0.8) {
         $read = [regex]::Match((Fold ([string]$lineReading.text)), '微信号[:：]?(.+)$').Groups[1].Value
-        if ($read) { $shownId = Add-IdTail $read; $idCheck_line = $true }
+        if ($read) { $lineIdRead = $read; $idCheck_line = $true; $shownId = Select-CardWechatId $ocrShownId $lineIdRead $wechatId }
       }
     }
   } finally { $bandBitmap.Dispose() }
 }
 if ($idLine -and $wechatId -and (& $normal $shownId) -ne (& $normal $wechatId)) {
+  $zoomBand = if ($idBand) { $idBand } else { Get-CardIdBandRect $idLine $cr 40 }
   foreach ($zoom in 4, 5, 6) {
-    $again = @(Read-Lines ([int]$idLine.left - 6) ([int]$idLine.top - 4) ([int]($idLine.right - $idLine.left) + 40) ([int]($idLine.bottom - $idLine.top) + 8) $zoom) |
+    $again = @(Read-Lines $zoomBand.Left $zoomBand.Top $zoomBand.Width $zoomBand.Height $zoom) |
       Where-Object { $_.text -match '微信号[:：]?(.+)$' } | Select-Object -First 1
     if ($again) { $read = [regex]::Match($again.text, '微信号[:：]?(.+)$').Groups[1].Value; $read = Add-IdTail $read; if ((& $normal $read) -eq (& $normal $wechatId)) { $shownId = $read; break } }
   }
@@ -955,9 +1044,17 @@ $idCheck.same_shape = [bool]($openedById -and -not $requireId -and $wechatId -an
 $idCheck.id_check_state = if (-not $wechatId) { "no_stored_id" } elseif ($idCheck.same_ignoring_case -or $idCheck.same_shape) { "matched" } elseif ($shownId) { "mismatch" } elseif ($uniqueName) { "degraded_unread" } else { "unread" }
 # A 微信号 read on the card that differs is another person (or a misreading): always stop, a delete cannot be undone.
 $idCheck.line_reader = [bool]$idCheck_line
-Save-DeleteFrame "card" @{ name_shown = [bool]$nameShown; id_check_state = [string]$idCheck.id_check_state; card_lines = @($cardLines | Select-Object -First 25 | ForEach-Object { [string]$_.text })
+$cardNote = @{
+  name_shown = [bool]$nameShown; name_by_line_ocr = [bool]$nameByLineOcr; id_check_state = [string]$idCheck.id_check_state; card_lines = @($cardLines | Select-Object -First 25 | ForEach-Object { [string]$_.text })
   # Where each line stood (left, top, height): the name check is by layout, so a skipped card is replayed from these.
-  card_boxes = @($cardLines | Select-Object -First 25 | ForEach-Object { "{0},{1},{2}" -f [int]$_.left, [int]$_.top, [int]($_.bottom - $_.top) }) }
+  card_boxes = @($cardLines | Select-Object -First 25 | ForEach-Object { "{0},{1},{2}" -f [int]$_.left, [int]$_.top, [int]($_.bottom - $_.top) })
+  fn = "Test-NameOnCard"; expectedCore = [string]$coreName
+  ocr_lines = @($cardLines | Select-Object -First 30 | ForEach-Object { @{ text = [string]$_.text; left = [int]$_.left; top = [int]$_.top; right = [int]$_.right; bottom = [int]$_.bottom } })
+  result = @{ nameShown = [bool]$nameShown }
+}
+if ($idBand) { $cardNote.id_band = @($idBand.Left, $idBand.Top, $idBand.Width, $idBand.Height) }
+if ($lineIdRead) { $cardNote.line_id_read = $lineIdRead }
+if (-not $nameShown) { Save-DeleteFrame "card" $cardNote -Lossless } else { Save-DeleteFrame "card" $cardNote }
 if (-not $nameShown -and $idCheck.id_check_state -ne "matched") { Close-Opened; Out-Result $false "profile" "chat_title_mismatch" @{ id_check = $idCheck } }
 if ($idCheck.id_check_state -eq "mismatch") { Close-Opened; Out-Result $false "profile" "profile_wechat_id_mismatch" @{ id_check = $idCheck } }
 if ($idCheck.id_check_state -eq "unread") { Close-Opened; Out-Result $false "profile" "profile_wechat_id_unreadable" @{ id_check = $idCheck } }
@@ -1005,7 +1102,9 @@ if ($confirm -and $script:exactConfirmId -and $script:wrappedConfirmCandidate) {
     elseif ($script:wrappedConfirmWindow -and (-not $dialog -or ($dialog.hwnd -eq $script:wrappedConfirmWindow -and -not $dialog.button))) { 'recurred' }
     else { 'inconclusive' }
   if (-not $dialog -and @(Get-Popups) -contains $script:wrappedConfirmCandidate) {
-    Save-DeleteFrame "confirm_unread" @{ confirm_observation = "long_confirmation_unread"; read = $script:wrappedConfirmRead }
+    $note = @{ confirm_observation = "long_confirmation_unread"; read = $script:wrappedConfirmRead }
+    if ($script:lastConfirmReplay) { $note = $script:lastConfirmReplay + $note }
+    Save-DeleteFrame "confirm_unread" $note -Lossless
     $script:stopFrameSaved = $true
   }
 }
@@ -1014,11 +1113,16 @@ if ($script:trackSymbolConfirm) {
     elseif (-not $dialog -and $script:symbolConfirmWindow) { 'recurred' }
     else { 'inconclusive' }
   if ($confirmResult.symbol_confirm -eq 'recurred' -and @(Get-Popups) -contains $script:symbolConfirmWindow) {
-    Save-DeleteFrame "confirm_unread" @{ confirm_observation = "symbol_name_unread" }
+    $note = @{ confirm_observation = "symbol_name_unread" }
+    if ($script:lastConfirmReplay) { $note = $script:lastConfirmReplay + $note }
+    Save-DeleteFrame "confirm_unread" $note -Lossless
     $script:stopFrameSaved = $true
   }
 }
-if (-not $dialog) { Close-Opened; Out-Result $false "confirm" "confirm_dialog_not_shown" $confirmResult }
+if (-not $dialog) {
+  if (-not $script:stopFrameSaved -and $script:lastConfirmReplay) { $script:stopFrameSaved = $true; Save-DeleteFrame "stop" $script:lastConfirmReplay -Lossless }
+  Close-Opened; Out-Result $false "confirm" "confirm_dialog_not_shown" $confirmResult
+}
 Save-DeleteFrame "confirm" @{ by = [string]$dialog.by; button = [bool]$dialog.button; cancel = [bool]$dialog.cancel }
 # From here a stop presses 取消 before closing: the confirm frame above is its picture, not a stop frame taken after.
 $script:stopFrameSaved = $true

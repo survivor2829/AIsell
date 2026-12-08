@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { fingerprints, fingerprintLines, wechatByInstall, population } = require("./issue-fingerprint.cjs");
+const { FEATURE_MODULES } = require("../src/main/feature-outcome.cjs");
 
 const DEFAULT_OUT = process.env.XIAOXI_FIELD_REPORTS || "D:/OpenAI/field-reports";
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -83,10 +84,12 @@ try:
     result["health"] = health["successes"]
     result["cleanupConfirm"] = health.get("cleanupConfirm")
     result["touchSend"] = health.get("touchSend")
+    result["scenarioHealth"] = health.get("scenarioHealth")
 except Exception:
     result["health"] = []
     result["cleanupConfirm"] = None
     result["touchSend"] = None
+    result["scenarioHealth"] = None
 try:
     with local.open("http://127.0.0.1:8444/v1/gateway-internal/apimart-route", timeout=5) as response:
         result["apimartRoute"] = json.loads(response.read()).get("apimart_route") or {}
@@ -187,19 +190,41 @@ function save(out, pulled) {
 }
 
 // Which workflow task kinds show that a failure of this module is gone.
-const TASK_KINDS = { moments: ["interact", "publish"], active_touch: ["touch"], wechat_adapter: ["touch", "interact", "publish"], wechat_workflow: ["touch", "interact", "publish"] };
+const TASK_KINDS = {
+  ...Object.fromEntries(FEATURE_MODULES.map(item => [item.id, [...item.taskKinds]])),
+  wechat_adapter: ["touch", "interact", "publish", "cleanup"],
+  wechat_workflow: ["touch", "interact", "publish", "cleanup"],
+  line_ocr: ["touch", "cleanup", "auto_reply"],
+  product_detail_download: ["product_detail"]
+};
+const FAMILY_BY_MODULE = {
+  ...Object.fromEntries(FEATURE_MODULES.map(item => [item.id, item.family])),
+  content_engine: "视频制作",
+  moments: "朋友圈",
+  product_detail_download: "产品详情图",
+  social_accounts: "平台账号"
+};
 
 // Per computer that hit the failure: a later version that completed the same
 // kind of task closes the loop; the failure again on a later version reopens it.
 function closure(capsules, health) {
-  const module = capsules[0]?.capsule?.module;
-  const engineKind = module === "content_engine" ? String(capsules[0].capsule.where || "").replace(/^task:/, "") : "";
-  const kinds = module === "content_engine" ? null : TASK_KINDS[module];
+  const first = capsules[0]?.capsule || {};
+  const module = first.module;
+  const isCleanup = module === "wechat_workflow" && /^contact_cleanup\./.test(String(first.event || first.latest?.event || ""));
+  const engineKind = module === "content_engine" ? String(first.where || "").replace(/^task:/, "") : "";
+  const kinds = module === "content_engine" ? null : (isCleanup ? ["cleanup"] : TASK_KINDS[module]);
   if (!kinds && module !== "content_engine") return null;
-  const sameKind = row => module === "content_engine"
-    ? row.module === "content_engine" && (!engineKind || /^request:|narrated_production/.test(engineKind) || row.taskKind === engineKind
-      || (engineKind === "narrated_production" && row.taskKind === "narrated_batch"))
-    : (row.module || "wechat_workflow") === "wechat_workflow" && kinds.includes(row.taskKind);
+  const sameKind = row => {
+    if (module === "content_engine") {
+      return row.module === "content_engine" && (!engineKind || /^request:|narrated_production/.test(engineKind) || row.taskKind === engineKind
+        || (engineKind === "narrated_production" && row.taskKind === "narrated_batch"));
+    }
+    if (isCleanup) return ["touch_cleanup", "wechat_workflow"].includes(row.module || "wechat_workflow") && kinds.includes(row.taskKind);
+    if (["active_touch", "moments", "wechat_adapter", "wechat_workflow"].includes(module)) {
+      return ((row.module || "wechat_workflow") === "wechat_workflow" || row.module === module) && kinds.includes(row.taskKind);
+    }
+    return row.module === module && kinds.includes(row.taskKind);
+  };
   const byInstall = new Map();
   for (const item of capsules) {
     const install = item.client?.installId;
@@ -259,11 +284,14 @@ function cluster(capsules, feedback, fresh = new Set(), health = [], nicknames =
 
 // Which success task kinds a failure of a module belongs to.
 function familyOf(module, taskKind) {
-  if (module === "content_engine") return "视频制作";
-  if (/moments/.test(module) || taskKind === "interact" || taskKind === "publish") return "朋友圈";
-  if (/active_touch|touch/.test(module) || taskKind === "touch") return "精准触达";
-  if (/auto_reply/.test(module)) return "自动回复";
-  return /wechat/.test(module) ? "微信其他" : "其他";
+  if (module === "wechat_workflow") {
+    if (taskKind === "interact" || taskKind === "publish") return "朋友圈";
+    if (taskKind === "touch") return "精准触达";
+    if (taskKind === "cleanup") return "清理无效好友";
+    return "微信其他";
+  }
+  if (Object.hasOwn(FAMILY_BY_MODULE, module)) return FAMILY_BY_MODULE[module];
+  return /wechat/.test(module) || module === "line_ocr" ? "微信其他" : "其他";
 }
 
 // Per version: successes and failures of each kind of task, and the failure
@@ -466,7 +494,21 @@ function touchSendLines(rows, nicknames, capsules, capsuleLinkRoot) {
   return [...lines, ""];
 }
 
-function report(groups, feedback, { now = new Date(), latest = "", health = null, apimartRoute, usageAlerts, cleanupConfirm, touchSend, cleanupCapsules = [], capsuleLinkRoot = "capsules", nicknames = [] } = {}) {
+function scenarioHealthLines(rows, nicknames) {
+  if (!Array.isArray(rows) || !rows.length) return [];
+  const names = new Map(nicknames.map(item => [item.installId, item.nickname]));
+  const label = installId => line(names.get(installId) || installId, 40).replace(/[\x60*_[\]<>]/g, "");
+  const lines = ["## 通用场景复验（feature.outcome）", ""];
+  for (const row of rows.slice(0, 30)) {
+    const ok = row.completeBatches >= 2 && row.succeeded >= 5 && row.failed === 0 && row.unknown === 0;
+    const status = row.failed > 0 ? "仍失败" : ok ? "已验证" : "待复验";
+    lines.push(`- ${label(row.installId)}（${row.channel} · ${row.version}）\`${row.module}:${row.scenario}\` ${status}：完整批次 ${row.completeBatches}/${row.batches}，通过 ${row.succeeded}、失败 ${row.failed}、不明 ${row.unknown}、降级 ${row.degraded}`);
+  }
+  lines.push("");
+  return lines;
+}
+
+function report(groups, feedback, { now = new Date(), latest = "", health = null, apimartRoute, usageAlerts, cleanupConfirm, touchSend, scenarioHealth, cleanupCapsules = [], capsuleLinkRoot = "capsules", nicknames = [] } = {}) {
   const pending = feedback.filter(item => item.status !== "resolved");
   const lines = [`# 现场问题日报 ${now.toISOString().slice(0, 10)}`, "",
     `问题类别 ${groups.length} 个，本次新增现场包的类别 ${groups.filter(group => group.fresh).length} 个；未解决反馈 ${pending.length} 条。最新版本 ${latest || "—"}。`, "",
@@ -475,6 +517,7 @@ function report(groups, feedback, { now = new Date(), latest = "", health = null
     ...(health ? healthLines(health) : []),
     ...(cleanupConfirm === undefined ? [] : cleanupConfirmLines(cleanupConfirm, nicknames, cleanupCapsules, capsuleLinkRoot)),
     ...(touchSend === undefined ? [] : touchSendLines(touchSend, nicknames, cleanupCapsules, capsuleLinkRoot)),
+    ...scenarioHealthLines(scenarioHealth, nicknames),
     ...fingerprintSummary(groups)];
   for (const group of groups) {
     lines.push(`## ${group.fresh ? "🆕 " : ""}${group.module} · ${group.code}`, "",
@@ -508,7 +551,9 @@ async function pull({ out = DEFAULT_OUT, collect = remoteCollect, now = new Date
   const latest = capsules.map(item => item.client?.version).filter(Boolean).sort(compareVersions).at(-1) || "";
   const health = versionHealth(capsules, pulled.health || []);
   const reportOptions = { now, latest, health, apimartRoute: pulled.apimartRoute ?? null, usageAlerts: pulled.usageAlerts ?? null,
-    cleanupConfirm: pulled.cleanupConfirm ?? null, touchSend: pulled.touchSend ?? null, cleanupCapsules: capsules, nicknames: pulled.nicknames || [] };
+    cleanupConfirm: pulled.cleanupConfirm ?? null, touchSend: pulled.touchSend ?? null,
+    ...(Array.isArray(pulled.scenarioHealth) ? { scenarioHealth: pulled.scenarioHealth } : {}),
+    cleanupCapsules: capsules, nicknames: pulled.nicknames || [] };
   fs.mkdirSync(path.join(out, "reports"), { recursive: true });
   fs.writeFileSync(path.join(out, "reports", `${now.toISOString().slice(0, 10)}.md`), report(groups, pulled.feedback, { ...reportOptions, capsuleLinkRoot: "../capsules" }));
   fs.writeFileSync(path.join(out, "report.md"), report(groups, pulled.feedback, reportOptions));
@@ -524,4 +569,4 @@ if (require.main === module) {
     .catch(error => { console.error(`issues:pull failed: ${error.message}`); process.exit(1); });
 }
 
-module.exports = { pull, cluster, closure, versionHealth, report, originFrame, compareVersions, DEFAULT_OUT, COLLECTOR };
+module.exports = { pull, cluster, closure, versionHealth, familyOf, TASK_KINDS, report, originFrame, compareVersions, DEFAULT_OUT, COLLECTOR };

@@ -116,7 +116,8 @@ function computeStats(state, now) {
     inquiriesThisMonth: inquiries.length, inquiriesFromAi: inquiries.filter((item) => ["豆包", "千问", "DeepSeek", "元宝"].includes(item.from)).length };
 }
 
-function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels, engines = ["doubao"], onChange = () => {}, onFailure = () => {}, clock = () => Date.now(), scheduleEveryMs = 60_000, publishHours = PUBLISH_HOURS }) {
+function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels, engines = ["doubao"], onChange = () => {}, onFailure = () => {}, onSuccess = () => {}, clock = () => Date.now(), scheduleEveryMs = 60_000, publishHours = PUBLISH_HOURS }) {
+  const succeed = (taskKind) => { try { onSuccess({ taskKind }); } catch {} };
   const file = path.join(dataDir, "state.json");
   const stamp = () => new Date(clock()).toISOString();
   const blank = { version: 1, brand: { version: 0, name: "", aliases: [], regions: [], services: "", cases: "", restrictions: "" }, questions: [], articles: [], publications: [], visibilityRuns: [], ledger: [], inquiries: [], plan: null, pausedDay: "" };
@@ -416,7 +417,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
   }
   // The page as it stopped goes to the diagnostics only; the publication record keeps no picture.
   const report = (item, code, evidence) => {
-    try { onFailure({ platform: item.platform, code, step: evidence?.step || "unknown", clicked: Boolean(item.clickedAt), pageUrl: evidence?.pageUrl || "", screenshot: evidence?.screenshot || "", notices: evidence?.notices || [] }); }
+    try { onFailure({ platform: item.platform, code, step: evidence?.step || "unknown", clicked: Boolean(item.clickedAt), pageUrl: evidence?.pageUrl || "", screenshot: evidence?.screenshot || "", notices: evidence?.notices || [], ...(evidence?.domProbe ? { domProbe: evidence.domProbe } : {}) }); }
     catch { /* Diagnostics never change the publication. */ }
   };
   async function publishOne(item) {
@@ -441,6 +442,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
       // Only a publish the platform never confirmed carries the page with it, and only that one is reported.
       if (status === "unknown" && result?.evidence) report(item, "GEO_RESULT_UNCONFIRMED", result.evidence);
       Object.assign(item, { status, url: /^https?:\/\//.test(result?.url || "") ? str(result.url, 3000) : "", reason: str(result?.reason, 500), finishedAt: stamp() });
+      if (status === "public") succeed("geo_publish");
     } catch (error) {
       // The account's window is in use (signing in again, refreshing): nothing was clicked, so a scheduled article just waits.
       const waitable = !item.clickedAt && item.dueAt && error.code === "SOCIAL_ACCOUNT_BUSY";
@@ -497,7 +499,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
       return Object.assign(item, { retryAt: new Date(clock() + 30 * 60_000).toISOString(), ...(age >= CHECK_FOR ? { lookupEnded: true } : {}) });
     }
     Object.assign(item, { checks: (item.checks || 0) + 1, checkedAt: now, retryAt: "" });
-    if (status === "public") return Object.assign(item, { status: "public", url, reason: "软件在平台后台找到了这篇，已公开。", finishedAt: now });
+    if (status === "public") { Object.assign(item, { status: "public", url, reason: "软件在平台后台找到了这篇，已公开。", finishedAt: now }); succeed("geo_publish"); return item; }
     if (status === "failed") return Object.assign(item, { status: "failed", reason: str(result.reason, 500) || "平台没有通过这篇。", finishedAt: now });
     if (status === "reviewing") Object.assign(item, { status: "reviewing", url, reason: str(result.reason, 500) || "平台还在审核，软件会再查。" });
     if (status === "missing") {
@@ -520,6 +522,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     if (item.status !== "unknown" && item.status !== "reviewing") throw fail("GEO_PUBLICATION_SETTLED", "这条记录已经有结果了。");
     if (!["public", "failed"].includes(p.outcome)) throw fail("GEO_PUBLICATION_OUTCOME", "结果不对。");
     Object.assign(item, { status: p.outcome, reason: p.outcome === "public" ? "你确认已发出。" : "你确认没有发出。", url: /^https?:\/\//.test(p.url || "") ? str(p.url, 3000) : item.url, finishedAt: stamp() });
+    if (p.outcome === "public") succeed("geo_publish");
   }
   function cancelScheduled(p) {
     const item = need(state.publications, p.id, "没有找到这条发布记录。");
@@ -555,6 +558,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
                 const result = await adapter.ask({ engine: account.platform, profileDir: accounts.profileDir(account.id), question: question.text, shouldStop: () => closed || stopping });
                 if (!str(result?.answer)) throw fail("GEO_ANSWER_EMPTY", "没有读到回答，可以再查一次。");
                 Object.assign(run, { status: "completed", answer: str(result.answer, 20_000), ...classifyVisibility({ answer: result.answer, references: result.references, brand: state.brand, articles: state.articles, publications: state.publications }) });
+                succeed("geo_check");
               } catch (error) {
                 if (error.code === "GEO_LOGIN_REQUIRED") accounts.markSignedOut?.(account.id);
                 Object.assign(run, { status: "failed", reason: /^(GEO|SOCIAL)_/.test(String(error.code || "")) ? error.message : "这次没查成，可以再查一次。" });

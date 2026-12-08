@@ -403,16 +403,32 @@ try {
     exit
   }
   [System.Windows.Forms.SendKeys]::SendWait("^a")
+  Start-Sleep -Milliseconds 50
   if ([Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -ne [int64]$matched.hWnd) {
     @{ ok = $false; reason = "atomic_wechat_focus_changed"; rule_id = (Write-XiaoxiFailure "wx2-r011" "atomic_wechat_focus_changed"); conversationVerified = $conversationVerified; draftVerified = $false; sendAttempted = $false } | ConvertTo-Json -Compress
     exit
   }
   [System.Windows.Forms.SendKeys]::SendWait("^c")
-  Start-Sleep -Milliseconds 120
+  Start-Sleep -Milliseconds 150
   $copiedDraft = [string](Get-Clipboard -Raw -ErrorAction Stop)
   $draftVerified = (Normalize-WechatDraftText $copiedDraft) -ceq $normalizedExpectedMessage
+  $copyRetried = $false
+  if (-not $draftVerified -and $copiedDraft -ceq $probe -and [Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -eq [int64]$matched.hWnd) {
+    $copyRetried = $true
+    [System.Windows.Forms.SendKeys]::SendWait("^a")
+    Start-Sleep -Milliseconds 60
+    if ([Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -eq [int64]$matched.hWnd) {
+      [System.Windows.Forms.SendKeys]::SendWait("^c")
+      Start-Sleep -Milliseconds 180
+      $copiedDraft = [string](Get-Clipboard -Raw -ErrorAction Stop)
+      $draftVerified = (Normalize-WechatDraftText $copiedDraft) -ceq $normalizedExpectedMessage
+    }
+  }
   if (-not $draftVerified -or [Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -ne [int64]$matched.hWnd) {
-    @{ ok = $false; reason = $(if ($draftVerified) { "atomic_wechat_focus_changed" } else { "atomic_draft_changed" }); conversationVerified = $conversationVerified; draftVerified = $draftVerified; sendAttempted = $false } | ConvertTo-Json -Compress
+    $normCopiedLength = (Normalize-WechatDraftText $copiedDraft).Length
+    $mismatchKind = $(if ($copiedDraft -ceq $probe) { "still_probe" } elseif ([string]::IsNullOrEmpty($copiedDraft)) { "empty" } elseif ($normCopiedLength -ne $normalizedExpectedMessage.Length) { "length_diff" } else { "content_diff" })
+    @{ ok = $false; reason = $(if ($draftVerified) { "atomic_wechat_focus_changed" } else { "atomic_draft_changed" }); conversationVerified = $conversationVerified; draftVerified = $draftVerified; sendAttempted = $false
+      proofDiagnostics = $(if ($draftVerified) { $null } else { @{ input_read_mismatch_kind = $mismatchKind; expected_length = $normalizedExpectedMessage.Length; observed_length = $normCopiedLength; copied_was_probe = ($copiedDraft -ceq $probe); copy_retried = $copyRetried } }) } | ConvertTo-Json -Compress -Depth 4
     exit
   }
 

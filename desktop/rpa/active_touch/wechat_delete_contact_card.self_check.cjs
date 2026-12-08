@@ -59,7 +59,7 @@ const cases = {
 const script = [
   take("Fold"), take("Core"), take("Like"), take("Test-ReadbackTitle"), take("Get-DeleteReadbackKind"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], "$script:labelSet = @()",
   take("Find-CardLabels"), take("Test-IsLabel"), take("Test-Under"), take("Test-Follows"), take("Test-NameOnCard"),
-  take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"), take("Find-WrappedConfirmQuestion"), take("Read-Confirm"), take("Find-Confirm"),
+  take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"), take("Get-CardIdBandRect"), take("Select-CardWechatId"), take("Find-WrappedConfirmQuestion"), take("Read-Confirm"), take("Find-Confirm"),
   String.raw`
   function Get-Popups { 22 }
   function Wait-For($probe, $ms) { & $probe }
@@ -182,6 +182,49 @@ const script = [
   $recoveredReadback = Get-DeleteReadbackKind $newTitle '客户长备注' $band
   $script:shortRead = $null
   $unconfirmedReadback = Get-DeleteReadbackKind $newTitle '客户长备注' $band
+  # Regression 1: 5b208cf5 wrapped CJK misread without '-': PP-OCRv4 rescue works on exact ID + score >= 0.8 + exact name.
+  $phase = 'prepare'; $script:beforeConfirm = @(); $script:trackSymbolConfirm = $false
+  $name = '清洁设备销售18610579116'; $coreName = Core $name
+  $script:confirmLines = @(
+    @{ text = '删除"氵青洁设备销售'; left = 1246; top = 320; right = 1415; bottom = 341 },
+    @{ text = '18610579116"?'; left = 1254; top = 350; right = 1399; bottom = 366 },
+    @{ text = '删除'; left = 1238; top = 568; right = 1274; bottom = 585 }
+  )
+  $script:secondReadLines = $script:confirmLines
+  $script:lastConfirmReplay = $null
+  $script:exactConfirmId = $false
+  $script:shortRead = @{ text = '删除"清洁设备销售'; score = 0.96 }
+  $wrappedMisreadNoId = Read-Confirm
+  $wrappedReplayCaptured = ($null -ne $script:lastConfirmReplay -and $script:lastConfirmReplay.fn -eq 'Read-Confirm' -and $script:lastConfirmReplay.ocr_lines.Count -gt 0)
+  $script:exactConfirmId = $true
+  $wrappedMisreadOk = Read-Confirm
+  $script:shortRead = @{ text = '删除"清洁设备销售'; score = 0.6 }
+  $wrappedMisreadWeak = Read-Confirm
+  $script:shortRead = @{ text = '删除"其他设备销售'; score = 0.96 }
+  $wrappedMisreadWrong = Read-Confirm
+  # Regression 2: b3d9553e raw spaced + fullwidth OCR ('删 除 ℃@" ？', '删 除') and spaced wrapped lines.
+  $name = 'O®'; $coreName = Core $name
+  $script:trackSymbolConfirm = $true
+  $script:confirmLines = @(
+    @{ text = '免 扌 ]'; left = 1130; top = 240; right = 1185; bottom = 256 },
+    @{ text = '删 除 ℃@" ？'; left = 1160; top = 280; right = 1340; bottom = 300 },
+    @{ text = '0'; left = 1160; top = 320; right = 1175; bottom = 335 },
+    @{ text = '0 清 空 聊 天 记 录'; left = 1160; top = 360; right = 1320; bottom = 378 },
+    @{ text = '删 除'; left = 1240; top = 430; right = 1285; bottom = 448 }
+  )
+  $script:shortRead = @{ text = '删除"O®"?'; score = 0.96 }
+  $spacedShortOk = Read-Confirm
+  $script:shortRead = @{ text = '删除"X®"?'; score = 0.96 }
+  $spacedShortWrong = Read-Confirm
+  $name = '清洁设备销售18610579116'; $coreName = Core $name
+  $script:trackSymbolConfirm = $false
+  $script:shortRead = $null
+  $script:confirmLines = @(
+    @{ text = '删 除 "清 洁 设 备 销 售'; left = 1246; top = 320; right = 1415; bottom = 341 },
+    @{ text = '18610579116" ？'; left = 1254; top = 350; right = 1399; bottom = 366 },
+    @{ text = '删 除'; left = 1238; top = 568; right = 1274; bottom = 585 }
+  )
+  $spacedWrappedOk = Read-Confirm
   `,
   ...Object.entries(cases).map(([key, lines]) => `$${key} = @(${lines.join(", ")})`),
   `$out = [ordered]@{
@@ -199,6 +242,23 @@ const script = [
       $agreedReadback, $recoveredReadback, $unconfirmedReadback, $notTitle, $bodyText
     )
     wrappedConfirmProof = @([bool]$noExactId, $wrappedDialog.by, [bool]$wrappedDialog.button, $wrappedPrimary.by, $wrappedPrimary.scale, [bool]$otherContact, [bool]$otherPunctuation, [bool]$oldWrappedPopup, [bool]$sameCommit.button, [bool]$primaryCommit.button, [bool]$wrongCommit)
+    wrappedNonDashCjk = @($wrappedMisreadOk.by, [bool]$wrappedMisreadOk.button, [bool]$wrappedMisreadWeak, [bool]$wrappedMisreadWrong, [bool]$wrappedMisreadNoId, [bool]$wrappedReplayCaptured)
+    spacedConfirmOcr = @($spacedShortOk.by, [bool]$spacedShortOk.button, [bool]$spacedShortWrong, $spacedWrappedOk.by, [bool]$spacedWrappedOk.button)
+    idBand045 = & {
+      $b = Get-CardIdBandRect @{ left = 1276; top = 187; right = 1493; bottom = 204 } @{ Left = 1121; Top = 89; Right = 1531; Bottom = 765 }
+      @($b.Left, $b.Top, $b.Right, $b.Bottom)
+    }
+    idBand2ef = & {
+      $b = Get-CardIdBandRect @{ left = 1276; top = 187; right = 1497; bottom = 201 } @{ Left = 1121; Top = 89; Right = 1531; Bottom = 765 }
+      @($b.Left, $b.Top, $b.Right, $b.Bottom)
+    }
+    selectCardId = @(
+      (& { $wechatId = 'MO18666632971'; $idTail = ''; Select-CardWechatId 'M018666632971' 'MO18666632971' $wechatId }),
+      (& { $wechatId = 'MO18666632971'; $idTail = ''; Select-CardWechatId 'M018666632971' 'MO1866663297' $wechatId }),
+      (& { $wechatId = 'ldq13823239811'; $idTail = ''; Select-CardWechatId '|dq13823239811' 'Idq13823239811' $wechatId }),
+      (& { $wechatId = 'ldq13823239811'; $idTail = ''; Select-CardWechatId 'M018666632971' 'MO18666632971' $wechatId })
+    )
+    nameFallbackCore = @(((Core '李代强….') -ceq (Core '李代强')), ((Core '李代强2….') -ceq (Core '李代强')))
     wrapped = Test-NameOnCard $wrapped (Core '长沙骏晴t8杨高见15116497065')
     wrappedHalf = Test-NameOnCard $wrapped (Core '长沙骏晴t8杨高见')
     icon = Test-NameOnCard $icon (Core '连云港港口集团LT590吴')
@@ -253,6 +313,16 @@ assert.deepEqual(out.readback, ["title_unreadable", "short_title_unverifiable", 
   "an unreadable or ambiguous title cannot be counted as a confirmed deletion");
 assert.deepEqual(out.wrappedConfirmProof, [false, "wrapped_ocr", true, "wrapped_ocr", 3, false, false, false, true, true, false],
   "wrapped read requires exact profile ID, the whole quoted name and the same fresh window at commit");
+assert.deepEqual(out.wrappedNonDashCjk, ["wrapped_ocr", true, false, false, false, true],
+  "wrapped non-dash CJK misread recovers only with exact ID, confident exact name, and records replay on miss");
+assert.deepEqual(out.spacedConfirmOcr, ["short_line_ocr", true, false, "wrapped_ocr", true],
+  "spaced and fullwidth Windows OCR lines normalize via Fold for short-line and wrapped confirms");
+assert.ok(out.idBand045[2] <= 1494 && out.idBand2ef[2] <= 1494,
+  "Get-CardIdBandRect clamps ID crop strictly inside WeChat white card excluding right shadow border: " + JSON.stringify([out.idBand045, out.idBand2ef]));
+assert.deepEqual(out.selectCardId, ["MO18666632971", "M018666632971", "Idq13823239811", "MO18666632971"],
+  "Select-CardWechatId upgrades exact matches, preserves valid same_shape over truncated line reads, and never matches wrong contacts");
+assert.deepEqual(out.nameFallbackCore, [true, false],
+  "card single-line name fallback strips trailing ellipsis dots while rejecting different names");
 assert.equal(out.wrapped, true, "a name wrapped onto two lines is read as one");
 assert.equal(out.wrappedHalf, false, "half of a wrapped name is not the name");
 assert.equal(out.icon, true, "the person icon read at the end of a wrapped name is allowed, as on one line");

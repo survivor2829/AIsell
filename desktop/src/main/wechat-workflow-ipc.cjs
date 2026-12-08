@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const { randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { createWechatWorkflowController, workflowFailureReason } = require("./wechat-workflow.cjs");
+const { reportFeatureOutcome } = require("./feature-outcome.cjs");
 const { SPRITE_WINDOW, insideWechatAutomationArea, spriteOverlapsWechat, spriteFitsOutsideWechat, spriteSafePosition, spriteGround, spritePosition, spriteWalkRange, spriteDockX, spriteDockSide, spritePetSpan } = require("./floating-progress-window.cjs");
 const SPRITE_PET_LEFT = spritePetSpan(0).left;
 // Where the automation puts WeChat's main window (wechat_window_driver.cjs WECHAT_RPA_WINDOW_LAYOUTS.main, logical pixels).
@@ -420,7 +421,16 @@ function registerWechatWorkflowIpc(options) {
           dedupeKey: failure.frame_code || (failure.confirm_kind ? `${cleanupBatch}:${failure.confirm_kind}:${failure.stage}` : ""), code: failure.reason || "contact_cleanup_failed" })
     });
     const ended = () => { cleanupRunning = false; broadcast(controller.status()); };
-    run.then(ended, (failure) => {
+    run.then((summary) => {
+      ended();
+      if (summary?.deleted > 0) {
+        reportFeatureOutcome(options.logger, {
+          module: "touch_cleanup", taskKind: "cleanup", status: "succeeded",
+          complete: !summary.halted && summary.done === summary.total,
+          done: summary.deleted, total: summary.total, traceId: cleanupBatch
+        });
+      }
+    }, (failure) => {
       ended();
       options.logger?.event?.("wechat_workflow", "contact_cleanup.failed", { error: failure }, { level: "warn", code: "contact_cleanup_failed" });
     });

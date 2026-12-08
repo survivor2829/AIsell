@@ -1,5 +1,6 @@
 const crypto = require("node:crypto");
 const { diagnostics, normalizeReceiptDiagnostics } = require("./diagnostics.cjs");
+const { reportFeatureOutcome } = require("./feature-outcome.cjs");
 const path = require("node:path");
 const { readContacts } = require("../../rpa/active_touch/state_machine.cjs");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
@@ -2335,6 +2336,7 @@ function createAutoReplyController(options = {}) {
           } else {
             pauseWithError("stale_run_send_paused", "旧运行轮次在暂停后仍完成了发送，请人工检查");
           }
+          reportFeatureOutcome(diagnostics(), { module: "auto_reply", taskKind: "auto_reply", status: "succeeded", traceId });
         } else if (result?.send_attempted !== false || explicitOutcomeUnknown) {
           state.processed[fingerprint].status = "outcome_unknown";
           pendingUnsentContexts.delete(contact.id);
@@ -2595,6 +2597,7 @@ function createAutoReplyController(options = {}) {
         deliveryStatus: "sent_verified",
         detailCode: generated.action === "handoff" ? "handoff_reply_sent" : "sent_verified"
       });
+      reportFeatureOutcome(diagnostics(), { module: "auto_reply", taskKind: "auto_reply", status: "succeeded", traceId });
       let handoffCreated = false;
       if (generated.action === "handoff") {
         const reason = handoffReasonLabel(generated.reasonCode);

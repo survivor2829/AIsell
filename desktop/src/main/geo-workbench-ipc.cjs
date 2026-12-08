@@ -2,6 +2,7 @@ const path = require("node:path");
 const { createSocialAccounts } = require("./social-accounts.cjs");
 const { createGeoWorkbench } = require("./geo-workbench.cjs");
 const { reportSocialFailure } = require("./social-publish-ipc.cjs");
+const { reportFeatureOutcome } = require("./feature-outcome.cjs");
 const { createGeoBrowserAdapter, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS } = require("./geo-publish-drivers.cjs");
 
 const ACCOUNT_ACTIONS = new Set(["account-add", "account-login", "account-refresh", "account-remove"]);
@@ -16,6 +17,7 @@ function registerGeoWorkbenchIpc({ ipcMain, shell, dataDir, deepSeekClient, getM
     geo = createGeoWorkbench({ dataDir, accounts, channels: GEO_CHANNELS, engines: GEO_ENGINES, adapter: options.adapter || createGeoBrowserAdapter(), onChange: send,
       // Same log and screenshot folder as 一键分发, which failure capsules and the diagnostic package collect.
       onFailure: (failure) => reportSocialFailure({ logger, evidenceDir }, "geo_publish", failure),
+      onSuccess: (info) => reportFeatureOutcome(logger, { module: "geo_publish", taskKind: info?.taskKind || "geo_publish", status: "succeeded" }),
       generateText: ({ prompt }) => deepSeekClient.geoContent({ prompt }) });
   } catch (error) { initializationError = { ok: false, code: error.code || "GEO_UNAVAILABLE", error: error.code === "GEO_STATE_INVALID" ? error.message : "GEO 暂时无法打开，请重新打开软件。" }; }
   const known = /^(GEO|SOCIAL)_/;
