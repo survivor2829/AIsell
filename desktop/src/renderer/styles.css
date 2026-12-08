@@ -2839,6 +2839,8 @@ html[data-beat="1"] .floating-pulse:not(.paused):not(.stopped):not(.completed):n
     grid-template-columns: 216px 1fr;
   }
 
+  .nav-role-avatar.is-business + .nav-role-copy strong { font-size: var(--t-small, 14px); }
+
   .topbar {
     left: 216px;
   }
