@@ -41,7 +41,7 @@ const moduleLabels: Record<string, string> = {
   active_touch: "主动触达", touch_cleanup: "清理无效好友", moments: "朋友圈", contact_sync: "客户同步", wechat_workflow: "微信工作流",
   product_video: "场景效果视频", digital_human: "数字人视频", product_detail: "产品详情图",
   social_publish: "一键分发", social_nurture: "养号", social_accounts: "平台账号",
-  operations: "精准获客", geo_publish: "GEO推广", social_acquisition: "关键词获客", map_acquisition: "地图获客",
+  operations: "GEO精准获客", geo_publish: "GEO推广", social_acquisition: "关键词获客", map_acquisition: "地图获客",
   phone_matrix: "手机矩阵"
 };
 function date(value: string | number) {
