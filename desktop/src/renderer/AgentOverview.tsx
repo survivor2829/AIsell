@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
-import { Flame, Play, Send, Sparkles, UserPlus, Video } from "lucide-react";
+import { Film, Flame, Image, Play, Send, Sparkles, UserPlus, Video } from "lucide-react";
 import { AGENT_ROLE_ORDER, AGENT_ROLE_IDENTITIES, appearanceFor, characterAsset, type AgentRoleKey, type RolePreferences } from "./role-appearance";
-import { dailyActivity, gain, overviewStats, type DayCounts, type OverviewStats, type WeekCount } from "./overview-stats";
+import { dailyActivity, gain, overviewStats, todayActiveCount, todayHighlights, weeklyReport, type ActivityKey, type DayCounts, type OverviewStats, type WeekCount } from "./overview-stats";
 import { lowPowerDevice, useWindowActive } from "./power-saving";
 import { HomeReel } from "./HomeReel";
 import { MascotHello } from "./MascotHello";
@@ -76,8 +76,17 @@ function greetingOf(hour = new Date().getHours()) {
 }
 const WEEKDAY = "日一二三四五六";
 
+// Each output category maps cleanly to its display icon, unit, and AI employee destination.
+const ACTIVITY_META: Record<ActivityKey, { icon: typeof Send; label: string; unit: string; role: AgentRoleKey }> = {
+  finished: { icon: Film, label: "成片", unit: "条", role: "production" },
+  details: { icon: Image, label: "详情图", unit: "张", role: "operations" },
+  reached: { icon: UserPlus, label: "触达", unit: "人", role: "agent" },
+  published: { icon: Send, label: "发出", unit: "条", role: "tutorials" },
+  leads: { icon: Sparkles, label: "新线索", unit: "条", role: "business" }
+};
+
 // 主页（用户 2026-12-01：活泼型，不以登录页为标杆，参考 Bento 网格与大厂落地页）：一整面大小不一的格子——
-// 左上大标题和主按钮，中间深色格放示例成片，右边「今天」和「这 7 天」，下面 6 位 AI 员工各一格，大数字是她们自己的成绩。
+// 左上大标题和主按钮，中间深色格放示例成片，右边「今日产出」和「本周战报」，下面 6 位 AI 员工各一格，大数字是她们自己的成绩。
 export function AgentOverview({ preferences, onOpenRole, onStart, workflowTasks = [] }: {
   preferences: RolePreferences;
   onOpenRole: (role: AgentRoleKey) => void;
@@ -107,8 +116,8 @@ export function AgentOverview({ preferences, onOpenRole, onStart, workflowTasks 
       <p className="home-cell-label is-light"><Video size={18} aria-hidden="true" />示例成片</p>
       <HomeReel />
     </section>
-    <Today day={days?.[6]} published={stats?.publishedToday ?? null} live={live} />
-    <Week days={days} live={live} />
+    <Today day={days?.[6]} loaded={days !== null} live={live} onOpenRole={onOpenRole} onStart={onStart} />
+    <Week stats={stats} days={days} live={live} onOpenRole={onOpenRole} />
     <section className="home-crew" aria-label="6 位 AI 员工">
       {AGENT_ROLE_ORDER.map((key, index) => <MateCard key={key} role={key} index={index} preferences={preferences} mate={mateOf(key, stats)} live={live} onOpen={() => onOpenRole(key)} />)}
     </section>
@@ -136,37 +145,89 @@ function Hero({ greeting, date, onStart, live }: { greeting: string; date: strin
   </section>;
 }
 
-function Today({ day, published, live }: { day?: DayCounts; published: number | null; live: boolean }) {
-  const rows = [
-    { icon: Send, label: "发出", value: published, unit: "条" },
-    { icon: UserPlus, label: "触达", value: day ? day.reached : null, unit: "人" },
-    { icon: Sparkles, label: "新线索", value: day ? day.leads : null, unit: "条" }
-  ];
-  return <section className="home-cell home-today" aria-label="今天">
-    <p className="home-cell-label"><span className="home-online" aria-hidden="true" />今天</p>
-    <ul>{rows.map((row) => <TodayRow key={row.label} {...row} live={live} />)}</ul>
+function Today({ day, loaded, live, onOpenRole, onStart }: {
+  day?: DayCounts; loaded: boolean; live: boolean; onOpenRole: (role: AgentRoleKey) => void; onStart: () => void;
+}) {
+  const rows = todayHighlights(day, 3);
+  const activeTotal = todayActiveCount(day);
+  return <section className="home-cell home-today" aria-label="今日产出">
+    <div className="home-cell-head">
+      <p className="home-cell-label"><span className="home-online" aria-hidden="true" />今日产出</p>
+      {activeTotal > rows.length && <span className="home-cell-meta">共 {activeTotal} 类</span>}
+    </div>
+    {!loaded ? (
+      <p className="home-loading">正在读取今日记录…</p>
+    ) : rows.length > 0 ? (
+      <ul>
+        {rows.map((item) => {
+          const meta = ACTIVITY_META[item.key];
+          return <TodayRow key={item.key} icon={meta.icon} label={meta.label} value={item.value} unit={meta.unit} live={live} onOpen={() => onOpenRole(meta.role)} />;
+        })}
+      </ul>
+    ) : (
+      <div className="home-empty">
+        <p>今日刚开工，还没有新产出</p>
+        <div className="home-empty-actions">
+          <button type="button" className="home-quick-btn is-primary" onClick={onStart}>做条视频</button>
+          <button type="button" className="home-quick-btn" onClick={() => onOpenRole("agent")}>去触达</button>
+        </div>
+      </div>
+    )}
   </section>;
 }
-function TodayRow({ icon: Icon, label, value, unit, live }: { icon: typeof Send; label: string; value: number | null; unit: string; live: boolean }) {
+function TodayRow({ icon: Icon, label, value, unit, live, onOpen }: {
+  icon: typeof Send; label: string; value: number | null; unit: string; live: boolean; onOpen: () => void;
+}) {
   const shown = useCountUp(value, live);
-  return <li><i aria-hidden="true"><Icon size={20} /></i><span>{label}</span><b>{shown ?? "—"}</b><small>{unit}</small></li>;
+  return <li>
+    <button type="button" className="home-today-row" onClick={onOpen} aria-label={`${label} ${value ?? 0} ${unit}，点击查看`}>
+      <i aria-hidden="true"><Icon size={20} /></i>
+      <span>{label}</span>
+      <b>{shown ?? "—"}</b>
+      <small>{unit}</small>
+    </button>
+  </li>;
 }
 
-function Week({ days, live }: { days: DayCounts[] | null; live: boolean }) {
-  const totals = (days || []).map((day) => day.finished + day.reached + day.leads);
-  const sum = totals.reduce((a, b) => a + b, 0), top = Math.max(1, ...totals);
-  const shown = useCountUp(days ? sum : null, live);
-  const today = new Date().getDay();
-  return <section className="home-cell home-week" aria-label={`这 7 天 AI 员工一共做了 ${sum} 件事`}>
-    <p className="home-cell-label">这 7 天</p>
-    <p className="home-week-total"><b>{shown ?? "—"}</b><small>件事</small></p>
-    <div className="home-bars" aria-hidden="true">
-      {Array.from({ length: 7 }, (_, index) => <span key={index} className={index === 6 ? "is-today" : ""} title={`${totals[index] || 0} 件`}>
-        <i style={{ "--h": `${Math.max(6, (totals[index] || 0) / top * 100)}%`, "--d": `${index * 60}ms` } as CSSProperties} />
-        <small>{index === 6 ? "今" : WEEKDAY[(today - 6 + index + 7) % 7]}</small>
-      </span>)}
+function Week({ stats, days, live, onOpenRole }: {
+  stats: OverviewStats | undefined; days: DayCounts[] | null; live: boolean; onOpenRole: (role: AgentRoleKey) => void;
+}) {
+  const report = useMemo(() => weeklyReport(stats, days, 4), [stats, days]);
+  const subtitle = report.activeDays > 0 ? `近 7 天活跃 ${report.activeDays} 天` : "近 7 天";
+  return <section className="home-cell home-week" aria-label={`本周战报，${subtitle}`}>
+    <div className="home-cell-head">
+      <p className="home-cell-label">本周战报</p>
+      <span className="home-cell-meta">{subtitle}</span>
     </div>
+    {!days ? (
+      <p className="home-loading">正在统计近 7 天成果…</p>
+    ) : report.items.length > 0 ? (
+      <div className="home-week-grid" data-count={report.items.length}>
+        {report.items.map((item) => {
+          const meta = ACTIVITY_META[item.key];
+          return <WeekItemCard key={item.key} icon={meta.icon} label={meta.label} value={item.value} unit={meta.unit} delta={item.gain} live={live} onOpen={() => onOpenRole(meta.role)} />;
+        })}
+      </div>
+    ) : (
+      <div className="home-empty">
+        <p>近 7 天暂无产出记录</p>
+        <span>视频、详情图、触达、分发与线索会自动汇总</span>
+      </div>
+    )}
   </section>;
+}
+function WeekItemCard({ icon: Icon, label, value, unit, delta, live, onOpen }: {
+  icon: typeof Send; label: string; value: number; unit: string; delta: number; live: boolean; onOpen: () => void;
+}) {
+  const shown = useCountUp(value, live);
+  return <button type="button" className="home-week-item" onClick={onOpen} aria-label={`${label} ${value} ${unit}${delta > 0 ? `，比上周多 ${delta}` : ""}，点击查看`}>
+    <span className="home-week-top">
+      <i aria-hidden="true"><Icon size={16} /></i>
+      <span>{label}</span>
+      {delta > 0 && <em className="home-week-gain" title={`比上周多 ${delta}`}>+{delta}</em>}
+    </span>
+    <span className="home-week-val"><b>{shown ?? value}</b><small>{unit}</small></span>
+  </button>;
 }
 
 // The home page shows the six still (user 2026-12-02: videos belong on each module's own page, not here).
