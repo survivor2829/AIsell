@@ -677,3 +677,50 @@ def test_runtime_browser_launch_does_not_disable_sandbox_or_web_security():
         source = path.read_text(encoding="utf-8")
         assert "--no-sandbox" not in source, path.relative_to(APP_ROOT)
         assert "--disable-web-security" not in source, path.relative_to(APP_ROOT)
+
+
+def test_agent_stage_square_hero_is_not_mislabeled_as_first_screen():
+    stage_script = (APP_ROOT / "static" / "agent-stage.js").read_text(encoding="utf-8")
+    probe = f"""
+const window = {{}};
+const document = {{}};
+{stage_script}
+const screens = [
+  {{ role: "hero", title: "封面" }},
+  ...Array.from({{ length: 10 }}, (_, i) => ({{ role: "feature_wall", title: `第 ${{i + 2}} 屏` }})),
+  {{ role: "hero", square: "main", title: "主图" }},
+  {{ role: "scenario", square: "scene", title: "场景图" }},
+  {{ role: "spec_table", square: "spec", title: "参数图" }},
+];
+const model = window.AgentStage.detailStageModel({{
+  status: "running_generator",
+  planned_count: 14,
+  planning: {{ screens }},
+  blocks: [],
+}});
+console.log(JSON.stringify(model.cards.map((c) => c.label)));
+"""
+    completed = subprocess.run(
+        ["node", "-"],
+        input=probe,
+        text=True,
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+    )
+    labels = json.loads(completed.stdout.strip())
+    assert labels[0] == "分图方案"
+    assert labels[1] == "首图"
+    assert labels[11] == "第 11 屏"
+    assert labels[12] == "第 12 屏"
+    assert labels[13] == "第 13 屏"
+    assert labels[14] == "第 14 屏"
+
+
+def test_workspace_square_cards_adapt_without_clipping_buttons():
+    source = (APP_ROOT / "templates" / "workspace.html").read_text(encoding="utf-8")
+    assert ".air-squares { display:grid; grid-template-columns:repeat(auto-fit, minmax(" in source
+    assert "repeat(4, minmax(0,1fr))" not in source
+    assert ".air-actions .btn {" in source
+    assert "white-space:normal" in source
+    assert "max-width:100%" in source

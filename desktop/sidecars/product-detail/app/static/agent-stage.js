@@ -46,7 +46,8 @@
 
     const cards = [{ id: 'plan', label: '分图方案', icon: '✦', state: at(0), detail: planned ? `${total} 屏` : '' }];
     states.forEach((value, index) => {
-      const hero = index === 0 || (planning[index] && planning[index].role === 'hero');
+      const isSquare = Boolean(planning[index] && planning[index].square);
+      const hero = index === 0 || (!isSquare && planning[index] && planning[index].role === 'hero');
       cards.push({ id: `screen-${index}`, label: hero ? '首图' : `第 ${index + 1} 屏`, icon: '▣', state: cardState(value),
         detail: value === 'fetching' && !failed ? '下载中' : value === 'queued' && phase === 1 && !failed ? '排队' : screenTitle(planning[index], index) });
     });
