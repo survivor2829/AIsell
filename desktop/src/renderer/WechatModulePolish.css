@@ -1,0 +1,66 @@
+.wechat-outcome-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.wechat-outcome-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.035);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.wechat-outcome-tile span {
+  font-size: 12px;
+  color: rgba(15, 23, 42, 0.64);
+}
+
+.wechat-outcome-tile strong {
+  font-size: 18px;
+  line-height: 1.2;
+  font-weight: 700;
+  color: rgba(15, 23, 42, 0.92);
+}
+
+.wechat-outcome-tile strong.is-ok {
+  color: #15803d;
+}
+
+.wechat-outcome-tile strong.is-warn {
+  color: #b45309;
+}
+
+.wechat-outcome-tile strong.is-danger {
+  color: #b91c1c;
+}
+
+.wechat-tech-details {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(15, 23, 42, 0.02);
+}
+
+.wechat-tech-details > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(15, 23, 42, 0.72);
+  user-select: none;
+}
+
+.wechat-tech-details[open] > summary {
+  margin-bottom: 8px;
+}
+
+.wechat-confirm-stop {
+  background: #dc2626 !important;
+  color: #ffffff !important;
+  border-color: #b91c1c !important;
+}

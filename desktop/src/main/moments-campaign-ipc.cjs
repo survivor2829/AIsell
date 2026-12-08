@@ -457,6 +457,18 @@ function createMomentsCampaignController(options = {}) {
     failureRetryMs: options.failureRetryMs || DAILY_FAILURE_RETRY_MS
   });
 
+  const benignFinishReasons = new Set([
+    "",
+    "paused_by_user",
+    "stopped_by_user",
+    "pause_requested",
+    "stop_requested",
+    "workflow_yielded",
+    "wechat_operation_busy",
+    "recovered_after_restart",
+    "daily_startup_resume_pending"
+  ]);
+
   function finish(status, reason = "", finishOptions = {}) {
     const automatedRun = state.automated_run;
     persist({
@@ -465,7 +477,11 @@ function createMomentsCampaignController(options = {}) {
       current_post: 0,
       outcome_unknown: finishOptions.outcomeUnknown === true
     });
-    record(`campaign.${status}`, { reason }, status === "completed" ? "info" : "warn");
+    const normalizedReason = String(reason || "");
+    const abnormalStop = status !== "completed"
+      && (finishOptions.outcomeUnknown === true || !benignFinishReasons.has(normalizedReason));
+    const finishLevel = status === "completed" ? "info" : abnormalStop ? "error" : "warn";
+    record(`campaign.${status}`, { reason }, finishLevel, abnormalStop && normalizedReason ? normalizedReason : "");
     const taskId = String(workflowContext?.taskId || state.started_at || `moments-${now().toISOString().slice(0, 10)}`);
     const rows = [];
     for (let index = 0; index < Math.max(0, Number(state.completed_post_count || 0)); index += 1) rows.push({ taskId: `post-${index + 1}`, status: "completed" });

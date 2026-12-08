@@ -2,8 +2,10 @@ import { Check, Pause, Play, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { subscribeToStatus } from "./status-subscription";
 import { PageHero } from "./TouchHero";
+import { useLiveClock } from "./useLiveClock";
 import { ExampleBanner } from "./VideoExamples";
 import { WorkflowRecipients, WorkflowToggle, workflowStatusText, type WorkflowController, type WorkflowView, type WorkflowContact } from "./WechatWorkflow";
+import "./WechatModulePolish.css";
 
 type ScanHealth = "unknown" | "checking" | "healthy" | "warning" | "degraded" | "waiting";
 type AutoReplyFailureContext = {
@@ -403,6 +405,7 @@ function recoverySummary(context: AutoReplyFailureContext) {
 export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: WorkflowController; onNavigate?: (view: WorkflowView) => void; contacts?: WorkflowContact[] } = {}) {
   const [state, setState] = useState<AutoReplyState>(EMPTY_STATE);
   const [busy, setBusy] = useState(false);
+  const [pendingAction, setPendingAction] = useState<"start" | "pause" | "resume" | null>(null);
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
   const [selectedTestContactId, setSelectedTestContactId] = useState("");
@@ -428,13 +431,17 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
     }, () => setPollError("读取自动回复状态失败"), 15_000);
   }, []);
 
-  const run = (operation: () => Promise<AutoReplyResult>, failure: string, onSuccess?: () => void) => {
+  const run = (action: "start" | "pause" | "resume", operation: () => Promise<AutoReplyResult>, failure: string, onSuccess?: () => void) => {
     setBusy(true);
+    setPendingAction(action);
     setError("");
     void operation().then((result) => {
       applyResult(result);
       if (result.ok) onSuccess?.();
-    }).catch(() => setError(failure)).finally(() => setBusy(false));
+    }).catch(() => setError(failure)).finally(() => {
+      setBusy(false);
+      setPendingAction(null);
+    });
   };
 
   const pause = () => {
@@ -442,7 +449,7 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
       setError("当前版本未连接自动回复执行器");
       return;
     }
-    run(() => window.xiaoxiAutoReply!.pause(), "暂停自动回复失败", () => setSelectedTestContactId(""));
+    run("pause", () => window.xiaoxiAutoReply!.pause(), "暂停自动回复失败", () => setSelectedTestContactId(""));
   };
 
   const running = state.status === "running";
@@ -490,8 +497,11 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
       setError("请选择一位已同步联系人后再启动自动回复");
       return;
     }
-    run(() => window.xiaoxiAutoReply!.start({ contactId: selectedTestContactId }), "启动自动回复失败");
+    run("start", () => window.xiaoxiAutoReply!.start({ contactId: selectedTestContactId }), "启动自动回复失败");
   };
+  const diagnosticsNeedsAttention = Boolean(
+    state.system_error || recoveryContext || scanHealth === "degraded" || scanHealth === "warning" || scanFailures > 0
+  );
 
   return (
     <section className={`page agent-page auto-reply-page${workflow ? " is-full" : ""}`}>
@@ -513,11 +523,11 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
         <div className="actions">
           {running ? (
             <button className="danger-button" onClick={pause} disabled={busy}>
-              <Pause size={17} />暂停自动回复
+              <Pause size={17} />{pendingAction === "pause" ? "正在暂停…" : "暂停自动回复"}
             </button>
           ) : !DEVELOPMENT_EDITION && (
-            <button data-xiaoxi-auto-reply-start className="primary-button" onClick={() => window.xiaoxiAutoReply ? run(() => window.xiaoxiAutoReply!.start(), "启动自动回复失败") : setError("当前版本未连接自动回复执行器")} disabled={busy || starting}>
-              <Play size={17} />{confirmationRequired ? "确认已检查并启动" : "启动自动回复"}
+            <button data-xiaoxi-auto-reply-start className="primary-button" onClick={() => window.xiaoxiAutoReply ? run("start", () => window.xiaoxiAutoReply!.start(), "启动自动回复失败") : setError("当前版本未连接自动回复执行器")} disabled={busy || starting}>
+              <Play size={17} />{pendingAction === "start" ? "正在启动…" : confirmationRequired ? "确认已检查并启动" : "启动自动回复"}
             </button>
           )}
         </div>
@@ -558,7 +568,7 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
                   className="secondary-button"
                   disabled={busy}
                   onClick={() => window.xiaoxiAutoReply
-                    ? run(() => window.xiaoxiAutoReply!.resumeContact(contact.id), "恢复该客户 AI 回复失败")
+                    ? run("resume", () => window.xiaoxiAutoReply!.resumeContact(contact.id), "恢复该客户 AI 回复失败")
                     : setError("当前版本未连接自动回复执行器")}
                 >
                   <Check size={16} />已处理，恢复 AI
@@ -596,7 +606,7 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
                 onClick={startTestAutoReply}
                 disabled={busy || starting || !selectedTestContact || !testScopeReady}
               >
-                <Play size={17} />{confirmationRequired ? "确认已检查并仅回复此联系人" : "开始仅回复此联系人"}
+                <Play size={17} />{pendingAction === "start" ? "正在启动…" : confirmationRequired ? "确认已检查并仅回复此联系人" : "开始仅回复此联系人"}
               </button>
             )}
           </div>
@@ -604,8 +614,15 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
         </section>
       )}
 
-      {/* Scan health and recovery codes are for support, not customers: the workflow page shows the summary row above, and the details stay in the diagnostics log. */}
-      {!workflow && <details className="workflow-details workflow-diagnostics"><summary>运行详情与诊断</summary>
+      {/* Scan health and recovery codes are for support, not customers: surface outcomes first, and collapse technical details unless attention is needed. */}
+      {!workflow && <>
+      <div className="wechat-outcome-strip" aria-label="自动回复结果概览">
+        <div className="wechat-outcome-tile"><span>今日已回复</span><strong>{state.reply_count} 条</strong></div>
+        <div className="wechat-outcome-tile"><span>待人工跟进</span><strong className={heldContacts.length > 0 ? "is-warn" : ""}>{heldContacts.length} 位</strong></div>
+        <div className="wechat-outcome-tile"><span>当前状态</span><strong className={running ? "is-ok" : state.system_error ? "is-danger" : ""}>{statusLabel}</strong></div>
+        <div className="wechat-outcome-tile"><span>监听健康</span><strong className={healthClass === "ok" ? "is-ok" : healthClass === "danger" ? "is-danger" : healthClass === "warn" ? "is-warn" : ""}>{healthLabel}</strong></div>
+      </div>
+      <details className="workflow-details workflow-diagnostics wechat-tech-details" open={diagnosticsNeedsAttention}><summary>运行详情与诊断{diagnosticsNeedsAttention ? "（需要留意）" : ""}</summary>
       <div className="status-strip auto-reply-status">
         <div className="status-card"><span>运行状态</span><strong className={starting ? "warn" : ""}>{statusLabel}</strong></div>
         <div className="status-card"><span>扫描健康</span><strong className={healthClass}>{healthLabel}</strong></div>
@@ -646,7 +663,7 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
           已保留一条尚未确认的新消息证据并后台复核（{pendingRetries} 次）；证据明确前不会发送，也不会停止其他轮询。
         </div>
       )}
-      </details>}
+      </details></>}
       {visibleError && <div className="touch-notice" role="alert">{visibleError}</div>}
     </section>
   );
@@ -656,7 +673,7 @@ export function FloatingAutoReplyWindow() {
   const [state, setState] = useState<AutoReplyState>(EMPTY_STATE);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [currentTime, setCurrentTime] = useState(() => Date.now());
+  const currentTime = useLiveClock(state.status === "starting" || state.status === "running", 1_000);
 
   const applyResult = (result: AutoReplyResult) => {
     if (result.state) setState((current) => ({ ...current, ...result.state }));
@@ -670,11 +687,6 @@ export function FloatingAutoReplyWindow() {
     }
     return subscribeToStatus(window.xiaoxiAutoReply, applyResult,
       () => setError("读取自动回复状态失败"), 30_000);
-  }, []);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setCurrentTime(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
   }, []);
 
   const run = (operation: () => Promise<AutoReplyResult>, failure: string) => {

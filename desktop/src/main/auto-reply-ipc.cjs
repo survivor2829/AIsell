@@ -637,9 +637,28 @@ function createAutoReplyController(options = {}) {
       });
       passport?.writeRunBill("auto_reply", diagnosticRunId, [...passportResults.values()]);
     }
+    const benignPauseCodes = new Set([
+      "",
+      "paused",
+      "paused_by_user",
+      "workflow_paused",
+      "recovered_after_restart",
+      "state_upgraded_paused",
+      USER_IDLE_WAIT_REASON,
+      "wechat_operation_busy",
+      "pause_requested",
+      "stopped_by_user"
+    ]);
     const waitingDiagnostic = entry.code === USER_IDLE_WAIT_REASON
-      || new Set(["scan_waiting", "reply_retry_enqueued", "reply_retry_waiting", "reply_manual_review_required"]).has(entry.event);
+      || new Set(["scan_waiting", "reply_retry_enqueued", "reply_retry_waiting"]).has(entry.event);
     const failedSendDiagnostic = entry.event === "reply_send_finished" && entry.code !== "sent_verified";
+    const unexpectedPauseDiagnostic = (entry.event === "paused" || entry.event.endsWith("_paused"))
+      && !benignPauseCodes.has(entry.code || "");
+    const errorDiagnostic = /failed|exception|blocked/u.test(entry.event)
+      || entry.event === "reply_manual_review_required"
+      || entry.event === "reply_outcome_assumed_sent"
+      || failedSendDiagnostic
+      || unexpectedPauseDiagnostic;
     diagnostics().event("auto_reply", entry.event, {
       ...entry,
       ...(details.local_raw ? { local_raw: details.local_raw } : {}),
@@ -647,7 +666,7 @@ function createAutoReplyController(options = {}) {
       trigger_code: entry.scan_trigger,
       legacy_diagnostic_run_id: entry.run_id
     }, {
-      level: waitingDiagnostic ? "warn" : /failed|exception|blocked/u.test(entry.event) || failedSendDiagnostic ? "error" : "info",
+      level: waitingDiagnostic ? "warn" : errorDiagnostic ? "error" : "info",
       code: entry.code || "",
       phase: entry.phase || "",
       traceId: scanTraceId,
