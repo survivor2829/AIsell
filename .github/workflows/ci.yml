@@ -142,7 +142,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [core, core-touch, moments-visual, reply-visual, rpa, runtime]
+        group: [core, core-touch, moments-visual, reply-visual, rpa, rpa-moments, runtime]
     if: ${{ always() && !inputs.install_acceptance && !inputs.protocol5_acceptance && needs.ci-source-proof.result != 'failure' && needs.ci-source-proof.result != 'cancelled' && needs.ci-source-proof.outputs.reuse != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -329,17 +329,6 @@ jobs:
           } finally {
             $jobs | Remove-Job -Force
           }
-      - name: Product detail planning, caption and billing boundaries
-        working-directory: desktop/sidecars/product-detail/app
-        env:
-          FLASK_ENV: development
-          DEEPSEEK_API_KEY: sk-test-deepseek-fake
-          REFINE_API_KEY: sk-test-refine-fake
-          REFINE_API_BASE_URL: https://api.test-refine.local/v1
-          ARK_API_KEY: ark-test-fake
-        run: |
-          $env:DATABASE_URL = "sqlite:///$($env:RUNNER_TEMP.Replace('\', '/'))/detail-tests.db"
-          python -m pytest ai_refine_v2/tests -q
       - name: Cache isolated E2E browser
         id: playwright-cache
         uses: actions/cache@v4
@@ -349,11 +338,42 @@ jobs:
       - name: Install isolated E2E browser
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: python -m playwright install chromium
-      - name: Product detail paid recovery and sidecar contracts
+      - name: Product detail planning, paid recovery, and sidecar contracts (parallel)
         working-directory: desktop/sidecars/product-detail/app
-        run: >-
-          python -m pytest -q tests/test_desktop_paid_ai_safety.py
-          tests/test_desktop_apimart_adapter.py tests/test_desktop_sidecar_contract.py
+        env:
+          FLASK_ENV: development
+          DEEPSEEK_API_KEY: sk-test-deepseek-fake
+          REFINE_API_KEY: sk-test-refine-fake
+          REFINE_API_BASE_URL: https://api.test-refine.local/v1
+          ARK_API_KEY: ark-test-fake
+        run: |
+          $appDir = (Get-Location).Path
+          $runnerTemp = $env:RUNNER_TEMP.Replace('\', '/')
+          $jobs = @(
+            Start-Job -ArgumentList $appDir, $runnerTemp -ScriptBlock {
+              param($dir, $tmp)
+              Set-Location -LiteralPath $dir
+              $env:DATABASE_URL = "sqlite:///$tmp/detail-tests.db"
+              python -m pytest ai_refine_v2/tests -q
+              if ($LASTEXITCODE -ne 0) { throw 'ai_refine_v2 pytest failed' }
+            }
+            Start-Job -ArgumentList $appDir, $runnerTemp -ScriptBlock {
+              param($dir, $tmp)
+              Set-Location -LiteralPath $dir
+              $env:DATABASE_URL = "sqlite:///$tmp/detail-sidecar-tests.db"
+              python -m pytest -q tests/test_desktop_paid_ai_safety.py tests/test_desktop_apimart_adapter.py tests/test_desktop_sidecar_contract.py
+              if ($LASTEXITCODE -ne 0) { throw 'sidecar contracts pytest failed' }
+            }
+          )
+          try {
+            $jobs | Wait-Job | Out-Null
+            foreach ($job in $jobs) {
+              Receive-Job -Job $job -ErrorAction Continue
+              if ($job.State -ne 'Completed') { throw "Product detail pytest job failed: $($job.Id)" }
+            }
+          } finally {
+            $jobs | Remove-Job -Force
+          }
       - name: Product detail local E2E
         working-directory: desktop
         run: |

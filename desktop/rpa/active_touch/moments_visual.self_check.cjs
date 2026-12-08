@@ -1,19 +1,8 @@
 const assert = require("node:assert/strict");
-const {
-  runPowerShellFixture,
-  runPowerShellSpawnShim,
-  stopPowerShellTestHost
-} = require("./powershell_test_runner.cjs");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-
-function spawnSync(command, args, options) {
-  return runPowerShellSpawnShim(command, args, options);
-}
-
-(async () => {
-try {
 
 const probeFile = path.join(__dirname, "moments_visual_probe.dev.cjs");
 const dryRunFile = path.join(__dirname, "moments_visual_dry_run.dev.cjs");
@@ -30,7 +19,7 @@ const windowDriverSource = fs.readFileSync(windowDriverFile, "utf8");
 const { MOMENTS_VISUAL_READONLY_POWERSHELL } = require(probeFile);
 const scanProfileFunction = probeSource.match(/function Get-MomentsVisualFeedScanProfile\([^\n]+\) \{[\s\S]*?\n\}/u)?.[0];
 assert.ok(scanProfileFunction);
-const scanProfileReplay = await spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+const scanProfileReplay = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
   Buffer.from(`${scanProfileFunction}
 $narrow = Get-MomentsVisualFeedScanProfile @{left=9;top=0;width=550;height=700}
 $wide = Get-MomentsVisualFeedScanProfile @{left=9;top=0;width=1383;height=941}
@@ -87,12 +76,12 @@ const parsePowerShell = [
   "[void][System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)",
   "if ($errors.Count -gt 0) { $errors | ForEach-Object { [Console]::Error.WriteLine($_.ToString()) }; exit 1 }"
 ].join("; ");
-const parsedVisualAction = await spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", parsePowerShell], {
+const parsedVisualAction = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", parsePowerShell], {
   input: Buffer.from(MOMENTS_VISUAL_ACTION_POWERSHELL, "utf8").toString("base64"),
   encoding: "utf8"
 });
 assert.equal(parsedVisualAction.status, 0, parsedVisualAction.stderr || "visual action PowerShell must parse");
-const parsedVisualDryRun = await spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", parsePowerShell], {
+const parsedVisualDryRun = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", parsePowerShell], {
   input: Buffer.from(MOMENTS_VISUAL_WINDOW_PROBE_SCRIPT, "utf8").toString("base64"),
   encoding: "utf8"
 });
@@ -119,7 +108,7 @@ try {
   } | ConvertTo-Json -Compress
 } finally { $bitmap.Dispose() }
 `;
-const ocrSingleResultHarness = await spawnSync("powershell.exe", [
+const ocrSingleResultHarness = spawnSync("powershell.exe", [
   "-NoProfile",
   "-STA",
   "-NonInteractive",
@@ -156,7 +145,7 @@ assert.ok(
   "visual geometry helpers should be extractable"
 );
 const relockGeometryProgram = `${visualBoundsFunction}\n${visualBoundsNearFunction}\n$tolerance = ${MOMENTS_VISUAL_POST_RELOCK_TOLERANCE_PX.toFixed(1)}\n$expected = @{ left = 100.0; top = 200.0; width = 300.0; height = 180.0 }\n$within = @{ left = 112.0; top = 188.0; width = 312.0; height = 168.0 }\n$beyond = @{ left = 112.1; top = 200.0; width = 300.0; height = 180.0 }\n$alsoWithin = @{ left = 94.0; top = 205.0; width = 300.0; height = 180.0 }\n$matches = @(@($within, $alsoWithin) | Where-Object { Test-VisualBoundsNear $_ $expected $tolerance })\n@{ within = (Test-VisualBoundsNear $within $expected $tolerance); beyond = (Test-VisualBoundsNear $beyond $expected $tolerance); matchCount = $matches.Count; unique = ($matches.Count -eq 1) } | ConvertTo-Json -Compress`;
-const relockGeometryHarness = await spawnSync("powershell.exe", [
+const relockGeometryHarness = spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -199,7 +188,7 @@ $missing = Resolve-VisualMenuAnchor @() $expected 12.0
   nearestCount = $nearest.diagnostics.distinctCandidateCount
   missingReason = $missing.reason
 } | ConvertTo-Json -Compress`;
-const visualMenuResolverHarness = await spawnSync("powershell.exe", [
+const visualMenuResolverHarness = spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-EncodedCommand",
@@ -303,7 +292,25 @@ $outsideViewport = Get-VisualSendButton $singleFrame $outsideComposer
 } | ConvertTo-Json -Compress
 `;
 // A script file: with the shared green block finder the program is past the command-line length limit.
-const visualSendButtonHarness = await runPowerShellFixture(visualSendButtonProgram);
+const visualSendButtonDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-send-button-"));
+let visualSendButtonHarness;
+try {
+  const programPath = path.join(visualSendButtonDirectory, "send-button.ps1");
+  fs.writeFileSync(programPath, `﻿${visualSendButtonProgram}`, "utf8");
+  visualSendButtonHarness = spawnSync("powershell.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy",
+    "Bypass",
+    "-File",
+    programPath,
+  ], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+} finally {
+  fs.rmSync(visualSendButtonDirectory, { recursive: true, force: true });
+}
 assert.equal(
   visualSendButtonHarness.status,
   0,
@@ -326,7 +333,7 @@ assert.deepEqual(JSON.parse(visualSendButtonHarness.stdout.trim()), {
 
 const embeddedCSharp = MOMENTS_VISUAL_ACTION_POWERSHELL.match(/Add-Type @"\r?\n([\s\S]*?)\r?\n"@/u)?.[1] ?? "";
 assert.ok(embeddedCSharp, "visual action embedded C# should be present");
-const compiledVisualAction = await spawnSync("powershell.exe", [
+const compiledVisualAction = spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -748,7 +755,7 @@ $doubleDiscoverSurface = Test-IntegratedMomentsSurface (
   discoverShapeMismatchSurfaceOk = [bool]$discoverShapeMismatchSurface.ok
 } | ConvertTo-Json -Compress
 `;
-const integratedSurfaceProofHarness = await spawnSync("powershell.exe", [
+const integratedSurfaceProofHarness = spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -889,7 +896,7 @@ $post = $(if ($posts.Count -eq 1) { $posts[0] } else { $null })
     (Test-MomentsVisualBoundsInside $post.avatarBounds $viewport))
 } | ConvertTo-Json -Compress
 `;
-const feedViewportReaderHarness = await spawnSync("powershell.exe", [
+const feedViewportReaderHarness = spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -1008,7 +1015,7 @@ $stableMenus = @(Get-UniqueStableVisualCandidates @(
   stablePostCount = $stablePosts.Count
   stableMenuCount = $stableMenus.Count
 } | ConvertTo-Json -Compress`;
-const stableVisualCandidateHarness = await spawnSync("powershell.exe", [
+const stableVisualCandidateHarness = spawnSync("powershell.exe", [
   "-NoProfile",
   "-STA",
   "-NonInteractive",
@@ -1042,7 +1049,7 @@ assert.match(script, /\$result\["posts"\] = @\(\$absolutePosts\.ToArray\(\)\)/u)
 // Relative-time presentation changes and one-character OCR jitter are accepted,
 // while a genuinely different post remains rejected.
 const similarityProgram = `${MOMENTS_VISUAL_READONLY_POWERSHELL}\n@{ relativeTime = (Test-MomentsStableContentSimilarity "小明 今日客户跟进记录 刚刚 评论" "小明 今日客户跟进记录 1分钟前 评论"); ocrJitter = (Test-MomentsStableContentSimilarity "小明 今日朋友圈内容用于稳定识别测试 刚刚" "小明 今日朋友圈內容用于稳定识别测试 1分钟前"); differentPost = (Test-MomentsStableContentSimilarity "小明 今日朋友圈内容用于稳定识别测试 刚刚" "小明 完全不同的一条广告活动内容 刚刚") } | ConvertTo-Json -Compress`;
-const similarityHarness = await spawnSync("powershell.exe", [
+const similarityHarness = spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -1098,7 +1105,7 @@ $ocr = @{ lines = @(
 $post = @{ left = 100.0; top = 100.0; width = 500.0; height = 220.0 }
 $avatar = @{ left = 106.0; top = 106.0; width = 50.0; height = 50.0 }
 @{ anchor = (Get-MomentsPostStableAnchorText $ocr $post $avatar); authorOnly = (Get-MomentsPostStableAnchorText @{ lines = @($ocr.lines[0]) } $post $avatar) } | ConvertTo-Json -Compress`;
-const stableAnchorHarness = await spawnSync("powershell.exe", [
+const stableAnchorHarness = spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -1296,7 +1303,7 @@ $noAnchorPost = @{ identityText = "author fixed body zzzzz dynamic frame"; stabl
   different = (Test-MomentsStablePostIdentity $dynamicPost $differentSnapshot)
   missing = (Test-MomentsStablePostIdentity $noAnchorPost $dynamicSnapshot)
 } | ConvertTo-Json -Compress`;
-const stablePostIdentityHarness = await spawnSync("powershell.exe", [
+const stablePostIdentityHarness = spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -1461,7 +1468,7 @@ $croppedTargetedOcr = Resolve-VisualLikeMenuState $ocrEntry @{
   croppedTargetedOcrHasEntry = ($croppedTargetedOcr.entry -ne $null)
   croppedTargetedOcrMode = [string]$croppedTargetedOcr.mode
 } | ConvertTo-Json -Compress`;
-const visualLikeMenuStateHarness = await spawnSync("powershell.exe", [
+const visualLikeMenuStateHarness = spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-EncodedCommand",
@@ -1593,7 +1600,21 @@ function Invoke-ReaderCase([string]$scenario, [string]$proofPurpose = "authorize
   (Invoke-ReaderCase "cancel_cropped" "verify_outcome")
 ) | ConvertTo-Json -Depth 5 -Compress
 `;
-const visualLikeMenuReaderHarness = await runPowerShellFixture(visualLikeMenuReaderProgram);
+const visualLikeMenuReaderScript = path.join(
+  os.tmpdir(),
+  `xiaoxi-moments-menu-reader-${process.pid}-${Date.now()}.ps1`,
+);
+let visualLikeMenuReaderHarness;
+try {
+  fs.writeFileSync(visualLikeMenuReaderScript, `\uFEFF${visualLikeMenuReaderProgram}`, "utf8");
+  visualLikeMenuReaderHarness = spawnSync(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", visualLikeMenuReaderScript],
+    { encoding: "utf8", windowsHide: true },
+  );
+} finally {
+  fs.rmSync(visualLikeMenuReaderScript, { force: true });
+}
 assert.equal(
   visualLikeMenuReaderHarness.status,
   0,
@@ -1808,7 +1829,7 @@ function Invoke-MenuRetryCase([string]$scenario) {
   (Invoke-MenuRetryCase "retry_failure")
 ) | ConvertTo-Json -Depth 6 -Compress
 `;
-const passiveMenuRetryProbe = await spawnSync(
+const passiveMenuRetryProbe = spawnSync(
   "powershell.exe",
   ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(passiveMenuRetryProbeSource, "utf16le").toString("base64")],
   { encoding: "utf8", windowsHide: true },
@@ -1958,7 +1979,7 @@ function Invoke-OutcomeStabilityCase([string]$scenario) {
   (Invoke-OutcomeStabilityCase "changed")
 ) | ConvertTo-Json -Depth 6 -Compress
 `;
-const outcomeStabilityProbe = await spawnSync(
+const outcomeStabilityProbe = spawnSync(
   "powershell.exe",
   ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(outcomeStabilityProbeSource, "utf16le").toString("base64")],
   { encoding: "utf8", windowsHide: true },
@@ -2090,7 +2111,7 @@ $result = Read-OpenVisualMenu @{} @{} "like"
   secondHeightRatio = [double]$result.diagnostics.secondHeightRatio
 } | ConvertTo-Json -Compress
 `;
-const menuLabelDiagnosticsProbe = await spawnSync(
+const menuLabelDiagnosticsProbe = spawnSync(
   "powershell.exe",
   ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(menuLabelDiagnosticsProbeSource, "utf16le").toString("base64")],
   { encoding: "utf8", windowsHide: true },
@@ -2176,7 +2197,7 @@ $ambiguous = Resolve-VisualOpenMenuHorizontalSegment @(
 ) 568 520 "comment"
 if ($ambiguous.ok -or $ambiguous.candidateCount -ne 2) { throw "multiple comment fallback segments must remain ambiguous" }
 `;
-const openMenuSegmentResolverProbe = await spawnSync(
+const openMenuSegmentResolverProbe = spawnSync(
   "powershell.exe",
   ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(openMenuSegmentResolverProbeSource, "utf16le").toString("base64")],
   { encoding: "utf8", windowsHide: true },
@@ -2489,7 +2510,7 @@ $cropped = Resolve-VisualCommentOccurrence $clipped $clipped
   cropped = $cropped.commentOccurrence
 } | ConvertTo-Json -Compress
 `;
-const commentOccurrenceHarness = await spawnSync(
+const commentOccurrenceHarness = spawnSync(
   "powershell.exe",
   ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(commentOccurrenceProgram, "utf16le").toString("base64")],
   { encoding: "utf8", windowsHide: true },
@@ -2697,7 +2718,7 @@ function Invoke-BlankRetryCase([string]$scenario) {
   (Invoke-BlankRetryCase "old_draft")
 ) | ConvertTo-Json -Depth 6 -Compress
 `;
-const passiveBlankRetryProbe = await spawnSync(
+const passiveBlankRetryProbe = spawnSync(
   "powershell.exe",
   ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(passiveBlankRetryProbeSource, "utf16le").toString("base64")],
   { encoding: "utf8", windowsHide: true },
@@ -2826,7 +2847,7 @@ const commentLineMatchProbeSource = [
   "$ocrFuzzy = Get-VisualCommentLineMatch $target '回读验收V2-072O-A' 'fuzzy'",
   "[pscustomobject]@{ oldExact = $oldExact.ok; oldFuzzy = $oldFuzzy.ok; oldCommon = $oldFuzzy.common; publishedExact = $publishedExact.ok; normalizedExact = $normalizedExact.ok; siblingExact = $siblingExact.ok; siblingFuzzy = $siblingFuzzy.ok; superstringExact = $superstringExact.ok; prefixedSuperstringExact = $prefixedSuperstringExact.ok; colonPrefixedSuperstringExact = $colonPrefixedSuperstringExact.ok; ocrFuzzy = $ocrFuzzy.ok } | ConvertTo-Json -Compress",
 ].join("\n");
-const commentLineMatchProbe = await spawnSync(
+const commentLineMatchProbe = spawnSync(
   "powershell.exe",
   ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(commentLineMatchProbeSource, "utf16le").toString("base64")],
   { encoding: "utf8", windowsHide: true },
@@ -2884,7 +2905,7 @@ Write-VisualResult @{
   actionAttempted = $false
 }
 `;
-const writeVisualResultProbe = await spawnSync(
+const writeVisualResultProbe = spawnSync(
   "powershell.exe",
   [
     "-NoProfile",
@@ -3067,7 +3088,7 @@ $expired = Start-VisualPostSendSettleWindow @{ deadlineMs = 100400 }
   expiredReason = [string]$expired.reason
 } | ConvertTo-Json -Compress
 `;
-const postSendSettleWindowProbe = await spawnSync(
+const postSendSettleWindowProbe = spawnSync(
   "powershell.exe",
   [
     "-NoProfile",
@@ -3144,7 +3165,7 @@ $result = Wait-VisualPostSendSurfaceSettled @{} @{} 1
   stateReads = [int]$script:stateReads
 } | ConvertTo-Json -Compress
 `;
-const postSendDeadlineEdgeProbe = await spawnSync(
+const postSendDeadlineEdgeProbe = spawnSync(
   "powershell.exe",
   [
     "-NoProfile",
@@ -3205,7 +3226,7 @@ $result = Wait-VisualPostSendSurfaceSettled @{} @{} 1
   stateReads = [int]$script:stateReads
 } | ConvertTo-Json -Compress
 `;
-const postSendTransientMissingProbe = await spawnSync(
+const postSendTransientMissingProbe = spawnSync(
   "powershell.exe",
   [
     "-NoProfile",
@@ -3323,7 +3344,7 @@ const popupGeometryProbeSource = [
   ")",
   "$results | ConvertTo-Json -Compress"
 ].join("\n");
-const popupGeometryProbe = await spawnSync(
+const popupGeometryProbe = spawnSync(
   "powershell.exe",
   ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(popupGeometryProbeSource, "utf16le").toString("base64")],
   { encoding: "utf8" },
@@ -3356,7 +3377,7 @@ const stablePopupProbeSource = [
   "$result = Get-VisualSafeReadbackPopup $lock @() 667 899 ([int64]::MaxValue)",
   "[pscustomobject]@{ ok = $result.ok; owner = $result.ownerVerified; stable = $result.stable; anchored = $result.placementAnchored; windows = $script:windowCalls; placements = $script:placementCalls } | ConvertTo-Json -Compress",
 ].join("\n");
-const stablePopupProbe = await spawnSync(
+const stablePopupProbe = spawnSync(
   "powershell.exe",
   ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(stablePopupProbeSource, "utf16le").toString("base64")],
   { encoding: "utf8", windowsHide: true },
@@ -3630,18 +3651,10 @@ const comment = new Function("exactCommentText", "blocked", "runVisualAction", c
   assert.equal(syncNormalized.commentText, context.commentText);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 `;
-const commentPromiseHarness = await spawnSync(process.execPath, ["-e", commentPromiseHarnessSource], {
+const commentPromiseHarness = spawnSync(process.execPath, ["-e", commentPromiseHarnessSource], {
   encoding: "utf8",
   windowsHide: true,
 });
 assert.equal(commentPromiseHarness.status, 0, commentPromiseHarness.stderr || "comment Promise normalization harness must pass");
 
 console.log("moments visual self-check passed");
-} finally {
-  stopPowerShellTestHost();
-}
-})().catch((error) => {
-  stopPowerShellTestHost();
-  console.error(error);
-  process.exitCode = 1;
-});

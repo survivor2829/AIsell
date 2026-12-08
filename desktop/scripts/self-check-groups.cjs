@@ -233,10 +233,11 @@ const parallelSafeRpaChecks = new Set([
 ]);
 const isExclusive = check => !parallelSafeRpaChecks.has(check) && exclusivePatterns.some(pattern => pattern.test(check));
 
-const groupNames = Object.freeze(["core", "core-touch", "moments-visual", "reply-visual", "rpa", "runtime"]);
+const groupNames = Object.freeze(["core", "core-touch", "moments-visual", "reply-visual", "rpa", "rpa-moments", "runtime"]);
 function groupFor(check) {
   if (check === "rpa/active_touch/moments_visual.self_check.cjs") return "moments-visual";
   if (/^rpa\/active_touch\/wechat_auto_reply_visual_(?:driver|send)\.self_check\.cjs$/.test(check)) return "reply-visual";
+  if (/^rpa\/active_touch\/moments_/.test(check)) return "rpa-moments";
   if (check.startsWith("rpa/")) return "rpa";
   if (check.startsWith("scripts/") && !/\/(?:run-self-checks|affected-checks|artifact-retention|wechat-failure-policy-review|analyze-diagnostics)/.test(check)) return "runtime";
   if (/^src\/main\/(?:touch-message-sequence|wechat-workflow|touch-task-ipc|touch-report|failure-capsule)\.self_check\.cjs$/.test(check)) return "core-touch";

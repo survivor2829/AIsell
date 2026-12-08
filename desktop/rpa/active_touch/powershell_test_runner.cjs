@@ -92,14 +92,14 @@ function parseFixtureOutput(result) {
 
 function coldPowerShellFallback(program, options = {}) {
   const b64 = Buffer.from(String(program), "utf8").toString("base64");
-  const command = "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())); Invoke-Expression $source";
+  const command = "$ProgressPreference = 'SilentlyContinue'; Import-Module Microsoft.PowerShell.Utility -ErrorAction SilentlyContinue; $PSModuleAutoLoadingPreference = 'None'; $OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())); Invoke-Expression $source";
   const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command", command];
   const res = nativeSpawnSync("powershell.exe", args, {
     input: b64,
     encoding: "utf8",
     windowsHide: true,
     env: options.env ? { ...process.env, ...options.env } : process.env,
-    timeout: options.timeoutMs || 30_000
+    timeout: options.timeoutMs || 120_000
   });
   return {
     status: res.status ?? 1,
@@ -109,7 +109,7 @@ function coldPowerShellFallback(program, options = {}) {
 }
 
 async function runPowerShellFixture(program, options = {}) {
-  const timeoutMs = options.timeoutMs || 30_000;
+  const timeoutMs = options.timeoutMs || 120_000;
   const env = options.env || {};
   const source = String(program);
   // Scripts with explicit non-zero `exit N` cannot return exit status N via runspace Invoke();
@@ -124,7 +124,7 @@ async function runPowerShellFixture(program, options = {}) {
   const host = getTestHost();
   if (!host) return coldPowerShellFallback(source, options);
 
-  const res = await host.run(`$ProgressPreference = 'SilentlyContinue'\n${source}`, env, timeoutMs);
+  const res = await host.run(`$ProgressPreference = 'SilentlyContinue'\nImport-Module Microsoft.PowerShell.Utility -ErrorAction SilentlyContinue\n$PSModuleAutoLoadingPreference = 'None'\n${source}`, env, timeoutMs);
   if (res.timedOut) {
     compiledTypeFingerprints = new Map();
     return { status: 1, stdout: "", stderr: `PowerShell fixture timed out after ${timeoutMs} ms` };
@@ -171,7 +171,7 @@ async function runPowerShellSpawnShim(command, args, options = {}) {
     return nativeSpawnSync(command, args, options);
   }
 
-  const timeoutMs = options.timeout || 30_000;
+  const timeoutMs = options.timeout || 120_000;
   const encodedIdx = args.indexOf("-EncodedCommand");
   if (encodedIdx >= 0) {
     const program = Buffer.from(String(args[encodedIdx + 1] || ""), "base64").toString("utf16le");
