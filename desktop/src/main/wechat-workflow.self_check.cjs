@@ -1797,6 +1797,35 @@ async function checkFloatingProgress() {
   assert.equal(taskbarProgress.at(-1), -1);
   assert.equal((await invoke("start", { clickToken: require("node:crypto").randomUUID() })).ok, true, "the paused task can resume");
   await invoke("pause");
+  // A laptop (1920 at 150%, user 2026-12-07「宠物始终在，放到最右边」): 小玺 stays, alone at the bottom-right corner.
+  {
+    const { SPRITE_COMPACT, spriteGround: ground } = require("./floating-progress-window.cjs");
+    screenDisplay.workArea = { x: 0, y: 0, width: 1280, height: 688 };
+    screenEvents.get("display-metrics-changed")();
+    const beforeLaptopRun = sprite.getPosition(), traysBefore = trays.length;
+    assert.equal((await invoke("start", { clickToken: require("node:crypto").randomUUID() })).ok, true);
+    assert.equal(sprite.visible, true, "小玺 is still on screen during the task");
+    assert.deepEqual(sprite.getPosition(), [1280 - SPRITE_COMPACT.width - 6, ground(screenDisplay)], "at the bottom-right corner");
+    assert.deepEqual(sprite.sizes.at(-1), [SPRITE_COMPACT.width, SPRITE_COMPACT.height], "only as wide as 小玺");
+    assert.ok(sprite.getPosition()[0] >= 1120 + 6, "clear of WeChat");
+    assert.equal((await invoke("status")).state.progressInTaskbar, false);
+    assert.equal(trays.length, traysBefore, "no tray icon while 小玺 shows the progress");
+    assert.deepEqual(await dockState(), { side: null, revealed: false, compact: true });
+    // The guard keeps checking every 200 ms: standing still there it is not moved again.
+    const placed = sprite.sizes.length;
+    await wait(450);
+    assert.equal(sprite.sizes.length, placed, "no re-placing while it stands at the corner");
+    // Dragged during the task it stays put: there is no other place clear of WeChat.
+    listeners.get("wechat-workflow:sprite-drag-start")(spriteEvent);
+    Object.assign(cursor, { x: cursor.x - 500, y: 300 });
+    await wait(60);
+    await handlers.get("wechat-workflow:sprite-drag-end")(spriteEvent);
+    assert.deepEqual(sprite.getPosition(), [1280 - SPRITE_COMPACT.width - 6, ground(screenDisplay)], "not dragged over WeChat");
+    await invoke("pause");
+    assert.deepEqual(sprite.getPosition(), beforeLaptopRun, "back where it was after the task");
+    assert.deepEqual(sprite.sizes.at(-1), [400, 260], "with its card beside it again");
+    assert.deepEqual(await dockState(), { side: null, revealed: false });
+  }
   screenDisplay.workArea = { x: 0, y: 0, width: 1920, height: 1080 };
   await control.dispose();
   assert.equal(screenEvents.size, 0, "screen listeners go away with the window");

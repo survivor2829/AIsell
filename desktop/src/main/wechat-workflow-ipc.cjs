@@ -3,7 +3,7 @@ const { randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { createWechatWorkflowController, workflowFailureReason } = require("./wechat-workflow.cjs");
 const { reportFeatureOutcome } = require("./feature-outcome.cjs");
-const { SPRITE_WINDOW, insideWechatAutomationArea, spriteOverlapsWechat, spriteFitsOutsideWechat, spriteSafePosition, spriteGround, spritePosition, spriteWalkRange, spriteDockX, spriteDockSide, spritePetSpan } = require("./floating-progress-window.cjs");
+const { SPRITE_WINDOW, insideWechatAutomationArea, spriteOverlapsWechat, spriteFitsOutsideWechat, spriteSafePosition, SPRITE_COMPACT, spriteCompactPosition, spriteGround, spritePosition, spriteWalkRange, spriteDockX, spriteDockSide, spritePetSpan } = require("./floating-progress-window.cjs");
 const SPRITE_PET_LEFT = spritePetSpan(0).left;
 // Where the automation puts WeChat's main window (wechat_window_driver.cjs WECHAT_RPA_WINDOW_LAYOUTS.main, logical pixels).
 const WECHAT_AUTOMATION_AREA = require("../../rpa/active_touch/wechat_window_driver.cjs").WECHAT_RPA_WINDOW_LAYOUTS.main;
@@ -24,6 +24,9 @@ function registerWechatWorkflowIpc(options) {
   // Where 小玺 was before tucking away from WeChat for a task, and whether the yield guard (not the
   // renderer) last made it click-through; the renderer's own wish is restored when the guard lets go.
   let spriteParked = null, spriteYieldForced = false, spriteWantsInteractive = false;
+  // During a WeChat task on a laptop: 小玺 alone in a narrow window at the bottom-right corner (SPRITE_COMPACT).
+  let spriteCompact = false;
+  const spriteSize = () => spriteCompact ? SPRITE_COMPACT : SPRITE_WINDOW;
   // 小玺 also shows the automation that runs outside this app: 养号 and 一键分发 in Chrome
   // (user decision 2026-10-30). kind -> { title, detail, done, total }.
   const external = new Map();
@@ -148,8 +151,8 @@ function registerWechatWorkflowIpc(options) {
       // scale): put the size straight back, or 小玺 drawn at the bottom ends up off screen.
       target.on("resize", () => {
         if (target.isDestroyed()) return;
-        const [width, height] = target.getSize();
-        if (width !== SPRITE_WINDOW.width || height !== SPRITE_WINDOW.height) target.setSize(SPRITE_WINDOW.width, SPRITE_WINDOW.height);
+        const [width, height] = target.getSize(), size = spriteSize();
+        if (width !== size.width || height !== size.height) target.setSize(size.width, size.height);
       });
       target.on("enter-full-screen", () => target.setFullScreen(false));
       target.setMenu(null);
@@ -171,7 +174,7 @@ function registerWechatWorkflowIpc(options) {
         clearInterval(spriteCursorTimer); spriteCursorTimer = null;
         stopSpriteWalk();
         // A new window starts where the user last left it, not at a place saved before the task.
-        spriteParked = null; spriteYieldForced = false; spriteSuppressed = false;
+        spriteParked = null; spriteYieldForced = false; spriteSuppressed = false; spriteCompact = false;
         clearTaskbarProgress();
       });
       // Above the taskbar and other always-on-top windows, so nothing on the desktop can hide 小玺.
@@ -446,7 +449,7 @@ function registerWechatWorkflowIpc(options) {
   function showProgress() {
     if (disposed) throw new Error("程序正在退出。");
     if (openProgressPending) return openProgressPending;
-    if (!active() || safeSpritePosition()) {
+    if (!active() || safeSpritePosition() || compactSpritePosition()) {
       return showFloating().then((result) => {
         if (spriteDock && !spriteSuppressed) dockSprite(null);
         return result;
@@ -531,12 +534,13 @@ function registerWechatWorkflowIpc(options) {
   // time, so after a few drops the window had grown and 小玺, drawn at its bottom, sank below the screen
   // (customer PC 2026-11-09; reproduced at 125%: 260 -> 311 -> 359 -> 405 px tall).
   function placeSprite(x, y) {
-    floatingWindow.setBounds({ x: Math.round(x), y: Math.round(y), width: SPRITE_WINDOW.width, height: SPRITE_WINDOW.height });
+    const size = spriteSize();
+    floatingWindow.setBounds({ x: Math.round(x), y: Math.round(y), width: size.width, height: size.height });
   }
   const spriteDisplay = (x, y) => screen.getDisplayNearestPoint?.({ x: Math.round(x + SPRITE_WINDOW.width / 2), y: Math.round(y) }) || screen.getPrimaryDisplay();
   // The screen 小玺 itself is on (the window reaches off the side while tucked, so its middle can sit on a neighbour).
   const petDisplay = (x, y, side = spriteDock) => {
-    const pet = spritePetSpan(x, side);
+    const pet = spriteCompact ? { left: x, right: x + SPRITE_COMPACT.width } : spritePetSpan(x, side);
     return screen.getDisplayNearestPoint?.({ x: Math.round((pet.left + pet.right) / 2), y: Math.round(y + SPRITE_WINDOW.height / 2) }) || screen.getPrimaryDisplay();
   };
   const saveSpritePlace = (x) => {
@@ -559,7 +563,8 @@ function registerWechatWorkflowIpc(options) {
     }, 16);
     spriteSlide.unref?.();
   }
-  const dockState = () => ({ side: spriteDock, revealed: Boolean(spriteDock && spriteRevealed) });
+  // compact: only during a WeChat task on a small screen; the page then draws the short card above 小玺.
+  const dockState = () => ({ side: spriteDock, revealed: Boolean(spriteDock && spriteRevealed), ...(spriteCompact ? { compact: true } : {}) });
   function tellDock() {
     if (floatingWindow && !floatingWindow.isDestroyed()) floatingWindow.webContents.send("wechat-workflow:sprite-dock", dockState());
   }
@@ -669,6 +674,12 @@ function registerWechatWorkflowIpc(options) {
     const all = displays();
     return spriteSafePosition([display, ...all.filter((other) => other !== display && (display.id == null || other.id !== display.id))], WECHAT_AUTOMATION_AREA, anchor);
   }
+  // The screen 小玺 is on first, then the others.
+  function compactSpritePosition() {
+    const [x, y] = floatingWindow && !floatingWindow.isDestroyed() ? floatingWindow.getPosition() : [0, 0];
+    const display = petDisplay(x, y), all = displays();
+    return spriteCompactPosition([display, ...all.filter((other) => other !== display && (display.id == null || other.id !== display.id))], WECHAT_AUTOMATION_AREA);
+  }
 
   // A click-through window still obscures pixels used by WeChat image recognition. Reserve the stable
   // WeChat viewport on each display so a change of monitor cannot put 小玺 over the send button.
@@ -679,18 +690,28 @@ function registerWechatWorkflowIpc(options) {
     const wasSuppressed = spriteSuppressed;
     if (inUse) {
       const [x, y] = floatingWindow.getPosition();
-      const safe = safeSpritePosition(), display = petDisplay(x, y);
-      const same = spriteDock ? safe?.x === spriteDockX(display.workArea, spriteDock, true) && safe?.y === spriteGround(display)
-        : safe?.x === x && safe?.y === y;
-      if (same && !wasSuppressed && !displays().some((other) => spriteOverlapsWechat({ x, y }, other, WECHAT_AUTOMATION_AREA))) return;
+      const display = petDisplay(x, y);
+      // Already standing alone at the corner: only a new screen layout that fits the whole window moves it.
+      const safe = spriteCompact ? null : safeSpritePosition();
+      const roomy = spriteCompact ? spriteSafePosition(displays(), WECHAT_AUTOMATION_AREA, spritePosition(display)) : safe;
+      const compact = roomy ? null : compactSpritePosition();
+      if (spriteCompact && compact?.x === x && compact?.y === y) return;
+      if (!spriteCompact) {
+        const same = spriteDock ? safe?.x === spriteDockX(display.workArea, spriteDock, true) && safe?.y === spriteGround(display)
+          : safe?.x === x && safe?.y === y;
+        if (same && !wasSuppressed && !displays().some((other) => spriteOverlapsWechat({ x, y }, other, WECHAT_AUTOMATION_AREA))) return;
+      }
       spriteParked ||= { x, y, dock: spriteDock, displayId: display.id };
       stopSpriteWalk(); clearTimeout(spritePeekTimer); clearInterval(spriteSlide);
-      spriteSuppressed = !safe;
-      if (!safe) { if (!wasSuppressed) floatingWindow.hide(); return; }
-      spriteDock = null; spriteRevealed = false;
-      placeSprite(safe.x, safe.y); tellDock();
+      const to = roomy || compact;
+      spriteSuppressed = !to;
+      // Not even 小玺 alone fits beside WeChat (a screen narrower than about 1280): the tray shows the progress.
+      if (!to) { spriteCompact = false; if (!wasSuppressed) floatingWindow.hide(); return; }
+      spriteDock = null; spriteRevealed = false; spriteCompact = Boolean(compact);
+      placeSprite(to.x, to.y); tellDock();
     } else if (spriteParked) {
       const back = spriteParked;
+      spriteCompact = false;
       const display = displays().find((item) => back.displayId != null && item.id === back.displayId) || petDisplay(back.x, back.y, back.dock);
       spriteParked = null; spriteSuppressed = false; spriteDock = back.dock; spriteRevealed = false;
       clearTimeout(spritePeekTimer); clearInterval(spriteSlide);

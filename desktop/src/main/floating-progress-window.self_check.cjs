@@ -46,5 +46,19 @@ assert.equal(spritePosition(withTaskbar, { x: 300 }).x, 300);
   assert.equal(spriteSafePosition([{ workArea: small }], wechat, { x: 667, y: 460 }), null);
   assert.deepEqual(spriteSafePosition([{ workArea: small }, { workArea: { ...big, x: 1120 } }], wechat, { x: 667, y: 460 }),
     { x: 1120 + 1514, y: 1040 - 260 });
+  // A laptop (user 2026-12-07「宠物始终在」): the whole window does not fit right of WeChat, 小玺 alone does.
+  const { spriteCompactPosition: compact, SPRITE_COMPACT } = require("./floating-progress-window.cjs");
+  const laptop = { x: 0, y: 0, width: 1280, height: 688 }, laptop1366 = { x: 0, y: 0, width: 1366, height: 728 };
+  assert.equal(spriteSafePosition([{ workArea: laptop }], wechat, { x: 874, y: 428 }), null, "1920 at 150%: the 400 px window does not fit");
+  assert.deepEqual(compact([{ workArea: laptop }], wechat), { x: 1280 - SPRITE_COMPACT.width - 6, y: 688 - 260 });
+  assert.deepEqual(compact([{ workArea: laptop1366 }], wechat), { x: 1366 - SPRITE_COMPACT.width - 6, y: 728 - 260 });
+  for (const workArea of [laptop, laptop1366]) {
+    const at = compact([{ workArea }], wechat);
+    assert.equal(covers(at, null, false, workArea, { width: wechat.width + 6, height: wechat.height + 6 }), false, "clear of WeChat with the rounding margin");
+    assert.ok(at.x + SPRITE_COMPACT.width <= workArea.width, "whole of it on screen");
+  }
+  assert.equal(compact([{ workArea: small }], wechat), null, "225%: WeChat fills the screen, the tray it is");
+  assert.equal(compact([{ workArea: { x: 0, y: 0, width: 1270, height: 688 } }], wechat), null, "a few pixels short: never over WeChat");
+  assert.deepEqual(compact([{ workArea: small }, { workArea: laptop }], wechat), { x: 1280 - SPRITE_COMPACT.width - 6, y: 688 - 260 }, "the next screen");
 }
 console.log("sprite floor self-check passed");

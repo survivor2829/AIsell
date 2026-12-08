@@ -89,3 +89,17 @@ html:has(.xiaoxi-shell), body:has(.xiaoxi-shell), body:has(.xiaoxi-shell) #root 
 .xiaoxi-bubble.is-card .xiaoxi-space-hint { padding-top: 5px; border-top: 1px solid #eef0f3; color: #5d6573; font-size: 11.5px; font-weight: 600; }
 .xiaoxi-bubble.is-card .xiaoxi-space-hint b { font-size: 12.5px; }
 .xiaoxi-bubble.is-card .xiaoxi-sub { font-size: 11px; }
+
+/* Alone at the bottom-right corner during a WeChat task on a laptop (user 2026-12-07「宠物始终在」): the window is
+   only as wide as 小玺 (SPRITE_COMPACT), so the card stands above its head and keeps the essentials. */
+.xiaoxi-shell.is-compact .xiaoxi-roam { flex-direction: column; align-items: flex-end; justify-content: flex-end; gap: 2px; height: 100%; }
+.xiaoxi-shell.is-compact .xiaoxi-bubble { width: auto; max-width: none; align-self: stretch; margin: 0 4px 0 2px; padding: 7px 9px; gap: 3px; transform-origin: 50% 100%; }
+.xiaoxi-shell.is-compact .xiaoxi-bubble::before, .xiaoxi-shell.is-compact .xiaoxi-bubble::after { display: none; }
+.xiaoxi-shell.is-compact .xiaoxi-bubble strong { font-size: 12px; line-height: 1.35; }
+.xiaoxi-shell.is-compact .xiaoxi-card-head { flex-wrap: wrap; row-gap: 0; }
+.xiaoxi-shell.is-compact .xiaoxi-card-head strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 12px; }
+.xiaoxi-shell.is-compact .xiaoxi-log { display: none; }
+.xiaoxi-shell.is-compact .xiaoxi-sub { -webkit-line-clamp: 1; font-size: 10.5px; }
+.xiaoxi-shell.is-compact .xiaoxi-space-hint { margin-top: 0; padding-top: 4px; font-size: 11px; gap: 4px; }
+.xiaoxi-shell.is-compact .xiaoxi-space-hint b { font-size: 12px; }
+.xiaoxi-shell.is-compact .xiaoxi-buddy { width: 140px; margin: 0 -6px 0 0; }
