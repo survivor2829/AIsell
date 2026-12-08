@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
-const { candidateWechatRoots, capture: captureRaw, captureKeyFromWxKeyDll, decryptSqlcipher4Raw, findAccount, findWechatExecutable, findWechatExecutableDetails, findWechatRoot, prepareWechatLogin, resolveHelper, runningWeixinProcesses, status, sync } = require("./contact_sync_cli.cjs");
+const { candidateWechatRoots, capture: captureRaw, captureKeyFromWxKeyDll, decryptSqlcipher4Raw, findAccount, findWechatExecutable, findWechatExecutableDetails, findWechatRoot, inspectWechatRootDiscovery, prepareWechatLogin, resolveHelper, runningWeixinProcesses, status, sync } = require("./contact_sync_cli.cjs");
 // Each case below exercises one capture path; reusing a key saved by an earlier case is covered
 // on its own, so it is off unless a case asks for it.
 const capture = (baseDir, options = {}) => captureRaw(baseDir, { reuseSavedKey: false, ...options });
@@ -356,7 +356,7 @@ con.close()
       pollIntervalMs: 10,
       restartWechat: true,
       loginFlowDriver: () => ({ ok: true, restarted: true, wechatExePath: "D:\\微信\\Weixin\\Weixin.exe" }),
-      processProvider: () => [{ id: 123, path: "D:\\微信\\Weixin\\Weixin.exe", commandLine: "--scene=desktop", moduleReady: true }],
+      processProvider: () => [{ id: 123, path: path.join(root, "IsolatedRoot", "WeixinDir", "Weixin.exe"), commandLine: "--scene=desktop", moduleReady: true }],
       wxKeyReader: () => {
         firstLoginHookCalls += 1;
         fs.mkdirSync(currentContactDir, { recursive: true });
@@ -399,7 +399,7 @@ con.close()
       pollIntervalMs: 10,
       restartWechat: true,
       loginFlowDriver: () => ({ ok: true, restarted: true }),
-      processProvider: () => [{ id: 123, path: "D:\\微信\\Weixin\\Weixin.exe", commandLine: "--scene=desktop", moduleReady: true }],
+      processProvider: () => [{ id: 123, path: path.join(root, "IsolatedRoot", "WeixinDir", "Weixin.exe"), commandLine: "--scene=desktop", moduleReady: true }],
       keyInfoReader: () => ({ observed: false, keyHex: "" }),
       wxKeyReader: () => ({ keyHex: "", stage: "hook_status_1", error: "missed", status: 1 }),
       memoryKeyReader: (candidateDb) => {
@@ -618,7 +618,7 @@ fs.copyFileSync(input, output);
       pollIntervalMs: 5,
       restartWechat: true,
       loginFlowDriver: () => ({ ok: true, restarted: true, wechatExePath: "D:\\微信\\Weixin\\Weixin.exe" }),
-      processProvider: () => [{ id: 123, path: "D:\\微信\\Weixin\\Weixin.exe", commandLine: "--scene=desktop", moduleReady: true }],
+      processProvider: () => [{ id: 123, path: path.join(root, "IsolatedRoot", "WeixinDir", "Weixin.exe"), commandLine: "--scene=desktop", moduleReady: true }],
       keyInfoReader: () => {
         retryAttemptOrder.push("key-info");
         retryFallbackCalls.push("key-info");
@@ -650,7 +650,7 @@ fs.copyFileSync(input, output);
       pythonPath: builtIn.pythonPath,
       timeoutMs: 30,
       pollIntervalMs: 5,
-      processProvider: () => [{ id: 123, path: "D:\\微信\\Weixin\\Weixin.exe", commandLine: "--scene=desktop", moduleReady: true }],
+      processProvider: () => [{ id: 123, path: path.join(root, "IsolatedRoot", "WeixinDir", "Weixin.exe"), commandLine: "--scene=desktop", moduleReady: true }],
       keyInfoReader: () => ({ observed: false, keyHex: "" }),
       memoryKeyReader: () => "",
       wxKeyReader: () => ({ keyHex: "", stage: "dll_missing", error: "", status: 2 })
@@ -728,6 +728,123 @@ fs.copyFileSync(input, output);
     fs.mkdirSync(path.join(oldRoot, "all_users", "login", "wxid_old"), { recursive: true });
     fs.writeFileSync(path.join(oldRoot, "all_users", "login", "wxid_old", "key_info.db"), "key");
     assert.equal(findAccount(oldRoot).hasKey, true, "a wxid folder without a suffix still finds its login key");
+  }
+
+  // Field 2026-12-08 (微信 4.2.1.11): redirected Documents / MyDocument:, non-.ini global_config,
+  // drive-scan fallback, and fast-fail once wx_key is captured when xwechat_files is missing.
+  {
+    const redirectedDocs = path.join(root, "RedirectedDocs");
+    const redirectedRoot = path.join(redirectedDocs, "WeChatData", "xwechat_files");
+    const redirectedAccount = path.join(redirectedRoot, "wxid_redirected_1234");
+    fs.mkdirSync(path.join(redirectedAccount, "db_storage", "contact"), { recursive: true });
+    fs.writeFileSync(path.join(redirectedAccount, "db_storage", "contact", "contact.db"), "encrypted", "utf8");
+
+    const iniAppData = path.join(root, "IniMyDocAppData", "Roaming");
+    fs.mkdirSync(path.join(iniAppData, "Tencent", "xwechat", "config"), { recursive: true });
+    fs.writeFileSync(
+      path.join(iniAppData, "Tencent", "xwechat", "config", "custom.ini"),
+      "data_dir=MyDocument:\\WeChatData\n",
+      "utf8"
+    );
+    assert.equal(
+      findWechatRoot({ appDataDir: iniAppData, documentsDir: redirectedDocs, registryWechatRoots: [], driveRoots: [], processProvider: () => [] }),
+      redirectedRoot,
+      "MyDocument: in xwechat config .ini must expand to the redirected Windows Documents directory"
+    );
+
+    const regDocsRoot = path.join(redirectedDocs, "xwechat_files");
+    const regAccount = path.join(regDocsRoot, "wxid_reg_5678");
+    fs.mkdirSync(path.join(regAccount, "db_storage", "contact"), { recursive: true });
+    fs.writeFileSync(path.join(regAccount, "db_storage", "contact", "contact.db"), "encrypted", "utf8");
+    const emptyAppData = path.join(root, "EmptyAppData", "Roaming");
+    assert.equal(
+      findWechatRoot({
+        appDataDir: emptyAppData,
+        documentsDir: redirectedDocs,
+        registryWechatRoots: ["MyDocument:"],
+        driveRoots: [],
+        processProvider: () => []
+      }),
+      regDocsRoot,
+      "registry FileSavePath MyDocument: must resolve through the redirected Documents directory"
+    );
+
+    const gcRoot = path.join(root, "CustomDriveStore", "xwechat_files");
+    fs.mkdirSync(path.join(gcRoot, "wxid_gc_9999", "db_storage", "contact"), { recursive: true });
+    fs.writeFileSync(path.join(gcRoot, "wxid_gc_9999", "db_storage", "contact", "contact.db"), "encrypted", "utf8");
+    const gcAppData = path.join(root, "GlobalConfigAppData", "Roaming");
+    fs.mkdirSync(path.join(gcAppData, "Tencent", "xwechat", "config"), { recursive: true });
+    fs.writeFileSync(
+      path.join(gcAppData, "Tencent", "xwechat", "config", "global_config"),
+      Buffer.concat([
+        Buffer.from([0x0a, 0x20, 0x00]),
+        Buffer.from(`${gcRoot}\\all_users\\login\u0000`, "utf8"),
+        Buffer.from("\u0000extra", "utf16le")
+      ])
+    );
+    assert.equal(
+      findWechatRoot({ appDataDir: gcAppData, documentsDir: path.join(root, "NoDocs"), registryWechatRoots: [], driveRoots: [], processProvider: () => [] }),
+      gcRoot,
+      "non-.ini global_config must recover xwechat_files even with trailing subpath/binary bytes"
+    );
+
+    const gcUtf16Root = path.join(root, "Utf16Store", "xwechat_files");
+    fs.mkdirSync(path.join(gcUtf16Root, "wxid_u16_0001", "db_storage", "contact"), { recursive: true });
+    fs.writeFileSync(path.join(gcUtf16Root, "wxid_u16_0001", "db_storage", "contact", "contact.db"), "encrypted", "utf8");
+    const gcUtf16AppData = path.join(root, "GlobalConfigUtf16AppData", "Roaming");
+    fs.mkdirSync(path.join(gcUtf16AppData, "Tencent", "xwechat", "config"), { recursive: true });
+    fs.writeFileSync(
+      path.join(gcUtf16AppData, "Tencent", "xwechat", "config", "global_config"),
+      Buffer.from(`prefix\u0000${gcUtf16Root}\u0000suffix`, "utf16le")
+    );
+    assert.equal(
+      findWechatRoot({ appDataDir: gcUtf16AppData, documentsDir: path.join(root, "NoDocs"), registryWechatRoots: [], driveRoots: [], processProvider: () => [] }),
+      gcUtf16Root,
+      "non-.ini global_config UTF-16LE paths must also be detected"
+    );
+
+    const scanOnlyRoot = path.join(root, "DeepCustomFolder", "xwechat_files");
+    fs.mkdirSync(path.join(scanOnlyRoot, "wxid_scan_1111", "db_storage", "contact"), { recursive: true });
+    fs.writeFileSync(path.join(scanOnlyRoot, "wxid_scan_1111", "db_storage", "contact", "contact.db"), "encrypted", "utf8");
+    const scanDiscovery = inspectWechatRootDiscovery({
+      appDataDir: emptyAppData,
+      documentsDir: path.join(root, "NoDocs"),
+      registryWechatRoots: [],
+      driveRoots: [],
+      driveScanRoots: [scanOnlyRoot],
+      allowDriveScan: true,
+      processProvider: () => []
+    });
+    assert.equal(scanDiscovery.root, scanOnlyRoot, "allowDriveScan fallback must find custom nested xwechat_files");
+    assert.equal(scanDiscovery.discoveryMode, "drive_scan");
+
+    const fastFailDir = path.join(root, "fast-fail-post-key-state");
+    const startedAt = Date.now();
+    const fastFailResult = capture(fastFailDir, {
+      activeTouchDir,
+      appDataDir: emptyAppData,
+      documentsDir: path.join(root, "NoDocs"),
+      registryWechatRoots: [],
+      driveRoots: [],
+      driveScanRoots: [],
+      keyToolPath: path.join(root, "missing-key-tool.exe"),
+      contactHelperPath: path.join(root, "missing-helper.exe"),
+      memoryKeyProbePath: path.join(root, "missing-memory-probe.py"),
+      pythonPath: "",
+      dumpToolPath,
+      timeoutMs: 10000,
+      postKeyRootTimeoutMs: 120,
+      pollIntervalMs: 20,
+      processProvider: () => [{ id: 123, path: path.join(root, "IsolatedRoot", "WeixinDir", "Weixin.exe"), commandLine: "--scene=desktop", moduleReady: true }],
+      keyInfoReader: () => ({ observed: false, keyHex: "" }),
+      memoryKeyReader: () => "",
+      wxKeyReader: () => ({ keyHex: wxKeyHex, stage: "captured", error: "", status: 0 })
+    });
+    const elapsedMs = Date.now() - startedAt;
+    assert.equal(fastFailResult.blocked_reason, "wechat_root_not_found");
+    assert.equal(fastFailResult.state.wx_hook_stage, "captured");
+    assert.ok(fastFailResult.state.post_key_wait_ms >= 100, "post_key_wait_ms must record post-key wait");
+    assert.ok(elapsedMs < 3000, `capture must fail fast after key capture when root is missing (took ${elapsedMs}ms vs 10000ms timeout)`);
   }
 
   console.log("contact-sync self-check passed");
