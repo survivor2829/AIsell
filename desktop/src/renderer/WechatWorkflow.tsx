@@ -293,6 +293,7 @@ function recoveryWaitText(task?: WorkflowTask) {
   if (task?.waitingReason === "wechat_operation_busy") return "等待其他微信操作结束";
   if (task?.waitingReason === "wechat_identity_recovery") return "正在恢复联系人身份识别";
   if (task?.waitingReason === "wechat_login_wait") return "微信已退出登录，请在电脑上重新登录微信，登录后自动继续";
+  if (task?.waitingReason === "wechat_send_point_obscured_wait") return "微信发送区被外部弹窗遮挡，等待外部弹窗消失";
   if (task?.waitingReason === "wechat_environment_recovery") return "微信运行条件暂未满足，等待恢复";
   if (task?.reasonCode?.startsWith("image_")) return "图片尚未发送，正在恢复发送前检查";
   return "发送前检查未通过，等待恢复";
@@ -982,8 +983,9 @@ export function FloatingWorkflowWindow() {
   const touchStep = touching && execution?.taskId === current!.id ? execution : null;
   const contactOwner = useRef("");
   if (touchStep?.contactIndex) contactOwner.current = `${current!.id}:${touchStep.contactIndex}`;
-  const step = touchStep ? touchPhase(touchStep) : "";
-  const touchExtra = useTouchFooter(touchStep);
+  const waitingObscured = touching && !touchStep && state.phase === "waiting_recovery" && current?.waitingReason === "wechat_send_point_obscured_wait";
+  const step = touchStep ? touchPhase(touchStep) : waitingObscured ? "等待外部弹窗消失" : "";
+  const touchExtra = useTouchFooter(touchStep) || (waitingObscured ? (waitingSeconds > 0 ? `${waitingSeconds} 秒后重试` : "即将重试") : "");
   // Deleting friends holds WeChat while it runs: 小玺 shows it first, so 先暂停 stops it and not the listening auto-reply.
   const cleanupRun = (state.external || []).find((item) => item.kind === "contactCleanup");
   const activity: SpriteActivity | null = cleanupRun ? { ...cleanupRun } : wechatActive ? {

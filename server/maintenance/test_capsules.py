@@ -271,6 +271,7 @@ class CapsuleServiceTest(unittest.TestCase):
             (async () => {
               assert.equal((await step()).progress.verifiedSent, 1);
               mode = "blocked";
+              assert.equal((await step()).waitingReason, "wechat_send_point_obscured_wait");
               assert.equal((await step()).status, "needs_attention");
               assert.equal(workflow.diagnosticSnapshot(task.id).current_index, 1);
               mode = "ok"; await step();

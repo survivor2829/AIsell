@@ -626,14 +626,22 @@ async function checkWechatWindowPause() {
     outcome = "sent";
     assert.equal((await step()).status, "pending");
     assert.equal(loadTaskState(taskDir).results[0].status, "sent_verified");
-    // Main window not recognized: a short wait first, then the pause; the contact stays unsent and is not skipped.
+    // Obscured send button (e.g., incoming voice call popup): wait up to 90s first, then pause if still obscured; never skip or advance.
     outcome = "obscured";
+    const obscuredWait = await step();
+    assert.equal(obscuredWait.status, "pending", "a transient send-point obstruction waits instead of pausing immediately");
+    assert.equal(obscuredWait.waitingReason, "wechat_send_point_obscured_wait");
+    assert.equal(obscuredWait.retryAfterMs, 5000);
+    assert.equal(obscuredWait.reasonCode, "wechat_send_point_obscured");
+    assert.equal(loadTaskState(taskDir).current_index, 1, "the obstruction wait must never advance to the next chat");
+    assert.equal(loadTaskState(taskDir).results[1].send_attempted, false);
     const blocked = await step();
-    assert.equal(blocked.status, "needs_attention", "a covered send point must stop the current run");
+    assert.equal(blocked.status, "needs_attention", "a persistent covered send point must stop the current run after the wait window");
     assert.equal(blocked.reasonCode, "wechat_send_point_obscured");
     assert.equal(blocked.progress.verifiedSent, 1);
     assert.equal(loadTaskState(taskDir).current_index, 1, "the obstruction must never advance to the next chat");
     assert.equal(loadTaskState(taskDir).results[1].send_attempted, false);
+    assert.equal(loadTaskState(taskDir).results[1].send_point_obscured_started_at, undefined);
     outcome = "window";
     const waiting = await step();
     assert.equal(waiting.status, "pending", "a passing glitch gets a short wait");
@@ -3089,6 +3097,83 @@ async function checkControlSnapshotAndPauseTrace() {
   assert.ok(events.some((event) => event.name === "control.disposed"));
 }
 
+async function checkTransientOcclusionSelfRecoveryAndDraftStreak() {
+  const root = trackedMkdtemp(path.join(os.tmpdir(), "xiaoxi-occlusion-draft-"));
+  try {
+    const contacts = [1, 2, 3, 4, 5].map((number) => ({
+      id: `contact-${number}`, name: `客户${number}`, wechatId: `wxid_c_${number}`, wechatAccountId: "test-account"
+    }));
+    // Part 1: Transient send-point obstruction clears within the 90s wait window and resumes automatically.
+    {
+      let clock = Date.parse("2026-12-08T04:00:00.000Z");
+      let contact2Plan = ["obscured", "obscured", "sent"];
+      const workflow = createTouchWorkflow({
+        dataDir: root, now: () => new Date(clock), random: () => 0, readContacts: () => contacts.slice(0, 3),
+        coordinator: { acquire: () => ({ ok: true, lock: { owner: "test" } }), release() {} },
+        execute: async ({ contactId }) => {
+          if (contactId === "contact-2") {
+            const action = contact2Plan.shift() || "sent";
+            if (action === "obscured") return { ok: false, send_attempted: false, blocked_reason: "wechat_send_point_obscured", rule_id: "wx2-r017" };
+          }
+          return { ok: true, state: { real_send_status: "sent_verified" } };
+        }
+      });
+      const payload = workflow.prepareWorkflowTask({ script: "您好，发个确认消息。", contactIds: ["contact-1", "contact-2", "contact-3"] });
+      const record = { id: "transient-occlusion", payload };
+      const taskDir = path.join(root, "workflow-tasks", require("node:crypto").createHash("sha256").update(record.id).digest("hex"));
+      const stepAfter = async (ms) => { clock += ms; return workflow.runWorkflowStep(record, { isEnabled: () => true }); };
+
+      assert.equal((await stepAfter(0)).status, "pending");
+      assert.equal(loadTaskState(taskDir).results[0].status, "sent_verified");
+      const w1 = await stepAfter(10 * 60_000);
+      assert.equal(w1.status, "pending");
+      assert.equal(w1.waitingReason, "wechat_send_point_obscured_wait");
+      assert.equal(w1.retryAfterMs, 5000);
+      assert.ok(loadTaskState(taskDir).results[1].send_point_obscured_started_at);
+      const w2 = await stepAfter(5_000);
+      assert.equal(w2.status, "pending");
+      assert.equal(w2.waitingReason, "wechat_send_point_obscured_wait");
+      assert.equal(w2.retryAfterMs, 5000);
+      const recovered = await stepAfter(5_000);
+      assert.equal(recovered.status, "pending");
+      assert.equal(loadTaskState(taskDir).results[1].status, "sent_verified", "same contact completes automatically once popup clears");
+      assert.equal(loadTaskState(taskDir).results[1].send_point_obscured_started_at, undefined);
+      const done = await stepAfter(10 * 60_000);
+      assert.equal(done.status, "completed");
+      assert.equal(loadTaskState(taskDir).results[2].status, "sent_verified");
+    }
+
+    // Part 2: Consecutive atomic_draft_changed skips pause after 3 contacts EVEN IF an earlier contact already succeeded.
+    {
+      let clock = Date.parse("2026-12-08T05:00:00.000Z");
+      const workflow = createTouchWorkflow({
+        dataDir: root, now: () => new Date(clock), random: () => 0, readContacts: () => contacts,
+        coordinator: { acquire: () => ({ ok: true, lock: { owner: "test" } }), release() {} },
+        execute: async ({ contactId }) => contactId === "contact-1"
+          ? { ok: true, state: { real_send_status: "sent_verified" } }
+          : { ok: false, send_attempted: false, blocked_reason: "atomic_draft_changed" }
+      });
+      const payload = workflow.prepareWorkflowTask({ script: "您好，确认一下产品详情。", contactIds: contacts.map((c) => c.id) });
+      const record = { id: "draft-streak-after-sent", payload };
+      const taskDir = path.join(root, "workflow-tasks", require("node:crypto").createHash("sha256").update(record.id).digest("hex"));
+      const stepAfter = async (ms) => { clock += ms; return workflow.runWorkflowStep(record, { isEnabled: () => true }); };
+
+      assert.equal((await stepAfter(0)).status, "pending");
+      assert.equal(loadTaskState(taskDir).results[0].status, "sent_verified");
+      let last;
+      for (let i = 0; i < 10 && last?.status !== "needs_attention"; i++) last = await stepAfter(10 * 60_000);
+      assert.equal(last.status, "needs_attention", "3 consecutive atomic_draft_changed failures must pause even after a sent contact");
+      assert.equal(last.reasonCode, "touch_early_failure_paused");
+      assert.match(last.error, /文字草稿/u);
+      assert.equal(loadTaskState(taskDir).status, "paused");
+      assert.equal(loadTaskState(taskDir).results[4].send_attempted, false, "fifth contact must remain untouched");
+      assert.equal(workflow.canRetryWorkflowTask(record, payload), true);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await checkControlSnapshotAndPauseTrace();
   await checkRealReplyWorkflowRecovery();
@@ -3762,6 +3847,7 @@ async function main() {
   await checkSnapshotChangeIsExplained();
   await checkR008BoundedRecovery();
   await checkWechatWindowPause();
+  await checkTransientOcclusionSelfRecoveryAndDraftStreak();
   await checkLoginWaitRetryRoundAndPreparing();
   await checkTouchCopyModes();
   await checkDraftsWrittenAhead();

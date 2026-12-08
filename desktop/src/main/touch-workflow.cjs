@@ -88,6 +88,7 @@ function nothingSent(row) {
 // The first contacts of a run failing the same way pause it (user 2026-11-09).
 const EARLY_FAILURE_PAUSE_COUNT = 3;
 const EARLY_FAILURE_PAUSE_MESSAGE = "这台电脑暂时发不出去，问题已经自动上报，不需要您做别的。软件更新修好后，点「继续」接着发剩下的人。";
+const DRAFT_FAILURE_PAUSE_MESSAGE = "连续几位联系人的文字草稿都没能确认发出，为避免在聊天里留下未发草稿，任务已自动暂停，问题已自动上报。请检查输入法或微信状态后再点「继续」。";
 // An environment failure after contacts already went out: the customer can usually fix it (WeChat
 // logged out, busy or not in front), so the pause says so instead of "wait for an update".
 const ENVIRONMENT_PAUSE_MESSAGE = "微信现在用不了，后面几位都没有发送。请确认电脑上的微信已登录、没有被别的操作占用，处理好后点「继续」。问题已经自动上报。";
@@ -98,10 +99,20 @@ const ENVIRONMENT_PAUSE_MESSAGE = "微信现在用不了，后面几位都没有
 const WECHAT_WINDOW_PAUSE_REASONS = new Set(["personal_wechat_main_window_not_found"]);
 const SEND_POINT_OBSCURED = "wechat_send_point_obscured";
 const SEND_POINT_OBSCURED_MESSAGE = "微信发送区域被遮挡，已暂停在当前联系人。请关闭遮挡的弹窗后点「继续」。";
+const SEND_POINT_OBSCURED_WAIT_MS = 5_000;
+const SEND_POINT_OBSCURED_MAX_WAIT_MS = 90_000;
+const SEND_POINT_OBSCURED_WAIT_MESSAGE = "微信发送区域被外部弹窗遮挡，正在等待弹窗消失后自动继续。";
 const WECHAT_WINDOW_PAUSE_AFTER_MS = 60_000;
 const WECHAT_WINDOW_PAUSE_MESSAGE = "没有认出电脑上的微信主窗口，这一位还没有发送。请打开微信并登录，把微信主窗口放在桌面上，再点「继续」。问题已经自动上报。";
 const WECHAT_LOGIN_WAIT_MS = 30_000;
 const WECHAT_LOGIN_WAIT_MESSAGE = "微信已退出登录，这一位还没有发送。请在电脑上重新登录微信，登录后会自动接着发。";
+function isDraftInputFailureReason(reasonCode) {
+  const code = String(reasonCode || "");
+  return code === "atomic_draft_changed"
+    || code === "input_draft_read_failed"
+    || code === "message_input_failed"
+    || code.startsWith("message_input_failed_");
+}
 const PRE_SEND_RECOVERY_DELAYS_MS = [3_000];
 const TOUCH_PREPARE_SLOW_MS = 10_000;
 const ENVIRONMENT_RECOVERY_WAIT_MS = 30_000;
@@ -390,6 +401,12 @@ function createTouchWorkflow(options = {}) {
   const coordinator = options.coordinator;
   const sendCheckVersion = String(options.appVersion || "development");
   const now = options.now || (() => new Date());
+  const sendPointObscuredWaitMs = Number.isFinite(Number(options.sendPointObscuredWaitMs)) && Number(options.sendPointObscuredWaitMs) > 0
+    ? Math.floor(Number(options.sendPointObscuredWaitMs))
+    : SEND_POINT_OBSCURED_WAIT_MS;
+  const sendPointObscuredMaxWaitMs = Number.isFinite(Number(options.sendPointObscuredMaxWaitMs)) && Number(options.sendPointObscuredMaxWaitMs) >= 0
+    ? Math.floor(Number(options.sendPointObscuredMaxWaitMs))
+    : SEND_POINT_OBSCURED_MAX_WAIT_MS;
   const passport = options.passport || null;
   const passportFailureSignatures = new Set();
   // WeChat may still show the Moments page a Moments task left open; contact search only works
@@ -1011,9 +1028,10 @@ function createTouchWorkflow(options = {}) {
         // A contact whose result could not be read back counts as sent, like everywhere else in the run.
         const anySent = (task.results || []).some((row) => ["sent_verified", "recipient_unreachable_skipped", "outcome_unknown_skipped"].includes(row.status)
           || row.message_parts?.some((part) => part.status === "sent_verified"));
-        // An environment failure (WeChat itself unusable) has nothing to do with the contact: contacts sent
-        // earlier in the list (a long run resumed days later) say nothing about this computer now.
-        if (anySent && classification !== "environment") return skipResponse();
+        // An environment failure (WeChat itself unusable) or a consecutive draft/input failure streak
+        // (leaving unsent [Draft] entries in chats) pauses even after earlier contacts succeeded.
+        const draftFailure = isDraftInputFailureReason(reasonCode);
+        if (anySent && classification !== "environment" && !draftFailure) return skipResponse();
         const detail = summarizeSendResult(result || {});
         const reason = String(reasonCode || "unspecified").replace(/[^a-z0-9_]/giu, "_").slice(0, 48);
         try {
@@ -1030,7 +1048,7 @@ function createTouchWorkflow(options = {}) {
         delete task.pre_send_skip_streak;
         delete task.identity_skip_streak;
         task.status = "paused";
-        const pauseMessage = classification === "environment" ? ENVIRONMENT_PAUSE_MESSAGE : EARLY_FAILURE_PAUSE_MESSAGE;
+        const pauseMessage = classification === "environment" ? ENVIRONMENT_PAUSE_MESSAGE : draftFailure ? DRAFT_FAILURE_PAUSE_MESSAGE : EARLY_FAILURE_PAUSE_MESSAGE;
         task.pause_reason = pauseMessage;
         persist();
         return response("needs_attention", { error: pauseMessage, reasonCode: "touch_early_failure_paused",
@@ -1111,6 +1129,7 @@ function createTouchWorkflow(options = {}) {
         });
         // The same contact is tried again after 继续: nothing was sent, nothing is skipped.
         delete current.environment_recovery_started_at;
+        delete current.send_point_obscured_started_at;
         current.status = "generated";
         current.retry_blocked = false;
         current.send_attempted = false;
@@ -1314,8 +1333,9 @@ function createTouchWorkflow(options = {}) {
       }
       current = task.results[index];
       current.last_trace_id = sendOperation.traceId;
-      // The login wait ends with any other outcome; a later logout is reported afresh.
+      // The login wait and occlusion wait end with any other outcome; a later event starts afresh.
       if (String(result?.blocked_reason || "") !== "wechat_login_required") delete current.login_wait_started_at;
+      if (String(result?.blocked_reason || "") !== SEND_POINT_OBSCURED) delete current.send_point_obscured_started_at;
       if (result?.ok && result?.state?.real_send_status === "sent_verified") {
         delete task.identity_skip_streak;
         delete task.pre_send_skip_streak;
@@ -1329,6 +1349,7 @@ function createTouchWorkflow(options = {}) {
         current.retry_blocked = true;
         current.send_attempted = true;
         delete current.login_wait_started_at;
+        delete current.send_point_obscured_started_at;
         if (notice?.ok === true && notice.undelivered === true) {
           current.status = "recipient_unreachable_skipped";
           // 2026-11-17: blocked (被对方拒收) and deleted (朋友验证) are counted apart and both are
@@ -1495,7 +1516,35 @@ function createTouchWorkflow(options = {}) {
             result: { deliveryStatus: "not_attempted", classification: failurePolicy.classification }
           });
         }
-        if (failurePolicy.reasonCode === SEND_POINT_OBSCURED) return pauseForWechatWindow(SEND_POINT_OBSCURED);
+        if (failurePolicy.reasonCode === SEND_POINT_OBSCURED) {
+          delete current.environment_recovery_started_at;
+          let obscuredStartedAt = Date.parse(current.send_point_obscured_started_at);
+          if (!Number.isFinite(obscuredStartedAt)) {
+            current.send_point_obscured_started_at = now().toISOString();
+            obscuredStartedAt = now().getTime();
+            try {
+              diagnostics().event("active_touch", "wechat_send_point_obscured_wait",
+                { task_id: id, current_index: index, rule_id: String(result?.rule_id || "") },
+                { trace: true, traceId: sendOperation.traceId, level: "warn", code: "touch_wechat_send_point_obscured_wait" });
+            } catch { /* Diagnostics never stop the task. */ }
+          }
+          const obscuredElapsedMs = Math.max(0, now().getTime() - obscuredStartedAt);
+          if (obscuredElapsedMs >= sendPointObscuredMaxWaitMs) {
+            return pauseForWechatWindow(SEND_POINT_OBSCURED);
+          }
+          current.status = "generated";
+          current.reason = SEND_POINT_OBSCURED_WAIT_MESSAGE;
+          current.retry_blocked = false;
+          current.send_attempted = false;
+          current.updated_at = now().toISOString();
+          persist();
+          return response("pending", {
+            retryAfterMs: Math.min(sendPointObscuredWaitMs, sendPointObscuredMaxWaitMs - obscuredElapsedMs),
+            waitingReason: "wechat_send_point_obscured_wait",
+            reasonCode: SEND_POINT_OBSCURED,
+            result: { deliveryStatus: "not_attempted", classification: failurePolicy.classification }
+          });
+        }
         if (failurePolicy.classification === "environment") {
           let environmentStartedAt = Date.parse(current.environment_recovery_started_at);
           if (!Number.isFinite(environmentStartedAt)) {
