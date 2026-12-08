@@ -3435,7 +3435,19 @@ $r | ConvertTo-Json -Compress`, {}, { ensure: false, timeout: 10_000 });
   assert.match(sendMessageSource, /SendWait\("\^a"\)\s*Start-Sleep -Milliseconds 50[\s\S]*SendWait\("\^c"\)\s*Start-Sleep -Milliseconds 150/);
   assert.match(sendMessageSource, /if \(-not \$draftVerified -and \$copiedDraft -ceq \$probe[\s\S]*SendWait\("\^a"\)[\s\S]*SendWait\("\^c"\)/,
     "pre-send draft verification must settle and retry once when clipboard still holds the sentinel probe");
-  assert.match(sendMessageSource, /input_read_mismatch_kind[\s\S]*copied_was_probe[\s\S]*copy_retried/);
+  assert.match(sendMessageSource, /public static bool SendControlChord\(ushort key\)/);
+  assert.match(sendMessageSource, /public static bool SendVirtualKey\(ushort key\)/);
+  assert.match(sendMessageSource, /copySendInputFallback = \$true[\s\S]*SendControlChord\(0x41\)[\s\S]*SendControlChord\(0x43\)/,
+    "if SendKeys ^a/^c still leaves sentinel probe on clipboard, final readback must retry once via Win32 SendInput");
+  assert.match(sendMessageSource, /function Clear-WechatComposerBeforeAbort[\s\S]*SendControlChord\(0x41\)[\s\S]*SendVirtualKey\(0x08\)/,
+    "pre-send abort cleanup must click owned composer and clear draft via SendInput");
+  assert.match(sendMessageSource, /atomic_draft_changed[\s\S]*composerCleared = \$composerCleared/);
+  assert.match(sendMessageSource, /Save-XiaoxiFailureScreen "wx2-r017" "wechat_send_point_obscured"[\s\S]*Clear-WechatComposerBeforeAbort[\s\S]*Save-XiaoxiFailureScreen "wx2-r019" "wechat_send_point_obscured"[\s\S]*Clear-WechatComposerBeforeAbort/,
+    "obscured send point aborts must capture the failure screen first, then clear the owned composer if accessible");
+  assert.match(sendMessageSource, /wx2-r012[\s\S]*wx2-r013[\s\S]*Clear-WechatComposerBeforeAbort/);
+  assert.doesNotMatch(sendMessageSource.slice(sendMessageSource.indexOf("wx2-r012") - 180, sendMessageSource.indexOf("wx2-r012") + 180), /Clear-WechatComposerBeforeAbort/,
+    "conversation mismatch abort must never clear an unverified chat composer");
+  assert.match(sendMessageSource, /input_read_mismatch_kind[\s\S]*copied_was_probe[\s\S]*copy_retried[\s\S]*copy_sendinput_fallback/);
   assert.doesNotMatch(sendMessageSource.slice(sendMessageSource.indexOf("proofDiagnostics =")), /\bdraft_[a-z]+ = /u,
     "proofDiagnostics on atomic_draft_changed must not use any key name containing draft");
   if (process.platform === "win32") {
@@ -3447,6 +3459,15 @@ ${messageDraftSource.slice(messageDraftSource.indexOf("Add-Type -AssemblyName Sy
 @{ ok = $true; inputSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type][Win32WechatMessageDraft+INPUT]) } | ConvertTo-Json -Compress`, {}, { ensure: false, timeout: 15_000 });
     assert.equal(draftCompiled.ok, true, JSON.stringify(draftCompiled));
     assert.equal(draftCompiled.inputSize, 40, "Win32WechatMessageDraft+INPUT must stay 40 bytes on x64");
+    const sendAddTypeStart = sendMessageSource.indexOf("Add-Type @\"");
+    const sendAddTypeEnd = sendMessageSource.indexOf("\"@\r\n$expectedPid") >= 0
+      ? sendMessageSource.indexOf("\"@\r\n$expectedPid") + 2
+      : sendMessageSource.indexOf("\"@\n$expectedPid") + 2;
+    const sendCompiled = await runPowerShellAsync(`
+${sendMessageSource.slice(sendAddTypeStart, sendAddTypeEnd)}
+@{ ok = $true; inputSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type][Win32WechatSendMessage+INPUT]) } | ConvertTo-Json -Compress`, {}, { ensure: false, timeout: 15_000 });
+    assert.equal(sendCompiled.ok, true, JSON.stringify(sendCompiled));
+    assert.equal(sendCompiled.inputSize, 40, "Win32WechatSendMessage+INPUT must stay 40 bytes on x64");
   }
   assert.match(sendMessageSource, /\$conversationBefore = Get-ConversationObservation[\s\S]*\$draftVerified = \(Normalize-WechatDraftText \$copiedDraft\) -ceq \$normalizedExpectedMessage[\s\S]*\$conversationAfterDraft = Get-ConversationObservation/);
   assert.match(sendMessageSource, /atomic_expected_window_not_found/);
