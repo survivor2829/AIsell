@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { PRODUCT_DETAIL_CHANNELS } = require("./product-detail-ipc.cjs");
+const { reportFeatureOutcome } = require("./feature-outcome.cjs");
 
 const PRODUCT_DETAIL_DOWNLOAD_CHANNEL = PRODUCT_DETAIL_CHANNELS.downloadUpdate;
 const ALLOWED_EXTENSIONS = new Set([".jpeg", ".jpg", ".png", ".webp", ".zip"]);
@@ -213,6 +214,7 @@ function registerProductDetailDownloads({
         savedFolders.set(folder, directory);
         notify({ state: "completed", filename: target.candidateName, ...where, ...(extracted.length ? { extracted: extracted.length } : {}) });
         record("completed", { ...diagnosticPayload, ...(extracted.length ? { extracted: extracted.length } : {}) });
+        reportFeatureOutcome(diagnostics, { module: "product_detail", taskKind: "product_detail", status: "succeeded" });
         if (historyFile) rememberProductDetailDownload(historyFile, now().toISOString());
         return;
       }

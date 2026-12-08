@@ -3,11 +3,13 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { diagnostics } = require("./diagnostics.cjs");
+const { reportFeatureOutcome } = require("./feature-outcome.cjs");
 
 let runtimeDataDir = "";
 let activeTouchRuntimeDir = "";
 let runtimeCoordinator = null;
 let runWithProgress = null;
+let runtimeLogger = null;
 
 function cliPath() {
   return path.join(require("./component-paths.cjs").applicationPath(app), "rpa", "contact_sync", "contact_sync_cli.cjs");
@@ -283,19 +285,24 @@ async function runContactSync(args) {
   if (lock && !lock.ok) return { ok: false, action: command, blocked_reason: lock.error, error: "当前正在进行主动触达或其他微信操作，联系人同步已禁用", contacts: [] };
   try {
     const execute = () => executeContactSync(args);
-    return await (runWithProgress
+    const result = await (runWithProgress
       ? runWithProgress(execute, () => readJsonFile(path.join(runtimeDataDir, "state.json"), {}))
       : execute());
+    if (result?.ok === true && (command === "sync" || command === "capture")) {
+      reportFeatureOutcome(runtimeLogger, { module: "contact_sync", taskKind: "contact_sync", status: "succeeded", done: Array.isArray(result.contacts) ? result.contacts.length : undefined });
+    }
+    return result;
   } finally {
     if (lock?.lock?.owner) runtimeCoordinator?.release(lock.lock.owner);
   }
 }
 
-function registerContactSyncIpc({ dataDir, activeTouchDir, coordinator, withProgress } = {}) {
+function registerContactSyncIpc({ dataDir, activeTouchDir, coordinator, withProgress, logger } = {}) {
   runtimeDataDir = String(dataDir || "");
   activeTouchRuntimeDir = String(activeTouchDir || "");
   runtimeCoordinator = coordinator;
   runWithProgress = withProgress;
+  runtimeLogger = logger || null;
   ipcMain.handle("contact-sync:status", () => runContactSync(["status"]));
   ipcMain.handle("contact-sync:sync", () => runContactSync(["sync"]));
   ipcMain.handle("contact-sync:capture", () => runContactSync(["capture", "--restart-wechat", "--timeout", "300"]));

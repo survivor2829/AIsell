@@ -213,6 +213,20 @@ class CapsuleServiceTest(unittest.TestCase):
         health = {(row["installId"], row["version"], row["module"], row["taskKind"]): row["successes"] for row in self.get("/api/health")["successes"]}
         self.assertEqual({(CLIENT["installId"], "1.2.22", "wechat_workflow", "interact"): 2, (CLIENT["installId"], "1.2.23", "wechat_workflow", "touch"): 1,
                           (CLIENT["installId"], "1.2.22", "content_engine", "product_one_click"): 1}, health)
+        outcome_entries = [
+            {"id": "f" * 64, "ts": "2026-10-29T10:05:00.000Z", "level": "info", "module": "touch_cleanup", "event": "feature.outcome",
+             "code": "ok", "details": {"task_kind": "cleanup", "outcome": "succeeded", "scenario": "cleanup_symbol_confirm", "complete": True, "done": 3, "total": 4}},
+            {"id": "0" * 64, "ts": "2026-10-29T10:06:00.000Z", "level": "info", "module": "geo_publish", "event": "feature.outcome",
+             "code": "ok", "details": {"task_kind": "geo_publish", "outcome": "succeeded", "complete": True}},
+        ]
+        self.post("/v1/reports", {**CLIENT, "entries": outcome_entries})
+        health_after = self.get("/api/health")
+        success_map = {(row["installId"], row["version"], row["module"], row["taskKind"]): row["successes"] for row in health_after["successes"]}
+        self.assertEqual(1, success_map[(CLIENT["installId"], "1.2.22", "touch_cleanup", "cleanup")])
+        self.assertEqual(1, success_map[(CLIENT["installId"], "1.2.22", "geo_publish", "geo_publish")])
+        scenarios = {(row["installId"], row["module"], row["scenario"]): row for row in health_after["scenarioHealth"]}
+        self.assertEqual(1, scenarios[(CLIENT["installId"], "touch_cleanup", "cleanup_symbol_confirm")]["succeeded"])
+        self.assertEqual(1, scenarios[(CLIENT["installId"], "touch_cleanup", "cleanup_symbol_confirm")]["completeBatches"])
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(self.origin + "/api/health")
         self.assertEqual(404, caught.exception.code)

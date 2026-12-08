@@ -6,6 +6,22 @@ const { findBrowser, launchBrowser } = require("./social-browser.cjs");
 const { pageFor, sleep } = require("./social-page.cjs");
 const { captureResponses } = require("./social-capture.cjs");
 const drivers = require("./social-acquire-drivers.cjs");
+const { collectSocialPageProbe } = require("./social-page-probe.cjs");
+
+async function capturePageFailure(page, { platform = "", step = "", code = "" } = {}) {
+  const result = { pageUrl: "", screenshot: "" };
+  if (!page) return result;
+  const look = (async () => {
+    if (typeof page.url === "function") result.pageUrl = String(await page.url().catch(() => "")).replace(/[?#].*$/, "");
+    if (typeof page.send === "function") result.screenshot = (await page.send("Page.captureScreenshot", { format: "png" }).catch(() => null))?.data || "";
+    const domProbe = await collectSocialPageProbe(page, { module: "social_acquisition", platform, step, code });
+    if (domProbe) result.domProbe = domProbe;
+  })().catch(() => { /* A closed or hung page leaves the report without a picture. */ });
+  let timer;
+  await Promise.race([look, new Promise((resolve) => { timer = setTimeout(resolve, 8000); timer.unref?.(); })]);
+  clearTimeout(timer);
+  return result;
+}
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const userMessage = (error, fallback) => /^(ACQUIRE|SOCIAL)_/.test(String(error?.code || "")) ? error.message : fallback;
@@ -32,7 +48,7 @@ const nextMidnight = (ms) => { const date = new Date(ms); date.setHours(24, 0, 0
 // "unknown" and is never redone automatically. Platform verification is left to the user,
 // and an account the platform says is too busy rests until the next day.
 function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, executable = findBrowser(), driverFor = drivers.acquireDriverFor, capture: makeCapture = captureResponses, makePage = pageFor,
-  onChange = () => {}, onFailure = () => {}, now = () => Date.now(), timing = {}, random = Math.random }) {
+  onChange = () => {}, onFailure = () => {}, onSuccess = () => {}, now = () => Date.now(), timing = {}, random = Math.random }) {
   // Every action or run that ends failed or unknown goes to the failure report (codes only, no names), like 一键分发.
   const report = (failure) => { try { onFailure(failure); } catch { /* Diagnostics never change the run. */ } };
   // Timestamps and "today" usage must read the same clock, or daily caps drift.
@@ -254,10 +270,15 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
       await body(session, control);
       const stopped = control.stop || closed;
       session.update({ status: stopped ? "stopped" : "done", detail: "", reason: control.rest || (stopped ? `已停下，${KEEP[run.kind]}。` : control.note || ""), finishedAt: stamp() });
+      if (!stopped) { try { onSuccess({ kind: run.kind, done: run.kind === "actions" ? run.sent : run.leads }); } catch {} }
     } catch (error) {
       const patch = control.stop || closed ? { status: "stopped", reason: `已停下，${KEEP[run.kind]}。` } : { status: "failed", reason: userMessage(error, `运行中出错，${KEEP[run.kind]}，可以再次开始。`) };
       Object.assign(run, patch, { detail: "", finishedAt: stamp() }); save(); emit();
-      if (patch.status === "failed") report({ platform: control.platform || "", step: run.kind || "run", code: /^[A-Z_]+$/.test(String(error?.code || "")) ? error.code : "ACQUIRE_RUN_ERROR" });
+      if (patch.status === "failed") {
+        const failCode = /^[A-Z_]+$/.test(String(error?.code || "")) ? error.code : "ACQUIRE_RUN_ERROR";
+        const captured = await capturePageFailure(session?.page, { platform: control.platform || "", step: run.kind || "run", code: failCode });
+        report({ platform: control.platform || "", step: run.kind || "run", code: failCode, ...captured });
+      }
     } finally {
       await control.browser?.close().catch(() => {});
       release();
@@ -309,21 +330,24 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
 
   // ---- Outward actions ----
   const newAction = (fields) => ({ id: crypto.randomUUID(), status: "queued", reason: "", createdAt: stamp(), clickedAt: "", finishedAt: "", already: false, ...fields });
-  const settleAction = (session, action, patch, code = "") => {
+  const settleAction = async (session, action, patch, code = "") => {
     Object.assign(action, patch, { finishedAt: stamp() });
     fileLead(state.leads.find((item) => item.id === action.leadId));
     session.update({});
-    if (["failed", "unknown"].includes(patch.status)) report({ platform: action.platform || "", step: action.kind, clicked: Boolean(action.clickedAt),
-      code: code || (patch.status === "unknown" ? "ACQUIRE_ACTION_OUTCOME_UNKNOWN" : "ACQUIRE_ACTION_FAILED") });
+    if (["failed", "unknown"].includes(patch.status)) {
+      const reportCode = code || (patch.status === "unknown" ? "ACQUIRE_ACTION_OUTCOME_UNKNOWN" : "ACQUIRE_ACTION_FAILED");
+      const captured = await capturePageFailure(session?.page, { platform: action.platform || "", step: action.kind, code: reportCode });
+      report({ platform: action.platform || "", step: action.kind, clicked: Boolean(action.clickedAt), code: reportCode, ...captured });
+    }
   };
   // The platform refused: nothing happened. Too-frequent rests the account until tomorrow,
   // and a lead action goes back in the queue for then.
-  function refused(session, control, action, message) {
+  async function refused(session, control, action, message) {
     if (drivers.TOO_FREQUENT.test(message)) {
       state.pauses[action.accountId] = nextMidnight(now());
       control.rest = `${control.driver.name}提示操作太频繁，这个账号今天先停下，明天再继续。`;
-      settleAction(session, action, { status: "queued", clickedAt: "", reason: "平台提示操作频繁，明天再做。" });
-    } else settleAction(session, action, { status: "failed", reason: message ? `平台提示：${message}` : "平台没有通过这次操作。" }, "ACQUIRE_PLATFORM_REFUSED");
+      await settleAction(session, action, { status: "queued", clickedAt: "", reason: "平台提示操作频繁，明天再做。" });
+    } else await settleAction(session, action, { status: "failed", reason: message ? `平台提示：${message}` : "平台没有通过这次操作。" }, "ACQUIRE_PLATFORM_REFUSED");
   }
   async function confirm(session, control, action, response, stillThere) {
     if (response) {
@@ -333,7 +357,7 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
       return refused(session, control, action, outcome.message);
     }
     if (await stillThere()) return settleAction(session, action, { status: "done" });
-    settleAction(session, action, { status: "unknown", reason: "已经点下，但没等到平台确认。不会再点第二次。" });
+    await settleAction(session, action, { status: "unknown", reason: "已经点下，但没等到平台确认。不会再点第二次。" });
   }
   const clicked = (session, action) => { action.clickedAt = stamp(); session.update({}); };
 
@@ -349,15 +373,15 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
       await session.scrollComments(() => session.comments.length > count);
       if (session.comments.length === count) break;
     }
-    if (!await page.evaluate(`Boolean(${item})`)) return settleAction(session, action, { status: "failed", reason: "视频下没找到这条评论，可能已被删除。" });
+    if (!await page.evaluate(`Boolean(${item})`)) return await settleAction(session, action, { status: "failed", reason: "视频下没找到这条评论，可能已被删除。" });
     const icon = `(${item})?.querySelector(${JSON.stringify(acts.likeIcon)})`;
     const isLiked = () => page.evaluate(acts.likedExpression ? acts.likedExpression(icon) : `Boolean(${icon}?.classList.contains(${JSON.stringify(acts.likedClass)}))`);
     // A second click would take the like back, so an already liked comment is left alone.
     // The platform's own data counts too, in case the page's look has changed.
     const known = session.comments.flatMap((result) => result.comments).find((comment) => comment.id === t.commentId);
-    if (known?.liked || await isLiked()) return settleAction(session, action, { status: "done", already: true, reason: "之前已经点过赞。" });
+    if (known?.liked || await isLiked()) return await settleAction(session, action, { status: "done", already: true, reason: "之前已经点过赞。" });
     const point = await session.pointOf(icon);
-    if (!point) return settleAction(session, action, { status: "failed", reason: "点赞按钮被页面挡住了，没有点。" });
+    if (!point) return await settleAction(session, action, { status: "failed", reason: "点赞按钮被页面挡住了，没有点。" });
     const mark = session.results.length;
     clicked(session, action);
     await page.mouse(point);
@@ -371,10 +395,10 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
     await session.load("打开主页", () => page.evaluate(`Boolean(${button})`));
     if (control.shouldStop()) return;
     const label = () => page.evaluate(`(${button}?.textContent || "").trim()`);
-    if (acts.followed.test(await label())) return settleAction(session, action, { status: "done", already: true, reason: "之前已经关注了。" });
-    if (!(acts.followable || /关注/).test(await label())) return settleAction(session, action, { status: "failed", reason: "主页上没有关注按钮。" });
+    if (acts.followed.test(await label())) return await settleAction(session, action, { status: "done", already: true, reason: "之前已经关注了。" });
+    if (!(acts.followable || /关注/).test(await label())) return await settleAction(session, action, { status: "failed", reason: "主页上没有关注按钮。" });
     const point = await session.pointOf(button);
-    if (!point) return settleAction(session, action, { status: "failed", reason: "关注按钮被页面挡住了，没有点。" });
+    if (!point) return await settleAction(session, action, { status: "failed", reason: "关注按钮被页面挡住了，没有点。" });
     const mark = session.results.length;
     clicked(session, action);
     await page.mouse(point);
@@ -387,12 +411,12 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
     try {
       if (action.kind === "like") await likeComment(session, control, action);
       else await follow(session, control, action);
-      if (action.status === "running") settleAction(session, action, { status: "queued", reason: "" });
+      if (action.status === "running") await settleAction(session, action, { status: "queued", reason: "" });
     } catch (error) {
-      if (action.clickedAt) settleAction(session, action, { status: "unknown", reason: "已经点下，但之后出了问题。不会再点第二次。" });
-      else if (control.stop || closed) settleAction(session, action, { status: "queued", reason: "" });
-      else if (/^SOCIAL_BROWSER_/.test(String(error?.code))) { settleAction(session, action, { status: "queued", reason: "" }); throw error; }
-      else { settleAction(session, action, { status: "failed", reason: userMessage(error, "这一步没做成。") }, /^[A-Z_]+$/.test(String(error?.code || "")) ? error.code : "ACQUIRE_ACTION_ERROR"); if (/LOGIN|VERIFY/.test(String(error?.code))) throw error; }
+      if (action.clickedAt) await settleAction(session, action, { status: "unknown", reason: "已经点下，但之后出了问题。不会再点第二次。" });
+      else if (control.stop || closed) await settleAction(session, action, { status: "queued", reason: "" });
+      else if (/^SOCIAL_BROWSER_/.test(String(error?.code))) { await settleAction(session, action, { status: "queued", reason: "" }); throw error; }
+      else { await settleAction(session, action, { status: "failed", reason: userMessage(error, "这一步没做成。") }, /^[A-Z_]+$/.test(String(error?.code || "")) ? error.code : "ACQUIRE_ACTION_ERROR"); if (/LOGIN|VERIFY/.test(String(error?.code))) throw error; }
     }
     if (action.status === "done") control.run.sent += 1;
     if (["failed", "unknown"].includes(action.status)) control.run.failed += 1;

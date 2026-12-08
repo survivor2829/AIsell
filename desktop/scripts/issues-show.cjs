@@ -11,6 +11,68 @@ const SOURCE_ROOTS = [path.join(repo, "sidecars", "content-engine"), repo];
 
 // Each replay re-judges the capsule's own measurements with the rule the
 // current code applies. When it says "would pass", the fix covers this case.
+function canSplitNarratedShots(required, durations, minimum) {
+  if (!required.length || !durations.length) return false;
+  const totalReq = required.reduce((sum, n) => sum + n, 0);
+  const totalDur = durations.reduce((sum, n) => sum + n, 0);
+  if (totalReq > totalDur) return false;
+  let position = 0, offset = 0;
+  for (let phraseIndex = 0; phraseIndex < required.length; phraseIndex++) {
+    let need = required[phraseIndex];
+    if (position >= durations.length) return false;
+    if (phraseIndex === required.length - 1) {
+      const rem = durations.slice(position).reduce((sum, n) => sum + n, 0) - offset;
+      return rem >= need;
+    }
+    while (need > 0) {
+      if (position >= durations.length) return false;
+      const left = durations[position] - offset;
+      const take = Math.max(need, Math.min(minimum, left));
+      if (take < left && left - take >= minimum) {
+        offset += take;
+        need = 0;
+      } else {
+        need -= left;
+        position += 1;
+        offset = 0;
+      }
+    }
+  }
+  return true;
+}
+
+const CN_DIGIT = { "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9 };
+const CN_UNIT = { "十": 10, "百": 100, "千": 1000 };
+const CN_SECTION = { "万": 10000, "亿": 100000000 };
+
+function parseCnInteger(text) {
+  if (/^\d+$/.test(text)) return text;
+  let total = 0, section = 0, current = null, lastUnit = 0, zero = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (Object.hasOwn(CN_DIGIT, ch)) {
+      if (current !== null) return null;
+      if (ch === "零" || ch === "〇") { zero = true; continue; }
+      current = CN_DIGIT[ch];
+    } else if (Object.hasOwn(CN_UNIT, ch)) {
+      if (current === null && i !== 0) return null;
+      section += (current === null ? 1 : current) * CN_UNIT[ch];
+      current = null;
+      lastUnit = CN_UNIT[ch];
+    } else if (Object.hasOwn(CN_SECTION, ch)) {
+      if (current === null && section === 0) return null;
+      total += (section + (current || 0)) * CN_SECTION[ch];
+      section = 0; current = null; lastUnit = CN_SECTION[ch]; zero = false;
+    } else return null;
+  }
+  if (current !== null && lastUnit && !zero) current *= Math.floor(lastUnit / 10);
+  return String(total + section + (current || 0));
+}
+
+function canonicalNumerals(text) {
+  return String(text || "").normalize("NFKC").replace(/[0-9零〇一二两三四五六七八九十百千万亿]+/g, (m) => parseCnInteger(m) ?? m);
+}
+
 const REPLAYS = {
   auto_mix_music_not_audible(details) {
     const quiet = details.quiet || [], audible = details.audible || [];
@@ -22,6 +84,48 @@ const REPLAYS = {
     const fails = !audible.length || quietSpan * 2 > onSpan;
     return { rule: "无可听句，或听不到音乐的口播超过一半", quietPhrases: quiet.length, audiblePhrases: audible.length,
       quietShare: onSpan ? `${Math.round(quietSpan / onSpan * 100)}%` : "—", verdict: fails ? "当前规则下仍会失败" : "当前规则下会通过" };
+  },
+  narrated_copy_too_long(details) {
+    const phraseSpeech = Array.isArray(details?.phrase_speech_ms) ? details.phrase_speech_ms.map(Number) : [];
+    const segmentMs = Array.isArray(details?.segment_ms) ? details.segment_ms.map(Number) : [];
+    if (!phraseSpeech.length || !segmentMs.length) return null;
+    const pauseMs = phraseSpeech.length > 1 ? Math.round(Number(details.pauses_ms || 0) / (phraseSpeech.length - 1)) : 0;
+    const required = phraseSpeech.map((ms, i) => ms + (i < phraseSpeech.length - 1 ? pauseMs : 0));
+    const speechMs = required.reduce((sum, n) => sum + n, 0);
+    const footageMs = segmentMs.reduce((sum, n) => sum + n, 0);
+    const overrunMs = speechMs - footageMs;
+    let splitMinMs = null;
+    for (const minMs of [1000, 500]) {
+      if (canSplitNarratedShots(required, segmentMs, minMs)) { splitMinMs = minMs; break; }
+    }
+    const fitsWithSplit = splitMinMs !== null;
+    return {
+      rule: "split_narrated_shots (1000ms / 500ms)",
+      speechMs,
+      footageMs,
+      overrunMs,
+      fitsWithSplit,
+      splitMinMs,
+      verdict: fitsWithSplit ? "当前规则下会通过" : "当前规则下仍会失败"
+    };
+  },
+  auto_mix_voice_verification_failed(details) {
+    if (typeof details?.similarity !== "number" && !Array.isArray(details?.missing_terms)) return null;
+    const similarity = Number(details.similarity || 0);
+    const missingTerms = Array.isArray(details.missing_terms) ? details.missing_terms.map(String) : [];
+    const heardAs = Array.isArray(details.heard_as) ? details.heard_as.map(String) : [];
+    const numeralOnlyMismatch = missingTerms.length > 0 && missingTerms.every((term, i) => {
+      const heard = heardAs[i] || "";
+      return Boolean(heard) && canonicalNumerals(term) === canonicalNumerals(heard);
+    });
+    const passesToday = similarity >= 0.72 && (missingTerms.length === 0 || numeralOnlyMismatch);
+    return {
+      rule: "verify_spoken_phrase (similarity >= 0.72 & no missing critical/number)",
+      similarity,
+      missingCount: missingTerms.length,
+      numeralOnlyMismatch,
+      verdict: passesToday ? "当前规则下会通过" : "当前规则下仍会失败"
+    };
   }
 };
 
@@ -44,7 +148,12 @@ function localSource(file, line) {
   return null;
 }
 
-const WECHAT_MODULES = /wechat|active_touch|auto_reply|moments|contact_sync/;
+const WECHAT_MODULES = /wechat|active_touch|auto_reply|moments/;
+const ENGINE_LIFECYCLE_CODES = new Set([
+  "content_engine_exited", "content_engine_spawn_failed", "content_engine_runtime_unavailable",
+  "content_engine_request_timeout", "content_engine_not_ready", "content_engine_stop_timeout",
+  "content_engine_response_invalid", "update_in_progress", "dropped_paths_empty", "asset_path_unavailable"
+]);
 
 // What a capsule must hold before code may change (docs/failure-evidence.md):
 // the failing step and the steps before it, what the program read, and a
@@ -59,14 +168,39 @@ function completeness(capsule, flight, directory) {
     if (!flight.some(step => !/^failure\./.test(step.step) && step.image)) missing.push("失败前各步的画面");
     if (!flight.some(step => step.note && (step.note.fn || step.note.lines))) missing.push("识别中间结果（候选、文字）");
     if (!require("./issues-replay.cjs").replayable(directory).length) missing.push("可回放的识别记录（无损帧 + 识别输入）");
+  } else if (capsule.module === "contact_sync") {
+    if (!capsule.details?.blocked_reason && !capsule.details?.stage && !capsule.details?.wx_hook_stage) {
+      missing.push("联系人同步诊断字段（stage / blocked_reason）");
+    }
   } else if (capsule.module === "content_engine") {
-    if (!Object.keys(capsule.details || {}).length) missing.push("引擎测量值（ContentEngineError.details）");
-    if (!capsule.traceback) missing.push("Python 堆栈");
-  } else if (["social_publish", "social_nurture", "geo_publish"].includes(capsule.module)) {
+    if (ENGINE_LIFECYCLE_CODES.has(capsule.code)) {
+      if (!capsule.engineStderr && !Object.keys(capsule.details || {}).length && !capsule.traceback) {
+        missing.push("引擎输出或结构化细节");
+      }
+    } else {
+      if (!Object.keys(capsule.details || {}).length) missing.push("引擎测量值（ContentEngineError.details）");
+      if (!capsule.traceback) missing.push("Python 堆栈");
+    }
+  } else if (capsule.module === "deepseek" || capsule.module === "provider_gateway") {
+    if (capsule.details?.http_status === undefined && !capsule.details?.provider_mode && !capsule.details?.error_cause_code && !capsule.details?.error?.code && !capsule.traceback) {
+      missing.push("接口状态或错误分类细节");
+    }
+  } else if (capsule.module === "update") {
+    if (!Object.keys(capsule.details || {}).length && !capsule.traceback) {
+      missing.push("更新失败诊断字段（details）");
+    }
+  } else if (["social_publish", "social_nurture", "geo_publish", "social_acquisition", "map_acquisition"].includes(capsule.module)) {
     // The platform page is the evidence: what it showed, where it was, which of its loads failed
     // (2026-10-29: a 0% upload and a login page were both read off the screenshot).
     if (!(capsule.evidence || []).some(item => item.hasImage)) missing.push("出错页面的截图");
-    if (!capsule.details?.page_kind) missing.push("出错时所在的页面");
+    if (!capsule.details?.page_kind && capsule.module !== "map_acquisition") missing.push("出错时所在的页面");
+  } else if (capsule.module === "checkup") {
+    if (!Array.isArray(capsule.details?.items)) missing.push("体检项结果（details.items）");
+  } else if (capsule.module === "line_ocr") {
+    const hasReport = (capsule.attachments || []).some(name => /^report-line-ocr-/.test(name));
+    if (!hasReport && !Object.keys(capsule.details || {}).length && !capsule.engineStderr) {
+      missing.push("OCR 服务诊断报告（report-line-ocr-*.json）");
+    }
   } else if (!capsule.traceback && !capsule.engineStderr) {
     // Steps before a failure say when, not why: without a stack or the
     // service's own output the cause is still a guess.
@@ -78,6 +212,17 @@ function completeness(capsule, flight, directory) {
 
 function describeStep(step) {
   const note = step.note || {};
+  if (note.fn === "resolveWechatSearchResultObservation") {
+    const r = note.result || {};
+    return `${note.fn} → ${r.status || "?"}${r.rule_id ? ` [${r.rule_id}]` : ""}${r.reason ? ` (${r.reason})` : ""}`;
+  }
+  if (note.fn === "Test-NameOnCard") {
+    return `${note.fn} → nameShown=${Boolean(note.result?.nameShown)}`;
+  }
+  if (note.fn === "Read-Confirm") {
+    const r = note.result || {};
+    return `${note.fn} → matched=${Boolean(r.matched)}${r.by ? ` (${r.by})` : ""}${r.symbolConfirmWindow ? " [symbolConfirmWindow]" : ""}${r.wrappedConfirmWindow ? " [wrappedConfirmWindow]" : ""}`;
+  }
   if (note.fn) return `${note.fn} → ${(note.menus || []).length} 个候选${note.counts ? ` ${JSON.stringify(note.counts)}` : ""}${note.result ? ` ${note.result}` : ""}`;
   if (note.lines) return `文字 ${note.lines.slice(0, 6).map(line => line.text).join(" | ")}${note.lines.length > 6 ? " …" : ""}`;
   if (note.windows) {
@@ -125,11 +270,23 @@ function show(directory) {
     out.push("", `逐步记录（${flight.length}）：`);
     for (const step of flight) {
       const image = step.image ? path.join(directory, "attachments", String(step.image).toLowerCase()) : "";
-      out.push(`  ${String(step.ts).slice(11, 23)} ${step.step}${step.lossless ? "（可回放）" : ""} ${describeStep(step)}`);
+      const isReplayable = step.lossless || require("./issues-replay.cjs").REPLAYERS[step.note?.fn]?.needsImage === false;
+      out.push(`  ${String(step.ts).slice(11, 23)} ${step.step}${isReplayable ? "（可回放）" : ""} ${describeStep(step)}`);
       if (image) out.push(`      ${image}`);
     }
   }
-  const passports = fs.existsSync(path.join(directory, "attachments")) ? fs.readdirSync(path.join(directory, "attachments")).filter(name => name.startsWith("passport-")) : [];
+  const attDir = path.join(directory, "attachments");
+  const attNames = fs.existsSync(attDir) ? fs.readdirSync(attDir) : [];
+  const domProbes = attNames.filter(name => /^report-.*-dom-probe\.json$/.test(name));
+  if (domProbes.length) {
+    for (const name of domProbes) {
+      try {
+        const p = JSON.parse(fs.readFileSync(path.join(attDir, name), "utf8"));
+        out.push("", `页面结构探针（可回放）：platform=${p.platform || "?"} step=${p.step || "?"} cause=${p.result?.cause || "?"} signals=${JSON.stringify(p.result?.signals || {})}`);
+      } catch {}
+    }
+  }
+  const passports = attNames.filter(name => name.startsWith("passport-"));
   if (passports.length) out.push("", "任务护照：", ...passports.map(name => `  ${path.join(directory, "attachments", name)}`));
   out.push("", require("./error-code-map.cjs").describe(require("./error-code-map.cjs").lookup(capsule.code)));
   out.push("", completeness(capsule, flight, directory));

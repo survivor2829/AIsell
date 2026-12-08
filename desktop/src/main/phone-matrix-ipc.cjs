@@ -1,6 +1,7 @@
 const { createPhoneMatrix, VENDOR_DIR } = require("./phone-matrix.cjs");
 const { createPhoneScreens, serverPathIn } = require("./phone-screens.cjs");
 const { createPhoneBatch } = require("./phone-batch.cjs");
+const { reportFeatureOutcome } = require("./feature-outcome.cjs");
 const path = require("node:path");
 
 // 手机矩阵: the page reads the phone list, edits a phone's name / number / note / group, and gets
@@ -27,7 +28,12 @@ function registerPhoneMatrixIpc({ ipcMain, dialog, shell, dataDir, screenshotDir
     // Batch actions answer at once with the batch; its progress comes through phone-matrix:batch.
     batchStart: (payload) => {
       const { batch: started, finished } = batch.start({ kind: String(payload?.kind || ""), serials: Array.isArray(payload?.serials) ? payload.serials : [], options: payload?.options || {} });
-      void finished.then((done) => sayDone(batchSummary(done)));
+      void finished.then((done) => {
+        if (done && done.failed === 0 && done.done > 0) {
+          reportFeatureOutcome(logger, { module: "phone_matrix", taskKind: "phone_batch", status: "succeeded", done: done.done, total: done.total });
+        }
+        sayDone(batchSummary(done));
+      });
       return started;
     },
     batchStop: () => batch.stop(),

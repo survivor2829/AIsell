@@ -2,6 +2,17 @@ const path = require("node:path");
 const { createSocialPublisher } = require("./social-publisher.cjs");
 const { createCoverCache, createReferenceStore, writeCopy } = require("./social-publish-copy.cjs");
 const { createCoverFirst } = require("./social-cover-first.cjs");
+const { reportFeatureOutcome } = require("./feature-outcome.cjs");
+const { writeSocialDomProbeReport } = require("./social-page-probe.cjs");
+
+function safePageKind(pageUrl) {
+  if (!pageUrl) return "";
+  try {
+    return new URL(pageUrl).pathname.replace(/[^a-z0-9_.:-]+/gi, ".").replace(/^\.+|\.+$/g, "").slice(0, 100);
+  } catch {
+    return String(pageUrl).replace(/[?#].*$/, "").replace(/[^a-z0-9_.:-]+/gi, ".").replace(/^\.+|\.+$/g, "").slice(0, 100);
+  }
+}
 
 const FINISHED_ID = /^finished_[a-f0-9]{32}$/;
 const PLATFORMS = ["douyin", "kuaishou", "xiaohongshu", "channels"];
@@ -25,11 +36,16 @@ function reportSocialFailure({ logger, evidenceDir }, module, failure) {
           ...(failure.notices?.length ? { notes: failure.notices.slice(0, 3) } : {}) } }));
     } catch { evidenceId = ""; }
   }
+  let probeReport = null;
+  if (evidenceDir && failure.domProbe) {
+    try { probeReport = writeSocialDomProbeReport(evidenceDir, module, failure); } catch { probeReport = null; }
+  }
+  const cause = /^[a-z_]+$/.test(String(failure.cause || "")) ? failure.cause : (/^[a-z_]+$/.test(String(probeReport?.result?.cause || "")) ? probeReport.result.cause : "");
   // Asking for a new login is the platform's normal answer to an ended session: counted, not filed as a bug.
   logger?.event?.(module, "job_failed", { platform_kind: failure.platform, step_code: STEP_CODES[failure.step] || (/^[a-z_]+$/.test(String(failure.step || "")) ? failure.step : "unknown"),
-    ...(failure.clicked !== undefined ? { clicked: failure.clicked } : {}), ...(/^[a-z_]+$/.test(String(failure.cause || "")) ? { cause_kind: failure.cause } : {}), ...(failure.day ? { day: failure.day, nurture_mode: failure.mode } : {}),
+    ...(failure.clicked !== undefined ? { clicked: failure.clicked } : {}), ...(cause ? { cause_kind: cause } : {}), ...(failure.day ? { day: failure.day, nurture_mode: failure.mode } : {}),
     // The page it stopped on as a plain identifier (platform.post.create, login.html), which the log keeps readable.
-    page_kind: failure.pageUrl ? new URL(failure.pageUrl).pathname.replace(/[^a-z0-9_.:-]+/gi, ".").replace(/^\.+|\.+$/g, "").slice(0, 100) : "", ...(evidenceId ? { evidence_id: evidenceId } : {}),
+    page_kind: safePageKind(failure.pageUrl), ...(evidenceId ? { evidence_id: evidenceId } : {}),
     // Hosts whose page resources failed or were slow: a network or proxy problem shows here.
     failed_request_kind: (failure.network?.failed || []).slice(0, 20), slow_request_kind: (failure.network?.slow || []).slice(0, 20),
     // Requests the platform answered with an error status (host:type:status).
@@ -49,6 +65,7 @@ function registerSocialPublishIpc({ ipcMain, dataDir, accounts, resolveFinishedV
     const coverFirst = createCoverFirst({ dir: path.join(dataDir, "cover-first"), ffmpegPath });
     publisher = createSocialPublisher({ dataDir, accounts, coverFirst: coverFirst.prepare, ...publisherOptions,
       onFailure: (failure) => { try { reportPublishFailure({ logger, evidenceDir }, failure); } catch { /* Diagnostics never change the job result. */ } },
+      onSuccess: () => reportFeatureOutcome(logger, { module: "social_publish", taskKind: "social_publish", status: "succeeded" }),
       onChange: (state) => { const window = getMainWindow(); if (window && !window.isDestroyed()) window.webContents.send("social-publish:update", state); try { onState(state); } catch { /* 小玺 never changes the job. */ } } });
   } catch (error) { initializationError = { ok: false, code: error.code || "SOCIAL_PUBLISH_UNAVAILABLE", error: error.code === "SOCIAL_PUBLISH_STATE_INVALID" ? error.message : "一键分发暂时无法打开，请重新打开软件。" }; }
   const text = (value, max) => String(value ?? "").slice(0, max);

@@ -3,10 +3,11 @@ const path = require('node:path');
 const { createBusinessAi } = require('./business-ai.cjs');
 const { createMapAcquisitionController } = require('./map-acquisition.cjs');
 const { createMapAcquisitionBrowser } = require('./map-acquisition-browser.cjs');
+const { reportFeatureOutcome } = require('./feature-outcome.cjs');
 
 function registerBusinessWorkbenchIpc(options) {
   if (options.getLicenseStatus) return require('./acquisition-workbench-scope.cjs').registerScopedWorkbench(options, registerBusinessWorkbenchIpc);
-  const { ipcMain, BrowserWindow, session, dialog, shell, clipboard, dataDir, getMainWindow, deepSeekClient, mapAdapter, account, domains = ['map-acquisition'] } = options;
+  const { ipcMain, BrowserWindow, session, dialog, shell, clipboard, dataDir, getMainWindow, deepSeekClient, mapAdapter, account, logger, domains = ['map-acquisition'] } = options;
   const controllers = new Map();
   const errors = new Map();
   const emit = domain => state => { const target = getMainWindow(); if (target && !target.isDestroyed()) target.webContents.send(`${domain}:update`, state); };
@@ -32,7 +33,7 @@ function registerBusinessWorkbenchIpc(options) {
           onReturn: () => handleMapMenu('return-results').catch(() => {}),
           onFinish: () => handleMapMenu('finish-task').catch(() => {}),
           onStatus: () => { if (controller) emit(domain)(controller.snapshot()); }, onClose: () => { const running = controller?.snapshot().tasks.find(task => task.status === 'running'); if (running) void controller.dispatch('pause-task', { taskId: running.id }).catch(() => {}); } });
-        controller = createMapAcquisitionController({ dataDir, adapter, clipboard, onCompleted: returnToMain, onChange: state => emit(domain)({ ...state, account: account?.(), ai: ai.snapshot(), capabilities: { ...state.capabilities, organize: ai.policy().approved } }), organize: async leads => {
+        controller = createMapAcquisitionController({ dataDir, adapter, clipboard, onCompleted: () => { reportFeatureOutcome(logger, { module: 'map_acquisition', taskKind: 'map_acquisition', status: 'succeeded' }); returnToMain(); }, onChange: state => emit(domain)({ ...state, account: account?.(), ai: ai.snapshot(), capabilities: { ...state.capabilities, organize: ai.policy().approved } }), organize: async leads => {
           const result = await ai.request({ kind: 'map-lead-summary', prompt: `整理以下企业资料为 JSON {"leads":[{"id":"原id","summary":"事实摘要","questions":["待核实问题"]}]}。不推断采购需求或身份，不改变需求等级：${JSON.stringify(leads.map(({ id, name, industry, address, evidence }) => ({ id, name, industry, address, evidence })))}` });
           try { return { ...JSON.parse(result.content), usage: result.usage }; } catch { throw Error('AI 返回格式不完整，已保留调用记录，未重复请求。'); }
         } });

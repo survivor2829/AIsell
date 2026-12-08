@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { findBrowser, launchBrowser } = require("./social-browser.cjs");
 const { attachPage, sleep } = require("./social-page.cjs");
+const { collectSocialPageProbe } = require("./social-page-probe.cjs");
 const drivers = require("./social-nurture-drivers.cjs");
 const STAGES = require("./social-nurture-stages.json");
 
@@ -28,7 +29,7 @@ const words = (value, max, limit) => [...new Set((Array.isArray(value) ? value :
 // with videos that match the plan's keywords. A verification stops the segment and brings
 // the window forward; a second one in a day rests the plan until tomorrow.
 function createSocialNurture({ dataDir, accounts, launch = launchBrowser, executable = findBrowser(), attach = attachPage, driverFor = drivers.nurtureDriverFor,
-  stages = STAGES, publish = async () => { throw fail("NURTURE_PUBLISH_UNAVAILABLE", "发布暂时不可用。"); }, onChange = () => {}, onFailure = () => {},
+  stages = STAGES, publish = async () => { throw fail("NURTURE_PUBLISH_UNAVAILABLE", "发布暂时不可用。"); }, onChange = () => {}, onFailure = () => {}, onSuccess = () => {},
   now = () => Date.now(), random = Math.random, timing = {} }) {
   const wait = { tick: 30_000, pageOpen: 30_000, settle: 6000, busyRetry: 60_000, earlyRetry: 2 * 60_000, typeMin: 100, typeMax: 300, ...timing };
   const stamp = () => new Date(now()).toISOString();
@@ -161,10 +162,15 @@ function createSocialNurture({ dataDir, accounts, launch = launchBrowser, execut
     const report = async (code, step) => {
       if (control.reported.has(`${code}:${step}`)) return;
       control.reported.add(`${code}:${step}`);
-      let screenshot = "", pageUrl = "";
-      try { if (control.page) { pageUrl = String(await control.page.url()).replace(/[?#].*$/, ""); screenshot = (await control.page.send("Page.captureScreenshot", { format: "png" }))?.data || ""; } }
-      catch { /* A closed page leaves the report without a picture. */ }
-      try { onFailure({ platform: plan.platform, code, step, day: plan.day, mode: plan.mode, pageUrl, screenshot }); } catch { /* Diagnostics never change the run. */ }
+      let screenshot = "", pageUrl = "", domProbe = null;
+      try {
+        if (control.page) {
+          pageUrl = String(await control.page.url()).replace(/[?#].*$/, "");
+          screenshot = (await control.page.send("Page.captureScreenshot", { format: "png" }))?.data || "";
+          domProbe = await collectSocialPageProbe(control.page, { module: "social_nurture", platform: plan.platform, step, code });
+        }
+      } catch { /* A closed page leaves the report without a picture. */ }
+      try { onFailure({ platform: plan.platform, code, step, day: plan.day, mode: plan.mode, pageUrl, screenshot, ...(domProbe ? { domProbe } : {}) }); } catch { /* Diagnostics never change the run. */ }
     };
     const pause = async (ms) => { const until = now() + ms; while (now() < until && !stopped()) await sleep(Math.min(1000, Math.max(1, until - now()))); };
     let segmentDone = false;
@@ -284,6 +290,7 @@ function createSocialNurture({ dataDir, accounts, launch = launchBrowser, execut
       // Silent failure (user decision 2026-10-30): a run that used its whole time but saw fewer videos
       // than one a minute was stuck somewhere (one video playing on, the next key not taking).
       if (segmentDone && watchedHere < plannedMinutes) await report("NURTURE_FEW_VIDEOS", "watch");
+      else if (segmentDone) { try { onSuccess({ watched: watchedHere }); } catch {} }
       else if (stopped()) end("stopped", "已停下这一段。");
     } catch (error) {
       if (error?.code === "SOCIAL_LOGIN_REQUIRED") {

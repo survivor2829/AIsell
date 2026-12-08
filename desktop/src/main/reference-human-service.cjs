@@ -19,6 +19,7 @@ const costs = require('./reference-human-costs.cjs');
 const packaging = require('../../remotion-packaging/narration-plan.cjs');
 const vision = require('./narration-vision.cjs');
 const { scriptOriginality, scriptStructure } = require('./narration-originality.cjs');
+const { reportFeatureOutcome } = require('./feature-outcome.cjs');
 
 const TASK_ID = /^rh_[a-f0-9-]{36}$/u, ASSET_ID = /^rha_[a-f0-9-]{36}$/u;
 const RUNNING = new Set(['audio_preparing', 'video_submitting', 'video_generating', 'packaging']);
@@ -644,7 +645,10 @@ function createReferenceHumanService(options = {}) {
       if (!RUNNING.has(task.status)) return;
       try {
         await advance(task);
-        if (read(id).status === 'completed') void options.gatewayClient?.settleBillingJob?.(`dh:${id}`, 'succeeded');
+        if (read(id).status === 'completed') {
+          void options.gatewayClient?.settleBillingJob?.(`dh:${id}`, 'succeeded');
+          reportFeatureOutcome(options.logger, { module: 'digital_human', taskKind: 'digital_human', status: 'succeeded' });
+        }
       }
       catch (error) { const resumeStatus = task.status; transition(task, error.outcomeUnknown ? 'outcome_unknown' : 'needs_attention', { resumeStatus, error: cleanMessage(error.message), errorCode: error.code || 'reference_step_failed' }); }
     })).finally(() => active.delete(id));
