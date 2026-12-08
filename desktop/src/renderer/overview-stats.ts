@@ -74,12 +74,19 @@ export function overviewStats(input: {
 // "比上周多 N" only when this week is ahead; nothing to show otherwise.
 export function gain(count: WeekCount): number { return Math.max(0, count.now - count.before); }
 
-// What the AI employees did today, and on each of the last 7 days (home page 2026-12-01): videos made,
-// people reached and leads found, counted the same way as the weekly numbers above.
-export type DayCounts = { finished: number; reached: number; leads: number };
+// What the AI employees did today, and on each of the last 7 days (home page 2026-12-01; expanded 2026-12-08):
+// all 5 concrete output types (videos finished, detail images saved, WeChat contacts reached, posts published, leads found).
+export type ActivityKey = "finished" | "details" | "reached" | "published" | "leads";
+export type DayCounts = { finished: number; details: number; reached: number; published: number; leads: number };
+export type TodayItem = { key: ActivityKey; value: number };
+export type WeekSummaryItem = { key: ActivityKey; value: number; gain: number };
+export type WeeklyReport = { activeDays: number; items: WeekSummaryItem[] };
+
+export const ACTIVITY_ORDER: readonly ActivityKey[] = ["finished", "details", "reached", "published", "leads"];
+
 export function dailyActivity(input: Parameters<typeof overviewStats>[0], now = Date.now()): DayCounts[] {
   const start = new Date(now); start.setHours(0, 0, 0, 0);
-  const days: DayCounts[] = Array.from({ length: 7 }, () => ({ finished: 0, reached: 0, leads: 0 }));
+  const days: DayCounts[] = Array.from({ length: 7 }, () => ({ finished: 0, details: 0, reached: 0, published: 0, leads: 0 }));
   const boundaries = days.map((_, index) => {
     const date = new Date(start);
     date.setDate(start.getDate() - 6 + index);
@@ -88,6 +95,7 @@ export function dailyActivity(input: Parameters<typeof overviewStats>[0], now = 
   const slot = (ms: number) => Number.isFinite(ms) && ms <= now ? boundaries.filter(boundary => ms >= boundary).length - 1 : -1;
   const add = (key: keyof DayCounts, ms: number, amount = 1) => { const index = slot(ms); if (index >= 0 && index < 7) days[index][key] += amount; };
   for (const item of input.finished || []) if (item.available !== false) add("finished", time(item.createdAt));
+  for (const item of input.detailSaves || []) add("details", time(item.at));
   for (const run of taskRuns(input.workflowTasks || [], "touch")) {
     let dated = 0;
     for (const [day, count] of Object.entries(run.verifiedDays || {})) {
@@ -98,8 +106,37 @@ export function dailyActivity(input: Parameters<typeof overviewStats>[0], now = 
     }
     add("reached", time(run.completedAt), Math.max(0, runDone(run) - dated));
   }
+  for (const job of input.publishJobs || []) if (job.status === "published") add("published", time(job.finishedAt ?? job.updatedAt));
   // The same dates as the weekly numbers: keyword leads by when they were found, map leads by when they were collected.
   for (const item of input.acquisitionLeads || []) add("leads", time(item.createdAt));
   for (const item of input.mapLeads || []) add("leads", time(item.collectedAt ?? item.createdAt));
   return days;
+}
+
+export function todayActiveCount(day: DayCounts | undefined): number {
+  if (!day) return 0;
+  return ACTIVITY_ORDER.filter((key) => (day[key] || 0) > 0).length;
+}
+
+export function todayHighlights(day: DayCounts | undefined, limit = 3): TodayItem[] {
+  if (!day) return [];
+  return ACTIVITY_ORDER
+    .map((key) => ({ key, value: Number(day[key] || 0) }))
+    .filter((item) => item.value > 0)
+    .sort((a, b) => (b.value - a.value) || (ACTIVITY_ORDER.indexOf(a.key) - ACTIVITY_ORDER.indexOf(b.key)))
+    .slice(0, limit);
+}
+
+export function weeklyReport(stats: OverviewStats | undefined, days: DayCounts[] | null, limit = 4): WeeklyReport {
+  const activeDays = (days || []).filter((d) => ACTIVITY_ORDER.some((k) => (d[k] || 0) > 0)).length;
+  if (!stats) return { activeDays, items: [] };
+  const items = ACTIVITY_ORDER
+    .map((key) => {
+      const wc = stats[key];
+      return { key, value: wc.now, gain: gain(wc) };
+    })
+    .filter((item) => item.value > 0)
+    .sort((a, b) => (b.value - a.value) || (ACTIVITY_ORDER.indexOf(a.key) - ACTIVITY_ORDER.indexOf(b.key)))
+    .slice(0, limit);
+  return { activeDays, items };
 }
