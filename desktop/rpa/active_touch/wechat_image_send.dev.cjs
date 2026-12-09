@@ -315,11 +315,21 @@ try {
   if (-not $composer.ok) { throw "atomic_composer_not_verified" }
   # Clipboard contents stay in this child process and are restored only while owned.
   Set-ImageStage "clipboard_backup"
-  $clipboard = [System.Windows.Forms.Clipboard]::GetDataObject()
-  $oldClipboard = New-Object System.Windows.Forms.DataObject
-  if ($clipboard) {
-    foreach ($format in $clipboard.GetFormats($false)) {
-      try { $oldClipboard.SetData($format, $false, $clipboard.GetData($format, $false)) } catch {}
+  $oldClipboard = $null
+  for ($clipAttempt = 0; $clipAttempt -lt 5; $clipAttempt++) {
+    try {
+      $clipboard = [System.Windows.Forms.Clipboard]::GetDataObject()
+      if ($clipboard) {
+        $backupClipboard = New-Object System.Windows.Forms.DataObject
+        foreach ($format in $clipboard.GetFormats($false)) {
+          try { $backupClipboard.SetData($format, $false, $clipboard.GetData($format, $false)) } catch {}
+        }
+        $oldClipboard = $backupClipboard
+      }
+      break
+    } catch {
+      $oldClipboard = $null
+      Start-Sleep -Milliseconds 80
     }
   }
   # Once a real touch task owns the verified composer, any leftover text or

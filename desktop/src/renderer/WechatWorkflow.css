@@ -379,3 +379,43 @@
 .workflow-needs-you .workflow-list-head h2 { color: var(--brand-red-dark, var(--brand-red, #a15c00)); }
 .workflow-page.is-touch .workflow-task-row, .workflow-needs-you .workflow-task-row { background: var(--touch-card, #fff); border: 1.5px solid var(--touch-line, #fde3bd); box-shadow: 0 6px 24px color-mix(in srgb, var(--brand-red, #e60000) 8%, transparent); }
 .workflow-page.is-touch .workflow-empty { background: var(--touch-card); border: 1.5px solid var(--touch-line); border-radius: 18px; }
+
+/* Outcome-first execution strip and 4-dimension touch analysis report panel. */
+.touch-exec-strip { padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--brand-red, #e60000) 6%, white); color: #4b5563; font-size: 14px; font-weight: 600; line-height: 1.6; }
+.touch-report-panel { margin-top: 16px; padding: 18px 20px; border-radius: 16px; border: 1.5px solid var(--touch-line, #e7e9ed); background: #fff; display: grid; gap: 14px; }
+.touch-report-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.touch-report-head > div:first-child { display: grid; gap: 4px; }
+.touch-report-head strong { font-size: 17px; color: #1f2937; }
+.touch-report-head span { font-size: 13px; color: #6b7280; }
+.touch-report-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.touch-report-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.touch-report-kpi { padding: 12px 14px; border-radius: 12px; background: #f8f9fb; display: grid; gap: 4px; border: 1px solid #eceef2; }
+.touch-report-kpi.is-highlight { background: color-mix(in srgb, var(--brand-red, #e60000) 8%, white); border-color: color-mix(in srgb, var(--brand-red, #e60000) 20%, white); }
+.touch-report-kpi span { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 700; color: #4b5563; }
+.touch-report-kpi b { font-size: 24px; line-height: 1.1; color: #1f2937; font-variant-numeric: tabular-nums; }
+.touch-report-kpi small { font-size: 12px; color: #6b7280; }
+.touch-report-tabs { display: flex; flex-wrap: wrap; gap: 16px; border-bottom: 1px solid #eceef2; }
+.touch-report-tabs button { padding: 8px 2px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #6b7280; font-size: 14px; font-weight: 700; cursor: pointer; }
+.touch-report-tabs button[aria-selected="true"] { color: var(--brand-red-dark, var(--brand-red, #e60000)); border-bottom-color: var(--brand-red-dark, var(--brand-red, #e60000)); }
+.touch-report-body { min-width: 0; }
+.touch-report-leads { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 360px; overflow-y: auto; }
+.touch-report-lead { padding: 12px 14px; border-radius: 12px; background: #fafafb; border: 1px solid #eceef2; display: grid; gap: 6px; }
+.touch-report-lead-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.touch-report-lead-top strong { font-size: 15px; color: #1f2937; }
+.touch-report-badge { padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 800; }
+.touch-report-badge.is-inquiry { background: #e8f8ef; color: #0f8a4c; }
+.touch-report-badge.is-feedback { background: #eaf1ff; color: #2457c5; }
+.touch-report-badge.is-negative { background: #fdeeee; color: #c93a3a; }
+.touch-report-tag { padding: 1px 6px; border-radius: 6px; background: #eef0f4; color: #4b5563; font-size: 11px; font-weight: 700; }
+.touch-report-latency { font-size: 12px; color: #6b7280; }
+.touch-report-copy { margin-left: auto !important; padding: 2px 8px !important; font-size: 13px !important; }
+.touch-report-summary { margin: 0; font-size: 14px; color: #1f2937; font-weight: 600; line-height: 1.5; }
+.touch-report-excerpt { margin: 0; font-size: 13px; color: #6b7280; line-height: 1.5; overflow-wrap: anywhere; }
+.touch-report-timing-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.touch-report-timing-grid h4 { margin: 0 0 8px; font-size: 14px; color: #1f2937; }
+.touch-report-timing-grid ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.touch-report-timing-grid li { display: flex; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 8px; background: #fafafb; font-size: 13px; color: #4b5563; }
+.touch-report-timing-grid li.is-best { background: #e8f8ef; color: #0f8a4c; font-weight: 700; }
+.touch-report-timing-grid li b { color: #1f2937; font-variant-numeric: tabular-nums; }
+.workflow-row-actions .text-button.is-resume { color: var(--brand-red-dark, var(--brand-red, #e60000)); font-weight: 800; }
+@media (max-width: 960px) { .touch-report-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .touch-report-timing-grid { grid-template-columns: 1fr; } }

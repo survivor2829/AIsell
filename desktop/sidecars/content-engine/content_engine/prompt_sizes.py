@@ -545,6 +545,7 @@ SIZES = {
  "wechat.reply.recover_backup@1": 288,
  "wechat.reply.system.p1@1": 1053,
  "wechat.reply.system.p2@1": 1547,
+ "wechat.touch.inquiry_classify@1": 1026,
  "wechat.touch.polish@1": 1013,
  "wechat.touch.polish@2": 1450,
  "wechat.touch.salutation@1": 1139,

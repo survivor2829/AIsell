@@ -248,6 +248,17 @@ function createWechatWorkflowController(options) {
     }
     catch { return false; }
   }
+  function canResumeCancelled(task) {
+    if (task.type !== "touch" || task.status !== "cancelled" || task.accountName !== getAccount()) return false;
+    const total = Number(task.progress?.total || 0);
+    const done = Number(task.progress?.done || 0);
+    if (!(total > done)) return false;
+    try {
+      if (!executors.touch?.hasStartedWorkflowTask?.(task.id)) return true;
+      const payload = readPayload(task);
+      return executors.touch?.canRetryWorkflowTask?.(task, payload) === true;
+    } catch { return false; }
+  }
   function describeUnknown(task) {
     if (task.type !== "touch" || task.status !== "needs_attention" || task.accountName !== getAccount()) return null;
     try { return executors.touch?.describeUnknownWorkflowTask?.(task) || null; }
@@ -266,7 +277,7 @@ function createWechatWorkflowController(options) {
   const taskViews = new Map();
   function taskView(task) {
     const stamp = executors[task.type]?.workflowTaskStamp;
-    const compute = () => ({ retryable: canRetry(task), description: describeUnknown(task), skipped: skippedTouchState(task) });
+    const compute = () => ({ retryable: canRetry(task), resumable: canResumeCancelled(task), description: describeUnknown(task), skipped: skippedTouchState(task) });
     if (!stamp) return compute();
     let record, files;
     try {
@@ -416,9 +427,9 @@ function createWechatWorkflowController(options) {
       nextTaskId: nextTask()?.id || null, error, replyStatus: replyStatus === TOUCH_FIRST_STATUS && !touchUnfinished() ? "" : replyStatus, replyError, replyBackoff, replyExcludedCount, replyExcludedReasons, replyEnrollExcludedCount, replyEnrollAmbiguousCount, revision,
       classificationQuality: qualitySummary(),
       tasks: (forgetTaskViews(), store.tasks).map((task) => {
-        const { retryable, description, skipped } = taskView(task);
+        const { retryable, resumable, description, skipped } = taskView(task);
         const resolution = description?.required === true ? description : null;
-        return { ...task, canRetry: retryable, ...(resolution ? { unknownResolution: resolution } : {}),
+        return { ...task, canRetry: retryable, ...(resumable ? { canResume: true } : {}), ...(resolution ? { unknownResolution: resolution } : {}),
           ...(skipped || {}),
           accountMismatch: Boolean(task.accountName && task.accountName !== getAccount()) };
       }),
@@ -665,6 +676,7 @@ function createWechatWorkflowController(options) {
     return { alreadyActive: false };
   }
 
+  const ALREADY_CAPSULED_REASONS = new Set(["touch_early_failure_paused", "touch_wechat_window_paused", "wechat_send_point_obscured"]);
   function applyTaskAttention(task, reasonCode, message, requiresGlobalAttention = false) {
     reasonCode = normalizeFailureReasonCode(reasonCode);
     const policy = classifyWechatFailureReason(reasonCode);
@@ -674,15 +686,16 @@ function createWechatWorkflowController(options) {
     task.reasonCode = reasonCode;
     task.reasonClassification = policy.classification;
     if (!policy.known) recordUnknownReason(task, reasonCode);
+    const level = ALREADY_CAPSULED_REASONS.has(reasonCode) ? "warn" : "error";
     // Unattended runs skip the task and continue unless the WeChat account itself is in doubt.
     if (!RUN_STOP_REASONS.has(reasonCode)) {
-      log("task.local_attention", { task_kind: task.type, task_id: task.id, stage: cycleStage, reason: reasonCode }, { level: "warn", code: reasonCode });
+      log("task.local_attention", { task_kind: task.type, task_id: task.id, stage: cycleStage, reason: reasonCode }, { level, code: reasonCode });
       return;
     }
     enabled = false;
     phase = "needs_attention";
     clearTimeout(timer);
-    log("task.global_stop", { task_kind: task.type, task_id: task.id, stage: cycleStage, reason: reasonCode || "task_attention_reason_missing" }, { level: "warn", code: reasonCode || "task_attention_reason_missing" });
+    log("task.global_stop", { task_kind: task.type, task_id: task.id, stage: cycleStage, reason: reasonCode || "task_attention_reason_missing" }, { level, code: reasonCode || "task_attention_reason_missing" });
   }
 
   function handleQueueTaskFailure(task, failure) {
@@ -1102,7 +1115,9 @@ function createWechatWorkflowController(options) {
     task.status = "pending";
     task.error = "";
     delete task.skippedSettledAt;
+    delete task.cancelRequested;
     delete task.reasonCode;
+    delete task.reasonClassification;
     delete task.completedAt;
     delete task.lastCompletedDate;
     delete task.attentionAt;
@@ -1117,8 +1132,11 @@ function createWechatWorkflowController(options) {
   }
 
   function requeueTask(task) {
-    if (!canRetry(task)) throw new Error("无法确认这项任务尚未执行，请先核对微信中的实际结果，不能直接重试。");
+    if (!canRetry(task) && !canResumeCancelled(task)) throw new Error("无法确认这项任务尚未执行，请先核对微信中的实际结果，不能直接重试。");
     task.status = "pending"; task.error = "";
+    delete task.cancelRequested;
+    delete task.reasonCode;
+    delete task.reasonClassification;
     delete task.attentionAt;
     delete task.notBefore;
     delete task.waitingReason;
@@ -1157,7 +1175,7 @@ function createWechatWorkflowController(options) {
 
   async function retryTask(id, andStart = false) {
     const eligible = findTask(id);
-    if (!canRetry(eligible)) throw new Error("无法确认这项任务尚未执行，请先核对微信中的实际结果，不能直接重试。");
+    if (!canRetry(eligible) && !canResumeCancelled(eligible)) throw new Error("无法确认这项任务尚未执行，请先核对微信中的实际结果，不能直接重试。");
     await pauseForRetry("retry_task");
     return serialize(() => {
       assertPlanEditable();
@@ -1265,8 +1283,17 @@ function createWechatWorkflowController(options) {
     cancelTask: (id) => serialize(() => {
       assertPlanEditable();
       const task = findTask(id);
+      const previousStatus = task.status;
+      const previousReason = task.reasonCode || "";
+      const hadError = Boolean(task.error);
       if (task.status === "running") task.cancelRequested = true;
       else if (task.status !== "completed" || task.repeat === "daily") task.status = "cancelled";
+      log("task.cancelled", {
+        task_kind: task.type, task_id: task.id, previous_status: previousStatus, previous_reason: previousReason,
+        done: Number(task.progress?.done || 0), total: Number(task.progress?.total || 0),
+        remaining: Math.max(0, Number(task.progress?.total || 0) - Number(task.progress?.done || 0)),
+        had_error: hadError
+      }, { level: "info", code: "task_cancelled" });
       persist(); emit(); return { ok: true, state: status() };
     }),
     retrySkipped,

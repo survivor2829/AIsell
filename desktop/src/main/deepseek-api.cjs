@@ -138,6 +138,27 @@ function parseSalutationPayload(payload) {
   return { value, source, basis };
 }
 
+const TOUCH_INQUIRY_CATEGORIES = new Set(["inquiry", "feedback", "negative"]);
+function parseTouchInquiryPayload(payload) {
+  const { finishReason, content } = completionChoice(payload);
+  if (finishReason === "length") throw new DeepSeekApiError("AI_RESPONSE_TRUNCATED", "DeepSeek 询盘判别结果被截断", "touch_inquiry_truncated");
+  if (finishReason && finishReason !== "stop") throw new DeepSeekApiError("AI_RESPONSE_INCOMPLETE", "DeepSeek 询盘判别未完整结束", "touch_inquiry_incomplete");
+  const raw = String(content || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { throw new DeepSeekApiError("AI_RESPONSE_INVALID", "DeepSeek 未返回有效的询盘判别结果", "touch_inquiry_json_invalid"); }
+  const rows = Array.isArray(parsed?.items) ? parsed.items : null;
+  if (!rows) throw new DeepSeekApiError("AI_RESPONSE_INVALID", "DeepSeek 询盘判别格式无效", "touch_inquiry_items_invalid");
+  return rows.map((row) => {
+    const id = String(row?.id || "").trim();
+    const category = String(row?.category || "").trim();
+    const summary = String(row?.summary || "").replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!id || !TOUCH_INQUIRY_CATEGORIES.has(category)) {
+      throw new DeepSeekApiError("AI_RESPONSE_INVALID", "DeepSeek 询盘判别字段无效", "touch_inquiry_row_invalid");
+    }
+    return { id, category, summary };
+  });
+}
+
 function replyPrompt({ context, expert, clarificationAllowed = true, recoveryMode = "", contextLimit = 12 }) {
   const normalizedContextLimit = Math.min(12, Math.max(1, Math.floor(Number(contextLimit) || 12)));
   const messages = (Array.isArray(context) ? context : [])
@@ -684,6 +705,38 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
     async classifySalutation(input) {
       return classifySalutationWithKey(readCredential(), input);
     },
+    async classifyTouchInquiries({ items = [] } = {}) {
+      const list = Array.isArray(items) ? items.slice(0, 15) : [];
+      if (!list.length) return { items: [], model: DEEPSEEK_MODEL, usage: { promptTokens: 0, completionTokens: 0 } };
+      const sanitized = list.map((item) => ({
+        id: String(item?.id || "").trim().slice(0, 120),
+        outreach: withoutPromptTokens(String(item?.outreach || "").replace(/\s+/g, " ").trim()).slice(0, 400),
+        replies: (Array.isArray(item?.replies) ? item.replies : [])
+          .map((text) => withoutPromptTokens(String(text || "").replace(/\s+/g, " ").trim()).slice(0, 300))
+          .filter(Boolean)
+          .slice(0, 6)
+      })).filter((item) => item.id && item.replies.length > 0);
+      if (!sanitized.length) return { items: [], model: DEEPSEEK_MODEL, usage: { promptTokens: 0, completionTokens: 0 } };
+      const payload = await request({
+        key: readCredential(),
+        maxTokens: 1500,
+        responseFormat: { type: "json_object" },
+        disableThinking: true,
+        billingFeature: "wechat",
+        messages: [
+          { role: "system", content: promptRef("wechat.touch.inquiry_classify") },
+          { role: "user", content: JSON.stringify({ items: sanitized }) }
+        ]
+      });
+      return {
+        items: parseTouchInquiryPayload(payload),
+        model: DEEPSEEK_MODEL,
+        usage: {
+          promptTokens: Number.isFinite(payload?.usage?.prompt_tokens) ? payload.usage.prompt_tokens : null,
+          completionTokens: Number.isFinite(payload?.usage?.completion_tokens) ? payload.usage.completion_tokens : null
+        }
+      };
+    },
     async reply(input) {
       return generateReplyWithKey(readCredential(), input);
     },
@@ -751,6 +804,7 @@ module.exports = {
   momentsCommentPrompt,
   parseMomentsCommentPayload,
   parseSalutationPayload,
+  parseTouchInquiryPayload,
   parsePlainPayload,
   parseReplyDecision,
   parsePlainRecoveryAnswer,
