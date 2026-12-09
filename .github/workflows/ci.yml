@@ -155,7 +155,7 @@ jobs:
         with:
           persist-credentials: false
           # Only core runs git-history failure-policy diffing; other groups only need HEAD.
-          fetch-depth: ${{ matrix.group == 'core' && 0 || 1 }}
+          fetch-depth: ${{ matrix.group != 'core' && 1 || 0 }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
