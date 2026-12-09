@@ -1,14 +1,10 @@
 const { AUTO_REPLY_TRANSITIONS, assertTransition, canMutateDeliveryState } = require("../shared/wechat-module-state.cjs");
 
 const crypto = require("node:crypto");
-const { diagnostics, normalizeReceiptDiagnostics } = require("./diagnostics.cjs");
-const { reportFeatureOutcome } = require("./feature-outcome.cjs");
+const { diagnostics } = require("./diagnostics.cjs");
 const path = require("node:path");
 const { readContacts } = require("../../rpa/active_touch/state_machine.cjs");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
-const { FLOATING_PROGRESS_WINDOW, floatingProgressPosition } = require("./floating-progress-window.cjs");
-const { summarizeSendResult } = require("../shared/wechat-send-diagnostics.cjs");
-const { AUTO_REPLY_ACTIONS, AUTO_REPLY_REASON_CODES } = require("./auto-reply-decision.cjs");
 const {
   POLL_INTERVAL_MS,
   UNRESOLVED_TITLE_RECENT_SECONDS,
@@ -16,23 +12,10 @@ const {
   FAST_RECHECK_MS,
   AUTO_REPLY_STATE_VERSION,
   MAX_STATE_ENTRIES,
-  SCAN_DEGRADED_AFTER,
   USER_IDLE_WAIT_REASON,
-  RECOVERY_ACTIONS,
-  MANUAL_REVIEW_SEND_REASONS,
-  SCAN_HEALTH_VALUES,
-  AUTO_REPLY_ACTIVITY_PHASES,
-  AUTO_REPLY_DELIVERY_STATES,
   CONTACT_GENERATION_FAILURES,
-  HEALTHY_SCAN_REASONS,
   TRANSIENT_SCAN_FENCE_REASONS,
   RETRYABLE_CURRENT_SESSION_REASONS,
-  SCAN_OBSERVATION_REASONS,
-  SCAN_OBSERVATION_SOURCES,
-  SCAN_OBSERVATION_TRIGGERS,
-  SCAN_OBSERVATION_ROLES,
-  SCAN_CAPTURE_MODES,
-  SCAN_OBSERVATION_INTERVAL_MS,
   PENDING_OBSERVATION_REASONS,
   FATAL_STARTUP_PRIME_REASONS,
   TERMINAL_PENDING_OBSERVATION_REASONS,
@@ -50,18 +33,12 @@ const {
   sanitizeSystemError,
   diagnosticCode,
   sendDiagnosticReason,
-  normalizeAiWarningCode,
-  sanitizeSessionProbe,
-  sanitizeMessageRead,
-  sanitizeStructuredScanDiagnostics,
-  scanReason,
-  appendDiagnosticLine
+  normalizeAiWarningCode
 } = require("./auto-reply-diagnostics.cjs");
 const {
   readJson,
   dayKey,
   handoffInterruptedMessage,
-  handoffDeliveryState,
   handoffNeedsConfirmation,
   manualFollowupMessage,
   pendingHandoffKey,
@@ -75,7 +52,6 @@ const {
   autoReplyConversationAliases,
   eligibleContacts,
   testContactLabel,
-  testContactUniverse,
   testContactScopeOptions,
   resolveTestContactScope,
   normalizedContext,
@@ -83,13 +59,14 @@ const {
   contactForAutoReplyConversation,
   incomingEvidenceFor,
   isTerminalProcessed,
-  retryPolls,
   exceedsRateLimit,
-  buildHandoffMessage,
-  resolveWorkflowContactScope,
-  handoffReasonLabel,
-  handoffMetadata
+  resolveWorkflowContactScope
 } = require("./auto-reply-contacts.cjs");
+const { createAutoReplyFloatingWindow } = require("./auto-reply-window.cjs");
+const { createHandoffManager } = require("./auto-reply-handoff.cjs");
+const { createAutoReplyTelemetry } = require("./auto-reply-telemetry.cjs");
+const { createAutoReplyWorkflowAdapter } = require("./auto-reply-workflow.cjs");
+const { executeCandidateSend } = require("./auto-reply-send.cjs");
 
 const consumedClickTokens = new Set();
 
@@ -151,8 +128,6 @@ function createAutoReplyController(options = {}) {
   const singleContactScopeRequired = options.singleContactScopeRequired === true;
   const rawState = readJson(stateFile, null);
   let state = migrateState(rawState, now());
-  let diagnosticSequence = 0;
-  let lastScanObservation = { key: "", at: 0 };
   if (rawState && (
     rawState.version !== AUTO_REPLY_STATE_VERSION
     || rawState.status === "running"
@@ -189,69 +164,10 @@ function createAutoReplyController(options = {}) {
   let workflowStartPending = true;
   let workflowPauseGeneration = 0;
   let restoreWorkflowChatSurface = true;
-  let scanHour = "";
-  let scanHourStats = null;
-  function recordWorkflowScanStats(result, { prime = false, navigation = false } = {}) {
-    if (!workflowMode) return;
-    const hour = now().toISOString().slice(0, 13);
-    if (scanHour && scanHour !== hour && scanHourStats) {
-      appendDiagnostic("workflow_scan_hourly", { phase: "workflow", code: "workflow_scan_hourly", ...scanHourStats });
-    }
-    if (scanHour !== hour) {
-      scanHour = hour;
-      scanHourStats = { foreground_count: 0, observe_idle_count: 0, navigation_count: 0, passive_miss: 0,
-        foreground_prime: 0, foreground_unread_candidate: 0, foreground_periodic_recheck: 0,
-        foreground_pending_state: 0, foreground_chat_surface_restore: 0, foreground_passive_unusable: 0,
-        foreground_other: 0 };
-    }
-    if (navigation) scanHourStats.navigation_count += 1;
-    if (result?.passive === true && result.reason === "no_unread_message") scanHourStats.observe_idle_count += 1;
-    if (result?.foregroundScan === true || prime) {
-      scanHourStats.foreground_count += 1;
-      const key = `foreground_${prime ? "prime" : result.foregroundReason}`;
-      scanHourStats[Object.hasOwn(scanHourStats, key) ? key : "foreground_other"] += 1;
-    }
-    if (result?.passiveMiss === true) scanHourStats.passive_miss += 1;
-  }
   let workflowHandled = false;
   let workflowProgress = null;
-  let workflowBackoff = { attempt: 0, until: 0, reasonCode: "" };
-  const workflowDiagnosticCache = new Map();
   const retryDelays = [30_000, 120_000, 300_000];
-  function resetWorkflowBackoff() { workflowBackoff = { attempt: 0, until: 0, reasonCode: "" }; }
-  function enterWorkflowBackoff(reasonCode) {
-    const attempt = workflowBackoff.attempt + 1;
-    const retryAfterMs = retryDelays[Math.min(attempt - 1, retryDelays.length - 1)];
-    workflowBackoff = { attempt, until: now().getTime() + retryAfterMs, reasonCode };
-    workflowStartPending = true;
-    state.last_event = "workflow_backoff";
-    state.last_error = "";
-    appendDiagnostic("workflow_backoff", { phase: "workflow", code: reasonCode, retry_attempt: attempt, retry_after_ms: retryAfterMs });
-  }
-  function backoffResult() {
-    const retryAfterMs = Math.max(0, workflowBackoff.until - now().getTime());
-    return { handled: false, status: "backoff", reasonCode: workflowBackoff.reasonCode,
-      attempt: workflowBackoff.attempt, retryAfterMs,
-      progressText: `${workflowBackoff.reasonCode === "workflow_chat_navigation_failed" ? "返回聊天失败" : "云端智能暂时不可用"}，约 ${Math.ceil(retryAfterMs / 1000)} 秒后自动重试` };
-  }
-  const initialActivityAt = now().toISOString();
   let availableTestContactOptions = singleContactScopeRequired ? testContactScopeOptions(activeTouchDir) : [];
-  let activity = {
-    phase: state.status === "running"
-      ? "listening"
-      : state.status === "starting"
-        ? "starting"
-        : state.status === "paused"
-          ? "paused"
-          : "idle",
-    phase_started_at: initialActivityAt,
-    contact_label: "",
-    action: "",
-    reason_code: "",
-    trace_id: "",
-    delivery_status: "not_attempted",
-    detail_code: diagnosticCode(state.last_event, state.status === "paused" ? "paused" : "")
-  };
   const pendingHandoffQueue = [];
   const retryGenerations = new Map();
   // Customer text stays in memory only. Durable state keeps opaque occurrence
@@ -263,6 +179,41 @@ function createAutoReplyController(options = {}) {
   // decision answers the combined question without persisting customer text.
   const pendingUnsentContexts = new Map();
   let handoffConfirmationRequired = handoffNeedsConfirmation(state.pending_handoff);
+
+  const telemetry = createAutoReplyTelemetry({
+    diagnosticLogFile,
+    diagnosticRunId,
+    diagnosticTraceSecret,
+    passport,
+    passportFailureSignatures,
+    passportResults,
+    retryDelays,
+    now,
+    getState: () => state,
+    getWorkflowMode: () => workflowMode,
+    getWorkflowProgress: () => workflowProgress,
+    setWorkflowStartPending: (value) => { workflowStartPending = value; },
+    getScanTraceId: () => scanTraceId,
+    notifyStateChange
+  });
+  const {
+    setActivity,
+    setFailureContext,
+    clearRecoveredScanFailureContext,
+    occurrenceTraceId,
+    candidateTraceId,
+    appendScanObservation,
+    appendDiagnostic,
+    markWechatBusy,
+    recordScanResult,
+    recordWorkflowScanStats,
+    resetWorkflowBackoff,
+    enterWorkflowBackoff,
+    backoffResult,
+    getWorkflowBackoff,
+    clearWorkflowBackoffUntil,
+    clearWorkflowDiagnosticCache
+  } = telemetry;
 
   function contactState(contactId) {
     return state.contact_states?.[normalizeText(contactId)] || { clarify_pending: false, human_owned: false };
@@ -359,400 +310,10 @@ function createAutoReplyController(options = {}) {
     }
   }
 
-  function setActivity(phase, details = {}) {
-    const progressText = {
-      prime: "正在初始化消息读取，完成后开始监听", scanning: "正在检查客户消息",
-      candidate: "已发现客户消息", generating: "正在生成客户回复",
-      preparing_send: "正在定位客户输入框", sending: "正在发送客户回复",
-      sent_verified: "客户回复已发送", listening: "本次未发现待回复消息"
-    }[phase];
-    if (workflowMode && progressText) workflowProgress?.(progressText);
-    // `waiting` has one precise meaning in the UI: the computer is actively
-    // being used. Never use it as a generic fallback for scanner or sender
-    // failures, otherwise a real execution fault looks like an idle gate.
-    const nextPhase = AUTO_REPLY_ACTIVITY_PHASES.has(phase) ? phase : "scanning";
-    const observedAt = now().toISOString();
-    const phaseChanged = activity.phase !== nextPhase;
-    const traceId = String(details.traceId || "").trim().toLowerCase();
-    const action = normalizeText(details.action).toLowerCase();
-    const deliveryStatus = diagnosticCode(details.deliveryStatus, "");
-    const nextActivity = {
-      ...activity,
-      phase: nextPhase,
-      phase_started_at: phaseChanged ? observedAt : activity.phase_started_at,
-      ...(Object.hasOwn(details, "contactLabel")
-        ? { contact_label: normalizeText(details.contactLabel) }
-        : {}),
-      ...(Object.hasOwn(details, "action") ? { action: AUTO_REPLY_ACTIONS.has(action) ? action : "" } : {}),
-      ...(Object.hasOwn(details, "reasonCode")
-        ? { reason_code: diagnosticCode(details.reasonCode, "") }
-        : {}),
-      ...(Object.hasOwn(details, "traceId")
-        ? { trace_id: /^[a-f0-9]{24}$/u.test(traceId) ? traceId : "" }
-        : {}),
-      ...(Object.hasOwn(details, "deliveryStatus")
-        ? { delivery_status: AUTO_REPLY_DELIVERY_STATES.has(deliveryStatus) ? deliveryStatus : "not_attempted" }
-        : {}),
-      ...(Object.hasOwn(details, "detailCode")
-        ? { detail_code: diagnosticCode(details.detailCode, "") }
-        : {})
-    };
-    if (JSON.stringify(nextActivity) === JSON.stringify(activity)) return;
-    activity = nextActivity;
-    notifyStateChange();
-  }
-
   function save() {
     state.updated_at = now().toISOString();
     writeJsonAtomic(stateFile, state);
     notifyStateChange();
-  }
-
-  function setFailureContext(details) {
-    state.last_failure_context = normalizeFailureContext(details);
-  }
-
-  function clearRecoveredScanFailureContext() {
-    const context = normalizeFailureContext(state.last_failure_context);
-    if (context && new Set(["scan", "prime"]).has(context.phase) && context.recovery_action === "wait_for_idle") {
-      state.last_failure_context = null;
-    }
-  }
-
-  function occurrenceTraceId(fingerprint) {
-    const occurrence = normalizeText(fingerprint);
-    if (!occurrence) return "";
-    return crypto.createHmac("sha256", diagnosticTraceSecret).update(occurrence).digest("hex").slice(0, 24);
-  }
-
-  function candidateTraceId(candidate, fingerprint = "") {
-    const evidence = incomingEvidenceFor(candidate);
-    const strongEvidence = [
-      evidence.runtimeId ? `runtime:${evidence.runtimeId}` : "",
-      evidence.visualEvidenceRuntimeId ? `visual:${evidence.visualEvidenceRuntimeId}` : "",
-      evidence.messageSignature ? `message:${evidence.messageSignature}` : ""
-    ]
-      .filter(Boolean);
-    if (!strongEvidence.length) return occurrenceTraceId(fingerprint);
-    return occurrenceTraceId([
-      ...strongEvidence,
-      Math.max(0, Math.floor(Number(candidate?.pid) || 0)),
-      normalizeText(candidate?.hWnd)
-    ].join("\n"));
-  }
-
-  function scanObservationReference(result) {
-    const values = [
-      result?.activeSessionBindingHash,
-      result?.activeSessionMessageSignature,
-      result?.messageSignature,
-      result?.previewSignature,
-      result?.runtimeId,
-      result?.visualEvidenceRuntimeId
-    ]
-      .map((value) => normalizeText(value).toLowerCase())
-      .filter((value) => /^[a-f0-9]{64}$/u.test(value) || /^visual:v[12]:[a-f0-9]{64}$/u.test(value));
-    if (!values.length) return "";
-    return crypto.createHmac("sha256", diagnosticTraceSecret).update(values.join("\n")).digest("hex").slice(0, 24);
-  }
-
-  function appendScanObservation(result, phase, reason) {
-    const messageRead = sanitizeMessageRead(result?.messageRead);
-    if (phase !== "scan" || !SCAN_OBSERVATION_REASONS.has(reason) && !Object.keys(messageRead).length) return;
-    const rawSource = diagnosticCode(result?.source, "");
-    const rawTrigger = diagnosticCode(result?.scanTrigger || result?.trigger, "");
-    const source = SCAN_OBSERVATION_SOURCES.has(rawSource) ? rawSource : "scan_driver";
-    const trigger = SCAN_OBSERVATION_TRIGGERS.has(rawTrigger) ? rawTrigger : "poll";
-    const latestRole = diagnosticCode(result?.latestRole, "");
-    const role = SCAN_OBSERVATION_ROLES.has(latestRole) ? latestRole : "unknown";
-    const sessionBound = [result?.activeSessionBound, result?.currentSessionBound, result?.current_session_bound]
-      .find((value) => typeof value === "boolean");
-    const observationRef = scanObservationReference(result);
-    const pid = Math.max(0, Math.floor(Number(result?.pid) || 0));
-    const hWnd = normalizeText(result?.hWnd);
-    const key = [reason, source, trigger, sessionBound, role, observationRef, pid, hWnd, result?.captureMode, JSON.stringify(messageRead)].join("\n");
-    const observedAt = now().getTime();
-    if (key === lastScanObservation.key
-      && Number.isFinite(observedAt)
-      && observedAt - lastScanObservation.at < SCAN_OBSERVATION_INTERVAL_MS) return;
-    lastScanObservation = { key, at: Number.isFinite(observedAt) ? observedAt : 0 };
-    appendDiagnostic("scan_observation", {
-      phase,
-      code: reason,
-      scanSource: source,
-      scanTrigger: trigger,
-      currentSessionBound: sessionBound,
-      latestRole: role,
-      observationRef,
-      pid: result?.pid,
-      hWnd: result?.hWnd,
-      captureMode: result?.captureMode,
-      messageRead: result?.messageRead,
-      headerRead: result?.headerRead,
-      diagnostics: result?.diagnostics
-    });
-  }
-
-  function appendDiagnostic(event, details = {}) {
-    if (event === "workflow_scope_excluded" || event === "workflow_step_return") {
-      const duringBackoff = event === "workflow_step_return" && workflowBackoff.until > now().getTime()
-        && details.code === workflowBackoff.reasonCode;
-      const signature = duringBackoff ? JSON.stringify([details.code, workflowBackoff.until])
-        : JSON.stringify([details.code, details.eligible_count, details.alias_count,
-          details.alias_json_length, details.excluded_count, details.excludedReasons]);
-      if (workflowDiagnosticCache.get(event) === signature) return;
-      workflowDiagnosticCache.set(event, signature);
-    }
-    const phase = diagnosticCode(details.phase, "runtime");
-    const code = diagnosticCode(details.code || state.last_scan_reason, "");
-    const entry = {
-      v: 1,
-      ts: now().toISOString(),
-      run_id: diagnosticRunId,
-      seq: ++diagnosticSequence,
-      event: diagnosticCode(event, "diagnostic_event"),
-      phase,
-      status: diagnosticCode(state.status, "unknown"),
-      scan_health: SCAN_HEALTH_VALUES.has(state.scan_health) ? state.scan_health : "unknown",
-      consecutive_scan_failures: Math.max(0, Math.floor(Number(state.consecutive_scan_failures) || 0))
-    };
-    if (code) entry.code = code;
-    const traceId = String(details.trace_id || details.traceId || "").trim().toLowerCase();
-    if (/^[a-f0-9]{24}$/u.test(traceId)) entry.trace_id = traceId;
-    const action = normalizeText(details.action).toLowerCase();
-    if (AUTO_REPLY_ACTIONS.has(action)) entry.action = action;
-    const reasonCode = normalizeText(details.reason_code || details.reasonCode).toLowerCase();
-    if (AUTO_REPLY_REASON_CODES.has(reasonCode)) entry.reason_code = reasonCode;
-    const errorCode = normalizeAiWarningCode(details.error_code || details.errorCode);
-    if (errorCode) entry.error_code = errorCode;
-    const pid = Math.floor(Number(details.pid));
-    if (Number.isSafeInteger(pid) && pid > 0) entry.wechat_pid = pid;
-    const windowHandle = String(details.hWnd || "").trim();
-    if (/^[0-9]{1,20}$/.test(windowHandle)) entry.wechat_window_handle = windowHandle;
-    const reasonRef = String(details.reasonRef || "").trim().toLowerCase();
-    if (/^[a-f0-9]{12}$/.test(reasonRef)) entry.reason_ref = reasonRef;
-    const captureMode = diagnosticCode(details.capture_mode || details.captureMode, "");
-    if (SCAN_CAPTURE_MODES.has(captureMode)) entry.capture_mode = captureMode;
-    const scanSource = diagnosticCode(details.scan_source || details.scanSource, "");
-    if (SCAN_OBSERVATION_SOURCES.has(scanSource)) entry.scan_source = scanSource;
-    const scanTrigger = diagnosticCode(details.scan_trigger || details.scanTrigger, "");
-    if (SCAN_OBSERVATION_TRIGGERS.has(scanTrigger)) entry.scan_trigger = scanTrigger;
-    if (typeof details.current_session_bound === "boolean") entry.current_session_bound = details.current_session_bound;
-    else if (typeof details.currentSessionBound === "boolean") entry.current_session_bound = details.currentSessionBound;
-    const latestRole = diagnosticCode(details.latest_role || details.latestRole, "");
-    if (SCAN_OBSERVATION_ROLES.has(latestRole)) entry.latest_role = latestRole;
-    if (entry.event === "scan_observation") Object.assign(entry, sanitizeMessageRead(details.messageRead));
-    const observationRef = String(details.observation_ref || details.observationRef || "").trim().toLowerCase();
-    if (/^[a-f0-9]{24}$/.test(observationRef)) entry.observation_ref = observationRef;
-    for (const field of ["context_turn_count", "user_turn_count", "assistant_turn_count"]) {
-      const count = Math.floor(Number(details[field]));
-      if (Number.isSafeInteger(count) && count >= 0) entry[field] = count;
-    }
-    for (const field of ["duration_ms", "preflight_ms", "draft_ms", "before_send_ms", "send_ms", "total_ms"]) {
-      const duration = Math.floor(Number(details[field]));
-      if (Number.isSafeInteger(duration) && duration >= 0) entry[field] = duration;
-    }
-    for (const [field, maximum] of Object.entries({
-      required_idle_ms: 60_000,
-      observed_idle_ms: 86_400_000,
-      retry_attempt: 100,
-      retry_polls_remaining: 100,
-      retry_after_ms: 300_000,
-      eligible_count: 10_000,
-      alias_count: 30_000,
-      alias_json_length: 1_000_000,
-      excluded_count: 10_000,
-      scope_ms: 60_000
-    })) {
-      const numeric = Math.floor(Number(details[field]));
-      if (Number.isSafeInteger(numeric) && numeric >= 0 && numeric <= maximum) entry[field] = numeric;
-    }
-    const deliveryAttempt = Math.floor(Number(details.delivery_attempt));
-    if (entry.event === "workflow_scan_hourly") {
-      for (const field of ["foreground_count", "observe_idle_count", "navigation_count", "passive_miss",
-        "foreground_prime", "foreground_unread_candidate", "foreground_periodic_recheck",
-        "foreground_pending_state", "foreground_chat_surface_restore", "foreground_passive_unusable", "foreground_other"]) {
-        const count = Math.floor(Number(details[field]));
-        if (Number.isSafeInteger(count) && count >= 0) entry[field] = count;
-      }
-    }
-    if (Number.isSafeInteger(deliveryAttempt) && deliveryAttempt >= 1 && deliveryAttempt <= 100) entry.delivery_attempt = deliveryAttempt;
-    if (typeof details.send_attempted === "boolean") entry.send_attempted = details.send_attempted;
-    if (typeof details.draft_phase_started === "boolean") entry.draft_phase_started = details.draft_phase_started;
-    if (typeof details.composer_touched === "boolean") entry.composer_touched = details.composer_touched;
-    Object.assign(entry, normalizeReceiptDiagnostics(details));
-    const draftStage = diagnosticCode(details.draft_stage, "");
-    if (draftStage) entry.draft_stage = draftStage;
-    const inputReadReason = diagnosticCode(details.input_read_reason, "");
-    if (inputReadReason) entry.input_read_reason = inputReadReason;
-    const incomingChangeKind = diagnosticCode(details.incoming_change_kind, "");
-    if (new Set(["ocr_unresolved", "proven_different"]).has(incomingChangeKind)) entry.incoming_change_kind = incomingChangeKind;
-    const sendResult = diagnosticCode(details.send_result, "");
-    if (new Set(["not_attempted", "sent_verified", "outcome_unknown"]).has(sendResult)) entry.send_result = sendResult;
-    for (const field of ["outcome", "side_effect", "retryability", "failure_stage"]) {
-      const value = diagnosticCode(details[field], "");
-      if (value) entry[field] = value;
-    }
-    const recoveryAction = diagnosticCode(details.recovery_action, "");
-    if (RECOVERY_ACTIONS.has(recoveryAction)) entry.recovery_action = recoveryAction;
-    const sendPhase = diagnosticCode(details.send_phase, "");
-    if (sendPhase) entry.send_phase = sendPhase;
-    const verificationMode = diagnosticCode(details.verification_mode, "");
-    if (verificationMode) entry.verification_mode = verificationMode;
-    if (code === "session_probe_unsupported") Object.assign(entry, sanitizeSessionProbe(details.sessionProbe));
-    Object.assign(entry, sanitizeStructuredScanDiagnostics(details));
-    Object.assign(entry, require("../shared/wechat-window-diagnostics.cjs").sanitizeWechatWindowDiagnostics(details.diagnostics));
-    appendDiagnosticLine(diagnosticLogFile, entry);
-    const passportTaskId = entry.trace_id || `${diagnosticRunId}-${entry.seq}`;
-    const passportReason = entry.reason_code || entry.code || "";
-    passport?.recordEvent("auto_reply", passportTaskId, {
-      stage: entry.event,
-      direction: /started$/u.test(entry.event) ? "in" : "out",
-      durationMs: entry.total_ms ?? entry.duration_ms,
-      status: entry.send_result || entry.status || "observed",
-      reasonCode: passportReason,
-      traceId: entry.trace_id || ""
-    });
-    const passportFailure = entry.event === "reply_send_finished" && entry.code !== "sent_verified"
-      || /(?:failed|exception|blocked|skipped)$/u.test(entry.event);
-    if (passportFailure) {
-      const signature = `${passportTaskId}\0${entry.event}\0${passportReason}`;
-      if (!passportFailureSignatures.has(signature)) {
-        passportFailureSignatures.add(signature);
-        const evidence = passport?.recordFailure("auto_reply", passportTaskId, {
-          stage: entry.event,
-          reasonCode: passportReason || "auto_reply_failure_reason_missing",
-          traceId: entry.trace_id || "",
-          rawReading: details,
-          expected: { send_result: "sent_verified", current_session_bound: true }
-        });
-        if (evidence?.attachments?.length) entry.passport_attachments = evidence.attachments;
-      }
-    }
-    if (entry.event === "reply_send_finished" || entry.event === "reply_send_skipped") {
-      const status = entry.send_result || (entry.event === "reply_send_skipped" ? entry.action === "handoff" ? "handoff" : "silent" : "failed");
-      passportResults.set(passportTaskId, {
-        taskId: passportTaskId,
-        status,
-        reasonCode: status === "sent_verified" ? "" : passportReason || "auto_reply_failure_reason_missing",
-        attachments: entry.passport_attachments || []
-      });
-      passport?.writeRunBill("auto_reply", diagnosticRunId, [...passportResults.values()]);
-    }
-    const benignPauseCodes = new Set([
-      "",
-      "paused",
-      "paused_by_user",
-      "workflow_paused",
-      "recovered_after_restart",
-      "state_upgraded_paused",
-      USER_IDLE_WAIT_REASON,
-      "wechat_operation_busy",
-      "pause_requested",
-      "stopped_by_user"
-    ]);
-    const waitingDiagnostic = entry.code === USER_IDLE_WAIT_REASON
-      || new Set(["scan_waiting", "reply_retry_enqueued", "reply_retry_waiting"]).has(entry.event);
-    const failedSendDiagnostic = entry.event === "reply_send_finished" && entry.code !== "sent_verified";
-    const unexpectedPauseDiagnostic = (entry.event === "paused" || entry.event.endsWith("_paused"))
-      && !benignPauseCodes.has(entry.code || "");
-    const errorDiagnostic = /failed|exception|blocked/u.test(entry.event)
-      || entry.event === "reply_manual_review_required"
-      || entry.event === "reply_outcome_assumed_sent"
-      || failedSendDiagnostic
-      || unexpectedPauseDiagnostic;
-    diagnostics().event("auto_reply", entry.event, {
-      ...entry,
-      ...(details.local_raw ? { local_raw: details.local_raw } : {}),
-      scan_mode: entry.scan_source,
-      trigger_code: entry.scan_trigger,
-      legacy_diagnostic_run_id: entry.run_id
-    }, {
-      level: waitingDiagnostic ? "warn" : errorDiagnostic ? "error" : "info",
-      code: entry.code || "",
-      phase: entry.phase || "",
-      traceId: scanTraceId,
-      trace: ["scan_observation", "start_requested", "started", "prime_deferred"].includes(entry.event),
-      recover: entry.event === "scan_healthy" || entry.code === "sent_verified"
-    });
-  }
-
-  function markWechatBusy() {
-    const changed = state.scan_health !== "waiting" || state.last_scan_reason !== "wechat_operation_busy";
-    state.scan_health = "waiting";
-    state.last_scan_reason = "wechat_operation_busy";
-    if (changed) appendDiagnostic("scan_waiting", { phase: "coordinator", code: "wechat_operation_busy" });
-  }
-
-  function recordScanResult(result, phase = "scan") {
-    const previousHealth = state.scan_health;
-    const previousReason = state.last_scan_reason;
-    const previousFailures = Math.max(0, Math.floor(Number(state.consecutive_scan_failures) || 0));
-    const normalizedReason = result?.ok === true
-      ? result?.reason ? scanReason(result.reason) : { code: phase === "prime" ? "baseline_ready" : "candidate_detected", ref: "" }
-      : scanReason(result?.reason);
-    const reason = normalizedReason.code;
-    const observedAt = now().toISOString();
-    state.last_scan_at = observedAt;
-    state.last_scan_reason = reason;
-
-    const neutral = reason === "baseline_epoch_changed"
-      || reason === "unread_preview_pending"
-      || RETRYABLE_CURRENT_SESSION_REASONS.has(reason)
-      || phase === "prime" && reason === "no_current_conversation";
-    const successful = result?.ok === true || HEALTHY_SCAN_REASONS.has(reason);
-    const waitingForUserIdle = reason === USER_IDLE_WAIT_REASON;
-    if (waitingForUserIdle) {
-      state.scan_health = "waiting";
-      state.consecutive_scan_failures = 0;
-      if (normalizeFailureContext(state.last_failure_context)?.phase !== "send") {
-        setFailureContext({
-          phase: phase === "prime" ? "prime" : "scan",
-          code: reason,
-          recovery_action: "wait_for_idle",
-          required_idle_ms: result?.requiredIdleMs ?? result?.required_idle_ms,
-          observed_idle_ms: result?.observedIdleMs ?? result?.observed_idle_ms
-        });
-      }
-    } else if (neutral) {
-      if (!SCAN_HEALTH_VALUES.has(state.scan_health) || state.scan_health === "unknown") state.scan_health = "checking";
-    } else if (successful) {
-      state.scan_health = "healthy";
-      state.last_scan_success_at = observedAt;
-      state.consecutive_scan_failures = 0;
-      clearRecoveredScanFailureContext();
-    } else {
-      state.consecutive_scan_failures = Math.max(0, Math.floor(Number(state.consecutive_scan_failures) || 0)) + 1;
-      state.scan_health = state.consecutive_scan_failures >= SCAN_DEGRADED_AFTER ? "degraded" : "warning";
-    }
-
-    const changed = previousHealth !== state.scan_health || previousReason !== reason;
-    const recovered = successful && (previousFailures > 0 || previousHealth === "warning" || previousHealth === "degraded");
-    const becameHealthy = successful && previousHealth !== "healthy";
-    const faultChanged = !successful && !neutral && !waitingForUserIdle && changed;
-    appendScanObservation(result, phase, reason);
-    if (waitingForUserIdle && changed || neutral && changed || recovered || becameHealthy || faultChanged) {
-      appendDiagnostic(waitingForUserIdle ? "scan_waiting" : neutral ? phase === "prime" ? "prime_skipped" : "scan_cancelled" : recovered ? "scan_recovered" : successful ? "scan_healthy" : "scan_failed", {
-        phase,
-        code: reason,
-        reasonRef: normalizedReason.ref,
-        pid: result?.pid,
-        hWnd: result?.hWnd,
-        sessionProbe: result?.sessionProbe,
-        transitionDetail: result?.transitionDetail,
-        nestedReason: result?.nestedReason,
-        window: result?.window,
-        dpi: result?.dpi ?? result?.DPI ?? result?.windowDpi,
-        counts: result?.counts,
-        headerRead: result?.headerRead,
-        headerSite: result?.headerSite,
-        unreadSenderHinted: result?.unreadSenderHinted,
-        diagnostics: result?.diagnostics,
-        required_idle_ms: result?.requiredIdleMs ?? result?.required_idle_ms,
-        observed_idle_ms: result?.observedIdleMs ?? result?.observed_idle_ms
-      });
-    }
-    return successful || neutral || waitingForUserIdle;
   }
 
   function publicState() {
@@ -772,7 +333,7 @@ function createAutoReplyController(options = {}) {
       last_scan_reason: state.last_scan_reason,
       consecutive_scan_failures: state.consecutive_scan_failures,
       pending_retry_count: Math.max(0, Number(state.pending_observation?.attempts) || 0),
-      activity: { ...activity },
+      activity: { ...telemetry.getActivity() },
       ...(singleContactScopeRequired && !workflowMode ? {
         test_scope: {
           required: true,
@@ -919,91 +480,27 @@ function createAutoReplyController(options = {}) {
     trimMap(state.processed);
   }
 
-  function syncPendingHandoffHead() {
-    state.pending_handoff = pendingHandoffQueue[0]?.metadata || state.pending_handoffs?.[0] || null;
-  }
-
-  function removePendingHandoff(key) {
-    const payloadIndex = pendingHandoffQueue.findIndex((item) => item.metadata.key === key);
-    if (payloadIndex >= 0) pendingHandoffQueue.splice(payloadIndex, 1);
-    state.pending_handoffs = (state.pending_handoffs || []).filter((item) => pendingHandoffKey(item) !== key);
-    syncPendingHandoffHead();
-  }
-
-  function addManualFollowup(metadata) {
-    const key = pendingHandoffKey(metadata);
-    state.manual_followups ||= [];
-    if (state.manual_followups.some((item) => pendingHandoffKey(item) === key)) return false;
-    state.manual_followups.push({ ...metadata, key, delivery_state: "manual_required" });
-    if (state.manual_followups.length > MAX_STATE_ENTRIES) state.manual_followups.shift();
-    return true;
-  }
-
-  function movePendingHandoffToManual(key) {
-    const pending = (state.pending_handoffs || []).find((item) => pendingHandoffKey(item) === key)
-      || pendingHandoffQueue.find((item) => item.metadata.key === key)?.metadata;
-    if (!pending) return;
-    addManualFollowup({ ...pending, key });
-    removePendingHandoff(key);
-  }
-
-  function updateHandoffDeliveryState(key, deliveryState) {
-    const normalized = handoffDeliveryState(deliveryState);
-    const persisted = (state.pending_handoffs || []).find((item) => pendingHandoffKey(item) === key);
-    const payload = pendingHandoffQueue.find((item) => item.metadata.key === key);
-    if (persisted) persisted.delivery_state = normalized;
-    if (payload) payload.metadata.delivery_state = normalized;
-    syncPendingHandoffHead();
-  }
-
-  function acknowledgePendingHandoff() {
-    if (!state.pending_handoff || state.last_event !== "handoff_confirmation_required") return;
-    const pending = state.pending_handoff;
-    const key = pendingHandoffKey(pending);
-    state.handoff_notified ||= {};
-    state.handoff_notified[key] = {
-      contact_id: pending.contact_id,
-      at: now().toISOString(),
-      status: "manual_acknowledged"
-    };
-    removePendingHandoff(key);
-    handoffConfirmationRequired = false;
-    trimMap(state.handoff_notified);
-  }
-
-  function recoverKnownUnsentHandoffs() {
-    if (pendingHandoffQueue.length) return "";
-    while (state.pending_handoff && !handoffNeedsConfirmation(state.pending_handoff)) {
-      const pending = state.pending_handoff;
-      const key = pendingHandoffKey(pending);
-      movePendingHandoffToManual(key);
-    }
-    return manualFollowupMessage(state.manual_followups);
-  }
-
-  function acknowledgeManualFollowup() {
-    const followups = Array.isArray(state.manual_followups) ? state.manual_followups : [];
-    if (!followups.length) return { ok: true, state: publicState() };
-    state.handoff_notified ||= {};
-    const pending = followups.shift();
-    const key = pendingHandoffKey(pending);
-    state.handoff_notified[key] = {
-      contact_id: pending.contact_id,
-      at: now().toISOString(),
-      status: "manual_followup_acknowledged"
-    };
-    state.manual_followups = followups;
-    if (state.manual_followups.length) {
-      state.last_event = "handoff_manual_followup_required";
-      state.last_error = manualFollowupMessage(state.manual_followups);
-    } else if (state.last_event === "handoff_manual_followup_required") {
-      state.last_event = state.status === "running" ? "manual_followup_acknowledged" : "paused_by_user";
-      state.last_error = "";
-    }
-    trimMap(state.handoff_notified);
-    save();
-    return { ok: true, state: publicState() };
-  }
+  const handoff = createHandoffManager({
+    getState: () => state,
+    pendingHandoffQueue,
+    setHandoffConfirmationRequired: (value) => { handoffConfirmationRequired = value; },
+    now,
+    save,
+    publicState,
+    trimMap,
+    coordinator,
+    sendHandoff
+  });
+  const {
+    syncPendingHandoffHead,
+    removePendingHandoff,
+    addManualFollowup,
+    acknowledgePendingHandoff,
+    recoverKnownUnsentHandoffs,
+    acknowledgeManualFollowup,
+    enqueueHandoff,
+    deliverPendingHandoff
+  } = handoff;
 
   function pause(reason = "paused_by_user") {
     runEpoch += 1;
@@ -1486,111 +983,6 @@ function createAutoReplyController(options = {}) {
     requeueCandidate(candidate);
     save();
     return publicState();
-  }
-
-  function enqueueHandoff(metadata, payload) {
-    if (pendingHandoffQueue.some((item) => item.metadata.key === metadata.key)) return false;
-    if (pendingHandoffQueue.length >= MAX_STATE_ENTRIES) throw new Error("人工提醒待发送队列异常，请人工检查");
-    const queuedMetadata = { ...metadata, delivery_state: "queued" };
-    pendingHandoffQueue.push({ metadata: queuedMetadata, ...payload });
-    state.pending_handoffs ||= [];
-    if (!state.pending_handoffs.some((item) => pendingHandoffKey(item) === metadata.key)) state.pending_handoffs.push(queuedMetadata);
-    syncPendingHandoffHead();
-    return true;
-  }
-
-  async function deliverPendingHandoff(lock, isCurrentRun) {
-    const payload = pendingHandoffQueue[0];
-    if (!state.pending_handoff || !payload) return "none";
-    const handoffKey = payload.metadata.key;
-    if (payload.pollsRemaining > 0) {
-      payload.pollsRemaining -= 1;
-      state.last_event = "handoff_retry_waiting";
-      state.last_error = "人工提醒尚未发出，正在退避后重试";
-      save();
-      return "deferred";
-    }
-    coordinator.update(lock.lock.owner, "send-handoff");
-    handoffConfirmationRequired = true;
-    updateHandoffDeliveryState(payload.metadata.key, "sending");
-    save();
-    const result = await sendHandoff({
-      authorized: true,
-      message: payload.message,
-      expectedPid: payload.expectedPid,
-      sourceWindowHandle: payload.sourceWindowHandle
-    });
-    if (pendingHandoffQueue[0] !== payload || pendingHandoffKey(state.pending_handoff) !== handoffKey) {
-      handoffConfirmationRequired = handoffNeedsConfirmation(state.pending_handoff);
-      save();
-      return "handled";
-    }
-    const currentRun = isCurrentRun();
-    if (!result?.ok) {
-      if (result?.send_attempted === false) {
-        if (result?.binding_valid === false) {
-          movePendingHandoffToManual(payload.metadata.key);
-          handoffConfirmationRequired = false;
-          state.last_event = "handoff_manual_followup_required";
-          state.last_error = result?.error || manualFollowupMessage(state.manual_followups);
-          save();
-          return currentRun ? "manual" : "handled";
-        }
-        updateHandoffDeliveryState(payload.metadata.key, "not_attempted");
-        handoffConfirmationRequired = false;
-        payload.attempts = Number(payload.attempts || 0) + 1;
-        payload.pollsRemaining = retryPolls(payload.attempts);
-        if (currentRun) {
-          state.last_event = "handoff_retry_pending";
-          state.last_error = `人工提醒尚未发出，将自动重试：${normalizeText(result?.error || result?.blocked_reason) || "发送前校验未通过"}`;
-        } else if (state.last_event === "handoff_confirmation_required") {
-          state.last_event = "paused_by_user";
-          state.last_error = "";
-        }
-        save();
-        return currentRun ? "retryable" : "handled";
-      } else {
-        updateHandoffDeliveryState(handoffKey, "outcome_unknown");
-        const unknown = payload.metadata;
-        state.handoff_notified ||= {};
-        state.handoff_notified[unknown.key] = {
-          contact_id: unknown.contact_id,
-          at: now().toISOString(),
-          status: "outcome_unknown"
-        };
-        addManualFollowup(unknown);
-        removePendingHandoff(unknown.key);
-        handoffConfirmationRequired = false;
-        state.last_event = "handoff_manual_followup_required";
-        state.last_error = manualFollowupMessage(state.manual_followups);
-        trimMap(state.handoff_notified);
-      }
-      save();
-      return currentRun && state.status === "running" ? "manual" : "handled";
-    }
-    const pending = payload.metadata;
-    state.handoff_notified ||= {};
-    state.handoff_notified[pending.key] = {
-      contact_id: pending.contact_id,
-      at: pending.at
-    };
-    removePendingHandoff(pending.key);
-    handoffConfirmationRequired = false;
-    trimMap(state.handoff_notified);
-    if (!currentRun && state.last_event === "handoff_confirmation_required") {
-      state.last_event = "paused_by_user";
-      state.last_error = "";
-    }
-    else if (state.pending_handoff) {
-      state.last_event = "handoff_pending";
-      state.last_error = "";
-    }
-    else {
-      state.last_event = "human_handoff_sent";
-      state.last_error = "";
-    }
-    save();
-    return currentRun && state.status === "running" ? "sent" : "handled";
   }
 
   async function runOnce() {
@@ -2135,528 +1527,60 @@ function createAutoReplyController(options = {}) {
         save();
         return publicState();
       }
-      // Generation is complete but no operation capable of sending has begun.
-      // Persist that distinction so a crash here can regenerate/retry the same
-      // occurrence. For visual sends, stay known-unsent until the sender
-      // confirms the draft was actually written; merely launching its worker
-      // must not turn a pre-click failure into an unknown delivery.
-      state.processed[fingerprint].status = "ready_to_send";
-      save();
-
-      let incomingStillCurrent = true;
-      let draftPhaseStarted = false;
-      const isVisualCandidate = normalizeText(candidate.visualMode) === "visual_render_v1";
-      const verifyCurrent = async () => {
-        if (!isCurrentRun()) {
-          incomingStillCurrent = false;
-          return false;
-        }
-        const verification = await Promise.resolve(verifyIncoming(candidate, contactScope.driverOptions));
-        incomingStillCurrent = verification?.ok === true;
-        return incomingStillCurrent;
-      };
-      const beforeDraft = async () => {
-        if (!isVisualCandidate) state.processed[fingerprint].status = "sending";
-        setActivity("preparing_send", {
-          traceId,
-          action: generated.action,
-          reasonCode: generated.reasonCode,
-          deliveryStatus: "not_attempted",
-          detailCode: isVisualCandidate ? "visual_preflight" : "verify_incoming"
-        });
-        save();
-        draftPhaseStarted = true;
-        // Visual OCR geometry can drift while AI is generating. The visual
-        // sender rechecks the target conversation, exact draft, foreground
-        // window and owned send button immediately before the click.
-        return isVisualCandidate ? isCurrentRun() : verifyCurrent();
-      };
-      const shouldContinue = () => {
-        if (!isCurrentRun()) {
-          incomingStillCurrent = false;
-          return false;
-        }
-        // The visual sender already re-checks the bound conversation, exact draft,
-        // send button, foreground ownership and cursor immediately before clicking.
-        // Re-running the pixel/line-bound incoming verifier after the draft is typed
-        // is invalid because the expanded input area can legitimately reflow the chat.
-        return draftPhaseStarted && !isVisualCandidate ? verifyCurrent() : true;
-      };
-      coordinator.update(lock.lock.owner, "send-reply");
-      const deliveryAttempt = Math.min(100, Math.max(1, Number(retryEntry?.attempts || 0) + 1));
-      const sendStartedAt = Date.now();
-      setActivity("sending", {
+      return await executeCandidateSend({
+        dataDir,
+        activeTouchDir,
+        now,
+        getState: () => state,
+        getWorkflowMode: () => workflowMode,
+        coordinator,
+        send,
+        verifyIncoming,
+        runStep,
+        receipts,
+        retryGenerations,
+        pendingUnsentContexts,
+        rememberConversation,
+        applyTerminalDecisionState,
+        retainSupersededContext,
+        noteVisualSendAttempt,
+        recordReplyGuard,
+        clearPendingObservation,
+        requeueCandidate,
+        deferInterruptedReply,
+        resetDailyCounter,
+        addManualFollowup,
+        enqueueHandoff,
+        deliverPendingHandoff,
+        setActivity,
+        setFailureContext,
+        appendDiagnostic,
+        pauseWithError,
+        incomingStillLatestInRecords,
+        outgoingBeforeLatestIncoming,
+        save,
+        publicState
+      }, {
+        lock,
+        candidate,
+        contact,
+        conversation,
+        fingerprint,
+        incomingEvidence,
+        generated,
+        reply,
+        rawContext,
+        context,
+        incoming,
         traceId,
-        action: generated.action,
-        reasonCode: generated.reasonCode,
-        deliveryStatus: "not_attempted",
-        detailCode: isVisualCandidate ? "visual_send_started" : "send_started"
+        candidateSeenAt,
+        conversationAliases,
+        contactScope,
+        retryEntry,
+        handoffDelivery,
+        handoffRetryError,
+        isCurrentRun
       });
-      appendDiagnostic("reply_send_started", {
-        phase: "send",
-        code: isVisualCandidate ? "visual_send_started" : "send_started",
-        traceId,
-        action: generated.action,
-        reasonCode: generated.reasonCode,
-        delivery_attempt: deliveryAttempt,
-        outcome: "not_attempted",
-        side_effect: "none",
-        retryability: "safe_retry",
-        failure_stage: "send",
-        pid: candidate.pid,
-        hWnd: candidate.hWnd
-      });
-      const result = await send({
-        baseDir: dataDir,
-        contactsDir: activeTouchDir,
-        authorized: true,
-        windowMinIdleMs: 0,
-        contactId: contact.id,
-        frozenContact: contact,
-        message: reply,
-        attemptId: fingerprint,
-        expectedIncomingMessage: candidate.message,
-        expectedIncomingRuntimeId: candidate.runtimeId,
-        expectedIncomingMessageSignature: candidate.messageSignature,
-        visualMode: String(candidate.visualMode || ""),
-        expectedPid: candidate.pid,
-        expectedHWnd: candidate.hWnd,
-        expectedConversation: candidate.conversation,
-        expectedConversationEvidence: candidate.conversationEvidence || candidate.conversation,
-        expectedConversationAliases: conversationAliases,
-        exactConversationMatch: contactScope.strict,
-        senderConfirmedByRecords: ["unresolved", "database_unread_sender"].includes(normalizeText(candidate.headerState)),
-        incomingConfirmedByRecords: incomingStillLatestInRecords(contact, candidateSeenAt),
-        recordedEarlierOutgoing: outgoingBeforeLatestIncoming(contact, candidateSeenAt),
-        messageDriven: candidate.messageDriven === true,
-        beforeSend: () => {
-          if (!isCurrentRun()) return false;
-          if (isVisualCandidate) {
-            // This durable guard must succeed before the final click worker starts.
-            state.processed[fingerprint].status = "sending";
-            save();
-          }
-          return true;
-        },
-        onTransition: (transition) => {
-          const delivery = diagnosticCode(transition, "");
-          const phase = ({
-            prepared: "prepared",
-            clicked: "clicked",
-            sent_verified: "sent_verified",
-            outcome_unknown: "error"
-          })[delivery] || "sending";
-          setActivity(phase, {
-            traceId,
-            action: generated.action,
-            reasonCode: generated.reasonCode,
-            deliveryStatus: AUTO_REPLY_DELIVERY_STATES.has(delivery) ? delivery : "not_attempted",
-            detailCode: delivery || "sending"
-          });
-        },
-        beforeDraft,
-        shouldContinue,
-        runStep: (command, args) => runStep(command, args, lock.lock.owner)
-      });
-      const screenOutcomeUnknown = normalizeText(result?.send_result) === "outcome_unknown"
-        || result?.outcomeUnknown === true;
-      const screenVerified = result?.ok === true && !screenOutcomeUnknown;
-      // A reply the screen could not confirm is settled by WeChat's message records: on record
-      // for this contact since the send began means it was sent.
-      let databaseReceipt = null;
-      if (!screenVerified && (screenOutcomeUnknown || result?.send_attempted !== false) && !/^visual-inbound-/u.test(String(contact.id))) {
-        try {
-          const confirmed = receipts()?.confirmSent(contact.id, Math.floor(sendStartedAt / 1000) - 5, { kind: "text", text: reply });
-          databaseReceipt = typeof confirmed === "boolean" ? confirmed : null;
-        } catch { databaseReceipt = null; }
-      }
-      const explicitOutcomeUnknown = screenOutcomeUnknown && databaseReceipt !== true;
-      const sendVerified = screenVerified || databaseReceipt === true;
-      const sendTimings = result?.send_diagnostics?.timings || {};
-      const sendWorker = result?.send_diagnostics?.worker;
-      const sendReceipt = normalizeReceiptDiagnostics({ receipt: result?.send_diagnostics?.receipt });
-      const sendEnvelope = summarizeSendResult(result, { stage: "send" });
-      const sendDiagnostic = explicitOutcomeUnknown
-        ? { code: "outcome_unknown", ref: "" }
-        : sendVerified
-          ? { code: "sent_verified", ref: "" }
-          : sendDiagnosticReason(result?.blocked_reason);
-      setActivity(sendVerified ? "sent_verified" : explicitOutcomeUnknown ? "error" : "sending", {
-        traceId,
-        action: generated.action,
-        reasonCode: generated.reasonCode,
-        deliveryStatus: sendVerified ? "sent_verified" : explicitOutcomeUnknown ? "outcome_unknown" : result?.send_result || "not_attempted",
-        detailCode: sendDiagnostic.code
-      });
-      appendDiagnostic("reply_send_finished", {
-        phase: "send",
-        code: sendDiagnostic.code,
-        reasonRef: sendDiagnostic.ref,
-        traceId,
-        action: generated.action,
-        reasonCode: generated.reasonCode,
-        delivery_attempt: deliveryAttempt,
-        duration_ms: Date.now() - sendStartedAt,
-        send_phase: result?.send_diagnostics?.phase || "",
-        verification_mode: result?.verification_mode || "",
-        send_attempted: result?.send_attempted,
-        send_result: result?.send_result,
-        database_receipt: String(databaseReceipt),
-        ...(!sendVerified ? { local_raw: result } : {}),
-        input_read_reason: sendEnvelope.input_read_reason,
-        outcome: sendEnvelope.outcome,
-        side_effect: sendEnvelope.side_effect,
-        retryability: sendEnvelope.retryability,
-        failure_stage: sendEnvelope.failure_stage,
-        draft_phase_started: draftPhaseStarted,
-        composer_touched: result?.composer_touched,
-        draft_stage: result?.draft_stage,
-        incoming_change_kind: result?.incoming_change_kind,
-        preflight_ms: sendTimings.preflight_ms,
-        draft_ms: sendTimings.draft_ms,
-        before_send_ms: sendTimings.before_send_ms,
-        send_ms: sendTimings.send_ms,
-        total_ms: sendTimings.total_ms,
-        required_idle_ms: result?.send_diagnostics?.required_idle_ms,
-        observed_idle_ms: result?.send_diagnostics?.observed_idle_ms,
-        worker: sendWorker,
-        receipt_ocr_text: result?.send_diagnostics?.receipt_evidence?.observed_text || "",
-        receipt_match_mode: result?.send_diagnostics?.receipt_evidence?.match_mode || "",
-        receipt_edit_distance: result?.send_diagnostics?.receipt_evidence?.edit_distance,
-        receipt_maximum_length: result?.send_diagnostics?.receipt_evidence?.maximum_length,
-        ...sendReceipt,
-        pid: result?.pid || candidate.pid,
-        hWnd: result?.hWnd || candidate.hWnd
-      });
-
-      if (!isCurrentRun() && result?.blocked_reason === "batch_cancelled" && result?.send_attempted === false) {
-        return deferInterruptedReply(fingerprint, candidate);
-      }
-      if (!isCurrentRun() && result?.blocked_reason === "batch_cancelled") {
-        retryGenerations.delete(fingerprint);
-        state.processed[fingerprint].status = "cancelled";
-        clearPendingObservation(candidate);
-        save();
-        return publicState();
-      }
-      if (!isCurrentRun()) {
-        retryGenerations.delete(fingerprint);
-        if (sendVerified) {
-          const staleSentAt = now();
-          resetDailyCounter(staleSentAt);
-          state.processed[fingerprint].status = "sent_verified";
-          state.reply_count += 1;
-          rememberConversation(contact.id, context, reply);
-          applyTerminalDecisionState(contact.id, generated.action);
-          const turnEpoch = noteVisualSendAttempt(candidate, result);
-          recordReplyGuard(contact, candidate, fingerprint, incomingEvidence, staleSentAt, "sent_verified", turnEpoch);
-          clearPendingObservation(candidate);
-          if (workflowMode) {
-            state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status || "running", "paused", "auto_reply");
-            state.last_event = "workflow_paused";
-            state.last_error = "";
-            setActivity("paused", { deliveryStatus: "sent_verified", detailCode: "workflow_paused" });
-          } else {
-            pauseWithError("stale_run_send_paused", "旧运行轮次在暂停后仍完成了发送，请人工检查");
-          }
-          reportFeatureOutcome(diagnostics(), { module: "auto_reply", taskKind: "auto_reply", status: "succeeded", traceId });
-        } else if (result?.send_attempted !== false || explicitOutcomeUnknown) {
-          state.processed[fingerprint].status = "outcome_unknown";
-          pendingUnsentContexts.delete(contact.id);
-          applyTerminalDecisionState(contact.id, generated.action);
-          const turnEpoch = noteVisualSendAttempt(candidate, result, true);
-          recordReplyGuard(contact, candidate, fingerprint, incomingEvidence, now(), "outcome_unknown", turnEpoch);
-          clearPendingObservation(candidate);
-          setFailureContext({
-            phase: "send",
-            code: normalizeText(result?.blocked_reason || result?.error) || "send_outcome_unknown",
-            send_phase: result?.send_diagnostics?.phase,
-            send_attempted: result?.send_attempted,
-            send_result: result?.send_result,
-            draft_phase_started: draftPhaseStarted,
-            recovery_action: "manual_check_required",
-            ...sendReceipt
-          });
-          if (workflowMode) {
-            state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status || "running", "paused", "auto_reply");
-            state.last_event = "workflow_paused";
-            state.last_error = "";
-            setActivity("paused", { deliveryStatus: "outcome_unknown", detailCode: "workflow_paused" });
-          } else pauseWithError("send_outcome_unknown_paused", result?.blocked_reason || result?.error || "自动回复发送结果无法确认");
-        } else if (MANUAL_REVIEW_SEND_REASONS.has(normalizeText(result?.blocked_reason || result?.error))) {
-          // Someone may be typing a manual reply; as on the current-run path,
-          // never answer that conversation automatically.
-          state.processed[fingerprint].status = "cancelled";
-          clearPendingObservation(candidate);
-        } else {
-          return deferInterruptedReply(fingerprint, candidate);
-        }
-        save();
-        return publicState();
-      }
-      if (!explicitOutcomeUnknown && (!incomingStillCurrent || new Set(["incoming_message_changed", "visual_send_incoming_changed"]).has(normalizeText(result?.blocked_reason)))) {
-        retryGenerations.delete(fingerprint);
-        if (result?.send_attempted === false
-          && result?.composer_touched === false
-          && normalizeText(result?.incoming_change_kind) === "proven_different") {
-          retainSupersededContext(contact.id, context, candidate);
-        }
-        state.processed[fingerprint].status = "cancelled";
-        clearPendingObservation(candidate);
-        state.last_failure_context = null;
-        state.last_event = "manual_reply_or_message_changed";
-        state.last_error = "";
-        save();
-        return publicState();
-      }
-      if (!sendVerified) {
-        if (result?.send_attempted === false && !explicitOutcomeUnknown) {
-          const sendCode = normalizeText(result?.blocked_reason || result?.error) || "send_failed";
-          const sendDiagnostics = result?.send_diagnostics || {};
-          // `beforeDraft` only means the controller handed control to the
-          // sender; it does not prove a paste or click happened. A no-click
-          // failure remains retryable unless the sender explicitly observed
-          // somebody typing in the WeChat composer. Treating an absent
-          // composer_touched flag as manual input was the source of lost
-          // replies when the PowerShell worker failed before doing anything.
-          const requiresManualReview = MANUAL_REVIEW_SEND_REASONS.has(sendCode);
-          if (requiresManualReview) {
-            retryGenerations.delete(fingerprint);
-            pendingUnsentContexts.delete(contact.id);
-            state.processed[fingerprint].status = "cancelled";
-            clearPendingObservation(candidate);
-            if (generated.action === "handoff") {
-              applyTerminalDecisionState(contact.id, generated.action);
-              const metadata = handoffMetadata({ contactId: contact.id, context: rawContext, conversation, at: now() });
-              if (!state.handoff_notified?.[metadata.key]) addManualFollowup(metadata);
-              state.last_event = "handoff_manual_followup_required";
-              state.last_error = manualFollowupMessage(state.manual_followups);
-            } else {
-              state.last_event = "manual_intervention_required";
-              state.last_error = sendCode === "visual_send_before_send_failed"
-                ? "回复尚未发送；发送前状态保存失败，请人工核对微信输入框中的草稿"
-                : "";
-            }
-            setFailureContext({
-              phase: "send",
-              code: sendCode,
-              send_phase: sendDiagnostics.phase,
-              send_attempted: false,
-              send_result: result?.send_result,
-              draft_phase_started: draftPhaseStarted,
-              composer_touched: result?.composer_touched,
-              draft_stage: result?.draft_stage,
-              incoming_change_kind: result?.incoming_change_kind,
-              recovery_action: "manual_review_required",
-              required_idle_ms: sendDiagnostics.required_idle_ms,
-              observed_idle_ms: sendDiagnostics.observed_idle_ms,
-              preflight_ms: sendDiagnostics.timings?.preflight_ms
-            });
-            appendDiagnostic("reply_manual_review_required", {
-              phase: "send",
-              code: sendDiagnostic.code,
-              reasonRef: sendDiagnostic.ref,
-              traceId,
-              action: generated.action,
-              reasonCode: generated.reasonCode,
-              delivery_attempt: deliveryAttempt,
-              send_phase: sendDiagnostics.phase,
-              send_attempted: false,
-              send_result: result?.send_result,
-              draft_phase_started: draftPhaseStarted,
-              composer_touched: result?.composer_touched,
-              draft_stage: result?.draft_stage,
-              incoming_change_kind: result?.incoming_change_kind,
-              recovery_action: "manual_review_required",
-              required_idle_ms: sendDiagnostics.required_idle_ms,
-              observed_idle_ms: sendDiagnostics.observed_idle_ms,
-              worker: sendWorker
-            });
-            setActivity("manual_review", {
-              traceId,
-              action: generated.action,
-              reasonCode: generated.reasonCode,
-              deliveryStatus: "not_attempted",
-              detailCode: sendDiagnostic.code
-            });
-          } else {
-            const attempts = Number(retryEntry?.attempts || 0) + 1;
-            retryGenerations.set(fingerprint, { generated, attempts, pollsRemaining: retryPolls(attempts) });
-            if (retryGenerations.size > MAX_STATE_ENTRIES) retryGenerations.delete(retryGenerations.keys().next().value);
-            state.processed[fingerprint].status = "retryable";
-            const retryQueued = requeueCandidate(candidate);
-            if (retryQueued) {
-              state.last_event = "send_retry_pending";
-              const waitingForUserIdle = sendCode === USER_IDLE_WAIT_REASON;
-              if (waitingForUserIdle) {
-                state.scan_health = "waiting";
-                state.last_scan_reason = USER_IDLE_WAIT_REASON;
-                state.consecutive_scan_failures = 0;
-              }
-              setFailureContext({
-                phase: "send",
-                code: sendCode,
-                send_phase: sendDiagnostics.phase,
-                send_attempted: false,
-                send_result: result?.send_result,
-                draft_phase_started: draftPhaseStarted,
-                composer_touched: result?.composer_touched,
-                draft_stage: result?.draft_stage,
-                incoming_change_kind: result?.incoming_change_kind,
-                recovery_action: waitingForUserIdle ? "wait_for_idle_and_retry" : "retry_pending",
-                retry_attempt: attempts,
-                retry_polls_remaining: retryPolls(attempts),
-                required_idle_ms: sendDiagnostics.required_idle_ms,
-                observed_idle_ms: sendDiagnostics.observed_idle_ms,
-                preflight_ms: sendDiagnostics.timings?.preflight_ms
-              });
-              state.last_error = waitingForUserIdle ? "" : "本次回复尚未发出，正在重新校验微信输入框后重试";
-              setActivity(waitingForUserIdle ? "waiting" : "retrying", {
-                traceId,
-                action: generated.action,
-                reasonCode: generated.reasonCode,
-                deliveryStatus: "not_attempted",
-                detailCode: sendDiagnostic.code
-              });
-              appendDiagnostic("reply_retry_enqueued", {
-                phase: "send",
-                code: sendDiagnostic.code,
-                reasonRef: sendDiagnostic.ref,
-                traceId,
-                action: generated.action,
-                reasonCode: generated.reasonCode,
-                delivery_attempt: deliveryAttempt,
-                send_phase: sendDiagnostics.phase,
-                send_attempted: false,
-                send_result: result?.send_result,
-                draft_phase_started: draftPhaseStarted,
-                composer_touched: result?.composer_touched,
-                draft_stage: result?.draft_stage,
-                incoming_change_kind: result?.incoming_change_kind,
-                recovery_action: waitingForUserIdle ? "wait_for_idle_and_retry" : "retry_pending",
-                retry_attempt: attempts,
-                retry_polls_remaining: retryPolls(attempts),
-                required_idle_ms: sendDiagnostics.required_idle_ms,
-                observed_idle_ms: sendDiagnostics.observed_idle_ms,
-                preflight_ms: sendDiagnostics.timings?.preflight_ms,
-                worker: sendWorker,
-                pid: result?.pid || candidate.pid,
-                hWnd: result?.hWnd || candidate.hWnd
-              });
-            } else {
-              setFailureContext({
-                phase: "send",
-                code: sendCode,
-                send_phase: sendDiagnostics.phase,
-                send_attempted: false,
-                send_result: result?.send_result,
-                draft_phase_started: draftPhaseStarted,
-                draft_stage: result?.draft_stage,
-                recovery_action: "manual_check_required",
-                required_idle_ms: sendDiagnostics.required_idle_ms,
-                observed_idle_ms: sendDiagnostics.observed_idle_ms,
-                preflight_ms: sendDiagnostics.timings?.preflight_ms
-              });
-              setActivity("error", {
-                traceId,
-                action: generated.action,
-                reasonCode: generated.reasonCode,
-                deliveryStatus: "not_attempted",
-                detailCode: sendDiagnostic.code
-              });
-              pauseWithError("send_retry_queue_paused", "回复尚未发出，但安全重试队列不可用，请人工检查后再启动");
-            }
-          }
-        } else {
-          retryGenerations.delete(fingerprint);
-          state.processed[fingerprint].status = "outcome_unknown";
-          pendingUnsentContexts.delete(contact.id);
-          applyTerminalDecisionState(contact.id, generated.action);
-          const turnEpoch = noteVisualSendAttempt(candidate, result, true);
-          recordReplyGuard(contact, candidate, fingerprint, incomingEvidence, now(), "outcome_unknown", turnEpoch);
-          clearPendingObservation(candidate);
-          setFailureContext({
-            phase: "send",
-            code: normalizeText(result?.blocked_reason || result?.error) || "send_outcome_unknown",
-            send_phase: result?.send_diagnostics?.phase,
-            send_attempted: result?.send_attempted,
-            send_result: result?.send_result,
-            draft_phase_started: draftPhaseStarted,
-            recovery_action: "manual_check_required",
-            required_idle_ms: result?.send_diagnostics?.required_idle_ms,
-            observed_idle_ms: result?.send_diagnostics?.observed_idle_ms,
-            preflight_ms: result?.send_diagnostics?.timings?.preflight_ms,
-            ...sendReceipt
-          });
-          if (workflowMode) {
-            state.last_event = "send_outcome_unknown_assumed_sent";
-            state.last_error = "";
-            appendDiagnostic("reply_outcome_assumed_sent", { phase: "send", code: normalizeText(result?.blocked_reason || result?.error) || "send_outcome_unknown",
-              traceId, database_receipt: String(databaseReceipt), needs_internal_review: true });
-          } else pauseWithError("send_outcome_unknown_paused", result?.blocked_reason || result?.error || "自动回复发送结果无法确认");
-        }
-        save();
-        return publicState();
-      }
-
-      const sentAt = now();
-      retryGenerations.delete(fingerprint);
-      resetDailyCounter(sentAt);
-      state.processed[fingerprint].status = "sent_verified";
-      state.reply_count += 1;
-      rememberConversation(contact.id, context, reply);
-      applyTerminalDecisionState(contact.id, generated.action);
-      const turnEpoch = noteVisualSendAttempt(candidate, result);
-      recordReplyGuard(contact, candidate, fingerprint, incomingEvidence, sentAt, "sent_verified", turnEpoch);
-      clearPendingObservation(candidate);
-      state.last_event = "reply_sent_verified";
-      state.last_error = "";
-      state.last_failure_context = null;
-      state.system_error = null;
-      setActivity("sent_verified", {
-        traceId,
-        action: generated.action,
-        reasonCode: generated.reasonCode,
-        deliveryStatus: "sent_verified",
-        detailCode: generated.action === "handoff" ? "handoff_reply_sent" : "sent_verified"
-      });
-      reportFeatureOutcome(diagnostics(), { module: "auto_reply", taskKind: "auto_reply", status: "succeeded", traceId });
-      let handoffCreated = false;
-      if (generated.action === "handoff") {
-        const reason = handoffReasonLabel(generated.reasonCode);
-        const metadata = handoffMetadata({ contactId: contact.id, context: rawContext, conversation, at: sentAt });
-        const handoffKey = metadata.key;
-        if (!state.handoff_notified?.[handoffKey] && !state.manual_followups?.some((item) => pendingHandoffKey(item) === handoffKey)) {
-          if (contactScope.strict) {
-            addManualFollowup(metadata);
-            state.last_event = "handoff_manual_followup_required";
-            state.last_error = manualFollowupMessage(state.manual_followups);
-          } else {
-            handoffCreated = enqueueHandoff(metadata, {
-              message: buildHandoffMessage({ conversation, reason, latest: incoming, at: sentAt }),
-              expectedPid: candidate.pid,
-              sourceWindowHandle: candidate.hWnd,
-              attempts: 0,
-              pollsRemaining: 0
-            });
-            if (handoffCreated) state.last_event = "handoff_pending";
-          }
-        }
-      }
-      save();
-      if (!handoffCreated) {
-        if (["retryable", "deferred"].includes(handoffDelivery) && state.pending_handoff) {
-          state.last_event = handoffDelivery === "retryable" ? "handoff_retry_pending" : "handoff_retry_waiting";
-          state.last_error = handoffRetryError;
-          save();
-          return publicState();
-        }
-        return publicState();
-      }
-      if (!isCurrentRun()) return publicState();
-      if (handoffDelivery !== "none") return publicState();
-      await deliverPendingHandoff(lock, isCurrentRun);
-      return publicState();
     } catch (error) {
       if (isCurrentRun()) {
         pauseForFailure("auto_reply_error_paused", error?.message || error || "自动回复失败");
@@ -2675,197 +1599,65 @@ function createAutoReplyController(options = {}) {
     }
   }
 
-  async function pauseWorkflow(reason = "workflow_paused") {
-    workflowIsEnabled = () => false;
-    pause(reason);
-    workflowStartPending = true;
-    await waitForScanIdle();
-    while (starting) await new Promise((resolve) => setTimeout(resolve, 10));
-    return { ok: true, state: publicState() };
-  }
-
-  function resumeWorkflow() {
-    // Finite work owns WeChat immediately; do not leave the standalone reply
-    // timer running until the first reply step after the queue drains.
-    if (!workflowMode) pause("workflow_takeover");
-    workflowStartPending = true;
-    resetWorkflowBackoff();
-    appendDiagnostic("workflow_resume_requested", { phase: "control", code: "workflow_resume_requested" });
-    workflowDiagnosticCache.clear();
-    return { ok: true };
-  }
-
-  async function runWorkflowStep(input = {}) {
-    const enabled = typeof input.isEnabled === "function" ? input.isEnabled : () => false;
-    let scopeMetrics = {};
-    const stepReturn = (result, reasonCode, diagnosticCode = reasonCode) => {
-      appendDiagnostic("workflow_step_return", { phase: "workflow", code: diagnosticCode, ...scopeMetrics });
-      return { ...result, reasonCode, ...scopeMetrics };
-    };
-    if (workflowStepActive) return stepReturn({ handled: false, status: "busy" }, "workflow_step_busy");
-    if (!enabled()) return stepReturn({ handled: false, status: "paused" }, "workflow_paused");
-    workflowStepActive = true;
-    workflowProgress = typeof input.onProgress === "function" ? input.onProgress : null;
-    try {
-      if (!workflowMode) {
-        // Stop the legacy polling loop before the workflow becomes its sole
-        // caller. Wait for any in-flight send to finish verification.
-        pause("workflow_takeover");
-        workflowMode = true;
-        const pauseGeneration = workflowPauseGeneration;
-        await waitForScanIdle();
-        while (starting) await new Promise((resolve) => setTimeout(resolve, 10));
-        const pausedDuringTakeover = workflowPauseGeneration !== pauseGeneration || !enabled();
-        const interruptedReply = normalizeText(state.pending_observation?.reason) === "reply_in_flight" ? state.pending_observation : null;
-        discardTestScopeRuntimeState();
-        scanIncoming.restoreTurnBoundaries?.(Object.values(state.reply_guards || {}).map((guard) => ({
-          conversation: normalizeText(guard?.conversation),
-          turnEpoch: Math.max(0, Math.floor(Number(guard?.turn_epoch) || 0)),
-          runtimeId: normalizeText(guard?.incoming_runtime_id)
-        })));
-        primeRetryNeeded = true;
-        // A reply interrupted before it was sent (pause, update, quit) is
-        // restored like the standalone start does; priming would discard it.
-        if (interruptedReply && typeof scanIncoming.restorePendingObservation === "function") {
-          let restored = false;
-          try { restored = scanIncoming.restorePendingObservation(interruptedReply) === true; } catch {}
-          if (restored) {
-            state.pending_observation = interruptedReply;
-            primeRetryNeeded = false;
-          }
-        }
-        restoreWorkflowChatSurface = true;
-        if (pausedDuringTakeover) {
-          return stepReturn({ handled: false, status: "paused", progressText: "自动回复已暂停，请检查后重新启动" }, "paused_by_user");
-        }
-        workflowStartPending = true;
-      }
-      if (input.afterMoments === true) restoreWorkflowChatSurface = true;
+  const {
+    pauseWorkflow,
+    resumeWorkflow,
+    runWorkflowStep,
+    prepareWorkflowRecipients,
+    screenWorkflowRecipients
+  } = createAutoReplyWorkflowAdapter({
+    activeTouchDir,
+    now,
+    getState: () => state,
+    deepSeekClient,
+    expertStore,
+    send,
+    runStep,
+    scanIncoming,
+    pause,
+    waitForScanIdle,
+    discardTestScopeRuntimeState,
+    resolveContactScope,
+    resetWorkflowBackoff,
+    enterWorkflowBackoff,
+    backoffResult,
+    getWorkflowBackoff,
+    clearWorkflowBackoffUntil,
+    clearWorkflowDiagnosticCache,
+    appendDiagnostic,
+    setActivity,
+    save,
+    publicState,
+    runOnce,
+    getStarting: () => starting,
+    incrementRunEpoch: () => { runEpoch += 1; },
+    clearTimer: () => {
       if (timer) cancelSchedule(timer);
       timer = null;
-      if (workflowMode && state.status === "paused" && state.last_event === "paused_by_user" && !workflowStartPending) {
-        return stepReturn({ handled: false, status: "paused", progressText: "自动回复已暂停，请检查后重新启动" }, "paused_by_user");
-      }
-      workflowIsEnabled = () => enabled() === true;
-      workflowRecipients = Array.isArray(input.recipients)
-        ? input.recipients.map((contact) => ({ ...contact }))
-        : [];
-      if (!workflowRecipients.length) return stepReturn({ handled: false, status: "waiting" }, "workflow_recipients_empty");
-      if (workflowBackoff.until > now().getTime()) return stepReturn(backoffResult(), workflowBackoff.reasonCode);
-      if (workflowBackoff.until) workflowBackoff.until = 0;
-      const scopeStarted = Date.now();
-      const scope = resolveContactScope();
-      scopeMetrics = { eligible_count: scope.contacts?.length || 0, alias_count: scope.aliases?.length || 0,
-        alias_json_length: JSON.stringify(scope.aliases || []).length, excluded_count: scope.excluded?.length || 0,
-        scope_ms: Date.now() - scopeStarted, excludedReasons: scope.excludedReasons || {} };
-      if (scope.excluded?.length) appendDiagnostic("workflow_scope_excluded", { phase: "scope", code: "workflow_scope_excluded", ...scopeMetrics });
-      if (!scope.ok) {
-        return stepReturn({ handled: false, status: "needs_attention", error: scope.error }, scope.code, `scope_invalid:${scope.code}`);
-      }
-      const accountName = normalizeText(input.accountName);
-      if (accountName && scope.contacts.some((contact) => normalizeText(contact.wechatAccountId) !== accountName)) {
-        return stepReturn({ handled: false, status: "needs_attention", error: "接待名单与当前微信账号不一致，请重新同步" }, "workflow_account_changed");
-      }
-      if (!enabled()) return stepReturn({ handled: false, status: "paused" }, "workflow_paused");
-      if (state.status === "paused" && state.last_event !== "paused_by_user" && !workflowStartPending) {
-        // Unattended: a failure pause is not a stop. The workflow already spaced this call out
-        // (30 s, 2 min, 5 min), so start again instead of reporting the same pause forever.
-        appendDiagnostic("workflow_auto_restart", { phase: "workflow", code: diagnosticCode(state.system_error?.code || state.last_event, "paused") });
-        workflowStartPending = true;
-      }
-      if (state.last_event === "workflow_chat_navigation_failed") {
-        workflowStartPending = true;
-        primeRetryNeeded = true;
-        state.consecutive_scan_failures = 0;
-      }
-      if (workflowStartPending) {
-        deepSeekClient?.assertAvailable();
-        expertDocuments(expertStore);
-        if (typeof send !== "function" || typeof runStep !== "function") throw new Error("当前版本未连接自动回复执行器");
-        runEpoch += 1;
-        state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status || "paused", "running", "auto_reply");
-        state.last_event = "workflow_started";
-        state.last_error = "";
-        state.system_error = null;
-        workflowStartPending = false;
-        scanTraceId = crypto.randomUUID();
-        appendDiagnostic("start_requested", { phase: "prime", code: "workflow_started" });
-        setActivity(primeRetryNeeded ? "prime" : "scanning", { contactLabel: `${scope.contacts.length} 位接待联系人`, detailCode: "workflow_started" });
-        save();
-      }
-      if (state.status !== "running") {
-        if (!workflowStartPending) appendDiagnostic("workflow_step_return", { phase: "workflow", code: "start_pending_missing", ...scopeMetrics });
-        return stepReturn({ handled: false, status: "needs_attention", error: state.last_error || "自动回复已暂停，请检查后重新启动" }, state.system_error?.code || state.last_event || "auto_reply_error_paused");
-      }
-      workflowHandled = false;
-      await runOnce();
-      if (state.consecutive_scan_failures >= 3 && state.last_scan_reason.startsWith("wechat_chat_")) {
-        state.consecutive_scan_failures = 0;
-        primeRetryNeeded = true;
-        enterWorkflowBackoff("workflow_chat_navigation_failed");
-      }
-      if (workflowBackoff.until > now().getTime()) return stepReturn(backoffResult(), workflowBackoff.reasonCode);
-      if (state.status === "paused") return stepReturn({ handled: workflowHandled, status: "needs_attention", error: state.last_error || "自动回复需要处理" }, state.system_error?.code || state.last_event || "auto_reply_error_paused");
-      return {
-        handled: workflowHandled,
-        ...scopeMetrics,
-        ...(primeRetryNeeded ? {
-          progressText: "消息读取尚未初始化完成，正在等待重试"
-        } : state.consecutive_scan_failures > 0 ? {
-          progressText: state.last_scan_reason.startsWith("wechat_chat_")
-            ? `返回聊天失败，尚未读取消息（${state.consecutive_scan_failures}/3）`
-            : "本次读取消息失败，尚未回复"
-        } : {}),
-        status: !enabled() ? "paused" : "running",
-        ...(!enabled() ? { reasonCode: "workflow_paused" } : {})
-      };
-    } catch (error) {
-      return stepReturn({ handled: false, status: "needs_attention", error: String(error?.message || "自动回复启动失败") }, normalizeAiWarningCode(error?.code) || "auto_reply_start_failed");
-    } finally {
-      workflowStepActive = false;
-      workflowProgress = null;
-    }
-  }
-
-  function prepareWorkflowRecipients(contactIds) {
-    if (!Array.isArray(contactIds) || !contactIds.length || contactIds.length > 1000) throw new Error("请选择要接待的联系人。");
-    const universe = testContactUniverse(activeTouchDir);
-    const ids = [...new Set(contactIds.map((id) => String(id).trim()))];
-    const selected = ids.map((id) => universe.find((contact) => normalizeText(contact.id) === id));
-    if (selected.some((contact) => !contact)) throw new Error("所选联系人已变化，请重新同步后选择。");
-    const scope = resolveWorkflowContactScope(activeTouchDir, selected);
-    if (scope.excluded?.length) {
-      const blocked = scope.excluded[0];
-      const label = testContactLabel(selected.find((contact) => normalizeText(contact.id) === blocked.id));
-      throw new Error(blocked.code === "workflow_recipient_ambiguous"
-        ? `接待联系人“${label}”的会话名称与其他联系人重复，请在微信中设置不同备注、重新同步后再选择`
-        : `接待联系人“${label}”的资料已变化，请重新同步后再选择`);
-    }
-    if (!scope.ok) throw new Error(scope.error);
-    return scope.contacts.map((contact) => ({ ...contact }));
-  }
-  function screenWorkflowRecipients(contacts) {
-    try {
-      const scope = resolveWorkflowContactScope(activeTouchDir, Array.isArray(contacts) ? contacts : []);
-      return { accepted: scope.ok ? scope.contacts : [], excluded: scope.code === "workflow_account_changed"
-        ? [...(scope.excluded || []), ...scope.contacts.map((contact) => ({ id: normalizeText(contact.id), code: "workflow_account_changed" }))]
-        : scope.excluded || [] };
-    } catch {
-      return { accepted: [], excluded: (Array.isArray(contacts) ? contacts : []).map((contact) => ({ id: normalizeText(contact?.id), code: "workflow_recipient_changed" })) };
-    }
-  }
+    },
+    setPrimeRetryNeeded: (value) => { primeRetryNeeded = value; },
+    getPrimeRetryNeeded: () => primeRetryNeeded,
+    getWorkflowMode: () => workflowMode,
+    setWorkflowMode: (value) => { workflowMode = value; },
+    setWorkflowRecipients: (value) => { workflowRecipients = value; },
+    setWorkflowIsEnabled: (value) => { workflowIsEnabled = value; },
+    getWorkflowStepActive: () => workflowStepActive,
+    setWorkflowStepActive: (value) => { workflowStepActive = value; },
+    getWorkflowStartPending: () => workflowStartPending,
+    setWorkflowStartPending: (value) => { workflowStartPending = value; },
+    getWorkflowPauseGeneration: () => workflowPauseGeneration,
+    setRestoreWorkflowChatSurface: (value) => { restoreWorkflowChatSurface = value; },
+    getWorkflowHandled: () => workflowHandled,
+    setWorkflowHandled: (value) => { workflowHandled = value; },
+    setWorkflowProgress: (value) => { workflowProgress = value; },
+    setScanTraceId: (value) => { scanTraceId = value; }
+  });
   return { acknowledgeManualFollowup, pause, pauseWorkflow, prepareWorkflowRecipients, screenWorkflowRecipients, resumeContact, resumeWorkflow, runOnce, runWorkflowStep, start, status };
 }
 
 function registerAutoReplyIpc(options = {}) {
   const ipcMain = options.ipcMain || require("electron").ipcMain;
   const getMainWindow = options.getMainWindow;
-  const BrowserWindow = options.BrowserWindow;
-  const displayScreen = options.screen;
-  const preloadPath = String(options.preloadPath || "");
-  const rendererPath = String(options.rendererPath || "");
-  let floatingWindow = null;
-  let closingFloatingWindow = false;
 
   function sendState(target, state) {
     if (!target || target.isDestroyed?.()) return;
@@ -2885,102 +1677,17 @@ function registerAutoReplyIpc(options = {}) {
     } catch {}
   }
 
-  function createFloatingWindow() {
-    if (floatingWindow && !floatingWindow.isDestroyed?.()) {
-      if (typeof floatingWindow.showInactive === "function") floatingWindow.showInactive();
-      else floatingWindow.show?.();
-      return floatingWindow;
-    }
-    if (typeof BrowserWindow !== "function" || !preloadPath || !rendererPath) return null;
-    floatingWindow = new BrowserWindow({
-      width: FLOATING_PROGRESS_WINDOW.width,
-      height: FLOATING_PROGRESS_WINDOW.height,
-      show: false,
-      alwaysOnTop: true,
-      autoHideMenuBar: true,
-      frame: false,
-      resizable: false,
-      skipTaskbar: true,
-      title: "自动回复进度",
-      backgroundColor: "#ffffff",
-      webPreferences: {
-        preload: preloadPath,
-        sandbox: false,
-        contextIsolation: true,
-        nodeIntegration: false
-      }
-    });
-    floatingWindow.setMenu?.(null);
-    const workArea = displayScreen?.getPrimaryDisplay?.()?.workArea;
-    if (workArea) {
-      const position = floatingProgressPosition(workArea);
-      floatingWindow.setPosition?.(position.x, position.y);
-    }
-    floatingWindow.on?.("close", (event) => {
-      if (closingFloatingWindow) return;
-      // The progress surface is only a view of a running task. Closing it must
-      // not turn an ordinary return to the main page into a listener pause.
-      event?.preventDefault?.();
-      hideFloatingWindow();
-      showMainWindow();
-    });
-    floatingWindow.on?.("closed", () => {
-      floatingWindow = null;
-      closingFloatingWindow = false;
-    });
-    const target = floatingWindow;
-    const devUrl = process.env.VITE_DEV_SERVER_URL;
-    try {
-      const loadResult = devUrl && typeof target.loadURL === "function"
-        ? target.loadURL(`${devUrl}${devUrl.includes("?") ? "&" : "?"}floating=auto-reply`)
-        : target.loadFile?.(rendererPath, { query: { floating: "auto-reply" } });
-      Promise.resolve(loadResult).catch((error) => recoverFromFloatingLoadFailure(target, {
-        errorCode: error?.errno || error?.code || "load_promise_rejected",
-        errorDescription: error?.message || "悬浮窗页面加载 Promise 被拒绝",
-        validatedURL: devUrl || rendererPath
-      }));
-    } catch {
-      recoverFromFloatingLoadFailure(target, {
-        errorCode: "load_call_threw",
-        errorDescription: "悬浮窗页面加载调用失败",
-        validatedURL: devUrl || rendererPath
-      });
-      return null;
-    }
-    return target;
-  }
-
-  function closeFloatingWindow() {
-    if (!floatingWindow || floatingWindow.isDestroyed?.()) return;
-    closingFloatingWindow = true;
-    try {
-      floatingWindow.close?.();
-    } catch {
-      closingFloatingWindow = false;
-    }
-  }
-
-  function hideFloatingWindow() {
-    if (!floatingWindow || floatingWindow.isDestroyed?.()) return;
-    try {
-      floatingWindow.hide?.();
-    } catch {}
-  }
-
-  function recoverFromFloatingLoadFailure(target, details = {}) {
-    if (floatingWindow !== target || target?.isDestroyed?.()) return;
-    diagnostics().event("auto_reply", "progress_window_load_failed", {
-      error_code: diagnosticCode(details.errorCode, "load_failed"),
-      error_description: normalizeText(details.errorDescription).slice(0, 200),
-      validated_url: normalizeText(details.validatedURL).slice(0, 200)
-    }, {
-      level: "error",
-      code: "progress_window_load_failed",
-      phase: "control"
-    });
-    closeFloatingWindow();
-    showMainWindow();
-  }
+  const {
+    createFloatingWindow,
+    hideFloatingWindow,
+    getFloatingWindow
+  } = createAutoReplyFloatingWindow({
+    BrowserWindow: options.BrowserWindow,
+    screen: options.screen,
+    preloadPath: options.preloadPath,
+    rendererPath: options.rendererPath,
+    showMainWindow
+  });
 
   const controller = createAutoReplyController({
     ...options,
@@ -2990,7 +1697,7 @@ function registerAutoReplyIpc(options = {}) {
       } catch {}
       const mainWindow = getMainWindow?.();
       sendState(mainWindow, state);
-      sendState(floatingWindow, state);
+      sendState(getFloatingWindow(), state);
     }
   });
 
