@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Ban, Check, Clock3, Copy, MessageSquareText, RefreshCw, Sparkles, TrendingUp } from "lucide-react";
+import { Ban, Bot, Check, Clock3, Copy, MessageSquareText, RefreshCw, Repeat2, Sparkles, TrendingUp } from "lucide-react";
 
 export type TouchReportLead = {
   contactId: string;
@@ -35,6 +35,7 @@ export type TouchReportData = {
   aiError?: string;
   scannedAt: string;
   windowDays: number;
+  defaultWindowDays?: number;
   unreachable: {
     blockedCount: number;
     deletedCount: number;
@@ -56,7 +57,9 @@ export type TouchReportData = {
     avgLatencyMs: number | null;
     medianLatencyMs: number | null;
     buckets: {
+      within10m?: number;
       within1h: number;
+      within6h?: number;
       within24h: number;
       within72h: number;
       over72h: number;
@@ -128,17 +131,35 @@ export function TouchReportPanel({
   report,
   loading,
   analyzing,
+  actionError = "",
   onRefresh,
   onAnalyze,
+  onChangeWindow,
   onOpenCleanup,
+  followupBusy = false,
+  planLocked = false,
+  canFollowupWhileReplying = false,
+  eligibleInquiryIds = [],
+  newRecipientInquiryIds = [],
+  onAddInquiriesToReply,
+  onFollowupInquiries,
   unreachablePeople
 }: {
   report: TouchReportData | null;
   loading: boolean;
   analyzing: boolean;
+  actionError?: string;
   onRefresh: () => void;
   onAnalyze: () => void;
+  onChangeWindow?: (days: 1 | 3) => void;
   onOpenCleanup?: () => void;
+  followupBusy?: boolean;
+  planLocked?: boolean;
+  canFollowupWhileReplying?: boolean;
+  eligibleInquiryIds?: string[];
+  newRecipientInquiryIds?: string[];
+  onAddInquiriesToReply?: (contactIds: string[]) => void;
+  onFollowupInquiries?: (contactIds: string[]) => void;
   unreachablePeople?: {
     blocked: { name: string; found: "this_task" | "earlier" }[];
     deleted: { name: string; found: "this_task" | "earlier" }[];
@@ -174,16 +195,22 @@ export function TouchReportPanel({
         <div>
           <strong>四维触达分析报告</strong>
           <span>
-            统计口径：发送后 {report.windowDays} 天内对方主动回复 · {report.aiAnalyzedCount > 0 ? `已 AI 识别 ${report.aiAnalyzedCount} 人` : "本地规则初筛"}
+            统计口径：发送后 {report.windowDays} 天内对方主动回复{report.defaultWindowDays === 3 ? "（大批量默认 3 天）" : "（常规默认 1 天）"} · {report.aiAnalyzedCount > 0 ? `已 AI 识别 ${report.aiAnalyzedCount} 人` : "本地关键词初筛"}
             {report.scannedAt ? ` · 更新于 ${formatReplyTime(report.scannedAt)}` : ""}
           </span>
         </div>
         <div className="touch-report-tools">
+          {onChangeWindow && (
+            <div className="touch-report-window-switch" role="group" aria-label="统计周期">
+              <button type="button" className={report.windowDays === 1 ? "is-active" : ""} disabled={loading || analyzing} onClick={() => onChangeWindow(1)}>1 天</button>
+              <button type="button" className={report.windowDays >= 3 ? "is-active" : ""} disabled={loading || analyzing} onClick={() => onChangeWindow(3)}>3 天</button>
+            </div>
+          )}
           <button type="button" className="touch-sum-button" disabled={loading || analyzing} onClick={onRefresh}>
             <RefreshCw size={15} />{loading ? "刷新中…" : "刷新微信反馈"}
           </button>
           {report.dbAvailable && report.pendingAiCount > 0 && (
-            <button type="button" className="touch-sum-button is-primary" disabled={loading || analyzing} onClick={onAnalyze}>
+            <button type="button" className="touch-sum-button is-primary" data-xiaoxi-workflow-save disabled={loading || analyzing} onClick={onAnalyze}>
               <Sparkles size={15} />{analyzing ? "AI 识别中…" : `AI 精准识别询盘 ${report.pendingAiCount} 人（计入算力）`}
             </button>
           )}
@@ -195,6 +222,9 @@ export function TouchReportPanel({
       )}
       {report.aiError && (
         <div className="workflow-alert" role="status">{report.aiError}</div>
+      )}
+      {actionError && (
+        <div className="workflow-alert" role="status">{actionError}</div>
       )}
 
       <div className="touch-report-kpis">
@@ -240,7 +270,41 @@ export function TouchReportPanel({
                 : "目前还没有收到对方回复。"}
             </p>
           ) : (
-            <ul className="touch-report-leads">
+            <>
+              {tab === "inquiry" && inquiryLeads.length > 0 && (onAddInquiriesToReply || onFollowupInquiries) && (
+                <div className="touch-report-conversion-bar">
+                  {onAddInquiriesToReply && (
+                    <button
+                      type="button"
+                      className="touch-sum-button is-primary"
+                      data-xiaoxi-workflow-save
+                      disabled={planLocked || followupBusy || !newRecipientInquiryIds.length}
+                      title={planLocked ? "请先暂停当前运行中的程序再加入接待" : ""}
+                      onClick={() => onAddInquiriesToReply(newRecipientInquiryIds)}
+                    >
+                      <Bot size={15} />
+                      {newRecipientInquiryIds.length > 0
+                        ? `将 ${newRecipientInquiryIds.length} 位询盘加入自动回复`
+                        : eligibleInquiryIds.length > 0
+                          ? "询盘已全部在自动回复接待中"
+                          : "需先同步联系人后可加入接待"}
+                    </button>
+                  )}
+                  {onFollowupInquiries && (
+                    <button
+                      type="button"
+                      className="touch-sum-button"
+                      disabled={followupBusy || !eligibleInquiryIds.length || (planLocked && !canFollowupWhileReplying)}
+                      title={planLocked && !canFollowupWhileReplying ? "请先暂停当前运行中的程序再建二次跟进" : ""}
+                      onClick={() => onFollowupInquiries(eligibleInquiryIds)}
+                    >
+                      <Repeat2 size={15} />
+                      {`对这 ${eligibleInquiryIds.length} 位询盘建二次跟进`}
+                    </button>
+                  )}
+                </div>
+              )}
+              <ul className="touch-report-leads">
               {visibleLeads.map((lead) => {
                 const meta = CATEGORY_META[lead.category];
                 return (
@@ -262,6 +326,7 @@ export function TouchReportPanel({
                 );
               })}
             </ul>
+            </>
           )}
         </div>
       )}
@@ -312,10 +377,11 @@ export function TouchReportPanel({
                 <p className="touch-sum-hint">需要微信聊天数据库以统计回复速度。</p>
               ) : (
                 <ul>
-                  <li><span>1 小时内快速回复</span><b>{responseTiming.buckets.within1h} 人</b></li>
-                  <li><span>24 小时内回复</span><b>{responseTiming.buckets.within24h} 人</b></li>
-                  <li><span>3 天内回复</span><b>{responseTiming.buckets.within72h} 人</b></li>
-                  <li><span>3 天以上回复</span><b>{responseTiming.buckets.over72h} 人</b></li>
+                  <li><span>10 分钟内快速回复</span><b>{responseTiming.buckets.within10m ?? 0} 人</b></li>
+                  <li><span>10 分钟–1 小时回复</span><b>{responseTiming.buckets.within1h} 人</b></li>
+                  <li><span>1–6 小时回复</span><b>{responseTiming.buckets.within6h ?? 0} 人</b></li>
+                  <li><span>6–24 小时回复</span><b>{responseTiming.buckets.within24h} 人</b></li>
+                  {report.windowDays >= 3 && <li><span>1–3 天内回复</span><b>{responseTiming.buckets.within72h} 人</b></li>}
                   <li><span>平均 / 中位响应</span><b>{formatReportDuration(responseTiming.avgLatencyMs)} / {formatReportDuration(responseTiming.medianLatencyMs)}</b></li>
                 </ul>
               )}

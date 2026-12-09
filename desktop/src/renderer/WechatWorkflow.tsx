@@ -144,8 +144,8 @@ declare global {
       getTask: (id: string) => Promise<WorkflowResult>;
       removeRecipient: (id: string) => Promise<WorkflowResult>;
       unreachableList?: () => Promise<UnreachableList>;
-      getTouchReport?: (taskId?: string, refreshDb?: boolean) => Promise<{ ok: boolean; taskId?: string; report?: TouchReportData; overview?: TouchReportOverview; tasks?: Record<string, TouchReportData>; error?: string }>;
-      analyzeTouchReport?: (taskId: string) => Promise<{ ok: boolean; taskId?: string; report?: TouchReportData; overview?: TouchReportOverview; error?: string }>;
+      getTouchReport?: (taskId?: string, refreshDb?: boolean, windowDays?: 1 | 3) => Promise<{ ok: boolean; taskId?: string; report?: TouchReportData; overview?: TouchReportOverview; tasks?: Record<string, TouchReportData>; error?: string }>;
+      analyzeTouchReport?: (taskId: string, windowDays?: 1 | 3) => Promise<{ ok: boolean; taskId?: string; report?: TouchReportData; overview?: TouchReportOverview; error?: string }>;
       getAutoReplyReport?: (days?: number) => Promise<{ ok: boolean; report?: AutoReplyReportData; error?: string }>;
       getMomentsReport?: (days?: number) => Promise<{ ok: boolean; report?: MomentsReportData; error?: string }>;
       removeUnreachable?: (entries: { accountId: string; key: string }[], deleteInWechat?: boolean) => Promise<UnreachableList>;
@@ -445,7 +445,7 @@ export function WorkflowLauncher({ workflow, onNavigate }: { workflow: WorkflowC
   >{busy ? "处理中" : entry === "active" ? <>微信拓客 · {workflowStatusText(state)}<ChevronRight size={14} /></> : ENTRY_LABEL[entry]}</button>;
 }
 
-export type EditorRequest = { type: WorkflowTaskType; task?: WorkflowTask; repeat?: boolean };
+export type EditorRequest = { type: WorkflowTaskType; task?: WorkflowTask; repeat?: boolean; prefill?: { key: string; title?: string; contactIds?: string[] } };
 type WorkflowPageProps = {
   workflow: WorkflowController;
   contacts: WorkflowContact[];
@@ -474,6 +474,8 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
   const [reportDetails, setReportDetails] = useState<Record<string, TouchReportData>>({});
   const [reportLoadingId, setReportLoadingId] = useState("");
   const [reportAnalyzingId, setReportAnalyzingId] = useState("");
+  const [reportWindowDays, setReportWindowDays] = useState<Record<string, 1 | 3>>({});
+  const [reportActionError, setReportActionError] = useState<Record<string, string>>({});
   const [cleanupOpen, setCleanupOpen] = useState(false);
   // How many blocked/deleted contacts wait to be cleared: an entry on the touch page even after their tasks are deleted.
   const [cleanupPending, setCleanupPending] = useState(0);
@@ -509,35 +511,59 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
     }, 300);
     return () => { disposed = true; window.clearTimeout(timer); };
   }, [api, mode, touchReportStructureKey]);
-  const loadTaskReport = useCallback(async (taskId: string, refreshDb = true) => {
+  const loadTaskReport = useCallback(async (taskId: string, refreshDb = true, windowDays?: 1 | 3) => {
     if (!api?.getTouchReport || !taskId) return;
+    const targetWindow = windowDays ?? reportWindowDays[taskId];
+    if (windowDays) setReportWindowDays((prev) => ({ ...prev, [taskId]: windowDays }));
+    setReportActionError((prev) => ({ ...prev, [taskId]: "" }));
     setReportLoadingId(taskId);
     try {
-      const res = await api.getTouchReport(taskId, refreshDb);
+      const res = await api.getTouchReport(taskId, refreshDb, targetWindow);
       if (res?.ok && res.report) {
         setReportDetails((prev) => ({ ...prev, [taskId]: res.report! }));
         setReportSummaries((prev) => ({ ...prev, [taskId]: res.report! }));
+      } else if (!res?.ok) {
+        setReportActionError((prev) => ({ ...prev, [taskId]: res?.error || "刷新触达报告失败，请稍后重试。" }));
       }
+    } catch {
+      setReportActionError((prev) => ({ ...prev, [taskId]: "刷新触达报告失败，请稍后重试。" }));
     } finally {
       setReportLoadingId((prev) => (prev === taskId ? "" : prev));
     }
-  }, [api]);
+  }, [api, reportWindowDays]);
   const analyzeTaskReport = useCallback(async (taskId: string) => {
     if (!api?.analyzeTouchReport || !taskId) return;
+    setReportActionError((prev) => ({ ...prev, [taskId]: "" }));
     setReportAnalyzingId(taskId);
     try {
-      const res = await api.analyzeTouchReport(taskId);
+      const res = await api.analyzeTouchReport(taskId, reportWindowDays[taskId]);
       if (res?.ok && res.report) {
         setReportDetails((prev) => ({ ...prev, [taskId]: res.report! }));
         setReportSummaries((prev) => ({ ...prev, [taskId]: res.report! }));
         void api.getTouchReport?.("", false).then((all) => {
           if (all?.ok && all.overview) setReportOverview(all.overview);
         }).catch(() => undefined);
+      } else {
+        setReportActionError((prev) => ({ ...prev, [taskId]: res?.error || "AI 精准识别未能启动，请稍后重试。" }));
       }
+    } catch {
+      setReportActionError((prev) => ({ ...prev, [taskId]: "AI 精准识别未能启动，请稍后重试。" }));
     } finally {
       setReportAnalyzingId((prev) => (prev === taskId ? "" : prev));
     }
-  }, [api]);
+  }, [api, reportWindowDays]);
+  const allowedContactIdSet = useMemo(() => new Set(contacts.filter((contact) => contact.allowed).map((contact) => contact.id)), [contacts]);
+  const recipientIdSet = useMemo(() => new Set(state.recipients.map((contact) => contact.id)), [state.recipients]);
+  const addInquiriesToReply = useCallback(async (taskId: string, contactIds: string[]) => {
+    if (!api?.addRecipients || !contactIds.length) return;
+    setReportActionError((prev) => ({ ...prev, [taskId]: "" }));
+    const res = await run(() => api.addRecipients(contactIds));
+    if (res?.ok) {
+      setNotice(`已将 ${contactIds.length} 位有效询盘加入自动回复接待名单，开启程序后会自动跟进。`);
+    } else if (res?.error) {
+      setReportActionError((prev) => ({ ...prev, [taskId]: res.error! }));
+    }
+  }, [api, run]);
   const availableTypes: WorkflowTaskType[] = mode === "touch" ? ["touch"] : mode === "moments" ? ["publish", "interact"] : ["touch", "publish", "interact"];
   const tasks = state.tasks.filter((task) => availableTypes.includes(task.type));
   const activeTasks = tasks.filter((task) => !["completed", "cancelled", "needs_attention"].includes(task.status));
@@ -567,6 +593,22 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
       setNotice("已停止自动回复。安排好新任务后，启动计划；全部任务结束后再开启自动回复。");
     } else setNotice("");
     setEditor({ type });
+  };
+  const followupInquiries = async (task: WorkflowTask, contactIds: string[]) => {
+    if (!contactIds.length) return;
+    if (replyOnlyActive) {
+      const stopped = api && await run(() => api.pause());
+      if (!stopped?.ok) return;
+      setNotice("已停止自动回复。写好二次跟进话术后启动程序；全部发完再开启自动回复。");
+    } else setNotice("");
+    setEditor({
+      type: "touch",
+      prefill: {
+        key: `followup:${task.id}:${Date.now()}`,
+        title: `${task.title || "精准触达"} · 询盘二次跟进`,
+        contactIds
+      }
+    });
   };
   const savedPlannedTask = savedTask
     ? state.tasks.find((task) => task.id === savedTask.id && task.status === "pending" && !task.accountMismatch) || null
@@ -758,15 +800,32 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
         {task.error && <p className="workflow-task-error">{taskErrorText(task.error, task.reasonCode, task.reasonClassification)}</p>}
         {task.status === "needs_attention" && <p className="workflow-small-note">{task.canRetry ? task.type === "touch" ? "可从未发送的内容继续，已发出的文字和图片不会重发。" : "尚未执行互动，可重新加入并继续。" : "本次已跳过，不会重复发送。"}</p>}
         {task.type === "touch" && touchSummary(task, retryableSkipped, retryLocked, canRetryWhileListening)}
-        {task.type === "touch" && openReportId === task.id && <TouchReportPanel
-          report={reportDetails[task.id] || reportSummaries[task.id] || null}
-          loading={reportLoadingId === task.id}
-          analyzing={reportAnalyzingId === task.id}
-          onRefresh={() => void loadTaskReport(task.id, true)}
-          onAnalyze={() => void analyzeTaskReport(task.id)}
-          onOpenCleanup={() => setCleanupOpen(true)}
-          unreachablePeople={task.unreachable_summary ? { blocked: task.unreachable_summary.blocked, deleted: task.unreachable_summary.deleted } : undefined}
-        />}
+        {task.type === "touch" && openReportId === task.id && (() => {
+          const panelReport = reportDetails[task.id] || reportSummaries[task.id] || null;
+          const inquiryIds = (panelReport?.leads || [])
+            .filter((lead) => lead.category === "inquiry")
+            .map((lead) => lead.contactId);
+          const eligibleInquiryIds = inquiryIds.filter((id) => allowedContactIdSet.has(id));
+          const newRecipientInquiryIds = eligibleInquiryIds.filter((id) => !recipientIdSet.has(id)).slice(0, 1000);
+          return <TouchReportPanel
+            report={panelReport}
+            loading={reportLoadingId === task.id}
+            analyzing={reportAnalyzingId === task.id}
+            actionError={reportActionError[task.id] || ""}
+            onRefresh={() => void loadTaskReport(task.id, true)}
+            onAnalyze={() => void analyzeTaskReport(task.id)}
+            onChangeWindow={(days) => void loadTaskReport(task.id, true, days)}
+            onOpenCleanup={() => setCleanupOpen(true)}
+            followupBusy={busy}
+            planLocked={planLocked}
+            canFollowupWhileReplying={replyOnlyActive}
+            eligibleInquiryIds={eligibleInquiryIds}
+            newRecipientInquiryIds={newRecipientInquiryIds}
+            onAddInquiriesToReply={(contactIds) => void addInquiriesToReply(task.id, contactIds)}
+            onFollowupInquiries={(contactIds) => void followupInquiries(task, contactIds)}
+            unreachablePeople={task.unreachable_summary ? { blocked: task.unreachable_summary.blocked, deleted: task.unreachable_summary.deleted } : undefined}
+          />;
+        })()}
         {task.type === "touch" && openSkipList === task.id && <section className="touch-sum-list" aria-label="跳过与拉黑删除名单">
           {Boolean(task.skipped_records?.length) && <><h4>本次跳过 {task.skipped_records!.length} 位</h4>{updateWaiting > 0 && <p className="touch-sum-hint">其中 {updateWaiting} 位已经用当前版本再试过，软件更新认人方法后会自动变回可重试。</p>}<ul>{task.skipped_records!.map((record) => <li key={`${record.contactId}-${record.index}`}><span title={record.displayName}>{record.displayName || `第 ${record.index + 1} 位`}</span><small>{record.status === "recipient_unreachable_skipped" && record.unreachable_kind ? (record.unreachable_kind === "blocked" ? "被对方拉黑（消息被拒收）" : "对方已删除你（需要朋友验证）") : ["partial_sent_skipped", "recipient_unreachable_skipped"].includes(record.status) ? TOUCH_SKIP_LABELS[record.status] : record.reasonCode === "outcome_unknown" && record.blockedReason?.startsWith("部分内容已发送") ? "部分已发送，后续结果未知" : record.blockedReason?.startsWith("部分内容已发送") ? "部分已发送（后续内容未发）" : TOUCH_SKIP_LABELS[record.status] || "已跳过"}</small>{record.retryable === true && <button type="button" className="text-button" data-xiaoxi-workflow-save disabled={busy || retryLocked} onClick={() => void retrySkipped(task, [record.contactId])}>重试</button>}{record.blockedReason && <p className="workflow-skip-reason">{taskErrorText(record.blockedReason)}</p>}</li>)}</ul></>}
           {Boolean((task.unreachable_summary?.blocked_count || 0) + (task.unreachable_summary?.deleted_count || 0)) && <><h4>拉黑和删除了你的人（以后自动跳过）</h4>
@@ -845,7 +904,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
 
     <div ref={editorAnchor} className="workflow-editor-anchor">
       {editor && <WorkflowTaskEditor
-        key={`${editor.type}:${editor.task?.id || "new"}:${editor.repeat ? "repeat" : "edit"}`}
+        key={`${editor.type}:${editor.task?.id || editor.prefill?.key || "new"}:${editor.repeat ? "repeat" : "edit"}`}
         request={editor}
         workflow={workflow}
         contacts={contacts}
@@ -878,15 +937,15 @@ function WorkflowTaskEditor({ request, workflow, contacts, syncBusy, syncError, 
   onCancel: () => void;
   onSaved: (task?: WorkflowTask) => void;
 }) {
-  const { type, task, repeat: duplicate } = request;
+  const { type, task, repeat: duplicate, prefill } = request;
   const payload = task?.payload || {};
-  const [title, setTitle] = useState(task?.title || "");
+  const [title, setTitle] = useState(prefill?.title || task?.title || "");
   const [script, setScript] = useState(payload.script || "");
   // Every touch task polishes with AI (user 2026-11-13: no checkbox; 2026-11-27: older original-text tasks too).
   const aiPolish = true;
   const [images, setImages] = useState<TouchImage[]>(task?.images || []);
   const [content, setContent] = useState(payload.content || "");
-  const [selectedIds, setSelectedIds] = useState<string[]>(payload.contactIds || []);
+  const [selectedIds, setSelectedIds] = useState<string[]>(prefill?.contactIds || payload.contactIds || []);
   const [query, setQuery] = useState("");
   const [visibleLimit, setVisibleLimit] = useState(60);
   const [media, setMedia] = useState<(WorkflowMedia & { selection_id?: string }) | null>(task?.media || null);

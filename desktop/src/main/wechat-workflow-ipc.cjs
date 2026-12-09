@@ -385,10 +385,10 @@ function registerWechatWorkflowIpc(options) {
   const cleanup = () => require("./touch-cleanup.cjs").createTouchCleanup(options.activeTouchDir);
   handle("unreachable-list", () => cleanup().list());
   handle("touch-report", (payload) => options.touchReport
-    ? options.touchReport.getReport({ taskId: String(payload?.taskId || ""), refreshDb: payload?.refreshDb !== false, runAi: false })
+    ? options.touchReport.getReport({ taskId: String(payload?.taskId || ""), refreshDb: payload?.refreshDb !== false, runAi: false, windowDays: payload?.windowDays })
     : { ok: false, error: "触达报告服务暂不可用。" });
   handle("touch-report-analyze", (payload) => options.touchReport
-    ? options.touchReport.getReport({ taskId: String(payload?.taskId || ""), refreshDb: true, runAi: true })
+    ? options.touchReport.getReport({ taskId: String(payload?.taskId || ""), refreshDb: true, runAi: true, windowDays: payload?.windowDays })
     : { ok: false, error: "触达报告服务暂不可用。" }, true);
   handle("auto-reply-report", async (payload) => {
     if (!options.moduleReports) return { ok: false, error: "自动回复效果报告服务暂不可用。" };
