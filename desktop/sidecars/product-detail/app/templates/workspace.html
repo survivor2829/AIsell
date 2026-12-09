@@ -396,6 +396,85 @@
       margin-top: 6px; font-weight: 500;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
+    .btn-preview-templates-link {
+      margin-top: 10px; width: 100%; padding: 8px 12px; border-radius: 8px;
+      border: 1px dashed var(--color-border); background: #f8fafc;
+      color: var(--color-text-secondary); font-size: var(--t-small); font-weight: 600;
+      cursor: pointer; transition: border-color .15s ease, color .15s ease, background .15s ease;
+    }
+    .btn-preview-templates-link:hover { border-color: var(--color-primary); color: var(--color-primary); background: #fff5f5; }
+    .theme-preview-panel {
+      margin: 0 16px 16px; border: 1px solid var(--color-border); border-radius: 12px;
+      background: #f8fafc; padding: 12px; display: grid; gap: 10px;
+    }
+    .theme-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .theme-preview-meta { min-width: 0; }
+    .theme-preview-meta strong { display: block; font-size: 13px; color: var(--color-text); }
+    .theme-preview-meta span { display: block; font-size: var(--t-tiny); color: var(--color-text-muted); margin-top: 2px; }
+    .theme-preview-zoom-btn {
+      flex: none; padding: 5px 10px; border-radius: 7px; border: 1px solid var(--color-border);
+      background: #fff; color: var(--color-text); font-size: var(--t-tiny); font-weight: 600; cursor: pointer;
+    }
+    .theme-preview-zoom-btn:hover { border-color: var(--color-primary); color: var(--color-primary); }
+    .theme-live-sample {
+      width: 100%; border-radius: var(--theme-radius-card, 12px); overflow: hidden;
+      border: 1px solid rgba(15,23,42,.08); background: #fff; cursor: zoom-in;
+      box-shadow: 0 6px 18px rgba(15,23,42,.06); font-size: 11px; text-align: left;
+    }
+    .theme-live-sample.is-large { cursor: default; font-size: 13px; box-shadow: none; }
+    .theme-sample-hero {
+      padding: 14px 12px; background: var(--theme-gradient-hero); color: var(--theme-text-on-primary, #fff);
+    }
+    .theme-live-sample.is-large .theme-sample-hero { padding: 24px 22px; }
+    .theme-sample-badge {
+      display: inline-block; padding: 2px 8px; border-radius: var(--theme-radius-badge, 999px);
+      background: rgba(255,255,255,.18); font-size: 10px; font-weight: 700; margin-bottom: 6px;
+    }
+    .theme-sample-hero h4 { margin: 0 0 4px; font-size: 14px; font-weight: 800; color: inherit; }
+    .theme-live-sample.is-large .theme-sample-hero h4 { font-size: 20px; margin-bottom: 6px; }
+    .theme-sample-hero p { margin: 0; font-size: 11px; opacity: .9; }
+    .theme-sample-metrics {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+      padding: 10px 12px; background: var(--theme-bg-section, #f5f5f5);
+    }
+    .theme-live-sample.is-large .theme-sample-metrics { padding: 16px 20px; gap: 12px; }
+    .theme-sample-card {
+      padding: 8px; border-radius: calc(var(--theme-radius-card, 12px) * 0.6);
+      background: #fff; border: 1px solid var(--theme-primary-border, rgba(15,23,42,.08));
+    }
+    .theme-sample-card b { display: block; color: var(--theme-tag-text, var(--theme-primary)); font-size: 12px; margin-bottom: 2px; }
+    .theme-sample-card span { color: #475467; font-size: 10px; }
+    .theme-live-sample.is-large .theme-sample-card b { font-size: 15px; }
+    .theme-live-sample.is-large .theme-sample-card span { font-size: 12px; }
+    .theme-sample-dark {
+      padding: 10px 12px; background: var(--theme-gradient-dark, var(--theme-bg-dark)); color: #fff;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .theme-live-sample.is-large .theme-sample-dark { padding: 16px 20px; }
+    .theme-sample-cta {
+      padding: 4px 10px; border-radius: var(--theme-radius-badge, 999px);
+      background: var(--theme-primary); color: var(--theme-text-on-primary, #fff);
+      font-weight: 700; font-size: 10px; white-space: nowrap;
+    }
+    .theme-preview-dialog {
+      margin: auto; border: 0; border-radius: 14px; padding: 0; width: min(560px, 92vw);
+      max-height: 88vh; background: #fff; box-shadow: 0 24px 60px rgba(15,23,42,.28); overflow: hidden;
+    }
+    .theme-preview-dialog::backdrop { background: rgba(15,23,42,.55); backdrop-filter: blur(2px); }
+    .theme-preview-dialog-head, .theme-preview-dialog-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 14px 18px; border-bottom: 1px solid var(--color-border);
+    }
+    .theme-preview-dialog-foot { border-bottom: 0; border-top: 1px solid var(--color-border); justify-content: flex-end; }
+    .theme-preview-dialog-body { padding: 18px; max-height: 66vh; overflow-y: auto; background: #f8fafc; }
+    .module-tab-empty {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; padding: 56px 24px; margin: 20px auto; max-width: 480px;
+      background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 14px;
+    }
+    .module-tab-empty-icon { font-size: 36px; margin-bottom: 10px; }
+    .module-tab-empty strong { font-size: 16px; color: var(--color-text); margin-bottom: 6px; }
+    .module-tab-empty p { margin: 0; font-size: var(--t-note); color: var(--color-text-muted); line-height: 1.65; }
 
     /* ── Right Panel Title ──────────────────────────────────── */
     .panel-right-title {
@@ -688,6 +767,7 @@
       <button class="btn-generate" id="btn_generate_parameter" type="button" onclick="generateParameterSheet()" style="margin-top:14px;">
         一键生成产品参数图
       </button>
+      <button type="button" class="btn-preview-templates-link" onclick="setLayout('balance')">预览 8 套模板效果示例 →</button>
 
       {% if desktop_mode %}
       {% if desktop_capabilities.get('paid_ai_ready') %}
@@ -755,6 +835,14 @@
       <div class="air-example" data-air-example></div>
     </div>
 
+    <!-- Per-product empty state when switching to an ungenerated tab for the active product -->
+    <div id="module_tab_empty_state" class="module-tab-empty" style="display:none;">
+      <div class="module-tab-empty-icon">🧩</div>
+      <strong id="module_tab_empty_title">当前产品尚未生成此模块</strong>
+      <p id="module_tab_empty_desc">切换到新产品时，未生成的模块默认保持空白，避免混入其他产品图。</p>
+      <button type="button" class="btn-generate" id="btn_module_tab_empty_action" style="width:auto; padding:10px 22px; margin-top:14px;">立即生成此模块</button>
+    </div>
+
     <!-- Detail Tab: Preview Wrapper -->
     <div id="preview_wrapper">
       <div id="preview_container"></div>
@@ -779,6 +867,20 @@
       <div id="ai_img_example" hidden><div class="air-example" data-air-example></div></div>
     </div>
     <dialog class="air-example-view" id="air_example_view" aria-label="示例大图"><img alt=""><p></p></dialog>
+    <dialog class="theme-preview-dialog" id="theme_preview_dialog" aria-label="模板效果大图预览">
+      <div class="theme-preview-dialog-head">
+        <div>
+          <strong id="theme_dialog_title">模板效果示例</strong>
+          <div id="theme_dialog_desc" style="font-size:var(--t-tiny); color:var(--color-text-muted);"></div>
+        </div>
+        <button type="button" class="btn btn-ghost" onclick="closeThemePreviewModal()">关闭</button>
+      </div>
+      <div class="theme-preview-dialog-body" id="theme_preview_dialog_body"></div>
+      <div class="theme-preview-dialog-foot">
+        <button type="button" class="btn btn-ghost" onclick="closeThemePreviewModal()">取消</button>
+        <button type="button" class="btn-generate" style="width:auto; padding:8px 18px;" onclick="closeThemePreviewModal()">就用这套模板</button>
+      </div>
+    </dialog>
 
     <!-- Main Image Tab -->
     <div id="main_img_wrapper">
@@ -824,6 +926,16 @@
     <div class="theme-grid" id="theme_grid">
       <!-- populated by loadThemes() -->
     </div>
+    <section class="theme-preview-panel" id="theme_preview_panel" aria-label="所选模板效果示例图">
+      <div class="theme-preview-head">
+        <div class="theme-preview-meta">
+          <strong id="theme_preview_name">经典红</strong>
+          <span id="theme_preview_desc">通用商务风格 · 实时效果示例</span>
+        </div>
+        <button type="button" class="theme-preview-zoom-btn" onclick="openThemePreviewModal()">查看大图</button>
+      </div>
+      <div id="theme_live_sample" role="button" tabindex="0" aria-label="点击放大查看模板效果示例" onclick="openThemePreviewModal()"></div>
+    </section>
 
     <!-- E-commerce Copy Section -->
     <div id="ecom_content">
@@ -958,6 +1070,9 @@
   let mainImageResizeObserver = null;
   let workspaceGenerationInFlight = false;
   let workspaceRenderVersion = 0;
+  let activeDetailProductKey = '';
+  let activeAiProductKey = '';
+  const productWorkspaceSnapshots = new Map();
   const DESKTOP_MODE = {{ desktop_mode|tojson }};
 
   /* e2e 测试钩子 — 让 Playwright 脚本能直接注入 parsed_data 绕过 AI 解析流程 */
@@ -1218,30 +1333,100 @@
     return currentProductType === productType && workspaceRenderVersion === version;
   }
 
-  function clearGeneratedWorkspace() {
-    nextWorkspaceRenderVersion();
+  function normalizeProductKey(title, category = currentProductType) {
+    const cleanTitle = String(title || '').trim().toLowerCase();
+    return cleanTitle ? `${category}::${cleanTitle}` : '';
+  }
+
+  function getCurrentInputProductKey() {
+    const title = document.getElementById('product_title_input')?.value || '';
+    return normalizeProductKey(title, currentProductType);
+  }
+
+  function saveProductSnapshot(key, patch) {
+    if (!key) return;
+    const prev = productWorkspaceSnapshots.get(key) || {};
+    productWorkspaceSnapshots.set(key, { ...prev, ...patch });
+  }
+
+  function clearDetailModuleViews() {
     currentBuildData = null;
     moduleDataMap = {};
     mainImageHtmls = [];
     currentMainImgIndex = 0;
     currentEcomData = null;
     editingModuleId = null;
+    activeDetailProductKey = '';
 
     ['preview_container', 'parameter_container', 'main_img_large', 'main_img_strip']
-      .forEach(id => { document.getElementById(id).innerHTML = ''; });
+      .forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = ''; });
     ['preview_wrapper', 'parameter_wrapper', 'main_img_wrapper',
       'export_bar', 'parameter_export_bar', 'main_img_export_bar']
-      .forEach(id => { document.getElementById(id).style.display = 'none'; });
+      .forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
+    const ecom = document.getElementById('ecom_content');
+    if (ecom) ecom.style.display = 'none';
+    const modal = document.getElementById('edit_modal');
+    if (modal) modal.style.display = 'none';
+    const generationNote = document.getElementById('module_generation_note');
+    if (generationNote) generationNote.dataset.hasModules = 'false';
+    updateHiddenModulesBar();
+  }
+
+  function clearAiModuleView() {
+    if (aiRefineBusy) return;
+    activeAiProductKey = '';
+    const results = document.getElementById('ai_img_results');
+    if (results) results.innerHTML = '';
+    syncAiExample();
+  }
+
+  function applyDetailSnapshot(snap) {
+    if (!snap || !Array.isArray(snap.modules)) return;
+    renderModules(snap.modules);
+    renderParameterSheet(snap.modules);
+    currentBuildData = {
+      parsed: snap.parsed || {},
+      productType: snap.productType || currentProductType,
+      themeId: snap.themeId || currentThemeId,
+      modules: snap.modules,
+    };
+    activeDetailProductKey = snap.productKey || normalizeProductKey(snap.parsed?.product_title || '', currentProductType);
+    if (snap.themeId) applyTheme(snap.themeId);
+    if (snap.parsed && Object.keys(snap.parsed).length) populateEcomData(snap.parsed);
+    renderMainImages(extractMainBlocksFromModules(snap.modules));
+  }
+
+  function syncOtherModulesForProduct(targetKey, sourceModule) {
+    if (!targetKey) return;
+    if (sourceModule === 'detail' && activeAiProductKey !== targetKey && !aiRefineBusy) {
+      const snap = productWorkspaceSnapshots.get(targetKey);
+      if (snap?.ai?.result) {
+        activeAiProductKey = targetKey;
+        renderAiRefineResult(snap.ai.result, { restored: true, skipSync: true });
+      } else {
+        clearAiModuleView();
+      }
+    } else if (sourceModule === 'ai' && activeDetailProductKey !== targetKey) {
+      const snap = productWorkspaceSnapshots.get(targetKey);
+      if (snap?.detail) {
+        applyDetailSnapshot(snap.detail);
+      } else {
+        clearDetailModuleViews();
+      }
+    }
+  }
+
+  function clearGeneratedWorkspace() {
+    nextWorkspaceRenderVersion();
+    clearDetailModuleViews();
+    clearAiModuleView();
     document.getElementById('center_tabs').classList.remove('visible');
     document.querySelectorAll('.center-tab').forEach(tab => {
       tab.classList.toggle('active', tab.dataset.tab === 'detail');
     });
+    const tabEmpty = document.getElementById('module_tab_empty_state');
+    if (tabEmpty) tabEmpty.style.display = 'none';
     document.getElementById('empty_state').style.display = 'flex';
-    document.getElementById('ecom_content').style.display = 'none';
-    document.getElementById('edit_modal').style.display = 'none';
-    const generationNote = document.getElementById('module_generation_note');
-    if (generationNote) generationNote.dataset.hasModules = 'false';
-    updateHiddenModulesBar();
   }
 
   /* ── Category Selection ─────────────────────────────────────── */
@@ -1358,6 +1543,63 @@
     `).join('');
   }
 
+  function renderThemeSampleMarkup(theme, large = false) {
+    const varsStyle = Object.entries(theme.vars || {}).map(([k, v]) => `${k}:${v}`).join(';');
+    return `<div class="theme-live-sample${large ? ' is-large' : ''}" style="${escapeHtml(varsStyle)}">
+      <div class="theme-sample-hero">
+        <span class="theme-sample-badge">${escapeHtml(theme.name)} · 首屏效果</span>
+        <h4>商用清洁主机旗舰版</h4>
+        <p>${escapeHtml(theme.description || '高清详情长图排版示例')} · 主打性能一目了然</p>
+      </div>
+      <div class="theme-sample-metrics">
+        <div class="theme-sample-card"><b>2200㎡/h</b><span>清洁效率提升</span></div>
+        <div class="theme-sample-card"><b>IPX5</b><span>整机防水防护</span></div>
+        <div class="theme-sample-card"><b>4.5h</b><span>长续航作业</span></div>
+        <div class="theme-sample-card"><b>75dB</b><span>低噪静音运行</span></div>
+      </div>
+      <div class="theme-sample-dark">
+        <div>
+          <strong style="font-size:${large ? '13px' : '11px'};">核心卖点与参数对比模块</strong>
+          <div style="font-size:${large ? '11px' : '10px'};opacity:.78;">无需消耗算力 · 点击即看整套视觉效果</div>
+        </div>
+        <span class="theme-sample-cta">立即咨询</span>
+      </div>
+    </div>`;
+  }
+
+  function renderThemePreview(theme) {
+    if (!theme) return;
+    const nameEl = document.getElementById('theme_preview_name');
+    const descEl = document.getElementById('theme_preview_desc');
+    const sampleEl = document.getElementById('theme_live_sample');
+    if (nameEl) nameEl.textContent = `${theme.name}（示例预览）`;
+    if (descEl) descEl.textContent = `${theme.description || '默认详情页风格'} · 零成本即时预览`;
+    if (sampleEl) sampleEl.innerHTML = renderThemeSampleMarkup(theme, false);
+  }
+
+  function openThemePreviewModal() {
+    const dialog = document.getElementById('theme_preview_dialog');
+    const theme = allThemes.find(t => t.id === currentThemeId) || allThemes[0];
+    if (!dialog || !theme) return;
+    const titleEl = document.getElementById('theme_dialog_title');
+    const descEl = document.getElementById('theme_dialog_desc');
+    const bodyEl = document.getElementById('theme_preview_dialog_body');
+    if (titleEl) titleEl.textContent = `${theme.name} — 模板整页风格示例`;
+    if (descEl) descEl.textContent = theme.description || '';
+    if (bodyEl) bodyEl.innerHTML = renderThemeSampleMarkup(theme, true);
+    if (!dialog.open) {
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', 'open');
+    }
+  }
+
+  function closeThemePreviewModal() {
+    const dialog = document.getElementById('theme_preview_dialog');
+    if (!dialog) return;
+    if (typeof dialog.close === 'function') dialog.close();
+    else dialog.removeAttribute('open');
+  }
+
   function applyTheme(themeId) {
     const theme = allThemes.find(t => t.id === themeId);
     if (!theme) return;
@@ -1373,6 +1615,7 @@
     document.querySelectorAll('.theme-card').forEach(card => {
       card.classList.toggle('selected', card.dataset.themeId === themeId);
     });
+    renderThemePreview(theme);
   }
 
   function fitPreviewToPanel() {
@@ -1532,7 +1775,19 @@
 
       renderModules(preview.modules);
       const hasParameterSheet = renderParameterSheet(preview.modules);
+      const detailKey = normalizeProductKey(productTitle, renderProductType);
+      activeDetailProductKey = detailKey;
       currentBuildData = { parsed, productType: renderProductType, themeId: currentThemeId, modules: preview.modules };
+      saveProductSnapshot(detailKey, {
+        detail: {
+          productKey: detailKey,
+          parsed,
+          productType: renderProductType,
+          themeId: currentThemeId,
+          modules: preview.modules,
+        },
+      });
+      syncOtherModulesForProduct(detailKey, 'detail');
 
       document.getElementById('empty_state').style.display = 'none';
       document.getElementById('preview_wrapper').style.display = 'block';
@@ -2059,16 +2314,41 @@
 
   function switchCenterTab(tab) {
     document.querySelectorAll('.center-tab').forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
-    document.getElementById('preview_wrapper').style.display = tab === 'detail' ? 'block' : 'none';
-    document.getElementById('export_bar').style.display = tab === 'detail' ? 'flex' : 'none';
-    document.getElementById('main_img_wrapper').style.display = tab === 'main_img' ? 'block' : 'none';
-    document.getElementById('main_img_export_bar').style.display = tab === 'main_img' ? 'flex' : 'none';
+    const emptyEl = document.getElementById('empty_state');
+    const emptyVisible = emptyEl && emptyEl.style.display === 'flex';
+    const tabEmpty = document.getElementById('module_tab_empty_state');
+    const detailMissing = ['detail', 'main_img', 'parameter'].includes(tab) && !currentBuildData && !emptyVisible;
+
+    document.getElementById('preview_wrapper').style.display = tab === 'detail' && !detailMissing ? 'block' : 'none';
+    document.getElementById('export_bar').style.display = tab === 'detail' && !detailMissing ? 'flex' : 'none';
+    document.getElementById('main_img_wrapper').style.display = tab === 'main_img' && !detailMissing ? 'block' : 'none';
+    document.getElementById('main_img_export_bar').style.display = tab === 'main_img' && !detailMissing ? 'flex' : 'none';
     document.getElementById('ai_img_wrapper').style.display = tab === 'ai_img' ? 'block' : 'none';
-    document.getElementById('parameter_wrapper').style.display = tab === 'parameter' ? 'block' : 'none';
-    document.getElementById('parameter_export_bar').style.display = tab === 'parameter' ? 'flex' : 'none';
+    document.getElementById('parameter_wrapper').style.display = tab === 'parameter' && !detailMissing ? 'block' : 'none';
+    document.getElementById('parameter_export_bar').style.display = tab === 'parameter' && !detailMissing ? 'flex' : 'none';
+
+    if (tabEmpty) {
+      if (detailMissing) {
+        const title = (document.getElementById('product_title_input')?.value || '').trim();
+        const labelMap = { detail: '一键生成版', main_img: '模块主图', parameter: '产品参数图' };
+        const tEl = document.getElementById('module_tab_empty_title');
+        const dEl = document.getElementById('module_tab_empty_desc');
+        const btn = document.getElementById('btn_module_tab_empty_action');
+        if (tEl) tEl.textContent = `${title ? `「${title}」` : '当前产品'}尚未生成${labelMap[tab] || '此模块'}`;
+        if (dEl) dEl.textContent = '为避免混入其他产品图，未生成的模块保持空白。点击下方按钮可直接生成当前产品。';
+        if (btn) btn.onclick = () => {
+          if (tab === 'parameter') void generateParameterSheet();
+          else void generatePreview({ targetTab: tab === 'main_img' ? 'main_img' : 'detail' });
+        };
+        tabEmpty.style.display = 'flex';
+      } else {
+        tabEmpty.style.display = 'none';
+      }
+    }
+
     updateHiddenModulesBar();
     const generationNote = document.getElementById('module_generation_note');
-    generationNote?.classList.toggle('visible', tab === 'detail' && generationNote.dataset.hasModules === 'true');
+    generationNote?.classList.toggle('visible', !detailMissing && tab === 'detail' && generationNote.dataset.hasModules === 'true');
     if (tab === 'detail') queuePreviewFit();
     if (tab === 'parameter') queueParameterFit();
     if (tab === 'main_img') queueMainImageFit();
@@ -2430,6 +2710,17 @@
         source_task_id: result.task_id, block_index: Number(button.dataset.aiSingleRedo),
       }}));
     });
+    const aiTitle = result.product_title || document.getElementById('product_title_input')?.value || '';
+    const aiCategory = result.product_category || currentProductType;
+    const aiKey = normalizeProductKey(aiTitle, aiCategory);
+    if (aiKey) {
+      activeAiProductKey = aiKey;
+      saveProductSnapshot(aiKey, { ai: { result } });
+      if (!options.skipSync && (!options.restored || options.historyItem)) {
+        document.getElementById('center_tabs')?.classList.add('visible');
+        syncOtherModulesForProduct(aiKey, 'ai');
+      }
+    }
   }
 
   /* ── 我做过的详情图：重新打开、重新下载（不重新生成、不收费） ───────────────── */
@@ -2874,6 +3165,12 @@
     const ui = prepareAiRefineWorkspace(
       taskRecord ? '正在接着上次继续，不会重复扣费…' : '提交中…'
     );
+    if (!taskRecord && !reroll) {
+      const targetKey = normalizeProductKey(productTitle, currentProductType);
+      document.getElementById('center_tabs')?.classList.add('visible');
+      if (targetKey) syncOtherModulesForProduct(targetKey, 'ai');
+      else clearDetailModuleViews();
+    }
 
     try {
       if (!taskRecord) {
