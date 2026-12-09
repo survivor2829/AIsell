@@ -1117,8 +1117,27 @@ async function main() {
   };
   const cleanupOnSuccess = process.argv.includes("--cleanup-on-success");
 
+  const aiDataDir = path.join(dataDir, "ai-direct-isolated");
+  const aiResultPath = path.join(aiDataDir, "static", "e2e", "ai-result.png");
+  fs.mkdirSync(path.dirname(aiResultPath), { recursive: true });
+  fs.copyFileSync(fixturePath, aiResultPath);
+
   let server = null;
-  try {
+  let aiServer = null;
+  async function stopBestEffort(instance) {
+    if (!instance) return;
+    try {
+      await stopSidecar(instance);
+    } catch (stopError) {
+      if (instance.child.exitCode === null && instance.child.signalCode === null) {
+        instance.child.kill();
+      }
+      console.error(
+        `best-effort sidecar shutdown failed: ${stopError.message}`
+      );
+    }
+  }
+  async function runProduceAndRestore() {
     server = await startSidecar({
       dataDir,
       bootstrapToken: createToken(),
@@ -1165,39 +1184,38 @@ async function main() {
     });
     await stopSidecar(server);
     server = null;
-    const aiResultPath = path.join(dataDir, "static", "e2e", "ai-result.png");
-    fs.mkdirSync(path.dirname(aiResultPath), { recursive: true });
-    fs.copyFileSync(fixturePath, aiResultPath);
-    server = await startSidecar({
-      dataDir,
+  }
+  async function runAiDirect() {
+    aiServer = await startSidecar({
+      dataDir: aiDataDir,
       bootstrapToken: createToken(),
       controlToken: createToken(),
       paidAiConfigured: true
     });
-    await verifyHealth(server);
+    await verifyHealth(aiServer);
     assert.equal(
-      server.ready.capabilities.paid_ai_ready,
+      aiServer.ready.capabilities.paid_ai_ready,
       true,
       "AI direct phase must expose the configured paid control"
     );
     evidence.third_ready = {
-      version: server.ready.version,
-      capabilities: server.ready.capabilities
+      version: aiServer.ready.version,
+      capabilities: aiServer.ready.capabilities
     };
     evidence.phases.ai_direct = await runBrowserPhase({
       phase: "ai_direct",
-      origin: server.origin,
-      host_url: createEmbedHost({ dataDir, bootstrapUrl: server.bootstrapUrl, phase: "ai-direct" }),
+      origin: aiServer.origin,
+      host_url: createEmbedHost({ dataDir: aiDataDir, bootstrapUrl: aiServer.bootstrapUrl, phase: "ai-direct" }),
       viewport: { width: 1440, height: 900 },
       expected_frame_width: 1090,
       expected_layout: "edit",
       fixture_path: fixturePath,
       ai_download_path: aiDownloadPath
     });
-    await stopSidecar(server);
-    server = null;
+    await stopSidecar(aiServer);
+    aiServer = null;
     const ledgerPath = path.join(
-      dataDir,
+      aiDataDir,
       "database",
       "desktop-ai-refine-ledger.json"
     );
@@ -1207,6 +1225,9 @@ async function main() {
       "browser interception must prevent the paid AI ledger from being created"
     );
     evidence.ai_refine_ledger_created = false;
+  }
+  try {
+    await Promise.all([runProduceAndRestore(), runAiDirect()]);
 
     evidence.ok = true;
     evidence.png = {
@@ -1247,18 +1268,7 @@ async function main() {
       `${evidence.error}\nData and diagnostics kept at ${dataDir}`
     );
   } finally {
-    if (server) {
-      try {
-        await stopSidecar(server);
-      } catch (stopError) {
-        if (server.child.exitCode === null && server.child.signalCode === null) {
-          server.child.kill();
-        }
-        console.error(
-          `best-effort sidecar shutdown failed: ${stopError.message}`
-        );
-      }
-    }
+    await Promise.all([stopBestEffort(server), stopBestEffort(aiServer)]);
   }
 }
 

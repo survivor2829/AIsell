@@ -1,14 +1,22 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { spawnSync: nativeSpawnSync } = require("node:child_process");
+const { runPowerShellSpawnShim, stopPowerShellTestHost } = require("./powershell_test_runner.cjs");
 const { FAILURE_EVIDENCE_SCRIPT } = require("./failure-evidence.cjs");
 // Extracted function replays need the same diagnostic helper as the real runner.
 // Evidence collection is disabled here; these fixtures never capture WeChat.
-function spawnSync(command, args, options) {
-  const source = Buffer.from(options.input, 'base64').toString('utf8');
-  return nativeSpawnSync(command, args, { ...options,
-    env: { ...process.env, ...options.env, XIAOXI_FAILURE_DIR: '' },
-    input: Buffer.from(FAILURE_EVIDENCE_SCRIPT + '\n' + source, 'utf8').toString('base64') });
+function spawnSync(command, args, options = {}) {
+  const cmdIdx = Array.isArray(args) ? args.indexOf("-Command") : -1;
+  const cmdText = cmdIdx >= 0 ? String(args[cmdIdx + 1] || "") : "";
+  if (typeof options?.input === "string" && cmdText.includes("FromBase64String([Console]::In.ReadToEnd())")) {
+    const source = Buffer.from(options.input, "base64").toString("utf8");
+    const prefixed = cmdText.includes("Language.Parser]::ParseInput") ? source : `${FAILURE_EVIDENCE_SCRIPT}\n${source}`;
+    return runPowerShellSpawnShim(command, args, {
+      ...options,
+      env: { ...process.env, ...options.env, XIAOXI_FAILURE_DIR: "" },
+      input: Buffer.from(prefixed, "utf8").toString("base64")
+    });
+  }
+  return runPowerShellSpawnShim(command, args, options);
 }
 const fs = require("node:fs");
 const os = require("node:os");
@@ -26,6 +34,7 @@ const {
 } = require("./moments_surface_evidence.dev.cjs");
 const { MOMENTS_VISUAL_READONLY_POWERSHELL } = require("./moments_visual_probe.dev.cjs");
 
+async function main() {
 assert.deepEqual(MOMENTS_PUBLISH_CAMERA_PROFILE, {
   name: "wechat_moments_render_pane_camera_glyph",
   standaloneLogicalRight: 24,
@@ -53,7 +62,7 @@ const parsePowerShell = [
   "[void][System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)",
   "if($errors.Count){$errors | ForEach-Object {$_.ToString()}; exit 1}"
 ].join(";");
-const parsedPublish = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", parsePowerShell], {
+const parsedPublish = await spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", parsePowerShell], {
   input: Buffer.from(MOMENTS_PUBLISH_POWERSHELL, "utf8").toString("base64"),
   encoding: "utf8"
 });
@@ -103,7 +112,7 @@ assert.match(topLevelCatchSource, /exceptionCategory = \(\[string\]\$_\.Category
 assert.match(topLevelCatchSource, /exceptionType =/u);
 assert.match(topLevelCatchSource, /if \(\$env:XIAOXI_INTERNAL_DIAGNOSTICS -eq "1"\) \{[\s\S]*raw_exception/u,
   "raw exception details must require the internal diagnostic profile");
-const topLevelCatchProbe = spawnSync("powershell.exe", [
+const topLevelCatchProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-STA",
   "-NonInteractive",
@@ -246,7 +255,7 @@ try {
   if ($owner -ne [IntPtr]::Zero) { [void][PublishDialogFixture]::DestroyWindow($owner) }
 }
 `;
-const fileDialogProbe = spawnSync("powershell.exe", [
+const fileDialogProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-STA",
   "-NonInteractive",
@@ -276,7 +285,7 @@ const unsupportedFileDialogProbeProgram = fileDialogProbeProgram.replace(
   '0, "#32770", "另存为", $visiblePopup,'
 );
 assert.notEqual(unsupportedFileDialogProbeProgram, fileDialogProbeProgram);
-const unsupportedFileDialogProbe = spawnSync("powershell.exe", [
+const unsupportedFileDialogProbe = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-STA",
   "-NonInteractive",
@@ -383,7 +392,7 @@ const composerWaitFunction = composerWindowSource.match(
   /function Wait-PublishComposerWindowLock\([^\n]+\) \{[\s\S]*?\n\}/u
 )?.[0] ?? "";
 assert.ok(composerWaitFunction, "the bounded composer wait helper must be extractable");
-const composerWaitHarness = spawnSync("powershell.exe", [
+const composerWaitHarness = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -418,7 +427,7 @@ assert.deepEqual(JSON.parse(composerWaitHarness.stdout.trim()), {
   settledCalls: 3,
   settledOk: true
 });
-const overlayClosureHarness = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+const overlayClosureHarness = await spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
   "$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()));Invoke-Expression $s"], {
   input: Buffer.from(`
 ${MOMENTS_PUBLISH_POWERSHELL.slice(MOMENTS_PUBLISH_POWERSHELL.indexOf("function Test-PublishComposerAbsent"), MOMENTS_PUBLISH_POWERSHELL.indexOf("function Find-PublishButton"))}
@@ -512,7 +521,7 @@ const exactContentSource = MOMENTS_PUBLISH_POWERSHELL.slice(
   MOMENTS_PUBLISH_POWERSHELL.indexOf("function Test-PublishExactContent"),
   MOMENTS_PUBLISH_POWERSHELL.indexOf("function Get-PublishClipboardUnicodeSnapshot")
 );
-const exactContentHarness = spawnSync("powershell.exe", [
+const exactContentHarness = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -546,7 +555,7 @@ const clipboardWaitSource = MOMENTS_PUBLISH_POWERSHELL.slice(
   MOMENTS_PUBLISH_POWERSHELL.indexOf("function Wait-PublishClipboardSelection"),
   MOMENTS_PUBLISH_POWERSHELL.indexOf("function Get-PublishSelectedContent")
 );
-const clipboardWaitHarness = spawnSync("powershell.exe", [
+const clipboardWaitHarness = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -711,7 +720,7 @@ $withPopout = Find-PublishVisualCameraTarget $popoutFrame $integratedLock $pane
   withPopout = $withPopout
 } | ConvertTo-Json -Compress -Depth 6
 `;
-const cameraVisualHarness = spawnSync("powershell.exe", [
+const cameraVisualHarness = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-STA",
   "-NonInteractive",
@@ -808,7 +817,7 @@ const publishNormalizeSource = MOMENTS_PUBLISH_POWERSHELL.slice(
   MOMENTS_PUBLISH_POWERSHELL.indexOf("function Normalize-PublishText"),
   MOMENTS_PUBLISH_POWERSHELL.indexOf("function Normalize-PublishExactContent")
 );
-const publishButtonObservationHarness = spawnSync("powershell.exe", [
+const publishButtonObservationHarness = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-STA",
   "-NonInteractive",
@@ -879,7 +888,7 @@ const publishVisualHelperSource = MOMENTS_PUBLISH_POWERSHELL.slice(
   MOMENTS_PUBLISH_POWERSHELL.indexOf("function Get-PublishVisualButtonCandidates"),
   MOMENTS_PUBLISH_POWERSHELL.indexOf("function Get-PublishFullObservation")
 );
-const publishVisualHarness = spawnSync("powershell.exe", [
+const publishVisualHarness = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-STA",
   "-NonInteractive",
@@ -990,7 +999,7 @@ const normalizePublishTextSource = MOMENTS_PUBLISH_POWERSHELL.slice(
   MOMENTS_PUBLISH_POWERSHELL.indexOf("function Normalize-PublishText"),
   MOMENTS_PUBLISH_POWERSHELL.indexOf("function Normalize-PublishExactContent")
 );
-const publishButtonHarness = spawnSync("powershell.exe", [
+const publishButtonHarness = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -1150,7 +1159,7 @@ const buttonReboundSource = MOMENTS_PUBLISH_POWERSHELL.slice(
   MOMENTS_PUBLISH_POWERSHELL.indexOf("function Write-PublishMarker")
 );
 assert.match(buttonReboundSource, /\$expectedContainsCurrent[\s\S]*\$currentContainsExpected[\s\S]*return \$expectedContainsCurrent -and \$currentContainsExpected/u);
-const buttonReboundHarness = spawnSync("powershell.exe", [
+const buttonReboundHarness = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -1313,7 +1322,7 @@ assert.doesNotMatch(flowSource, /Test-PublishClientAccepted \$after/u,
   "composer closure and a feed repaint alone must never become a terminal publish receipt");
 assert.match(flowSource, /status = "outcome_unknown"[\s\S]*reason = "moments_publish_outcome_unknown"/u);
 
-const publishVerificationHarness = spawnSync("powershell.exe", [
+const publishVerificationHarness = await spawnSync("powershell.exe", [
   "-NoProfile",
   "-NonInteractive",
   "-Command",
@@ -1554,9 +1563,16 @@ async function runInjectedChecks() {
   }
 }
 
-runInjectedChecks()
-  .then(() => console.log("moments publish driver self-check passed"))
+  await runInjectedChecks();
+}
+
+main()
+  .then(() => {
+    stopPowerShellTestHost();
+    console.log("moments publish driver self-check passed");
+  })
   .catch((error) => {
+    stopPowerShellTestHost();
     console.error(error);
     process.exitCode = 1;
   });

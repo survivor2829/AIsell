@@ -1,13 +1,24 @@
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { spawnSync: nativeSpawnSync } = require("node:child_process");
+const {
+  runPowerShellFixture,
+  runPowerShellSpawnShim,
+  stopPowerShellTestHost
+} = require("./powershell_test_runner.cjs");
+function spawnSync(command, args, options) {
+  return runPowerShellSpawnShim(command, args, options);
+}
 // Replays of the search script are longer than a command line may be (Windows' limit is 32767
-// characters): they run from a temporary file, UTF-8 with a BOM for Windows PowerShell.
-function runReplayFile(source, options) {
+// characters): warm host receives full scripts over stdin with no temp file needed.
+function runReplayFile(source, options = {}) {
+  return runPowerShellFixture(source, { env: options.env, timeoutMs: options.timeout || 120_000 });
+}
+function runReplayFileSync(source, options) {
   const fsModule = require("node:fs"), osModule = require("node:os"), pathModule = require("node:path");
   const dir = fsModule.mkdtempSync(pathModule.join(osModule.tmpdir(), "xiaoxi-search-replay-"));
   const file = pathModule.join(dir, "replay.ps1");
   fsModule.writeFileSync(file, "\uFEFF" + source, "utf8");
-  try { return spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], options); }
+  try { return nativeSpawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], options); }
   finally { fsModule.rmSync(dir, { recursive: true, force: true }); }
 }
 const { openWechatSearchResult, openWechatSearchResultAsync, discardSearchCapture, runPowerShell } = require("./wechat_window_driver.cjs");
@@ -166,7 +177,7 @@ async function checkWrongConversationTitleGate() {
   let titleLoop = observationScript.slice(observationScript.indexOf("function Get-ObservedElementText"), observationScript.indexOf('$titleToken = ""'));
   titleLoop = titleLoop.replace("[System.Windows.Automation.AutomationElement]$element", "$element")
     .replace("[System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition", "1, 2");
-  function replayProductionObservation(expectedName, elements) {
+  async function replayProductionObservation(expectedName, elements) {
     const fixture = Buffer.from(JSON.stringify({ expected: expectedName, elements }), "utf8").toString("base64");
     const replay = `$ErrorActionPreference='Stop'\n$OutputEncoding=[Console]::OutputEncoding=[Text.Encoding]::UTF8\nAdd-Type -AssemblyName UIAutomationClient\n`
       + `$fixture=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${fixture}')))\n`
@@ -175,21 +186,21 @@ async function checkWrongConversationTitleGate() {
       + `$all=[pscustomobject]@{Count=$script:items.Count}; $all | Add-Member ScriptMethod Item { param($i) return $script:items[$i] }\n`
       + `$root=[pscustomobject]@{}; $root | Add-Member ScriptMethod FindAll { param($a,$b) return $all }\n`
       + titleLoop + `\n@{titleVisible=$titleVisible} | ConvertTo-Json -Compress`;
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    const result = await spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
       Buffer.from(replay, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true, timeout: 10000 });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     return JSON.parse(result.stdout.trim().replace(/^\uFEFF/u, "")).titleVisible;
   }
   const header = (name) => ({ name, left: 400, top: 60 });
-  assert.equal(replayProductionObservation(expected, [header(expected)]), true, "the send-path observer must accept the exact header");
-  assert.equal(replayProductionObservation("Abc", [header("abc")]), false,
+  assert.equal(await replayProductionObservation(expected, [header(expected)]), true, "the send-path observer must accept the exact header");
+  assert.equal(await replayProductionObservation("Abc", [header("abc")]), false,
     "the send-path observer must reject a Latin title with different letter case");
   const wrongHeaders = [
     [header(opened)],
     [header(opened), { name: expected, left: 120, top: 80 }],
     [header(opened), { name: expected, left: 500, top: 300 }]
   ];
-  for (const elements of wrongHeaders) assert.equal(replayProductionObservation(expected, elements), false,
+  for (const elements of wrongHeaders) assert.equal(await replayProductionObservation(expected, elements), false,
     "a longer active title must be rejected even when the session list or chat body contains the expected name");
   const mismatchedTitle = { ok: false, reason: "atomic_conversation_changed", title: "" };
   try {
@@ -235,7 +246,7 @@ async function checkWrongConversationTitleGate() {
         if (command === "send") return require("./state_machine.cjs").send(root, { dryRun: true, message: "test" });
         throw new Error(`unexpected step ${command}`);
       },
-      sessionDriver: async (name) => replayProductionObservation(name, activeElements)
+      sessionDriver: async (name) => (await replayProductionObservation(name, activeElements))
         ? { ok: true, title: name, pid: 81, hWnd: "91", processName: "Weixin",
           accountVerified: true, accountId: "account", conversationToken: "conversation:v2:81:91:title:fixture",
           verificationMode: "conversation_title" }
@@ -378,6 +389,7 @@ async function checkWrongConversationTitleGate() {
 
 // Replay the generated PowerShell OCR processing, not preclassified resolver fixtures.
 // No window lookup, screenshot, keyboard input, or real click runs in this check.
+async function runWin32SearchObservationReplays() {
 if (process.platform === "win32") {
   const fs = require('node:fs');
   const Module = require('node:module');
@@ -390,7 +402,7 @@ if (process.platform === "win32") {
   // The OCR read after a UIA miss (WeChat 4.2 has no UIA title; 2026-11-15): wired to the
   // shared header check, used only while WeChat stays in front, never on 已停用 rows.
   const ocrBlock = titleScript.slice(titleScript.indexOf('$titleMode = '), titleScript.indexOf('if ($unavailable -ne $null)'));
-  const ocrReplay = (foreground, ocrSays, unavailable = '$null', { uiaTitles = 0, strict = false } = {}) => {
+  const ocrReplay = async (foreground, ocrSays, unavailable = '$null', { uiaTitles = 0, strict = false } = {}) => {
     const script = `$OutputEncoding=[Console]::OutputEncoding=[Text.Encoding]::UTF8\n`
       + `Add-Type 'public static class Win32WechatConversationTitle { public static System.IntPtr Fg; public static System.IntPtr GetForegroundWindow() { return Fg; } }'\n`
       + `[Win32WechatConversationTitle]::Fg=[IntPtr]${foreground ? 5 : 6}; $script:calls=0; $script:cut=@()\n`
@@ -399,25 +411,25 @@ if (process.platform === "win32") {
       + `$titleSummaries=[Collections.Generic.List[object]]::new(); for ($t=0; $t -lt ${uiaTitles}; $t++) { $titleSummaries.Add(@{length=2}) }\n`
       + `$found=$null; $unavailable=${unavailable}; $expected='甲乙'; $titleDpi=120; $matched=@{hWnd=[IntPtr]5}; $windowRect=@{Left=10;Top=0;Right=910;Bottom=700}\n`
       + ocrBlock + '\n@{found=$found; mode=$titleMode; calls=$script:calls; cut=@($script:cut)} | ConvertTo-Json -Compress';
-    const run = spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
+    const run = await spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
       {encoding:'utf8',windowsHide:true,timeout:15000});
     assert.equal(run.status,0,run.stderr);
     return JSON.parse(run.stdout.trim().replace(/^﻿/u,''));
   };
-  assert.deepEqual(ocrReplay(true, true), { found: '甲乙', mode: 'ocr_header', calls: 1, cut: [true] });
-  const ocrMiss = ocrReplay(true, false);
+  assert.deepEqual(await ocrReplay(true, true), { found: '甲乙', mode: 'ocr_header', calls: 1, cut: [true] });
+  const ocrMiss = await ocrReplay(true, false);
   assert.equal(ocrMiss.found, null, 'an unread title never opens the gate');
   assert.equal(ocrMiss.calls, 2, 'a late title gets one more read');
-  assert.equal(ocrReplay(false, true).found, null, 'WeChat lost the foreground: no OCR verdict');
-  assert.equal(ocrReplay(true, true, "'已停用的微信用户'").calls, 0, 'a disabled contact is never re-read as the customer');
-  assert.equal(ocrReplay(true, true, '$null', { uiaTitles: 1 }).calls, 0,
+  assert.equal((await ocrReplay(false, true)).found, null, 'WeChat lost the foreground: no OCR verdict');
+  assert.equal((await ocrReplay(true, true, "'已停用的微信用户'")).calls, 0, 'a disabled contact is never re-read as the customer');
+  assert.equal((await ocrReplay(true, true, '$null', { uiaTitles: 1 })).calls, 0,
     'a UIA title that is not the customer (even by punctuation) is a different chat, never re-read by OCR');
-  assert.deepEqual(ocrReplay(true, true, '$null', { strict: true }).cut, [false], 'a near-ID open accepts no cut title');
+  assert.deepEqual((await ocrReplay(true, true, '$null', { strict: true })).cut, [false], 'a near-ID open accepts no cut title');
   const replay = `$OutputEncoding=[Console]::OutputEncoding=[Text.Encoding]::UTF8\n$expected='甲，乙'; $windowRect=@{Left=0;Top=0}; $titleDpi=96; `
     + `$script:items=@([pscustomobject]@{Current=@{Name='甲, 乙';BoundingRectangle=@{Left=300;Top=50};ControlType=@{ProgrammaticName='ControlType.Text'}}}); `
     + `$all=[pscustomobject]@{Count=1}; $all | Add-Member ScriptMethod Item {param($i) return $script:items[$i]}\n`
     + titleLoop + '\n@{found=$found; titles=@($titleSummaries.ToArray())} | ConvertTo-Json -Compress -Depth 6';
-  const titleReplay = spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(replay,'utf16le').toString('base64')],
+  const titleReplay = await spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(replay,'utf16le').toString('base64')],
     {encoding:'utf8',windowsHide:true,timeout:10000});
   assert.equal(titleReplay.status,0,titleReplay.stderr);
   const titleEvidence = JSON.parse(titleReplay.stdout.trim().replace(/^\uFEFF/u,''));
@@ -473,7 +485,7 @@ ${script.slice(start, end)}
   cropBounds=@{ left=58; top=72; right=430; bottom=490 }
 } } | ConvertTo-Json -Compress -Depth 6
 `;
-        const replayed = runReplayFile(replay, { encoding: "utf8", windowsHide: true, timeout: 10000 });
+        const replayed = runReplayFileSync(replay, { encoding: "utf8", windowsHide: true, timeout: 10000 });
         assert.equal(replayed.status, 0, replayed.stderr || replayed.error?.message);
         const observation = JSON.parse(replayed.stdout.trim().replace(/^\uFEFF/u, ""));
         assert.equal(observation.compactQuery, "sams_01", "normalization must preserve the letter s");
@@ -530,7 +542,7 @@ ${script.slice(start, end)}
       + `function Find-SearchPopup { $script:searchPopupCandidateCount=${found ? 1 : 0}; ${found
         ? "return @{left=300;top=200;right=700;bottom=550;dpi=120}" : "return $null"} }\n`
       + `if ($true) { if ($uiaCandidates.Count -eq 0) { try {\n${replayBody}\n}\n`;
-    const replayed = runReplayFile(replay, { encoding: "utf8", windowsHide: true, timeout: 15000 });
+    const replayed = await runReplayFile(replay, { encoding: "utf8", windowsHide: true, timeout: 15000 });
     assert.equal(replayed.status, 0, replayed.stderr || replayed.error?.message);
     const observation = JSON.parse(replayed.stdout.trim().replace(/^\uFEFF/u, "")).searchResultObservation;
     assert.equal(observation.captureSource, found ? "popup" : "formula_crop");
@@ -660,7 +672,7 @@ ${script.slice(start, end)}
   missingWindow = Test-SearchResultClickTarget 0 11 11
 } | ConvertTo-Json -Compress
 `;
-  const clickGuardResult = spawnSync("powershell.exe", [
+  const clickGuardResult = await spawnSync("powershell.exe", [
     "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(clickGuardReplay, "utf16le").toString("base64")
   ], { encoding: "utf8", windowsHide: true, timeout: 10000 });
   assert.equal(clickGuardResult.status, 0, clickGuardResult.stderr || clickGuardResult.error?.message);
@@ -775,7 +787,7 @@ $shadowChoice=Find-SearchPopup; $shadowCount=$script:searchPopupCandidateCount
   mainDpi=[int][Win32WechatWindowSearch]::GetDpiForWindow($main); lowDpi=[int]$lowDpi.dpi;
   nativeDpi=[int][Win32WechatWindowSearch]::GetDpiForWindow($valid); edges=$edgeCounts } | ConvertTo-Json -Compress -Depth 5
 `;
-  const popupResult = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+  const popupResult = await spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
     Buffer.from(popupReplay, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true, timeout: 10000 });
   assert.equal(popupResult.status, 0, popupResult.stderr || popupResult.error?.message);
   const popupChecks = JSON.parse(popupResult.stdout.trim().replace(/^\uFEFF/u, ""));
@@ -802,21 +814,17 @@ $shadowChoice=Find-SearchPopup; $shadowCount=$script:searchPopupCandidateCount
 } else {
   console.log("search observation PowerShell replay skipped: Windows required");
 }
-let observationFinished = false;
-checkWrongConversationTitleGate().then(async () => {
-  console.log("search title send gate passed: longer title sends=0, exact title sends=1");
-  const chain = spawnSync(process.execPath, [require("node:path").join(__dirname, "wechat_search_capture_chain.self_check.cjs")],
-    { encoding: "utf8", windowsHide: true, timeout: 30000 });
-  assert.equal(chain.status, 0, chain.stderr || chain.error?.message);
-  assert.match(chain.stdout, /search capture chain passed:/u,
-    "the chain subprocess must finish its assertions before observation passes");
-  process.stdout.write(chain.stdout);
-  observationFinished = true;
-})
-  .catch((error) => { console.error(error); process.exitCode = 1; });
-process.on("beforeExit", () => {
-  if (process.exitCode !== 1) assert.equal(observationFinished, true, "search observation chain must finish before process exit");
-});
+}
+async function runAllChecks() {
+await runWin32SearchObservationReplays();
+await checkWrongConversationTitleGate();
+console.log("search title send gate passed: longer title sends=0, exact title sends=1");
+const chain = nativeSpawnSync(process.execPath, [require("node:path").join(__dirname, "wechat_search_capture_chain.self_check.cjs")],
+  { encoding: "utf8", windowsHide: true, timeout: 30000 });
+assert.equal(chain.status, 0, chain.stderr || chain.error?.message);
+assert.match(chain.stdout, /search capture chain passed:/u,
+  "the chain subprocess must finish its assertions before observation passes");
+process.stdout.write(chain.stdout);
 // Field 2026-11-19 (one PC at 225%, 1.3.35–1.3.45): window buttons in the header band ("微信", "更多")
 // counted as a different chat title, so the OCR title read never ran and every chat opened by name
 // was skipped as not opened. Buttons and window labels are chrome; a contact name never is.
@@ -830,10 +838,9 @@ process.on("beforeExit", () => {
   (Test-WechatTitleChrome '浙江久诚复合新材王利T5' 'ControlType.Text'),
   (Test-WechatTitleChrome '垃圾袋厂家唐' 'ControlType.Document')
 ) | ConvertTo-Json -Compress`;
-  const { spawnSync } = require("node:child_process");
-  const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true, timeout: 15000 });
+  const run = await spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true, timeout: 15000 });
   assert.equal(run.status, 0, run.stderr);
-  assert.deepEqual(JSON.parse(run.stdout.trim().replace(/^﻿/u, "")), [true, true, true, false, false]);
+  assert.deepEqual(JSON.parse(run.stdout.trim().replace(/^\uFEFF/u, "")), [true, true, true, false, false]);
   const driver = require("node:fs").readFileSync(require.resolve("./wechat_window_driver.cjs"), "utf8");
   assert.match(driver, /\$rect\.Top -ge \(\$windowRect\.Top \+ 30 \* \$titleDpi \/ 96\.0\)/u, "the header band scales with DPI");
   console.log("header chrome is not a chat title: window buttons ignored, DPI-scaled band");
@@ -854,3 +861,7 @@ process.on("beforeExit", () => {
   assert.equal(result.ok, false);
   console.log("moved named row is never re-pressed from a stale reading");
 }
+}
+runAllChecks()
+  .finally(() => stopPowerShellTestHost())
+  .catch((error) => { console.error(error); process.exitCode = 1; });

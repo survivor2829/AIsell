@@ -1,5 +1,6 @@
 "use strict";
 const { createHash } = require("node:crypto");
+const fs = require("node:fs");
 const { spawnSync: nativeSpawnSync } = require("node:child_process");
 const { createPowerShellHost } = require("./powershell_host.cjs");
 
@@ -14,21 +15,44 @@ function stopPowerShellTestHost() {
   if (host) host.stop();
 }
 
+const ADD_TYPE_BLOCK_RE = /(?:^|[;\r\n])[ \t]*(Add-Type\b(?:[^\r\n'"@]|@(?!"))*?(?:@"\r?\n([\s\S]*?)\r?\n"@|'([^']*)'|"([^"]*)"))/gmu;
+const TYPE_DECL_RE = /\b(?:public|internal|private)?\s*(?:static\s+)?(?:class|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b/gu;
+
 function extractDeclaredTypeFingerprints(source) {
   if (!/\bAdd-Type\b/iu.test(source)) return [];
   const entries = [];
-  const blockPattern = /\bAdd-Type\b[\s\S]*?(?:@"([\s\S]*?)"@|'([^']*)'|"([^"]*)")/gu;
+  ADD_TYPE_BLOCK_RE.lastIndex = 0;
   let blockMatch;
-  while ((blockMatch = blockPattern.exec(source)) !== null) {
-    const body = blockMatch[1] || blockMatch[2] || blockMatch[3] || "";
-    const typePattern = /\b(?:public|internal|private)?\s*(?:static\s+)?(?:class|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b/gu;
+  while ((blockMatch = ADD_TYPE_BLOCK_RE.exec(source)) !== null) {
+    const body = blockMatch[2] || blockMatch[3] || blockMatch[4] || "";
+    TYPE_DECL_RE.lastIndex = 0;
     let typeMatch;
-    while ((typeMatch = typePattern.exec(body)) !== null) {
+    while ((typeMatch = TYPE_DECL_RE.exec(body)) !== null) {
       const hash = createHash("sha256").update(body).digest("hex");
       entries.push([typeMatch[1], hash]);
     }
   }
   return entries;
+}
+
+function elideAlreadyCompiledAddTypes(source) {
+  if (!/\bAdd-Type\b/iu.test(source) || compiledTypeFingerprints.size === 0) return source;
+  ADD_TYPE_BLOCK_RE.lastIndex = 0;
+  return source.replace(ADD_TYPE_BLOCK_RE, (full, stmt, hereBody, singleBody, doubleBody) => {
+    const body = hereBody || singleBody || doubleBody || "";
+    if (!body) return full;
+    TYPE_DECL_RE.lastIndex = 0;
+    const names = [];
+    let typeMatch;
+    while ((typeMatch = TYPE_DECL_RE.exec(body)) !== null) {
+      names.push(typeMatch[1]);
+    }
+    if (!names.length) return full;
+    const hash = createHash("sha256").update(body).digest("hex");
+    const allCompiled = names.every(name => compiledTypeFingerprints.get(name) === hash);
+    if (!allCompiled) return full;
+    return full.replace(stmt, "# warm-host: Add-Type already compiled");
+  });
 }
 
 function hasTypeConflict(declaredTypes) {
@@ -92,7 +116,7 @@ function parseFixtureOutput(result) {
 
 function coldPowerShellFallback(program, options = {}) {
   const b64 = Buffer.from(String(program), "utf8").toString("base64");
-  const command = "$ProgressPreference = 'SilentlyContinue'; Import-Module Microsoft.PowerShell.Utility -ErrorAction SilentlyContinue; $PSModuleAutoLoadingPreference = 'None'; $OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())); Invoke-Expression $source";
+  const command = "$ProgressPreference = 'SilentlyContinue'; Import-Module Microsoft.PowerShell.Utility, Microsoft.PowerShell.Management -ErrorAction SilentlyContinue; $PSModuleAutoLoadingPreference = 'None'; $OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())); Invoke-Expression $source";
   const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-Command", command];
   const res = nativeSpawnSync("powershell.exe", args, {
     input: b64,
@@ -124,7 +148,8 @@ async function runPowerShellFixture(program, options = {}) {
   const host = getTestHost();
   if (!host) return coldPowerShellFallback(source, options);
 
-  const res = await host.run(`$ProgressPreference = 'SilentlyContinue'\nImport-Module Microsoft.PowerShell.Utility -ErrorAction SilentlyContinue\n$PSModuleAutoLoadingPreference = 'None'\n${source}`, env, timeoutMs);
+  const preparedSource = elideAlreadyCompiledAddTypes(source);
+  const res = await host.run(`$ProgressPreference = 'SilentlyContinue'\nImport-Module Microsoft.PowerShell.Utility, Microsoft.PowerShell.Management -ErrorAction SilentlyContinue\n$PSModuleAutoLoadingPreference = 'None'\n${preparedSource}`, env, timeoutMs);
   if (res.timedOut) {
     compiledTypeFingerprints = new Map();
     return { status: 1, stdout: "", stderr: `PowerShell fixture timed out after ${timeoutMs} ms` };
@@ -178,6 +203,12 @@ async function runPowerShellSpawnShim(command, args, options = {}) {
     return runPowerShellFixture(program, { env: options.env, timeoutMs });
   }
 
+  const fileIdx = args.indexOf("-File");
+  if (fileIdx >= 0 && fileIdx === args.length - 2 && typeof args[fileIdx + 1] === "string") {
+    const program = fs.readFileSync(args[fileIdx + 1], "utf8").replace(/^\uFEFF/u, "");
+    return runPowerShellFixture(program, { env: options.env, timeoutMs });
+  }
+
   const cmdIdx = args.indexOf("-Command");
   if (cmdIdx >= 0 && typeof options.input === "string") {
     const cmdText = String(args[cmdIdx + 1] || "");
@@ -192,8 +223,10 @@ async function runPowerShellSpawnShim(command, args, options = {}) {
       return runPowerShellFixture(program, { env: options.env, timeoutMs });
     }
     if (cmdText.includes("Add-Type -TypeDefinition ([Console]::In.ReadToEnd())")) {
-      const typeDefB64 = Buffer.from(options.input, "utf8").toString("base64");
-      const program = `Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${typeDefB64}'))) -ErrorAction Stop`;
+      const hasHereStringEnd = /^"@/mu.test(options.input);
+      const program = hasHereStringEnd
+        ? `Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(options.input, "utf8").toString("base64")}'))) -ErrorAction Stop`
+        : `Add-Type -TypeDefinition @"\n${options.input}\n"@ -ErrorAction Stop`;
       return runPowerShellFixture(program, { env: options.env, timeoutMs });
     }
   }

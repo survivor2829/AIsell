@@ -190,25 +190,23 @@ class FixtureInstaller { static int Main(string[] args) {
     passed = true;
     console.log("Update helper process fixture passed.");
   } finally {
+    const ownedPids = new Set();
     try {
-      // Include a restarted fixture that timed out before writing its boot receipt.
+      // Single CIM snapshot proves ownership under root for both discovered and recorded PIDs (never kill by PID alone).
       const snapshot = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
         "Get-CimInstance Win32_Process | Select-Object ProcessId,ExecutablePath | ConvertTo-Json -Compress"], { windowsHide: true, timeout: 10000, maxBuffer: 4 * 1024 ** 2 });
       const rows = JSON.parse(snapshot.stdout.replace(/^\uFEFF/, ""));
+      const rootPrefix = root.toLowerCase() + path.sep;
       for (const row of Array.isArray(rows) ? rows : [rows]) {
-        if (row?.ExecutablePath && path.resolve(row.ExecutablePath).toLowerCase().startsWith(root.toLowerCase() + path.sep)) children.add(row.ProcessId);
-      }
-    } catch { /* Existing receipts still provide candidates; every PID is rechecked below. */ }
-    for (const pid of children) if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
-      try {
-        const snapshot = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-          `Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' | Select-Object -ExpandProperty ExecutablePath`], { windowsHide: true, timeout: 10000 });
-        const executable = snapshot.stdout.trim();
-        // A PID may have been reused after a fixture process exited. Never kill by PID alone.
-        if (executable && path.resolve(executable).toLowerCase().startsWith(root.toLowerCase() + path.sep)) {
-          await run("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 10000 });
+        if (row?.ExecutablePath && path.resolve(row.ExecutablePath).toLowerCase().startsWith(rootPrefix)) {
+          ownedPids.add(row.ProcessId);
         }
-      } catch { /* No positive ownership evidence: leave the process alone. */ }
+      }
+    } catch { /* No positive ownership evidence: leave processes alone. */ }
+    for (const pid of ownedPids) if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+      try {
+        await run("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 10000 });
+      } catch { /* Exited meanwhile: ignore. */ }
     }
     // Successful isolated runs retain receipts, logs and synthetic business data,
     // not disposable Electron distributions or their synthetic rollback copies.

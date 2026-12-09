@@ -52,6 +52,7 @@ async function main() {
       : { headSha: commit, conclusion: "success", jobs: [
         { name: "source-and-renderer", conclusion: "success", steps: [] },
         { name: "service-and-content", conclusion: "success", steps: [{ name: "Product detail local E2E", conclusion: "success" }] },
+        { name: "service-product-detail-tests", conclusion: "success", steps: [] },
         { name: "service-gateway-maintenance", conclusion: "success", steps: [] },
         { name: "service-content-engine", conclusion: "success", steps: [] }
       ] }) };
@@ -63,7 +64,7 @@ async function main() {
     const result = legacyCi(command, args);
     if (command === "gh" && args[1] === "view") {
       const run = JSON.parse(result.stdout);
-      run.jobs.push(...["core", "core-touch", "moments-visual", "reply-visual", "rpa", "rpa-moments", "runtime"].map(group =>
+      run.jobs.push(...["core", "core-touch", "moments-visual", "reply-visual", "rpa", "rpa-moments", "runtime", "runtime-electron"].map(group =>
         ({ name: "source-" + group, conclusion: "success", steps: [] })));
       result.stdout = JSON.stringify(run);
     }
@@ -142,7 +143,7 @@ async function main() {
         const run = JSON.parse(result.stdout);
         for (const job of run.jobs) if (job.name !== "source-and-renderer") job.conclusion = "skipped";
         if (collapsed) {
-          run.jobs = run.jobs.filter(job => !/^source-(core|core-touch|moments-visual|reply-visual|rpa|rpa-moments|runtime)$/.test(job.name));
+          run.jobs = run.jobs.filter(job => !/^source-(core|core-touch|moments-visual|reply-visual|rpa|rpa-moments|runtime|runtime-electron)$/.test(job.name));
           run.jobs.push({ name: "source-${{ matrix.group }}", conclusion: "skipped" });
         }
         run.jobs.push({ name: "ci-source-proof", conclusion: "success", steps: [
