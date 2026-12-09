@@ -55,6 +55,7 @@ declare global {
       status: () => Promise<DiagnosticResult>;
       openFolder: () => Promise<DiagnosticResult>;
       export: () => Promise<DiagnosticResult>;
+      reportRendererError?: (payload: { kind: string; code: string; component?: string }) => void;
     };
   }
 }

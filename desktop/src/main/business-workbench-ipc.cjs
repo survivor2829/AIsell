@@ -33,7 +33,7 @@ function registerBusinessWorkbenchIpc(options) {
           onReturn: () => handleMapMenu('return-results').catch(() => {}),
           onFinish: () => handleMapMenu('finish-task').catch(() => {}),
           onStatus: () => { if (controller) emit(domain)(controller.snapshot()); }, onClose: () => { const running = controller?.snapshot().tasks.find(task => task.status === 'running'); if (running) void controller.dispatch('pause-task', { taskId: running.id }).catch(() => {}); } });
-        controller = createMapAcquisitionController({ dataDir, adapter, clipboard, onCompleted: () => { reportFeatureOutcome(logger, { module: 'map_acquisition', taskKind: 'map_acquisition', status: 'succeeded' }); returnToMain(); }, onChange: state => emit(domain)({ ...state, account: account?.(), ai: ai.snapshot(), capabilities: { ...state.capabilities, organize: ai.policy().approved } }), organize: async leads => {
+        controller = createMapAcquisitionController({ dataDir, adapter, clipboard, onCompleted: () => { reportFeatureOutcome(logger, { module: 'map_acquisition', taskKind: 'map_acquisition', status: 'succeeded' }); returnToMain(); }, onFailure: (failure) => { const code = String(failure?.code || 'MAP_TASK_FAILED'); const reasonCode = String(failure?.stopReason || 'page_error'); try { logger?.event?.('map_acquisition', 'task_failed', { reason_code: reasonCode, error_code: code }, { level: reasonCode === 'login_required' ? 'warn' : 'error', code }); } catch {} }, onChange: state => emit(domain)({ ...state, account: account?.(), ai: ai.snapshot(), capabilities: { ...state.capabilities, organize: ai.policy().approved } }), organize: async leads => {
           const result = await ai.request({ kind: 'map-lead-summary', prompt: `整理以下企业资料为 JSON {"leads":[{"id":"原id","summary":"事实摘要","questions":["待核实问题"]}]}。不推断采购需求或身份，不改变需求等级：${JSON.stringify(leads.map(({ id, name, industry, address, evidence }) => ({ id, name, industry, address, evidence })))}` });
           try { return { ...JSON.parse(result.content), usage: result.usage }; } catch { throw Error('AI 返回格式不完整，已保留调用记录，未重复请求。'); }
         } });
@@ -41,7 +41,7 @@ function registerBusinessWorkbenchIpc(options) {
         controller.snapshot = () => ({ ...originalSnapshot(), account: account?.(), ai: ai.snapshot(), capabilities: { ...originalSnapshot().capabilities, organize: ai.policy().approved } });
         controllers.set(domain, controller);
       }
-    } catch { errors.set(domain, '本地资料暂不可读取，请检查运行目录权限后重试；已有资料未覆盖。'); }
+    } catch { try { logger?.event?.('map_acquisition', 'init_failed', {}, { level: 'error', code: 'MAP_INIT_FAILED' }); } catch {} errors.set(domain, '本地资料暂不可读取，请检查运行目录权限后重试；已有资料未覆盖。'); }
     ipcMain.handle(`${domain}:invoke`, async (event, action, payload = {}) => {
       const target = getMainWindow()?.webContents;
       if (!target || event.sender !== target || event.senderFrame !== target.mainFrame) return { ok: false, code: 'BUSINESS_IPC_FORBIDDEN', error: '当前页面无权操作本地工作台。' };

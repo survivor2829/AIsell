@@ -25,25 +25,25 @@ function classifyModule(moduleName = "", code = "", event = "") {
   const mod = String(moduleName || "").toLowerCase();
   const c = String(code || "").toLowerCase();
   const ev = String(event || "").toLowerCase();
-  if (/^(active_touch|wechat_adapter|wechat_workflow|auto_reply|moments|contact_sync)/u.test(mod)
-    || /^(touch_|search_|wechat_|moments_|confirm_dialog|profile_wechat|chat_title|message_bubble|atomic_draft|atomic_conversation)/u.test(c)) {
+  if (/^(active_touch|wechat_adapter|wechat_workflow|auto_reply|moments|contact_sync|line_ocr)/u.test(mod)
+    || /^(touch_|search_|wechat_|moments_|confirm_dialog|profile_wechat|chat_title|message_bubble|atomic_draft|atomic_conversation|line_ocr_)/u.test(c)) {
     return "微信拓客";
   }
-  if (/^(geo|map_acquisition|keyword_acquisition)/u.test(mod) || /^geo_/u.test(c)) {
+  if (/^(geo|geo_publish|map_acquisition|keyword_acquisition)/u.test(mod) || /^(geo_|map_)/u.test(c)) {
     return "GEO精准获客";
   }
   if (/^(content_engine|product_video|story_video|real_shoot|digital_human|viral|narration)/u.test(mod)
-    || /^(auto_mix_|cover_download|content_engine)/u.test(c)) {
+    || /^(auto_mix_|cover_download|content_engine|product_video_)/u.test(c)) {
     return "线索/场景视频";
   }
-  if (/^(product_detail|ai_refine)/u.test(mod) || /^(ai_refine|product_detail|screen_generation|paidresult)/iu.test(c)) {
+  if (/^(product_detail|product_detail_download|ai_refine)/u.test(mod) || /^(ai_refine|product_detail|screen_generation|paidresult|apimart)/iu.test(c)) {
     return "产品详情图";
   }
   if (/^(social_|phone_matrix|business_workbench)/u.test(mod) || /^nurture_/u.test(c)) {
     return "账号矩阵";
   }
-  if (/^(maintenance|update|startup|app|renderer|bootstrap|license|deepseek|provider_gateway|diagnostics)/u.test(mod)
-    || /^(update|main_thread_lag|app_version_downgraded|shortcut_|ai_balance)/u.test(c)
+  if (/^(maintenance|update|startup|app|renderer|bootstrap|license|deepseek|provider_gateway|diagnostics|checkup)/u.test(mod)
+    || /^(update|main_thread_lag|app_version_downgraded|shortcut_|ai_balance|checkup_|wechat_db_worker)/u.test(c)
     || /^update\./u.test(ev)) {
     return "更新与底座";
   }
@@ -143,12 +143,12 @@ db = sqlite3.connect("file:/var/lib/ai-maintenance/reports.sqlite3?mode=ro", uri
 reports_err = db.execute(
     "SELECT module, code, COUNT(*), COUNT(DISTINCT install_id), MAX(received), MAX(version) "
     "FROM reports WHERE received >= ? AND level IN ('error', 'fatal', 'warn') "
-    "GROUP BY module, code ORDER BY COUNT(*) DESC LIMIT 40",
+    "GROUP BY module, code ORDER BY COUNT(*) DESC LIMIT 500",
     (cutoff,)
 ).fetchall()
 capsules = db.execute(
     "SELECT module, code, COUNT(*), SUM(occurrences), COUNT(DISTINCT install_id), MAX(updated), GROUP_CONCAT(DISTINCT version) "
-    "FROM capsules WHERE updated >= ? GROUP BY module, code ORDER BY SUM(occurrences) DESC LIMIT 40",
+    "FROM capsules WHERE updated >= ? GROUP BY module, code ORDER BY SUM(occurrences) DESC LIMIT 500",
     (cutoff,)
 ).fetchall()
 lags = db.execute(
@@ -161,20 +161,31 @@ versions_24h = db.execute(
     "SELECT version, COUNT(DISTINCT install_id), COUNT(*) FROM reports WHERE received >= ? GROUP BY version ORDER BY COUNT(DISTINCT install_id) DESC, version DESC LIMIT 12",
     (day_cutoff,)
 ).fetchall()
-fb = json.loads(urllib.request.urlopen("http://127.0.0.1:8081/api/feedback?offset=0", timeout=5).read())
 fb_items = []
-for row in fb.get("items", []):
-    client = row.get("client") or {}
-    fb_items.append({
-        "id": row.get("id", ""),
-        "status": row.get("status", ""),
-        "category": row.get("category", ""),
-        "nickname": row.get("nickname", ""),
-        "version": client.get("version", ""),
-        "receivedAt": row.get("receivedAt", 0),
-        "text": str(row.get("text", "")).replace("\\n", " ").strip()[:80],
-        "hasReply": bool(str(row.get("officialReply", "")).strip())
-    })
+fb_total = 0
+fb_offset = 0
+while True:
+    fb = json.loads(urllib.request.urlopen(f"http://127.0.0.1:8081/api/feedback?offset={fb_offset}", timeout=5).read())
+    if fb_offset == 0:
+        fb_total = fb.get("total", 0)
+    batch = fb.get("items", [])
+    if not batch:
+        break
+    for row in batch:
+        client = row.get("client") or {}
+        fb_items.append({
+            "id": row.get("id", ""),
+            "status": row.get("status", ""),
+            "category": row.get("category", ""),
+            "nickname": row.get("nickname", ""),
+            "version": client.get("version", ""),
+            "receivedAt": row.get("receivedAt", 0),
+            "text": str(row.get("text", "")).replace("\\n", " ").strip()[:80],
+            "hasReply": bool(str(row.get("officialReply", "")).strip())
+        })
+    fb_offset += len(batch)
+    if len(fb_items) >= fb_total or fb_offset >= 500:
+        break
 print(json.dumps({
     "nowSec": now,
     "days": ${days},
@@ -182,7 +193,7 @@ print(json.dumps({
     "capsules": [{"module": c[0], "code": c[1], "capsules": c[2], "occurrences": c[3], "installs": c[4], "lastSeen": c[5], "versions": c[6]} for c in capsules],
     "watchdogAndUpdateAlerts": [{"ts": l[0], "version": l[1], "code": l[2], "body": l[3]} for l in lags],
     "versions24h": [{"version": v[0], "installs": v[1], "events": v[2]} for v in versions_24h],
-    "feedbackTotal": fb.get("total", len(fb_items)),
+    "feedbackTotal": fb_total or len(fb_items),
     "feedbackItems": fb_items
 }, ensure_ascii=False))
 `;
@@ -249,7 +260,7 @@ function buildRecommendations(snapshot) {
   if (rollbackAlerts.length > 0) {
     actions.push(`[P0 回滚告警] 近 ${snapshot.days} 天发生 ${rollbackAlerts.length} 次更新启动失败自动回滚，暂缓晋升新包到 test！`);
   }
-  const openFeedback = (server.feedbackItems || []).filter((f) => !f.hasReply || f.status === "new" || f.status === "open");
+  const openFeedback = (server.feedbackItems || []).filter((f) => ["new", "open", "pending", "in_progress"].includes(f.status));
   if (openFeedback.length > 0) {
     actions.push(`[P1 客户吐槽] 有 ${openFeedback.length} 条吐槽待回复/待闭环（最新来自 ${openFeedback[0].nickname || "匿名客户"}）。`);
   }
@@ -297,8 +308,8 @@ function formatOpsBrief(snapshot) {
       lines.push(`  近24h活跃版本分布: ${dist}`);
     }
 
-    lines.push(`\n[2] 吐槽中心待办 (近100条抽样 / 总计 ${server.feedbackTotal || 0} 条)`);
-    const pendingFb = (server.feedbackItems || []).filter((f) => !f.hasReply || f.status === "new" || f.status === "open");
+    lines.push(`\n[2] 吐槽中心待办 (全量 ${server.feedbackTotal || 0} 条)`);
+    const pendingFb = (server.feedbackItems || []).filter((f) => ["new", "open", "pending", "in_progress"].includes(f.status));
     lines.push(`  待回复/未结单: ${pendingFb.length} 条`);
     for (const item of pendingFb.slice(0, 4)) {
       lines.push(`    - [${item.status}] ${item.nickname || "匿名"} (${item.version || "?"} · ${formatAge(item.receivedAt, nowSec)}): ${item.text}`);

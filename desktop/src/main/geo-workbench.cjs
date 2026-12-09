@@ -336,6 +336,9 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
             const article = await writeFor(question);
             state.plan.items.push({ id: randomUUID(), articleId: article.id, accountId: "", platform: "", due: "" });
           } catch (error) {
+            if (error?.code !== "GEO_STOPPED") {
+              report({ platform: "geo_ai", clickedAt: "" }, /^(GEO|AI|API_KEY|PROVIDER_GATEWAY)_/.test(String(error?.code || "")) ? String(error.code) : "GEO_PLAN_WRITE_FAILED", { step: "plan_week" });
+            }
             state.plan.message = /^(GEO_|AI_|API_KEY_|PROVIDER_GATEWAY_)/.test(String(error.code || "")) ? error.message : "这次没写完，写好的几篇留着。";
             break;
           }
@@ -476,7 +479,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     checking = (async () => {
       let result;
       try { result = await adapter.check({ platform: item.platform, profileDir: accounts.profileDir(item.accountId), title: item.approved?.title || item.title, clickedAtMs: Date.parse(item.clickedAt) }); }
-      catch { result = { status: "unchecked" }; }
+      catch { report(item, "GEO_RECHECK_EXCEPTION", { step: "recheck" }); result = { status: "unchecked" }; }
       finally { release?.(); }
       if (closed) return;
       settleChecked(item, result);
@@ -500,7 +503,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     }
     Object.assign(item, { checks: (item.checks || 0) + 1, checkedAt: now, retryAt: "" });
     if (status === "public") { Object.assign(item, { status: "public", url, reason: "软件在平台后台找到了这篇，已公开。", finishedAt: now }); succeed("geo_publish"); return item; }
-    if (status === "failed") return Object.assign(item, { status: "failed", reason: str(result.reason, 500) || "平台没有通过这篇。", finishedAt: now });
+    if (status === "failed") { Object.assign(item, { status: "failed", reason: str(result.reason, 500) || "平台没有通过这篇。", finishedAt: now }); report(item, "GEO_PUBLISH_REJECTED", { step: "recheck" }); return item; }
     if (status === "reviewing") Object.assign(item, { status: "reviewing", url, reason: str(result.reason, 500) || "平台还在审核，软件会再查。" });
     if (status === "missing") {
       item.misses = (item.misses || 0) + 1;
@@ -561,12 +564,18 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
                 succeed("geo_check");
               } catch (error) {
                 if (error.code === "GEO_LOGIN_REQUIRED") accounts.markSignedOut?.(account.id);
+                if (error?.code !== "GEO_STOPPED" && error?.code !== "SOCIAL_ACCOUNT_BUSY") {
+                  report({ platform: account.platform, clickedAt: "" }, /^(GEO|SOCIAL)_/.test(String(error?.code || "")) ? String(error.code) : "GEO_CHECK_FAILED", { step: "visibility_check" });
+                }
                 Object.assign(run, { status: "failed", reason: /^(GEO|SOCIAL)_/.test(String(error.code || "")) ? error.message : "这次没查成，可以再查一次。" });
                 if (/LOGIN|VERIFY/.test(String(error.code))) { run.finishedAt = stamp(); progress.done = Math.min(progress.total, progress.done + 1); break; }
               }
               run.finishedAt = stamp(); progress.done = Math.min(progress.total, progress.done + 1); commit();
             }
           } catch (error) {
+            if (error?.code !== "GEO_STOPPED" && error?.code !== "SOCIAL_ACCOUNT_BUSY") {
+              report({ platform: account.platform, clickedAt: "" }, /^(GEO|SOCIAL)_/.test(String(error?.code || "")) ? String(error.code) : "GEO_CHECK_FAILED", { step: "visibility_check" });
+            }
             state.visibilityRuns.push({ id: randomUUID(), question: chosen[0].text, engine: account.platform, accountId: account.id, status: "failed", reason: /^(GEO|SOCIAL)_/.test(String(error.code || "")) ? error.message : "这次没查成，可以再查一次。", startedAt: stamp(), finishedAt: stamp() });
           } finally { release?.(); }
         }

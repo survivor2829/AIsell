@@ -32,6 +32,18 @@ declare namespace React {
   type ComponentType<P = {}> = FC<P> | (new (props: P) => any);
   type ReactEventHandler<T = Element> = (event: SyntheticEvent<T>) => void;
 
+  interface ErrorInfo {
+    componentStack?: string | null;
+  }
+
+  class Component<P = {}, S = {}> {
+    constructor(props: P);
+    readonly props: Readonly<P>;
+    state: Readonly<S>;
+    componentDidCatch?(error: Error, errorInfo: ErrorInfo): void;
+    render(): ReactNode;
+  }
+
   interface Context<T> {
     Provider: ComponentType<{ value: T; children?: ReactNode }>;
     Consumer: ComponentType<{ children: (value: T) => ReactNode }>;
@@ -319,6 +331,8 @@ declare namespace JSX {
 }
 
 declare module "react" {
+  export import Component = React.Component;
+  export import ErrorInfo = React.ErrorInfo;
   export import ReactNode = React.ReactNode;
   export import ReactElement = React.ReactElement;
   export import FC = React.FC;
@@ -372,6 +386,7 @@ declare module "react" {
   export function startTransition(callback: () => void): void;
 
   const ReactDefault: {
+    Component: typeof React.Component;
     Fragment: typeof Fragment;
     StrictMode: typeof StrictMode;
     Suspense: typeof Suspense;

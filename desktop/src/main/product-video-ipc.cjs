@@ -7,6 +7,13 @@ const CHANNELS = Object.freeze(Object.fromEntries(
     .map((name) => [name, `product-video:${name}`])
 ));
 const ID = /^pv_[a-f0-9-]{36}$/u;
+const SKIP_IPC_LOG_CODES = new Set([
+  "product_video_untrusted_sender",
+  "product_video_invalid_input",
+  "product_video_budget_exceeded",
+  "product_video_retry_limit",
+  "product_video_update_pending"
+]);
 function registerProductVideoIpc(options = {}) {
   const { ipcMain, dialog, getMainWindow = () => null } = options;
   const service = options.service || createProductVideoService(options);
@@ -89,7 +96,16 @@ function registerProductVideoIpc(options = {}) {
         }
         return { ok: true, data: await handler(payload) };
       } catch (error) {
-        return { ok: false, code: error.code || "product_video_operation_failed", error: cleanMessage(error.message || "操作未完成。") };
+        const code = String(error?.code || "product_video_operation_failed");
+        if (!SKIP_IPC_LOG_CODES.has(code)) {
+          try {
+            options.logger?.event?.("product_video", "ipc_failed", {
+              action: name,
+              error_code: code
+            }, { level: "error", code });
+          } catch {}
+        }
+        return { ok: false, code, error: cleanMessage(error.message || "操作未完成。") };
       }
     });
   }

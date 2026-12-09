@@ -167,6 +167,7 @@ function createContentEngineSidecar(options = {}) {
   // longer than 30 s; a slow start is not a failure (component-paths.cjs SERVICE_SLOW_START).
   const startupTimeoutMs = Math.max(1, Number(options.startupTimeoutMs) || 90_000);
   const stopTimeoutMs = Math.max(1, Number(options.stopTimeoutMs) || 3_000);
+  const logger = options.logger;
   const listeners = new Set();
 
   let currentRun = null;
@@ -227,6 +228,14 @@ function createContentEngineSidecar(options = {}) {
   }
 
   function setTerminalState(state, code = "") {
+    if (state === "failed" || (state === "unavailable" && code)) {
+      const safeCode = String(code || "CONTENT_ENGINE_FAILED");
+      try {
+        logger?.event?.("content_engine", "sidecar_failed", {
+          error_code: safeCode
+        }, { level: "error", code: safeCode });
+      } catch {}
+    }
     return update({
       state,
       available: state !== "unavailable",

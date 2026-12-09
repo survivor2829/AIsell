@@ -5,11 +5,17 @@ const { classifyModule, aggregateByModule, buildRecommendations, formatOpsBrief,
 
 assert.equal(classifyModule("wechat_adapter", "search_result_identity_unverified"), "微信拓客");
 assert.equal(classifyModule("active_touch", "touch_skipped_image_paste_not_accepted"), "微信拓客");
+assert.equal(classifyModule("line_ocr", "line_ocr_exited_1"), "微信拓客");
 assert.equal(classifyModule("geo_workbench", "geo_publish_failed"), "GEO精准获客");
+assert.equal(classifyModule("geo_publish", "GEO_CHECK_FAILED"), "GEO精准获客");
+assert.equal(classifyModule("map_acquisition", "MAP_TASK_FAILED"), "GEO精准获客");
 assert.equal(classifyModule("content_engine", "auto_mix_voice_verification_failed"), "线索/场景视频");
+assert.equal(classifyModule("product_video", "product_video_shot_too_short"), "线索/场景视频");
 assert.equal(classifyModule("product_detail", "PlannerError"), "产品详情图");
+assert.equal(classifyModule("product_detail_download", "PRODUCT_DETAIL_DOWNLOAD_FAILED"), "产品详情图");
 assert.equal(classifyModule("social_nurture", "nurture_element_missing"), "账号矩阵");
 assert.equal(classifyModule("app", "main_thread_lag"), "更新与底座");
+assert.equal(classifyModule("checkup", "checkup_wechat_warn"), "更新与底座");
 
 const sampleServer = {
   nowSec: 1_796_810_500,

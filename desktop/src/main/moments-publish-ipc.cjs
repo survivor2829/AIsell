@@ -884,7 +884,7 @@ function createMomentsPublishController(options = {}) {
           }
           const assumed = applyResolution(state.fingerprint, "published", { assumed: true, diagnosticReason });
           record("publish.outcome_assumed_published", { workflow_task_id: String(taskRecord.id),
-            reason: diagnosticReason, applied: assumed.ok === true }, "warn");
+            reason: diagnosticReason, applied: assumed.ok === true }, "error");
           return result("completed", "", { result: { verified: false, assumedPublished: true, diagnosticReason } });
         };
         if (attempted) return assumePublished("moments_publish_previous_outcome_unknown");
@@ -904,7 +904,9 @@ function createMomentsPublishController(options = {}) {
           result: { actionAttempted, outcomeUnknown }
         });
       } catch (error) {
-        return result("needs_attention", safeReason(error?.code, "moments_publish_workflow_failed"));
+        const reason = safeReason(error?.code, "moments_publish_workflow_failed");
+        record("publish.workflow_failed", { workflow_task_id: String(taskRecord.id), reason }, "error");
+        return result("needs_attention", reason);
       }
     };
     const task = execute();
@@ -943,6 +945,12 @@ function createMomentsPublishController(options = {}) {
         finished_at: finishedAt
       })
     });
+    const expectedStop = [
+      "workflow_paused",
+      "wechat_operation_busy",
+      "moments_publish_cancelled",
+      "moments_publish_aborted"
+    ].includes(state.last_reason);
     record("publish.failed_before_action", {
       ...require("../shared/wechat-window-diagnostics.cjs").sanitizeWechatWindowDiagnostics(rawBreadcrumb.diagnostics),
       attempt_id: attemptId,
@@ -951,7 +959,7 @@ function createMomentsPublishController(options = {}) {
       ...breadcrumb,
       ...(logger.internalEnabled === true ? { raw_result: rawBreadcrumb } : {}),
       ...(buttonSearch.length > 0 ? { button_search: buttonSearch } : {})
-    }, "warn");
+    }, expectedStop ? "warn" : "error");
     return { ok: false, reason: state.last_reason, actionAttempted: false, state: snapshot() };
   }
 
@@ -986,7 +994,7 @@ function createMomentsPublishController(options = {}) {
       ...breadcrumb,
       ...(logger.internalEnabled === true ? { raw_result: rawBreadcrumb } : {}),
       ...verification
-    }, "warn");
+    }, "error");
     return { ok: false, reason: state.last_reason, actionAttempted: true, state: snapshot() };
   }
 
