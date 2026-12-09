@@ -72,11 +72,12 @@ async function promoteChannel({ fromChannel = "beta", toChannel = "test", urgenc
   }
   const commit = head.stdout.trim();
 
+  const pkgVersion = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../package.json"), "utf8")).version || "1.0.0";
   const transport = createTransport(sourceConfig);
   let sourceEnvelope;
   try {
     sourceEnvelope = await transport.request(`/v2/releases/${fromChannel}/latest`, {
-      headers: { "X-Xiaoxi-Update-Protocol": "5" }
+      headers: { "X-Xiaoxi-Update-Protocol": "5", "X-Xiaoxi-Version": pkgVersion, "X-Xiaoxi-Bridge-Update": "1" }
     });
   } finally {
     transport.close();

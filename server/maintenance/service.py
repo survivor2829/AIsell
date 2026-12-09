@@ -849,7 +849,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, self.server.store.feedback_stats())
             except Exception:
                 return self.reply(503, {"error": "unavailable"})
-        match = re.fullmatch(r"/v([12])/releases/(test|delivery|smoke)/latest", route)
+        match = re.fullmatch(r"/v([12])/releases/(test|beta|delivery|smoke)/latest", route)
         if match:
             try:
                 envelope = self.server.release_router.latest(match[2], match[1], self.headers)
