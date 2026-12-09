@@ -387,7 +387,12 @@
 .touch-report-head > div:first-child { display: grid; gap: 4px; }
 .touch-report-head strong { font-size: 17px; color: #1f2937; }
 .touch-report-head span { font-size: 13px; color: #6b7280; }
-.touch-report-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.touch-report-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.touch-report-window-switch { display: inline-flex; padding: 3px; border-radius: 999px; background: #f3f4f6; border: 1px solid #e5e7eb; }
+.touch-report-window-switch button { padding: 4px 12px; border: 0; border-radius: 999px; background: transparent; color: #6b7280; font-size: 13px; font-weight: 700; cursor: pointer; }
+.touch-report-window-switch button.is-active { background: #fff; color: #1f2937; box-shadow: 0 1px 3px rgba(0, 0, 0, .08); }
+.touch-report-window-switch button:disabled { opacity: .6; cursor: not-allowed; }
+.touch-report-conversion-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .touch-report-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .touch-report-kpi { padding: 12px 14px; border-radius: 12px; background: #f8f9fb; display: grid; gap: 4px; border: 1px solid #eceef2; }
 .touch-report-kpi.is-highlight { background: color-mix(in srgb, var(--brand-red, #e60000) 8%, white); border-color: color-mix(in srgb, var(--brand-red, #e60000) 20%, white); }

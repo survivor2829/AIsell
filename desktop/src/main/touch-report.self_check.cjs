@@ -81,7 +81,8 @@ async function main() {
         { username: "wxid_1", unread: 0, lastTimestamp: t2Sec1 + 180 },
         { username: "wxid_2", unread: 0, lastTimestamp: t1Sec2 + 600 },
         { username: "wxid_3", unread: 0, lastTimestamp: t1Sec3 + 120 },
-        { username: "wxid_4", unread: 0, lastTimestamp: t1Sec4 + 30 }
+        { username: "wxid_4", unread: 0, lastTimestamp: t1Sec4 + 48 * 3600 },
+        { username: "wxid_5", unread: 0, lastTimestamp: t1Sec1 + 120 }
       ],
       messagesWith: (username) => {
         if (username === "wxid_1") {
@@ -89,8 +90,9 @@ async function main() {
             { createTime: t1Sec1 + 60, localType: 1, sender: "wxid_self", content: "张总您好" },
             // Reply before task-2 -> attributed to task-1!
             { createTime: t1Sec1 + 600, localType: 1, sender: "wxid_1", content: "多少钱一套？发份资料看看" },
-            // System notice -> ignored
+            // System notices (10000 / 10002) -> ignored
             { createTime: t1Sec1 + 610, localType: 10000, sender: "wxid_1", content: "系统提示" },
+            { createTime: t1Sec1 + 615, localType: 10002, sender: "wxid_1", content: "撤回了一条消息" },
             // Reply after task-2 -> attributed to task-2 ONLY, never task-1!
             { createTime: t2Sec1 + 180, localType: 1, sender: "wxid_1", content: "议程收到了，报名怎么弄" }
           ];
@@ -106,8 +108,15 @@ async function main() {
           return [{ createTime: t1Sec3 + 120, localType: 1, sender: "wxid_3", content: "暂时不需要，别发了" }];
         }
         if (username === "wxid_4") {
-          // Only our own outgoing message, no reply from wxid_4
-          return [{ createTime: t1Sec4 + 30, localType: 1, sender: "wxid_self", content: "赵总您好" }];
+          // Outgoing + 10002 system notice + 48h reply (excluded by 1d default, included by 3d toggle)
+          return [
+            { createTime: t1Sec4 + 30, localType: 1, sender: "wxid_self", content: "赵总您好" },
+            { createTime: t1Sec4 + 60, localType: 10002, sender: "wxid_4", content: "系统通知" },
+            { createTime: t1Sec4 + 48 * 3600, localType: 1, sender: "wxid_4", content: "请问多少钱" }
+          ];
+        }
+        if (username === "wxid_5") {
+          return [{ createTime: t1Sec1 + 120, localType: 1, sender: "wxid_5", content: "拉黑后不应计入" }];
         }
         return [];
       }
@@ -134,11 +143,14 @@ async function main() {
       }
     });
 
-    // 1. Mobile-read / cleared-red-dot replies + non-text replies + cross-task dedupe
+    // 1. Mobile-read / cleared-red-dot replies + non-text replies + cross-task dedupe + adaptive 1d default
     const res1 = await service.getReport({ taskId: "task-1", refreshDb: true, runAi: false });
     assert.equal(res1.ok, true);
+    assert.equal(res1.report.windowDays, 1, "batches <= 1000 default to 1-day window");
+    assert.equal(res1.report.defaultWindowDays, 1);
     assert.equal(res1.report.sentCount, 4);
-    assert.equal(res1.report.feedbackCount, 3, "wxid_1, wxid_2 (voice/image), wxid_3 replied; wxid_4 only self-sent");
+    assert.equal(res1.report.feedbackCount, 3, "wxid_1, wxid_2 (voice/image), wxid_3 replied; wxid_4 48h reply is outside 1d default & 10002 ignored");
+    assert.equal(res1.report.responseTiming.buckets.within10m, 3);
     assert.equal(res1.report.inquiryCount, 1, "rule triage marks wxid_1 as inquiry");
     assert.equal(res1.report.negativeCount, 1, "rule triage marks wxid_3 as negative");
     assert.equal(res1.report.unreachable.blockedCount, 1);
@@ -149,6 +161,18 @@ async function main() {
     assert.equal(wx1Lead.latencyMs, 600_000);
     const wx2Lead = res1.report.leads.find((lead) => lead.contactId === "c2");
     assert.match(wx2Lead.summary, /语音.*图片/);
+
+    // Explicit 3-day toggle picks up wxid_4's 48h reply; shrinking cached 3d -> 1d offline filters out >24h lead
+    const res1ThreeDay = await service.getReport({ taskId: "task-1", refreshDb: true, runAi: false, windowDays: 3 });
+    assert.equal(res1ThreeDay.report.windowDays, 3);
+    assert.equal(res1ThreeDay.report.feedbackCount, 4, "3-day window includes wxid_4's 48h reply");
+    assert.equal(res1ThreeDay.report.responseTiming.buckets.within72h, 1);
+    const res1BackToOne = await service.getReport({ taskId: "task-1", refreshDb: false, runAi: false, windowDays: 1 });
+    assert.equal(res1BackToOne.report.windowDays, 1);
+    assert.equal(res1BackToOne.report.feedbackCount, 3, "shrinking cached 3d -> 1d excludes >24h leads");
+
+    // Re-refresh task-1 with default 1d before testing AI on 1d leads
+    await service.getReport({ taskId: "task-1", refreshDb: true, runAi: false });
 
     const res2 = await service.getReport({ taskId: "task-2", refreshDb: true, runAi: false });
     assert.equal(res2.report.feedbackCount, 1);
@@ -207,7 +231,11 @@ async function main() {
         contact: { id: `big-${i}`, name: `客户${i}`, wxid }
       });
       if (i < 120) {
-        activeSessions.push({ username: wxid, unread: 0, lastTimestamp: Math.floor((baseMs + i * 5000) / 1000) + 120 });
+        activeSessions.push({
+          username: wxid,
+          unread: 0,
+          lastTimestamp: Math.floor((baseMs + i * 5000) / 1000) + (i === 1 ? 48 * 3600 : 120)
+        });
       }
     }
     tasks.push({ id: "task-8k", type: "touch", title: "8000人触达", accountName: "acct-a", startedAt: new Date(baseMs).toISOString() });
@@ -220,16 +248,32 @@ async function main() {
       getReceipts: () => ({
         available: () => true,
         recentSessions: () => activeSessions,
-        messagesWith: (username, sinceSec) => [{ createTime: sinceSec + 60, localType: 1, sender: username, content: "多少钱" }]
+        messagesWith: (username, sinceSec) => [{
+          createTime: sinceSec + (username === "wxid_big_1" ? 48 * 3600 : 60),
+          localType: 1,
+          sender: username,
+          content: "多少钱"
+        }]
       })
     });
     const benchStart = Date.now();
     const bigRes = await bigService.getReport({ taskId: "task-8k", refreshDb: true, runAi: false });
     const elapsedMs = Date.now() - benchStart;
+    assert.equal(bigRes.report.windowDays, 3, "batches > 1000 default to 3-day window");
+    assert.equal(bigRes.report.defaultWindowDays, 3);
     assert.equal(bigRes.report.sentCount, 8000);
     assert.equal(bigRes.report.feedbackCount, 120);
     assert.equal(bigRes.report.inquiryCount, 120);
+    assert.equal(bigRes.report.responseTiming.buckets.within72h, 1);
     assert.ok(elapsedMs < 2000, `8,000-contact report took ${elapsedMs}ms, expected < 2000ms`);
+
+    // 6. Static UI regressions: click-gate on AI analyze & add-to-reply buttons, no >3d bucket, AI error surfaced
+    const panelSrc = fs.readFileSync(path.join(__dirname, "../renderer/TouchReportPanel.tsx"), "utf8");
+    const workflowSrc = fs.readFileSync(path.join(__dirname, "../renderer/WechatWorkflow.tsx"), "utf8");
+    assert.match(panelSrc, /data-xiaoxi-workflow-save[^>]*onClick=\{onAnalyze\}/, "AI analyze button must carry data-xiaoxi-workflow-save");
+    assert.match(panelSrc, /data-xiaoxi-workflow-save[\s\S]*onAddInquiriesToReply/, "Add-to-reply button must carry data-xiaoxi-workflow-save");
+    assert.equal(panelSrc.includes("3 天以上回复"), false, "TouchReportPanel must not render 3 天以上回复");
+    assert.match(workflowSrc, /analyzeTouchReport[\s\S]*?setReportActionError/, "WechatWorkflow must surface analyzeTouchReport errors");
 
     console.log(`touch-report self-check passed (8,000-contact scan: ${elapsedMs}ms)`);
   } finally {

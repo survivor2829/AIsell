@@ -4,7 +4,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 
-const DEFAULT_WINDOW_DAYS = 7;
+const DEFAULT_SHORT_WINDOW_DAYS = 1;
+const DEFAULT_LARGE_WINDOW_DAYS = 3;
+const LARGE_BATCH_THRESHOLD = 1000;
+const SYSTEM_MESSAGE_TYPES = new Set([10000, 10002]);
 const AI_BATCH_SIZE = 10;
 const MEDIA_LABELS = new Map([
   [3, "图片"],
@@ -180,9 +183,24 @@ function createTouchReportService(options = {}) {
     return lo < list.length ? list[lo] : null;
   }
 
+  function resolveWindowConfig(entry, collected, requestedWindowDays) {
+    const batchSize = Math.max(
+      collected.sentRows.length,
+      Number(entry?.record?.progress?.total || 0),
+      Array.isArray(entry?.task?.results) ? entry.task.results.length : 0
+    );
+    const defaultWindowDays = batchSize > LARGE_BATCH_THRESHOLD ? DEFAULT_LARGE_WINDOW_DAYS : DEFAULT_SHORT_WINDOW_DAYS;
+    let windowDays = defaultWindowDays;
+    if (requestedWindowDays !== undefined && requestedWindowDays !== null && Number.isFinite(Number(requestedWindowDays)) && Number(requestedWindowDays) > 0) {
+      windowDays = Number(requestedWindowDays) >= 3 ? 3 : 1;
+    }
+    return { windowDays, defaultWindowDays, batchSize };
+  }
+
   function collectTimedRows(task) {
     const results = Array.isArray(task?.results) ? task.results : [];
     const sentRows = [];
+    const unreachableWxids = new Set();
     let blockedCount = 0;
     let deletedCount = 0;
     let lastActivityMs = Date.parse(task?.completed_at || task?.updated_at || "") || 0;
@@ -191,6 +209,8 @@ function createTouchReportService(options = {}) {
       if (row?.status === "recipient_unreachable_skipped") {
         if (row.unreachable_kind === "blocked") blockedCount += 1;
         else if (row.unreachable_kind === "deleted") deletedCount += 1;
+        const skippedWxid = String(row.contact?.wxid || "").trim();
+        if (skippedWxid) unreachableWxids.add(skippedWxid);
         continue;
       }
       if (row?.status === "sent_verified") {
@@ -198,7 +218,7 @@ function createTouchReportService(options = {}) {
         if (Number.isFinite(sentAtMs) && sentAtMs > lastActivityMs) lastActivityMs = sentAtMs;
         sentRows.push({
           row,
-          contactId: String(row.id || ""),
+          contactId: String(row.id || row.contact?.id || ""),
           displayName: contactDisplayName(row),
           wxid: String(row.contact?.wxid || "").trim(),
           sentAtMs: Number.isFinite(sentAtMs) ? sentAtMs : null,
@@ -206,7 +226,7 @@ function createTouchReportService(options = {}) {
         });
       }
     }
-    return { sentRows, blockedCount, deletedCount, lastActivityMs };
+    return { sentRows, unreachableWxids, blockedCount, deletedCount, lastActivityMs };
   }
 
   async function scanReceiptsBatch(targets) {
@@ -264,14 +284,15 @@ function createTouchReportService(options = {}) {
     return { dbAvailable: true, sessionsOk: true, messagesByWxid };
   }
 
-  async function computeTaskReport(entry, sentTimesByWxid, { refreshDb = true, runAi = false, windowDays = DEFAULT_WINDOW_DAYS, batchScan = null } = {}) {
+  async function computeTaskReport(entry, sentTimesByWxid, { refreshDb = true, runAi = false, windowDays = undefined, batchScan = null } = {}) {
     const { record, task } = entry;
     const currentAccount = String(getAccount() || "");
     const accountMismatch = Boolean(record?.accountName && currentAccount && record.accountName !== currentAccount);
-    const windowMs = Math.max(1, Number(windowDays) || DEFAULT_WINDOW_DAYS) * 86_400_000;
+    const collected = entry.collected || collectTimedRows(task);
+    const { sentRows, unreachableWxids = new Set(), blockedCount, deletedCount, lastActivityMs } = collected;
+    const { windowDays: resolvedWindowDays, defaultWindowDays } = resolveWindowConfig(entry, collected, windowDays);
+    const windowMs = resolvedWindowDays * 86_400_000;
     const cached = readCache(record.id);
-
-    const { sentRows, blockedCount, deletedCount, lastActivityMs } = entry.collected || collectTimedRows(task);
 
     const excludedContacts = Array.isArray(task?.excluded_contacts) ? task.excluded_contacts : [];
     const earlierBlockedCount = excludedContacts.filter((item) => item?.reason_code === "recipient_blocked_before").length;
@@ -333,7 +354,7 @@ function createTouchReportService(options = {}) {
     let replyRecords = null;
 
     if (dbAvailable && refreshDb && batchScan?.sessionsOk) {
-      const validTimedRows = sentRows.filter((item) => item.wxid && Number.isFinite(item.sentAtMs));
+      const validTimedRows = sentRows.filter((item) => item.wxid && !unreachableWxids.has(item.wxid) && Number.isFinite(item.sentAtMs));
       const messagesByWxid = batchScan.messagesByWxid || {};
       replyRecords = [];
       for (const item of validTimedRows) {
@@ -347,7 +368,7 @@ function createTouchReportService(options = {}) {
           && msg.sender === item.wxid
           && Number(msg.createTime) >= sentSec
           && Number(msg.createTime) < windowEndSec
-          && Number(msg.localType) !== 10000);
+          && !SYSTEM_MESSAGE_TYPES.has(Number(msg.localType)));
         if (!incoming.length) continue;
             const firstReplyAtMs = Number(incoming[0].createTime) * 1000;
             const lastReplyAtMs = Number(incoming.at(-1).createTime) * 1000;
@@ -398,8 +419,15 @@ function createTouchReportService(options = {}) {
 
     let fromCache = false;
     if (replyRecords === null && Array.isArray(cached?.leads)) {
-      replyRecords = cached.leads.map((lead) => ({ ...lead }));
-      fromCache = true;
+      if (cached.version === 2 && cached.windowDays === resolvedWindowDays) {
+        replyRecords = cached.leads.map((lead) => ({ ...lead }));
+        fromCache = true;
+      } else if (Number(cached.windowDays || 7) > resolvedWindowDays) {
+        replyRecords = cached.leads
+          .filter((lead) => Number(lead.latencyMs || 0) < windowMs)
+          .map((lead) => ({ ...lead }));
+        fromCache = true;
+      }
     }
 
     let aiError = "";
@@ -435,8 +463,9 @@ function createTouchReportService(options = {}) {
             };
           }
           writeCache(record.id, {
-            version: 1,
+            version: 2,
             taskId: record.id,
+            windowDays: resolvedWindowDays,
             scannedAt: new Date(now()).toISOString(),
             byContact: nextByContact,
             leads: replyRecords
@@ -459,8 +488,9 @@ function createTouchReportService(options = {}) {
         };
       }
       writeCache(record.id, {
-        version: 1,
+        version: 2,
         taskId: record.id,
+        windowDays: resolvedWindowDays,
         scannedAt: new Date(now()).toISOString(),
         byContact: nextByContact,
         leads: replyRecords
@@ -496,9 +526,11 @@ function createTouchReportService(options = {}) {
     let bestSlot = null;
     if (hasFeedbackData) {
       const latencies = leads.map((item) => Number(item.latencyMs || 0)).sort((a, b) => a - b);
-      const buckets = { within1h: 0, within24h: 0, within72h: 0, over72h: 0 };
+      const buckets = { within10m: 0, within1h: 0, within6h: 0, within24h: 0, within72h: 0, over72h: 0 };
       for (const ms of latencies) {
-        if (ms <= 3_600_000) buckets.within1h += 1;
+        if (ms <= 600_000) buckets.within10m += 1;
+        else if (ms <= 3_600_000) buckets.within1h += 1;
+        else if (ms <= 21_600_000) buckets.within6h += 1;
         else if (ms <= 86_400_000) buckets.within24h += 1;
         else if (ms <= 259_200_000) buckets.within72h += 1;
         else buckets.over72h += 1;
@@ -552,7 +584,8 @@ function createTouchReportService(options = {}) {
       fromCache,
       aiError,
       scannedAt: hasFeedbackData ? (cached?.scannedAt || new Date(now()).toISOString()) : "",
-      windowDays: Math.max(1, Number(windowDays) || DEFAULT_WINDOW_DAYS),
+      windowDays: resolvedWindowDays,
+      defaultWindowDays,
       unreachable,
       executionTiming,
       responseTiming,
@@ -562,7 +595,7 @@ function createTouchReportService(options = {}) {
     };
   }
 
-  async function runGetReport({ taskId = "", refreshDb = true, runAi = false, windowDays = DEFAULT_WINDOW_DAYS } = {}) {
+  async function runGetReport({ taskId = "", refreshDb = true, runAi = false, windowDays = undefined } = {}) {
     const account = String(getAccount() || "");
     const loadedTasks = loadTouchTasksForAccount(account);
     const sentTimesByWxid = buildNextTouchIndex(loadedTasks);
@@ -639,8 +672,11 @@ function createTouchReportService(options = {}) {
     return { ok: true, overview, tasks };
   }
 
-  function getReport({ taskId = "", refreshDb = true, runAi = false, windowDays = DEFAULT_WINDOW_DAYS } = {}) {
-    const key = `${String(taskId || "")}|${Boolean(refreshDb)}|${Boolean(runAi)}|${Math.max(1, Number(windowDays) || DEFAULT_WINDOW_DAYS)}`;
+  function getReport({ taskId = "", refreshDb = true, runAi = false, windowDays = undefined } = {}) {
+    const windowKey = windowDays !== undefined && windowDays !== null && Number.isFinite(Number(windowDays)) && Number(windowDays) > 0
+      ? (Number(windowDays) >= 3 ? 3 : 1)
+      : "auto";
+    const key = `${String(taskId || "")}|${Boolean(refreshDb)}|${Boolean(runAi)}|${windowKey}`;
     const existing = inFlight.get(key);
     if (existing) return existing;
     const promise = runGetReport({ taskId, refreshDb, runAi, windowDays }).finally(() => {
