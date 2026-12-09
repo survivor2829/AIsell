@@ -597,7 +597,15 @@ function assertMainLifecycle() {
   const source = read("src/main/main.cjs");
   assert.match(source, /createContentEngineSidecar/);
   assert.match(source, /registerContentEngineIpc/);
-  const ipcSource = read("src/main/content-engine-ipc.cjs");
+  const ipcSource = [
+    "src/main/content-engine-ipc.cjs",
+    "src/main/content-engine-schema.cjs",
+    "src/main/content-engine-public.cjs",
+    "src/main/content-engine-validators.cjs",
+    "src/main/content-engine-settings-ipc.cjs",
+    "src/main/content-engine-automix-ipc.cjs",
+    "src/main/content-engine-mix-ipc.cjs"
+  ].map(read).join("\n");
   assert.equal(ipcSource.includes("const MEDIA_FILTERS"), false);
   assert.equal(ipcSource.includes("const VIDEO_FILTERS"), false);
   const runtimeGateSource = read("src/main/development-sidecar-runtime.cjs");
