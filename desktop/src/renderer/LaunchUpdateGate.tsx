@@ -81,9 +81,11 @@ export function LaunchUpdateGate({ children }: { children: ReactNode }) {
     : gate.phase === "installing" || ["preparing", "verifying", "waiting"].includes(state.stage) ? `正在安装 ${state.nextVersion}`
     : `正在更新到 ${state.nextVersion}`;
   const seconds = Math.max(0, Math.ceil((gate.retryAt - now) / 1000));
+  const stateDetail = "detail" in state && typeof (state as Record<string, unknown>).detail === "string"
+    ? String((state as Record<string, unknown>).detail) : "";
   const detail = gate.phase === "retrying"
     ? `${seconds} 秒后自动重试（第 ${gate.attempt} 次），已下载的部分会保留。`
-    : typeof (state as { detail?: unknown }).detail === "string" && (state as { detail: string }).detail ? (state as { detail: string }).detail
+    : stateDetail ? stateDetail
     : gate.phase === "installing" ? "安装完成后软件会自动重新打开，请不要关闭电脑。"
     : downloading ? downloadDetail(state.downloadedBytes || 0, state.totalBytes || 0, speed, state.downloadSlowReconnects || 0)
     : gate.phase === "checking" && !state.nextVersion ? "连不上更新服务器时会直接进入当前版本。" : "正在校验更新文件…";

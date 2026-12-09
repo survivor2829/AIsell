@@ -1,3 +1,4 @@
+// @ts-check
 const catalog = require("./wechat-rule-catalog.json");
 
 const FAILURE_CLASSIFICATIONS = Object.freeze(["environment", "recoverable", "blocker"]);

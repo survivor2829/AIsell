@@ -5,7 +5,8 @@ import urllib.request
 from urllib.parse import quote
 
 from feedback import normalize_nickname
-from test_capsules import CLIENT, OTHER, CapsuleServiceTest, capsule
+import test_capsules
+from test_capsules import CLIENT, OTHER, capsule
 
 MINE, THEIRS = "a" * 64, "b" * 64
 
@@ -18,8 +19,9 @@ def feedback(install_id, feedback_id):
 
 class NicknameTest(unittest.TestCase):
     # The capsule tests' servers and helpers, without running their tests a second time.
-    setUp, tearDown, post, rejected, get = (CapsuleServiceTest.setUp, CapsuleServiceTest.tearDown,
-                                            CapsuleServiceTest.post, CapsuleServiceTest.rejected, CapsuleServiceTest.get)
+    setUp, tearDown, post, rejected, get = (test_capsules.CapsuleServiceTest.setUp, test_capsules.CapsuleServiceTest.tearDown,
+                                            test_capsules.CapsuleServiceTest.post, test_capsules.CapsuleServiceTest.rejected,
+                                            test_capsules.CapsuleServiceTest.get)
 
     def claim(self, client, nickname, token):
         return self.post("/v1/nickname", {"installId": client["installId"], "nickname": nickname, "token": token})

@@ -1,3 +1,4 @@
+// @ts-check
 // Failure capsules: one self-contained record per failure, uploaded on its own,
 // so nobody has to collect diagnostics from a customer's computer by hand.
 // A capsule holds what the customer saw (code, message), the engine's own
@@ -133,7 +134,8 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
     environment: saved.environment && typeof saved.environment === "object" ? saved.environment : { day: "", counts: {} }
   };
   // Each local service keeps a journal of failures the desktop would otherwise never see.
-  const journals = [["content_engine", engineLogsDir], ["product_detail", serviceLogsDirs.product_detail]]
+  const productDetailLogsDir = /** @type {Record<string, any>} */ (serviceLogsDirs).product_detail;
+  const journals = [["content_engine", engineLogsDir], ["product_detail", productDetailLogsDir]]
     .filter(([, logsDir]) => logsDir).map(([module, logsDir]) => ({ module, file: path.join(logsDir, "failures.jsonl") }));
   let timers = new Set(), stopped = false, uploading = null, uploadAgain = false, retryAt = 0, attempts = 0, unsubscribe, pollTimer, uploadTimer;
   const save = () => { try { writeJsonAtomic(stateFile, state); } catch { /* Next save retries. */ } };
@@ -348,7 +350,8 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
       engineStderr: serviceStderr(failure.module, at),
       evidence: evidence(at, failure.traceId), environment: (() => { try { return environment() || {}; } catch { return {}; } })(),
       ...(environmental === "repeated" ? { suspected: "environment_repeated" } : {}),
-      evidencedVersions: [(() => { try { return String(identity?.()?.version || ""); } catch { return ""; } })()]
+      evidencedVersions: [(() => { try { return String(identity?.()?.version || ""); } catch { return ""; } })()],
+      attachments: /** @type {string[]} */ ([])
     };
     try { attach(capsule, at); } catch { capsule.attachments = capsule.attachments || []; }
     try { write(capsule); } catch { return null; }

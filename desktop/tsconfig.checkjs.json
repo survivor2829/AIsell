@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "typeRoots": ["./node_modules/@types"],
+    "types": ["node"],
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "allowJs": true,
+    "checkJs": false,
+    "strict": false,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true
+  },
+  "include": [
+    "types/electron-node.d.ts",
+    "src/shared/*.cjs",
+    "src/main/module-reports.cjs",
+    "src/main/touch-report.cjs",
+    "src/main/failure-capsule.cjs"
+  ]
+}
