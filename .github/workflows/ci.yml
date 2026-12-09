@@ -165,11 +165,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: desktop/node_modules
-          key: ${{ runner.os }}-node24-nm-${{ matrix.group == 'runtime-electron' && 'electron' || 'no-electron' }}-${{ hashFiles('desktop/package-lock.json') }}
+          key: ${{ runner.os }}-node24-nm-full-${{ hashFiles('desktop/package-lock.json') }}
       - name: Install locked JavaScript dependencies
         if: (matrix.group == 'core' || matrix.group == 'core-touch' || matrix.group == 'runtime' || matrix.group == 'runtime-electron') && steps.nm-cache.outputs.cache-hit != 'true'
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ matrix.group == 'runtime-electron' && '' || '1' }}
         run: npm ci --fetch-timeout=20000 --fetch-retries=1
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         if: matrix.group == 'rpa'
