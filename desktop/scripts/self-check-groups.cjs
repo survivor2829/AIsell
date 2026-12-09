@@ -111,6 +111,8 @@ const checks = [
   "src/main/wechat-db-performance.self_check.cjs",
   "src/main/touch-task-ipc.self_check.cjs",
   "src/main/cloud-maintenance.self_check.cjs",
+  "src/main/update-launch-gate.self_check.cjs",
+  "src/main/release-ring-and-urgency.self_check.cjs",
   "src/main/update-coordinator.self_check.cjs",
   "src/main/update-auto.self_check.cjs",
   "src/main/official-materials.self_check.cjs",

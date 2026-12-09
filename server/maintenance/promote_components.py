@@ -51,8 +51,13 @@ def promote(envelope_path, incoming_dir, root="/var/lib/ai-maintenance"):
     with publication_lock(root / "publish.lock"):
         # Both v1 and v2 publishers use this lock. Keep legacy installations able
         # to reach this exact target, even when an upload overlaps another release.
+        fallback_file = releases / "latest.json"
+        allowed_fallback_channels = {channel}
+        if channel == "beta" and not fallback_file.exists():
+            fallback_file = root / "releases" / "test" / "latest.json"
+            allowed_fallback_channels = {"beta", "test"}
         try:
-            full = effective_full_manifest(json.loads((releases / "latest.json").read_text(encoding="utf-8")))
+            full = effective_full_manifest(json.loads(fallback_file.read_text(encoding="utf-8")))
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise ValueError("full_fallback_missing") from error
         digest = full.get("sha256", "")
@@ -64,7 +69,7 @@ def promote(envelope_path, incoming_dir, root="/var/lib/ai-maintenance"):
                              and VERSION.fullmatch(str(full.get("version", "")))
                              and tuple(map(int, full["version"].split("."))) < tuple(map(int, manifest["version"].split("."))))
         if (full.get("schema") != 1 or (full.get("version") != manifest["version"] and not compatible_bridge)
-                or full.get("appId") != manifest["appId"] or full.get("channel") != channel
+                or full.get("appId") != manifest["appId"] or full.get("channel") not in allowed_fallback_channels
                 or full.get("platform") != "win32" or full.get("arch") != "x64"
                 or not HEX.fullmatch(digest) or full.get("file") != f"/artifacts/{digest}.exe"):
             raise ValueError("full_fallback_mismatch")

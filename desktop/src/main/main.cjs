@@ -51,7 +51,7 @@ const { registerDeepSeekApiIpc } = require("./deepseek-api-ipc.cjs");
 const { configureDiagnostics, diagnostics } = require("./diagnostics.cjs");
 const { registerDiagnosticsIpc } = require("./diagnostics-ipc.cjs");
 const { createTaskPassportStore } = require("./task-passport.cjs");
-const { cloudConfig } = require("./cloud-config.cjs");
+const { cloudConfig, resolveReleaseChannel } = require("./cloud-config.cjs");
 const { createCloudMaintenance } = require("./cloud-maintenance.cjs");
 const { registerCloudMaintenanceIpc } = require("./cloud-maintenance-ipc.cjs");
 const { createRolePreferences, registerRolePreferencesIpc } = require("./role-preferences.cjs");
@@ -584,7 +584,10 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       skipped_foreign_install: runtime.skippedForeignInstall
     });
     const coordinator = createRuntimeCoordinator(runtime.rootDir);
-    const maintenanceConfig = cloudConfig({ developmentEdition });
+    const releaseChannel = resolveReleaseChannel({ developmentEdition, userData: app.getPath("userData") });
+    const maintenanceConfig = cloudConfig({ developmentEdition, channel: releaseChannel });
+    const installTarget = installerTargets[maintenanceConfig.channel]
+      || (maintenanceConfig.channel === "beta" ? installerTargets.test : null);
     // 打开即更新：检查完更新之前不启动任何业务任务（update-launch-gate.cjs）。
     // The hold is set before any service is created so none of them resumes work early. The relaunch
     // right after an update skips the gate: the helper is waiting for this version to report healthy.
@@ -1182,8 +1185,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         componentBaseRoot: app.isPackaged ? components.currentRoot() : null, userData: app.getPath("userData"),
         getLicenseStatus: identityStatus,
         canInstall: () => app.isPackaged && process.platform === "win32" && maintenanceConfig.enabled === true
-          && Boolean(installerTargets[maintenanceConfig.channel])
-          && path.dirname(process.execPath).toLowerCase() === path.join(process.env.LOCALAPPDATA || "", "Programs", installerTargets[maintenanceConfig.channel].installDirectoryName).toLowerCase()
+          && Boolean(installTarget)
+          && path.dirname(process.execPath).toLowerCase() === path.join(process.env.LOCALAPPDATA || "", "Programs", installTarget.installDirectoryName).toLowerCase()
       });
       let maintenanceStage;
       cloudMaintenance.onUpdate(state => {

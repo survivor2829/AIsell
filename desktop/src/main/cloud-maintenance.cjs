@@ -110,7 +110,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
   if (!state.consent) queue = [];
   let checking = false, uploading = false, stopped = false, unsubscribe, updateLaunching = false;
   let retryAt = 0, attempts = 0, checkTimer, uploadTimer, announcementTimer, latestRequest, latestComponentRequest;
-  let view = { stage: network ? "idle" : "disabled", progress: 0, downloadedBytes: 0, totalBytes: 0, nextVersion: "", error: "", uploadError: "", announcementError: "", announcementsChecking: false };
+  let view = { stage: network ? "idle" : "disabled", progress: 0, downloadedBytes: 0, totalBytes: 0, nextVersion: "", nextUrgency: "", error: "", uploadError: "", announcementError: "", announcementsChecking: false };
   const listeners = new Set();
   function save() { writeJsonAtomic(stateFile, state); }
   function commit(patch) {
@@ -187,7 +187,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
         announcements: [{ id, sequence: manifest.sequence, envelope, read: prior?.read === true }, ...state.announcements.filter((item) => item.id !== id)]
           .sort((left, right) => right.sequence - left.sequence).slice(0, 20),
         lastAnnouncementsCheck: new Date().toISOString() });
-      notify({ announcementError: "", ...(newerRelease && view.stage === "ready" ? { stage: "idle", progress: 0, nextVersion: "" } : {}) });
+      notify({ announcementError: "", ...(newerRelease && view.stage === "ready" ? { stage: "idle", progress: 0, nextVersion: "", nextUrgency: "" } : {}) });
       return { envelope, manifest };
     })().finally(() => { latestRequest = null; });
     return latestRequest;
@@ -210,7 +210,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
       commit({ componentSequence: manifest.sequence,
         announcements: [{ id, sequence: manifest.sequence, envelope, read: prior?.read === true }, ...state.announcements.filter(item => item.id !== id)].sort((a, b) => b.sequence - a.sequence).slice(0, 20),
         lastAnnouncementsCheck: new Date().toISOString() });
-      notify({ announcementError: "", ...(newerRelease && view.stage === "ready" ? { stage: "idle", progress: 0, nextVersion: "" } : {}) });
+      notify({ announcementError: "", ...(newerRelease && view.stage === "ready" ? { stage: "idle", progress: 0, nextVersion: "", nextUrgency: "" } : {}) });
       return { envelope, manifest };
     })().finally(() => { latestComponentRequest = null; });
     return latestComponentRequest;
@@ -323,7 +323,8 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
             catch (error) { if (error.code !== "full_upgrade_required" && error.message !== "full_upgrade_required") throw error; envelope = null; fullUpgradeRequired = true; }
             if (envelope) {
               const paths = componentPaths.updatePaths(userData);
-              notify({ stage: "preparing", nextVersion: manifest.version, downloadedBytes: 0, totalBytes: 0, downloadResumedBytes: 0, downloadSlowReconnects: 0 });
+              const nextUrgency = manifest.urgency === "critical" ? "critical" : "normal";
+              notify({ stage: "preparing", nextVersion: manifest.version, nextUrgency, downloadedBytes: 0, totalBytes: 0, downloadResumedBytes: 0, downloadSlowReconnects: 0 });
               let lastPhase = "", lastProgressAt = 0;
               const prepared = await createComponentStore({ rootDir: paths.directory, baseRoot: componentBaseRoot, config, transport: network,
                 onMeasure: measurement => {
@@ -348,20 +349,21 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
             }
           }
       }
-      if (!release) { if (fullUpgradeRequired) fail("full_upgrade_required"); commit({ pending: null }); notify({ stage: "current", nextVersion: "" }); return status(); }
+      if (!release) { if (fullUpgradeRequired) fail("full_upgrade_required"); commit({ pending: null }); notify({ stage: "current", nextVersion: "", nextUrgency: "" }); return status(); }
       const { envelope, manifest } = release;
       const bridge = fullUpgradeRequired && componentRelease && compareVersions(manifest.version, componentRelease.manifest.version) < 0;
       if (bridge && !require("../shared/component-contract.cjs").supportsComponentBridge(manifest, componentRelease.manifest)) fail("full_upgrade_required");
       if (compareVersions(manifest.version, version) <= 0) {
         if (fullUpgradeRequired) fail("full_upgrade_required");
-        state.pending = null; save(); notify({ stage: "current", nextVersion: "" }); return status();
+        state.pending = null; save(); notify({ stage: "current", nextVersion: "", nextUrgency: "" }); return status();
       }
       const destination = path.join(dir, `${manifest.sha256}.exe`);
       // Claim only absent paths, before proof creation or network writes. Merely
       // using an older installer/partial never transfers deletion ownership.
       const created = fullDownloadPaths(manifest).filter(file => !fs.existsSync(file));
       if (!retainFullDownload(manifest, false, created)) fail("update_cache_registration_failed");
-      notify({ stage: "downloading", nextVersion: manifest.version, progress: 0, downloadedBytes: 0, totalBytes: manifest.size, downloadResumedBytes: 0, downloadSlowReconnects: 0 });
+      const nextUrgency = manifest.urgency === "critical" ? "critical" : "normal";
+      notify({ stage: "downloading", nextVersion: manifest.version, nextUrgency, progress: 0, downloadedBytes: 0, totalBytes: manifest.size, downloadResumedBytes: 0, downloadSlowReconnects: 0 });
       const { verifyDownload } = require("./download-verification.cjs");
       let existing = false;
       try { await verifyDownload(destination, manifest); existing = true; } catch { /* Missing or changed download must be fetched. */ }

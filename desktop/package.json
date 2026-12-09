@@ -22,6 +22,7 @@
     "issues:verify": "node scripts/issues-verify.cjs",
     "issues:code": "node scripts/error-code-map.cjs",
     "release:sop": "node scripts/release-sop.cjs",
+    "release:promote": "node scripts/promote-release-channel.cjs",
     "release:internal:prepare": "node scripts/internal-release-pipeline.cjs",
     "check:product-detail-e2e": "node scripts/product-detail-local-e2e.cjs --cleanup-on-success",
     "dev": "vite --host 127.0.0.1",

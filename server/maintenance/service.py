@@ -33,7 +33,7 @@ TOUCH_SEND_COUNTS = ("verified_count", "pass_count", "recurrence_count", "partia
 CLEANUP_CONFIRM_EVENT = "contact_cleanup.symbol_confirm"
 CLEANUP_CONFIRM_COUNTS = ("confirm_pass_count", "confirm_recurrence_count", "confirm_inconclusive_count", "confirm_delete_unknown_count")
 CLEANUP_LONG_COUNTS = ("long_pass_count", "long_recurrence_count", "long_inconclusive_count", "long_delete_unknown_count")
-APP_IDS = {"test": "com.aihuoke.desktop.test", "delivery": "com.aihuoke.desktop", "smoke": "com.aihuoke.maintenance.smoke"}
+APP_IDS = {"test": "com.aihuoke.desktop.test", "beta": "com.aihuoke.desktop.test", "delivery": "com.aihuoke.desktop", "smoke": "com.aihuoke.maintenance.smoke"}
 WINDOW_STAGES = ("bootstrap", "compile", "process", "enumerate", "select", "shell", "recover", "selected", "restore", "focus", "verify", "complete")
 MOMENTS_STAGES = ("bootstrap", "window_identity", "moments_entry", "discover_entry", "first_capture", "first_surface", "first_candidates", "stability_wait", "second_capture", "second_surface", "second_candidates", "complete")
 # A measurement is a whole number named by its unit: a new one needs no entry here or in the client

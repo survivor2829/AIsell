@@ -8,11 +8,26 @@ function publication(args) {
     return { kind: "full", options: { installer, manifestFile, notesFile } };
   }
   if (args[0] === "--components") args = args.slice(1);
-  const [metadataFile = path.resolve(__dirname, "../../release/components/test/unsigned-component-release.json"), notesFile, ...extra] = args;
-  if (extra.length || metadataFile.startsWith("--") || !metadataFile.endsWith(".json")) {
-    throw new Error("Internal publication defaults to components: [unsigned-component-release.json] [notes.txt]. A full installer requires --full.");
+  const positional = [];
+  let channel, urgency = "normal";
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === "--channel") {
+      channel = args[++i];
+      if (!channel || channel.startsWith("--")) throw new Error("--channel requires a target channel name (test or beta).");
+    } else if (arg === "--critical") {
+      urgency = "critical";
+    } else if (arg.startsWith("--")) {
+      throw new Error(`Unknown internal publish option: ${arg}`);
+    } else {
+      positional.push(arg);
+    }
   }
-  return { kind: "components", options: { metadataFile, notesFile } };
+  const [metadataFile = path.resolve(__dirname, "../../release/components/test/unsigned-component-release.json"), notesFile, ...extra] = positional;
+  if (extra.length || !metadataFile.endsWith(".json")) {
+    throw new Error("Internal publication defaults to components: [unsigned-component-release.json] [notes.txt] [--channel test|beta] [--critical]. A full installer requires --full.");
+  }
+  return { kind: "components", options: { metadataFile, notesFile, ...(channel ? { channel } : {}), urgency } };
 }
 
 async function main(args = process.argv.slice(2)) {

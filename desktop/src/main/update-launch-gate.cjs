@@ -1,8 +1,11 @@
-// 打开即更新：发现新版就先装好再进入，不能跳过；失败自动重试直到装好。
+// 打开即更新（按紧急程度分级）：
+// - 常规更新（nextUrgency !== "critical"）：检查后立即放行进入软件，后台静默下载，下次重启或空闲时无感替换；
+// - 关键修复更新（nextUrgency === "critical"）：发现新版就先装好再进入，不能跳过；失败自动重试直到装好。
 // 只在这些情况下直接进入当前版本：连不上更新服务器、这台电脑不能自动安装、
 // 上次更新失败已回滚且已自动重试过一次（避免反复安装同一个装不上的版本）、已安装的程序文件缺失或损坏、磁盘空间不足（重试都无法修复）。
 // The gate keeps the update hold on while it runs, so no business work starts before it opens.
 const SETTLED = new Set(["current", "ready", "error", "blocked", "idle", "disabled"]);
+const isRoutineUpdate = (state) => Boolean(state && typeof state === "object" && state.nextVersion && state.nextUrgency !== "critical");
 // What counts as the download failing (the network or the transfer), not a bad package or a full disk:
 // only these let the customer in early and keep resuming in the background (review 2026-11-18).
 const DOWNLOAD_FAILURE = /^(?:cloud_(?:timeout|slow|stopped|download_\w+|response_\w+|range_invalid)|download_\w+|stalled|E(?:CONN\w+|TIMEDOUT|AI_AGAIN|NOTFOUND|HOSTUNREACH|NETUNREACH|NETDOWN|PIPE))$/u;
@@ -13,7 +16,7 @@ const downloadFailure = (state) => state === "stalled" || (state?.stage === "err
 // downloadFailureLimit failures in a row the customer goes in on the current version; the download keeps
 // resuming in the background (bytes already fetched are kept) and installs as usual once it is ready.
 function createLaunchGate({ controller, request, setHold, retryAfterRollback = () => false, onOpen = () => {}, publish = () => {}, now = Date.now,
-  checkTimeoutMs = 20_000, retryBaseMs = 2_000, retryMaxMs = 60_000, downloadFailureLimit = 3, stallMs = 3 * 60_000, stallPollMs = 15_000,
+  checkTimeoutMs = 5_000, retryBaseMs = 2_000, retryMaxMs = 60_000, downloadFailureLimit = 3, stallMs = 3 * 60_000, stallPollMs = 15_000,
   backgroundRetryMs = 2 * 60_000, backgroundRetryMaxMs = 10 * 60_000,
   sleep = ms => new Promise(resolve => { const timer = setTimeout(resolve, ms); timer.unref?.(); }) }) {
   let gate = { phase: "checking", reason: "", attempt: 0, retryAt: 0 };
@@ -53,7 +56,7 @@ function createLaunchGate({ controller, request, setHold, retryAfterRollback = (
       }, stallPollMs);
       watch.unref?.();
     });
-    try { return await Promise.race([settle(state => !state.updateRequested && SETTLED.has(state.stage), gate.attempt ? 0 : checkTimeoutMs), stalled]); }
+    try { return await Promise.race([settle(state => !state.updateRequested && (SETTLED.has(state.stage) || isRoutineUpdate(state)), gate.attempt ? 0 : checkTimeoutMs), stalled]); }
     finally { clearInterval(watch); }
   }
   // After the customer is let in: keep resuming the download quietly until it is ready (or current).
@@ -91,8 +94,19 @@ function createLaunchGate({ controller, request, setHold, retryAfterRollback = (
         }
         if (state.stage === "current") return open("current");
         if (state.stage === "blocked") return open("blocked");
+        if (state.stage === "error") {
+          if (/full_upgrade_required/u.test(state.error || "")) return open("not_ready");
+          // A file missing from the installed program never comes back by retrying; let the
+          // customer keep working on the current version and show how to reinstall.
+          if (/component_base_file_(?:missing|damaged)/u.test(state.error || "")) return open("base_damaged");
+          // A full disk is cleared by the customer, not by retrying (field 2026-11-12): let them in with the numbers.
+          if (/disk_space_insufficient/u.test(state.error || "")) return open("disk_full");
+          if (!state.nextVersion) return open("offline");
+        }
+        if (state.stage === "ready" && afterRollback && !retryAfterRollback()) return open("rolled_back");
+        // 常规更新（normal）：不拦在门外，放行进入软件同时继续后台静默下载，下次重启或空闲时安装。
+        if (isRoutineUpdate(state)) return open("background_update");
         if (state.stage === "ready") {
-          if (afterRollback && !retryAfterRollback()) return open("rolled_back");
           downloadFailures = 0; // "in a row": a finished download starts the count again
           emit({ phase: "installing", retryAt: 0 });
           const next = await request();
@@ -103,13 +117,6 @@ function createLaunchGate({ controller, request, setHold, retryAfterRollback = (
           const after = controller.status();
           if (after.stage === "error" && /disk_space_insufficient/u.test(after.error || "")) return open("disk_full");
         } else if (state.stage === "error") {
-          if (/full_upgrade_required/u.test(state.error || "")) return open("not_ready");
-          // A file missing from the installed program never comes back by retrying; let the
-          // customer keep working on the current version and show how to reinstall.
-          if (/component_base_file_(?:missing|damaged)/u.test(state.error || "")) return open("base_damaged");
-          // A full disk is cleared by the customer, not by retrying (field 2026-11-12): let them in with the numbers.
-          if (/disk_space_insufficient/u.test(state.error || "")) return open("disk_full");
-          if (!state.nextVersion) return open("offline");
           downloadFailures = downloadFailure(state) ? downloadFailures + 1 : 0;
           if (downloadFailures >= downloadFailureLimit) {
             const opened = open("download_failing");
