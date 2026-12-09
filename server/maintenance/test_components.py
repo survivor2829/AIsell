@@ -205,6 +205,20 @@ class ComponentsTest(unittest.TestCase):
             self.assertEqual(promote(candidate, incoming, root), {"published": True, "version": "1.4.16", "channel": "beta"})
             self.assertTrue((beta_releases / "latest-components.json").exists())
             self.assertFalse((test_releases / "latest-components.json").exists(), "publishing to beta must never touch test channel")
+            server = Server(("127.0.0.1", 0), Handler, SimpleNamespace(root=root))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            origin = f"http://127.0.0.1:{server.server_port}"
+            try:
+                modern = {"X-Xiaoxi-Update-Protocol": "5", "X-Xiaoxi-Version": "1.4.15",
+                          "X-Xiaoxi-Base-Version": base["version"], "X-Xiaoxi-Base-Fingerprint": base["fingerprint"]}
+                req = urllib.request.Request(origin + "/v2/releases/beta/latest", headers=modern)
+                with urllib.request.urlopen(req) as response:
+                    self.assertEqual(json.loads(json.load(response)["payload"])["channel"], "beta")
+                with urllib.request.urlopen(origin + "/v1/releases/beta/latest") as response:
+                    self.assertEqual(json.load(response), {"empty": True})
+            finally:
+                server.shutdown()
+                server.server_close()
 
 if __name__ == "__main__":
     unittest.main()

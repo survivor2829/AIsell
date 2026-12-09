@@ -2,6 +2,7 @@ const checks = [
   "scripts/run-self-checks.self_check.cjs",
   "scripts/affected-checks.self_check.cjs",
   "scripts/release-sop.self_check.cjs",
+  "scripts/ops-brief.self_check.cjs",
   "scripts/handoff-scope.self_check.cjs",
   "scripts/typecheck.self_check.cjs",
   "scripts/minify-app-source.self_check.cjs",
