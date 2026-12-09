@@ -509,7 +509,50 @@ async function exportBundle(options = {}) {
   }
 }
 
+const RENDERER_ERROR_KINDS = new Set(["react_error_boundary", "window_error", "unhandled_rejection"]);
+
+function sanitizeRendererToken(value, pattern, fallback) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw || !pattern.test(raw) || /(?:sk-|ak-|ltai)/i.test(raw)) return fallback;
+  return raw;
+}
+
+function createRendererErrorReporter({ logger, now = () => Date.now(), maxPerMinute = 10, cooldownMs = 60_000 } = {}) {
+  const recent = new Map();
+  let windowStart = 0;
+  let countInWindow = 0;
+  return function reportRendererError(payload = {}) {
+    if (!logger || !payload || typeof payload !== "object") return false;
+    const current = now();
+    if (!windowStart || current - windowStart >= 60_000) {
+      windowStart = current;
+      countInWindow = 0;
+    }
+    if (countInWindow >= maxPerMinute) return false;
+    const kind = RENDERER_ERROR_KINDS.has(payload.kind) ? payload.kind : "window_error";
+    const code = sanitizeRendererToken(payload.code, /^[a-z0-9_.:-]{1,64}$/i, "renderer_error");
+    const component = sanitizeRendererToken(payload.component, /^[a-z0-9_.-]{1,48}$/i, "");
+    const signature = `${kind}:${code}:${component}`;
+    const prevAt = recent.get(signature) || 0;
+    if (prevAt && current - prevAt < cooldownMs) return false;
+    recent.set(signature, current);
+    if (recent.size > 100) recent.delete(recent.keys().next().value);
+    countInWindow += 1;
+    try {
+      logger.event("renderer", "ui_error", {
+        failure_stage: kind,
+        reason_code: code,
+        ...(component ? { stage: component } : {})
+      }, { level: "error", code });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
 function registerDiagnosticsIpc(options = {}) {
+  const reporter = createRendererErrorReporter({ logger: options.logger || diagnostics() });
   ipcMain.handle("diagnostics:status", () => diagnosticStatus(options.autoReplyDir));
   ipcMain.handle("diagnostics:open-folder", async () => {
     const result = await shell.openPath(diagnostics().logsDir);
@@ -520,6 +563,9 @@ function registerDiagnosticsIpc(options = {}) {
   ipcMain.handle("diagnostics:export", () => exportBundle({ autoReplyDir: options.autoReplyDir,
     appInfo: options.appInfo, screen: options.screen, getFeedbackLatest: options.getFeedbackLatest,
     passport: options.passport, getWechatState: options.getWechatState }));
+  ipcMain.on?.("diagnostics:renderer-error", (_event, payload) => {
+    reporter(payload);
+  });
 }
 
-module.exports = { exportBundle, registerDiagnosticsIpc };
+module.exports = { createRendererErrorReporter, exportBundle, registerDiagnosticsIpc };

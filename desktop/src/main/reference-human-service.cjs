@@ -650,7 +650,17 @@ function createReferenceHumanService(options = {}) {
           reportFeatureOutcome(options.logger, { module: 'digital_human', taskKind: 'digital_human', status: 'succeeded' });
         }
       }
-      catch (error) { const resumeStatus = task.status; transition(task, error.outcomeUnknown ? 'outcome_unknown' : 'needs_attention', { resumeStatus, error: cleanMessage(error.message), errorCode: error.code || 'reference_step_failed' }); }
+      catch (error) {
+        const resumeStatus = task.status;
+        const code = String(error?.code || 'reference_step_failed');
+        transition(task, error.outcomeUnknown ? 'outcome_unknown' : 'needs_attention', { resumeStatus, error: cleanMessage(error.message), errorCode: code });
+        try {
+          options.logger?.event?.('digital_human', 'task_failed', {
+            stage: String(resumeStatus || ''),
+            error_code: code
+          }, { level: 'error', code });
+        } catch {}
+      }
     })).finally(() => active.delete(id));
     active.set(id, promise); void promise.catch(() => {}); return promise;
   }
@@ -756,7 +766,11 @@ function createReferenceHumanService(options = {}) {
       task.coverError = result.cover_issue_message || result.coverIssueMessage || '';
       save(task);
     } catch (error) {
+      const code = String(error?.code || 'reference_cover_failed');
       task.autoCoverState = 'needs_attention'; task.coverError = cleanMessage(error.message || '封面未完成，可查询原请求，视频可直接下载。'); save(task);
+      try {
+        options.logger?.event?.('digital_human', 'auto_cover_failed', { error_code: code }, { level: 'error', code });
+      } catch {}
     }
   }
   async function confirm(id, revision) {

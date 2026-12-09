@@ -277,28 +277,34 @@ function createProductDetailSidecar(options = {}) {
   async function beginStart() {
     if (disposed) return Promise.resolve(setTerminalState("stopped"));
     if (!runtimeIsAvailable()) {
-      return Promise.resolve(setTerminalState(
+      const result = setTerminalState(
         "unavailable",
         "PRODUCT_DETAIL_RUNTIME_UNAVAILABLE"
-      ));
+      );
+      record("failed", currentRun);
+      return Promise.resolve(result);
     }
     if (snapshot.state === "ready" && currentRun && !currentRun.closed) {
       return Promise.resolve(status());
     }
     if (!dataDir || !path.isAbsolute(dataDir)) {
-      return Promise.resolve(setTerminalState(
+      const result = setTerminalState(
         "failed",
         "PRODUCT_DETAIL_DATA_DIR_INVALID"
-      ));
+      );
+      record("failed", currentRun);
+      return Promise.resolve(result);
     }
 
     try {
       mkdirSync(dataDir, { recursive: true });
     } catch {
-      return Promise.resolve(setTerminalState(
+      const result = setTerminalState(
         "failed",
         "PRODUCT_DETAIL_DATA_DIR_FAILED"
-      ));
+      );
+      record("failed", currentRun);
+      return Promise.resolve(result);
     }
 
     const bootstrapToken = tokenFrom(randomBytes);
@@ -537,7 +543,9 @@ function createProductDetailSidecar(options = {}) {
         try { await options.beforeStart?.(); }
         catch (error) {
           if (!/^component_/.test(error.code || error.message || "")) throw error;
-          return setTerminalState("failed", "PRODUCT_DETAIL_RUNTIME_UNAVAILABLE");
+          const result = setTerminalState("failed", "PRODUCT_DETAIL_RUNTIME_UNAVAILABLE");
+          record("failed", currentRun);
+          return result;
         }
         return beginStart();
       })
@@ -584,6 +592,7 @@ function createProductDetailSidecar(options = {}) {
 
     if (!closed) {
       const result = setTerminalState("failed", "PRODUCT_DETAIL_STOP_TIMEOUT");
+      record("failed", run);
       if (typeof run.settleStart === "function") run.settleStart(result);
       return result;
     }

@@ -12,6 +12,7 @@ const checks = [
   "scripts/dev-electron.self_check.cjs",
   "src/main/window-layout.self_check.cjs",
   "src/main/renderer-recovery.self_check.cjs",
+  "src/main/telemetry-blind-spots.self_check.cjs",
   "src/main/floating-progress-window.self_check.cjs",
   "src/main/license-auth-ipc.self_check.cjs",
   "src/main/map-acquisition.self_check.cjs",

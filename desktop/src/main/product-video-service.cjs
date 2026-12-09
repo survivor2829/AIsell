@@ -1063,6 +1063,8 @@ function createProductVideoService(options = {}) {
   function pause(task, error) {
     if (undoFailedRedo(task, error)) {
       if (task.redoFree) options.gatewayClient?.settleBillingJob?.(`pv:${task.id}:redo`, 'failed');
+      const code = String(error?.code || 'product_video_redo_failed');
+      try { options.logger?.event?.('product_video', 'redo_failed', { error_code: code }, { level: 'error', code }); } catch {}
       return;
     }
     task.resumeStatus = task.status; task.status = error.outcomeUnknown ? 'outcome_unknown' : 'needs_attention';
@@ -1072,6 +1074,13 @@ function createProductVideoService(options = {}) {
     // Pictures are made a few at a time: remember which one failed so only that one is redone.
     if (error.code === 'product_video_image_failed' && typeof error.imageKey === 'string' && task.images?.[error.imageKey]) task.failedImageKey = error.imageKey;
     save(task);
+    try {
+      options.logger?.event?.('product_video', 'step_failed', {
+        stage: String(task.resumeStatus || ''),
+        status: task.status,
+        error_code: String(task.errorCode || 'product_video_step_failed')
+      }, { level: 'error', code: String(task.errorCode || 'product_video_step_failed') });
+    } catch {}
   }
   async function recoverReceipt(task) {
     const pendingImage = task.plan.pipelineVersion >= 5 && task.resumeStatus === 'imaging' ? Object.keys(task.images || {}).find((key) => !task.images[key].file) : '';

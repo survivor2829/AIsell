@@ -101,7 +101,7 @@ function registerWechatWorkflowIpc(options) {
       await pauseRun("space_bar");
       say({ text: "已经暂停啦", sub: "想继续时，回到软件点「启动程序」" });
     } catch (failure) {
-      options.logger?.event?.("wechat_workflow", "space_pause.failed", { error: failure }, { level: "warn", code: "space_pause_failed" });
+      options.logger?.event?.("wechat_workflow", "space_pause.failed", { error: failure }, { level: "error", code: "space_pause_failed" });
       say({ text: "这次没停下来", sub: "请回到软件点「暂停程序」", mood: "error" });
     }
   }
@@ -168,6 +168,18 @@ function registerWechatWorkflowIpc(options) {
       target.setMenu(null);
       target.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       target.webContents.on("will-navigate", (event) => event.preventDefault());
+      target.webContents.on?.("render-process-gone", (_event, details) => {
+        try {
+          options.logger?.event?.("wechat_workflow", "floating.process_gone", {
+            reason_code: String(details?.reason || "unknown")
+          }, { level: "error", code: "progress_window_process_gone" });
+        } catch {}
+      });
+      target.on?.("unresponsive", () => {
+        try {
+          options.logger?.event?.("wechat_workflow", "floating.unresponsive", {}, { level: "error", code: "progress_window_unresponsive" });
+        } catch {}
+      });
       target.on("close", (event) => {
         if (!disposed && !options.isQuitting?.()) {
           event.preventDefault();

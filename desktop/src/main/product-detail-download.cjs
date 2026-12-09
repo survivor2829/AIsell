@@ -156,7 +156,7 @@ function registerProductDetailDownloads({
   const block = (event, filename, code) => {
     event.preventDefault?.();
     notify({ state: "failed", filename, code });
-    record("blocked", { code });
+    record("blocked", { code }, { level: "warn", code });
   };
 
   const onWillDownload = (event, item, webContents) => {

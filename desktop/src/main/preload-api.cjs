@@ -882,7 +882,8 @@ function createPreloadApis(ipcRenderer) {
     diagnostics: {
       status: () => ipcRenderer.invoke("diagnostics:status"),
       openFolder: () => ipcRenderer.invoke("diagnostics:open-folder"),
-      export: () => ipcRenderer.invoke("diagnostics:export")
+      export: () => ipcRenderer.invoke("diagnostics:export"),
+      reportRendererError: (payload) => ipcRenderer.send("diagnostics:renderer-error", payload)
     },
     rolePreferences: createRolePreferencesApi(ipcRenderer),
     feedback: createFeedbackApi(ipcRenderer),

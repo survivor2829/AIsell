@@ -61,7 +61,7 @@ const RELATED_MODULES = Object.freeze({
   content_engine: ["product_video", "digital_human"],
   product_video: ["content_engine"],
   digital_human: ["content_engine"],
-  product_detail: ["product_detail"],
+  product_detail: ["product_detail", "product_detail_download"],
   phone_matrix: ["phone_matrix"]
 });
 

@@ -127,12 +127,14 @@ function writePathSettings(settings) {
   fs.writeFileSync(settingsPath(), `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 }
 
-function executeContactSync(args) {
+function executeContactSync(args, options = {}) {
   return new Promise((resolve) => {
+    const action = args[0] ?? "status";
+    const timeoutMs = Math.max(1000, Number(options.timeoutMs) || (action === "status" ? 30_000 : 180_000));
     const operation = diagnostics().begin("contact_sync", "executor", {
-      action: args[0] ?? "status",
+      action,
       argument_count: args.length
-    }, { trace: args[0] !== "status" });
+    }, { trace: action !== "status" });
     const settings = readPathSettings();
     const previousAccount = String(readJsonFile(path.join(runtimeDataDir, "state.json"), {}).account_name || "").trim();
     const runtimeArgs = [
@@ -174,15 +176,18 @@ function executeContactSync(args) {
     });
 
     let settled = false;
+    let execTimer = null;
     const finish = (result, exitCode = null) => {
       if (settled) return;
       settled = true;
+      if (execTimer) clearTimeout(execTimer);
       const nextAccount = String(result?.state?.account_name || "").trim();
       const accountChanged = Boolean(previousAccount && nextAccount && previousAccount !== nextAccount);
       const finalResult = withWechatIdentity(accountChanged
         ? { ...result, state: { ...result.state, account_changed: true } }
         : result, settings);
       const identity = finalResult?.state?.wechat_identity;
+      const stderrTail = String(stderr || "").replace(/[sk|ak|ltai][-_][A-Za-z0-9]{8,}/gi, "[redacted]").slice(-500);
       operation.end({
         ok: result?.ok === true,
         action: result?.action || args[0] || "status",
@@ -225,13 +230,20 @@ function executeContactSync(args) {
         process_pid: child.pid || 0,
         exit_code: exitCode,
         stdout_bytes: Buffer.byteLength(stdout),
-        stderr_bytes: Buffer.byteLength(stderr)
-      }, { ok: result?.ok === true, code: result?.blocked_reason || result?.state?.last_stage || "" });
+        stderr_bytes: Buffer.byteLength(stderr),
+        ...(result?.ok !== true && stderrTail ? { stderr_tail: stderrTail } : {})
+      }, { ok: result?.ok === true, code: result?.blocked_reason || result?.state?.last_stage || (result?.ok === true ? "ok" : "contact_sync_failed") });
       resolve(finalResult);
     };
 
+    execTimer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      finish({ ok: false, action, blocked_reason: "contact_sync_timeout", error: `contact-sync executor timed out after ${timeoutMs}ms`, contacts: [] });
+    }, timeoutMs);
+    execTimer.unref?.();
+
     child.on("error", (error) => {
-      finish({ ok: false, action: args[0] ?? "status", error: error.message, contacts: [] });
+      finish({ ok: false, action, blocked_reason: "contact_sync_spawn_failed", error: error.message, contacts: [] });
     });
 
     child.on("close", (exitCode) => {
@@ -239,7 +251,7 @@ function executeContactSync(args) {
         const line = stdout.trim().split(/\r?\n/).filter(Boolean).pop() ?? "{}";
         finish(JSON.parse(line), exitCode);
       } catch {
-        finish({ ok: false, action: args[0] ?? "status", error: stderr || stdout || "contact-sync executor failed", contacts: [] }, exitCode);
+        finish({ ok: false, action, blocked_reason: "contact_sync_invalid_output", error: stderr || stdout || "contact-sync executor failed", contacts: [] }, exitCode);
       }
     });
   });

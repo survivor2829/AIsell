@@ -650,7 +650,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       startupTiming.mark('gateway_session_finished');
       logger.event('provider_gateway', 'session_initialized', {
         state: gatewayStatus.ready ? 'ready' : 'unavailable', code: gatewayStatus.code || ''
-      });
+      }, gatewayStatus.ready ? { trace: true } : { level: 'error', code: gatewayStatus.code || 'provider_gateway_unavailable' });
       return gatewayStatus;
     });
     const waitForProviderSession = async () => {
@@ -667,12 +667,15 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         providerSession = providerSession.then(() => action === 'logged_out'
           ? providerGatewayClient.invalidate() : action === 'logged_in' ? providerGatewayClient.status() : providerGatewayClient.initialize({ force: true }));
         try { await businessWorkbenchRegistration?.refreshAccount?.(); }
-        catch { logger.event('map_acquisition', 'account_refresh_failed', { code: 'LOCAL_ACCOUNT_UNAVAILABLE' }); }
+        catch { logger.event('map_acquisition', 'account_refresh_failed', { code: 'LOCAL_ACCOUNT_UNAVAILABLE' }, { level: 'error', code: 'LOCAL_ACCOUNT_UNAVAILABLE' }); }
         await waitForProviderSession();
+        const refreshedGatewayStatus = providerGatewayClient?.status();
         logger.event("provider_gateway", action === "logged_out" ? "session_invalidated" : "session_refreshed", {
-          state: providerGatewayClient?.status().ready ? "ready" : "unavailable",
-          code: providerGatewayClient?.status().code || ""
-        });
+          state: refreshedGatewayStatus?.ready ? "ready" : "unavailable",
+          code: refreshedGatewayStatus?.code || ""
+        }, action !== "logged_out" && !refreshedGatewayStatus?.ready
+          ? { level: "error", code: refreshedGatewayStatus?.code || "provider_gateway_unavailable" }
+          : { trace: true });
         await restartImageProviderConsumers();
       };
     registerLicenseAuthIpc({ ipcMain, store: licenseStore, onChanged: onIdentityChanged });
@@ -813,6 +816,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       supports: providerGatewaySupports, engineSupports: engineGatewaySupports, getController: () => contentEngineController,
     });
     contentEngineController = createContentEngineSidecar({
+      logger,
       getCatalogScope: contentProvider.configuration,
       beforeStart: async () => {
         await components.ensureRuntimeGroup("content");

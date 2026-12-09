@@ -55,12 +55,17 @@ function createWechatDbWorkerClient(options = {}) {
     });
     child.on("error", (error) => {
       try {
-        logger?.event?.("app", "wechat_db_worker_error", { error: String(error?.message || error) }, { level: "warn", code: "wechat_db_worker_error" });
+        logger?.event?.("app", "wechat_db_worker_error", { error: String(error?.message || error) }, { level: "error", code: "wechat_db_worker_error" });
       } catch {}
       teardownWorker(error);
     });
     child.on("exit", (code) => {
       if (worker === child) {
+        if (!disposed && code !== 0) {
+          try {
+            logger?.event?.("app", "wechat_db_worker_exited", { exit_code: code }, { level: "error", code: "wechat_db_worker_exited" });
+          } catch {}
+        }
         teardownWorker(new Error(`wechat_db_worker_exited_${code}`));
       }
     });
@@ -80,7 +85,7 @@ function createWechatDbWorkerClient(options = {}) {
       const timer = setTimeout(() => {
         if (pending && pending.id === id) {
           try {
-            logger?.event?.("app", "wechat_db_worker_timeout", { action, timeout_ms: timeoutMs }, { level: "warn", code: "wechat_db_worker_timeout" });
+            logger?.event?.("app", "wechat_db_worker_timeout", { action, timeout_ms: timeoutMs }, { level: "error", code: "wechat_db_worker_timeout" });
           } catch {}
           teardownWorker(new Error(`wechat_db_worker_timeout:${action}`));
         }

@@ -9,7 +9,7 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 const url = (v) => { try { const u = new URL(v); return ['https:', 'http:'].includes(u.protocol) ? u.href : ''; } catch { return ''; } };
 const fail = (message) => { throw new Error(message); };
 
-function createMapAcquisitionController({ dataDir, adapter, clipboard, onChange = () => {}, onCompleted = () => {}, clock = Date.now, organize }) {
+function createMapAcquisitionController({ dataDir, adapter, clipboard, onChange = () => {}, onCompleted = () => {}, onFailure = () => {}, clock = Date.now, organize }) {
   const file = path.join(dataDir, 'map-acquisition', 'state.json');
   let state = { tasks: [], leads: [], settings: { limit: 10, maxMinutes: 30 } };
   try { const saved = JSON.parse(fs.readFileSync(file, 'utf8')); if (!Array.isArray(saved.tasks) || !Array.isArray(saved.leads)) fail('地图数据格式错误'); state = { ...state, ...saved }; }
@@ -97,6 +97,7 @@ function createMapAcquisitionController({ dataDir, adapter, clipboard, onChange 
             task.diagnosticsSaved = true;
           } catch { task.diagnosticsSaved = false; } // A log write failure must not hide the acquisition error.
         }
+        try { onFailure({ code: task.failureCode, stopReason: task.stopReason, taskId: task.id }); } catch {}
       }
       finally { if (token.finish) { task.status = 'completed'; task.stopReason = 'user_finished'; task.message = '已结束本次，已保存结果保留'; } clearTimeout(timer); if (active === token) active = null; task.updatedAt = now(); persist(); if (!disposed && task.status === 'completed') { try { onCompleted(task.id); } catch { /* Window feedback must not change saved results. */ } } }
     })();

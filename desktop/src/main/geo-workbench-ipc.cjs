@@ -7,6 +7,13 @@ const { createGeoBrowserAdapter, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORM
 
 const ACCOUNT_ACTIONS = new Set(["account-add", "account-login", "account-refresh", "account-remove"]);
 
+const VALIDATION_ERROR_CODES = new Set([
+  "GEO_BUSY", "GEO_BRAND_REQUIRED", "GEO_ACCOUNT_REQUIRED", "GEO_QUESTION_REQUIRED",
+  "GEO_PLAN_NONE", "GEO_PLAN_OPEN", "GEO_STOPPED", "GEO_ACTION_INVALID",
+  "GEO_LINK_INVALID", "GEO_PUBLICATION_SETTLED", "GEO_PUBLICATION_OUTCOME",
+  "GEO_TITLE_TOO_LONG", "GEO_PLAN_DAY_MISSING", "GEO_CHANNEL_UNAVAILABLE"
+]);
+
 // GEO keeps its media accounts apart from the short-video accounts of 一键分发: a separate list and
 // separate Chrome profiles, so these platforms never show up as video publishing targets.
 function registerGeoWorkbenchIpc({ ipcMain, shell, dataDir, deepSeekClient, getMainWindow, logger, evidenceDir, options = {} }) {
@@ -19,7 +26,11 @@ function registerGeoWorkbenchIpc({ ipcMain, shell, dataDir, deepSeekClient, getM
       onFailure: (failure) => reportSocialFailure({ logger, evidenceDir }, "geo_publish", failure),
       onSuccess: (info) => reportFeatureOutcome(logger, { module: "geo_publish", taskKind: info?.taskKind || "geo_publish", status: "succeeded" }),
       generateText: ({ prompt }) => deepSeekClient.geoContent({ prompt }) });
-  } catch (error) { initializationError = { ok: false, code: error.code || "GEO_UNAVAILABLE", error: error.code === "GEO_STATE_INVALID" ? error.message : "GEO 暂时无法打开，请重新打开软件。" }; }
+  } catch (error) {
+    const code = String(error?.code || "GEO_UNAVAILABLE");
+    try { logger?.event?.("geo_publish", "init_failed", { error_code: code }, { level: "error", code }); } catch {}
+    initializationError = { ok: false, code, error: error.code === "GEO_STATE_INVALID" ? error.message : "GEO 暂时无法打开，请重新打开软件。" };
+  }
   const known = /^(GEO|SOCIAL)_/;
   const accountStep = async (action, payload) => {
     if (action === "account-add") await accounts.add({ platform: String(payload.platform || ""), label: String(payload.label || "") });
@@ -47,7 +58,16 @@ function registerGeoWorkbenchIpc({ ipcMain, shell, dataDir, deepSeekClient, getM
       const state = await geo.dispatch(action, payload);
       return { ok: true, state };
     } catch (error) {
-      return { ok: false, code: error.code || "GEO_OPERATION_FAILED", error: known.test(String(error.code || "")) ? error.message : (/^(AI_|API_KEY_|SECURE_STORAGE_|PROVIDER_GATEWAY_)/.test(String(error.code || "")) ? String(error.message) : "操作没有完成，已有内容都保留了，请稍后再试。"), state: geo.snapshot() };
+      const code = String(error?.code || "GEO_OPERATION_FAILED");
+      if (!VALIDATION_ERROR_CODES.has(code)) {
+        try {
+          logger?.event?.("geo_publish", "invoke_failed", {
+            action: String(action || "").slice(0, 48),
+            error_code: code
+          }, { level: "error", code });
+        } catch {}
+      }
+      return { ok: false, code, error: known.test(code) ? error.message : (/^(AI_|API_KEY_|SECURE_STORAGE_|PROVIDER_GATEWAY_)/.test(code) ? String(error.message) : "操作没有完成，已有内容都保留了，请稍后再试。"), state: geo.snapshot() };
     }
   });
   return { geo, isBusy: () => Boolean(geo?.isBusy()), async dispose() { ipcMain.removeHandler("geo:invoke"); await geo?.dispose(); await accounts?.dispose?.(); } };
