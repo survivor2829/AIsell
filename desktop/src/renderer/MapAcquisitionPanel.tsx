@@ -276,7 +276,7 @@ export function MapAcquisitionPanel() {
           </div>
           {connected
             ? <span className="map-amap-badge"><CheckCircle2 size={16} />就绪</span>
-            : <button className="secondary-button" type="button" disabled={busy} onClick={() => { setAccountOpen(true); void run('open-account', 'open-account'); }}>连接高德账号</button>}
+            : <div className="bw-actions"><button className="secondary-button" type="button" disabled={busy} onClick={() => { setAccountOpen(true); void run('open-account'); }}>连接高德账号</button><button className="secondary-button" type="button" disabled={busy} onClick={() => void run('refresh-account')}>核对状态</button></div>}
         </div>
         <div className="bw-actions">
           <button className="secondary-button" type="button" onClick={() => setWizardStep(2)}>上一步</button>
