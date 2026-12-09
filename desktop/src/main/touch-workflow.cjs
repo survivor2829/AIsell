@@ -15,7 +15,6 @@ const {
   classifyContacts,
   createTask,
   identityKey,
-  publicContact,
   isBatchAuthorized,
   loadTaskState,
   readTaskState,
@@ -24,398 +23,72 @@ const {
   recoverInterruptedTask,
   retrySkippedResults,
   saveTaskState,
-  sendDelayMs,
-  skippedTaskSummary,
-  taskSnapshotHash
+  sendDelayMs
 } = require("../../rpa/active_touch/touch_task_state.cjs");
-
+const { UNCERTAIN_SEND_STATES } = require("../shared/wechat-module-state.cjs");
 const {
-  TOUCH_RECOVERY_CONSTANTS,
-  TOUCH_TASK_TRANSITIONS,
-  UNCERTAIN_SEND_STATES,
-  assertTransition
-} = require("../shared/wechat-module-state.cjs");
-function verifiedTouch(row) {
-  return row?.status === "sent_verified" && row.needs_internal_review !== true
-    && !row.message_parts?.some((part) => part.manual_resolution === "sent" && part.db_confirmed !== true);
-}
-
-function verifiedTouchProgress(rows) {
-  let verifiedSent = 0;
-  const verifiedDays = {};
-  for (const row of rows) {
-    if (!verifiedTouch(row)) continue;
-    verifiedSent += 1;
-    const date = new Date(row.verified_at || row.updated_at || "");
-    if (!Number.isFinite(date.getTime())) continue;
-    const day = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
-    verifiedDays[day] = (verifiedDays[day] || 0) + 1;
-  }
-  return { verifiedSent, verifiedDays };
-}
-
-function touchSendSummary(rows, version, complete) {
-  const summary = { complete, verified_count: 0, pass_count: 0, recurrence_count: 0, partial_count: 0, unknown_count: 0 };
-  for (const row of rows) {
-    if (verifiedTouch(row)) summary.verified_count += 1;
-    if (row.send_check_version !== version) continue;
-    if (row.send_point_obstruction) summary.recurrence_count += 1;
-    else if (row.send_point_checked && verifiedTouch(row)) summary.pass_count += 1;
-    if (row.needs_internal_review === true || ["outcome_unknown", "outcome_unknown_skipped", "prepared", "clicked"].includes(row.status)
-      || row.message_parts?.some((part) => ["outcome_unknown", "prepared", "clicked"].includes(part.status))) summary.unknown_count += 1;
-    if (!verifiedTouch(row) && row.status !== "recipient_unreachable_skipped"
-      && row.message_parts?.some((part) => part.status === "sent_verified" && !part.manual_resolution)) summary.partial_count += 1;
-  }
-  return summary;
-}
-
-const COMPLETED_ROW_STATES = new Set(["sent_verified", "identity_skipped", "ai_failed_skipped", "pre_send_skipped", "outcome_unknown_skipped", "partial_sent_skipped", "recipient_unreachable_skipped"]);
-
-// The window a verified send happened in, for the undelivered-notice check.
-function sentWindow(executionDir) {
-  try {
-    const state = JSON.parse(fs.readFileSync(path.join(executionDir, "state.json"), "utf8"));
-    return state.window_pid && state.window_handle ? { pid: state.window_pid, hWnd: String(state.window_handle), inputPoint: state.message_input_point } : null;
-  } catch { return null; }
-}
-function setTouchTaskStatus(task, nextStatus) {
-  if (!task) return nextStatus;
-  task.status = assertTransition(TOUCH_TASK_TRANSITIONS, task.status || "idle", nextStatus, "touch_task");
-  return task.status;
-}
-
-const { PRE_SEND_RECOVERY_ATTEMPTS } = TOUCH_RECOVERY_CONSTANTS; // One retry, then skip and move on (user 2026-11-07).
-const AUTO_RETRY_REASONS = new Set(["search_result_not_opened", "search_result_identity_unverified", "exact_search_result_not_found"]);
-// Pre-send skips the end-of-list round leaves alone: the contact's own data decides them, so a
-// second try ends the same way.
-const PRE_SEND_NO_AUTO_RETRY_REASONS = new Set(["contact_name_not_unique", "contact_identity_not_unique", "contact_identity_missing",
-  "contact_disabled", "wechat_id_missing", "wechat_account_identity_missing", "wechat_account_ambiguous", "contact_snapshot_changed",
-  "powershell_blocked_by_antivirus"]);
-const AUTO_RETRY_PRE_SEND_GIVE_UP_COUNT = 5;
-const DEFAULT_AUTO_RETRY_CHECKPOINT_INTERVAL = 200;
-function eligibleAutoRetryIds(rows, startIndex = 0, endIndex = rows.length) {
-  return (rows || []).slice(startIndex, endIndex).filter((row) => !row?.auto_retried && !row?.poisoned && (
-    (row?.status === "identity_skipped" && AUTO_RETRY_REASONS.has(String(row.skip_record?.reasonCode || "")))
-    || (row?.status === "pre_send_skipped" && nothingSent(row)
-      && !PRE_SEND_NO_AUTO_RETRY_REASONS.has(String(row.skip_record?.reasonCode || "")))))
-    .map((row) => String(row.id));
-}
-// A contact skipped before anything of it went out (every part still pending or not attempted).
-function nothingSent(row) {
-  return row?.send_attempted === false && (row.message_parts || []).every((part) => ["pending", "not_attempted"].includes(String(part?.status || "pending")));
-}
-// The first contacts of a run failing the same way pause it (user 2026-11-09).
-const EARLY_FAILURE_PAUSE_COUNT = 3;
-const EARLY_FAILURE_PAUSE_MESSAGE = "这台电脑暂时发不出去，问题已经自动上报，不需要您做别的。软件更新修好后，点「继续」接着发剩下的人。";
-const DRAFT_FAILURE_PAUSE_MESSAGE = "连续几位联系人的文字草稿都没能确认发出，为避免在聊天里留下未发草稿，任务已自动暂停，问题已自动上报。请检查输入法或微信状态后再点「继续」。";
-// An environment failure after contacts already went out: the customer can usually fix it (WeChat
-// logged out, busy or not in front), so the pause says so instead of "wait for an update".
-const ENVIRONMENT_PAUSE_MESSAGE = "微信现在用不了，后面几位都没有发送。请确认电脑上的微信已登录、没有被别的操作占用，处理好后点「继续」。问题已经自动上报。";
-// WeChat's main window could not be recognized even after the driver tried to bring it back. Retrying
-// for 10 minutes per contact looked like a frozen run to the customer (1.3.4/1.3.5 field, 653-contact
-// list): after a short wait (a locked screen or a WeChat restart clears by itself) the run pauses on
-// the same contact, which stays unsent.
-const WECHAT_WINDOW_PAUSE_REASONS = new Set(["personal_wechat_main_window_not_found"]);
-const SEND_POINT_OBSCURED = "wechat_send_point_obscured";
-const SEND_POINT_OBSCURED_MESSAGE = "微信发送区域被遮挡，已暂停在当前联系人。请关闭遮挡的弹窗后点「继续」。";
-const SEND_POINT_OBSCURED_WAIT_MS = 5_000;
-const SEND_POINT_OBSCURED_MAX_WAIT_MS = 90_000;
-const SEND_POINT_OBSCURED_WAIT_MESSAGE = "微信发送区域被外部弹窗遮挡，正在等待弹窗消失后自动继续。";
-const WECHAT_WINDOW_PAUSE_AFTER_MS = 60_000;
-const WECHAT_WINDOW_PAUSE_MESSAGE = "没有认出电脑上的微信主窗口，这一位还没有发送。请打开微信并登录，把微信主窗口放在桌面上，再点「继续」。问题已经自动上报。";
-const WECHAT_LOGIN_WAIT_MS = 30_000;
-const WECHAT_LOGIN_WAIT_MESSAGE = "微信已退出登录，这一位还没有发送。请在电脑上重新登录微信，登录后会自动接着发。";
-function isDraftInputFailureReason(reasonCode) {
-  const code = String(reasonCode || "");
-  return code === "atomic_draft_changed"
-    || code === "input_draft_read_failed"
-    || code === "message_input_failed"
-    || code.startsWith("message_input_failed_");
-}
+  WORKFLOW_IDENTITY_SKIP_REASONS: IDENTITY_SKIP_REASONS,
+  evaluateEnvironmentRecovery,
+  evaluatePreSendRecovery,
+  formatPassportTaskId,
+  identitySkipReason,
+  mapPassportBillItems,
+  poisonSearchCandidateOnMisclick,
+  taskCommandArgs
+} = require("./touch-task-shared.cjs");
 const {
-  PRE_SEND_RECOVERY_DELAYS_MS,
+  CLICK_EXPLAINED_REASONS,
+  clickCause,
+  finiteDriverEvidence,
+  finiteSearchEvidence,
+  preSendCause,
+  preSendEvidence,
+  snapshotChange
+} = require("./touch-workflow-evidence.cjs");
+const {
+  AUTO_RETRY_PRE_SEND_GIVE_UP_COUNT,
+  COMPLETED_ROW_STATES,
+  DEFAULT_AUTO_RETRY_CHECKPOINT_INTERVAL,
+  DRAFT_FAILURE_PAUSE_MESSAGE,
+  EARLY_FAILURE_PAUSE_COUNT,
+  EARLY_FAILURE_PAUSE_MESSAGE,
+  ENVIRONMENT_PAUSE_MESSAGE,
+  ENVIRONMENT_RECOVERY_MAX_MS,
   ENVIRONMENT_RECOVERY_WAIT_MS,
-  ENVIRONMENT_RECOVERY_MAX_MS
-} = TOUCH_RECOVERY_CONSTANTS;
-const TOUCH_PREPARE_SLOW_MS = 10_000;
-const WECHAT_LOCK_RETRY_MS = 1_000;
-const IDENTITY_RECOVERY_DELAYS_MS = Object.freeze([2_000]); // One retry, then skip (user 2026-11-07).
-const IDENTITY_RECOVERY_ATTEMPTS = IDENTITY_RECOVERY_DELAYS_MS.length;
-const SEARCH_CAPTURE_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+  IDENTITY_RECOVERY_ATTEMPTS,
+  IDENTITY_RECOVERY_DELAYS_MS,
+  PRE_SEND_RECOVERY_ATTEMPTS,
+  PRE_SEND_RECOVERY_DELAYS_MS,
+  SEARCH_CAPTURE_SWEEP_INTERVAL_MS,
+  SEND_POINT_OBSCURED,
+  SEND_POINT_OBSCURED_MAX_WAIT_MS,
+  SEND_POINT_OBSCURED_MESSAGE,
+  SEND_POINT_OBSCURED_WAIT_MESSAGE,
+  SEND_POINT_OBSCURED_WAIT_MS,
+  TOUCH_PREPARE_SLOW_MS,
+  TOUCH_PRE_SEND_STOP_REASONS,
+  TOUCH_WORKFLOW_REASON_CODES,
+  WECHAT_LOCK_RETRY_MS,
+  WECHAT_LOGIN_WAIT_MESSAGE,
+  WECHAT_LOGIN_WAIT_MS,
+  WECHAT_WINDOW_PAUSE_AFTER_MS,
+  WECHAT_WINDOW_PAUSE_MESSAGE,
+  WECHAT_WINDOW_PAUSE_REASONS,
+  eligibleAutoRetryIds,
+  isDraftInputFailureReason,
+  nothingSent,
+  resumableFreshEdit,
+  sentWindow,
+  setTouchTaskStatus,
+  skippedDelivery,
+  touchSendSummary,
+  verifiedTouch,
+  verifiedTouchProgress,
+  workflowSignature
+} = require("./touch-workflow-policy.cjs");
+const { createTouchWorkflowOps } = require("./touch-workflow-ops.cjs");
+
 let lastSearchCaptureSweepAt = null;
-const TOUCH_WORKFLOW_REASON_CODES = Object.freeze({
-  payloadIncomplete: "touch_task_payload_incomplete",
-  executorUnavailable: "workflow_executor_unavailable",
-  draftGenerationFailed: "touch_draft_generation_failed"
-});
-const IDENTITY_SKIP_REASONS = new Set([
-  "contact_unavailable",
-  "wechat_search_network_lookup_misclick",
-  "exact_search_result_not_found",
-  "search_result_identity_unverified",
-  "search_result_not_opened",
-  "customer_conversation_not_found"
-]);
-const TOUCH_PRE_SEND_STOP_REASONS = new Set([
-  "batch_authorization_missing", "contact_identity_ambiguous", "contact_or_message_missing", "contact_snapshot_changed",
-  "executor_contact_mismatch", "image_attempt_context_missing", "invalid_unclassified_reason", "prepared_task_persist_failed",
-  "powershell_blocked_by_antivirus", "real_send_already_attempted", "real_send_explicit_allow_missing", "real_send_final_confirmation_missing",
-  "real_send_gate_failed", "real_send_not_armed", "real_send_session_not_verified", "send_gate_not_passed",
-  "task_attention_reason_missing", "task_context_mismatch", "task_context_missing", "touch_image_changed",
-  "touch_sequence_changed", "wechat_account_ambiguous", "wechat_account_changed", "wechat_account_directory_missing",
-  "wechat_account_identity_missing", "wechat_account_not_verified", "wechat_id_name_conflict",
-  "wechat_search_result_landing_unverified"
-]);
-const MANUAL_RESOLUTION_REASONS = {
-  sent: "用户已确认发送成功",
-  not_sent: "用户已确认未发送，等待再次启动",
-  skip: "用户无法确认发送结果，已跳过当前联系人"
-};
-
-function skippedDelivery(row) {
-  const partial = row.message_parts?.some((part) => part.status === "sent_verified") === true;
-  if (partial) {
-    if (!row.reason.startsWith("部分内容已发送")) row.reason = `部分内容已发送，${row.reason}；已发送内容不会重发`;
-    row.send_attempted = true;
-  } else row.send_attempted = false;
-  return partial ? "partial_sent" : "not_attempted";
-}
-
-function resumableFreshEdit(task, multipart) {
-  const current = task.results?.[task.current_index];
-  return Boolean(multipart && task.phase === "preparing_batch"
-    && !Object.prototype.hasOwnProperty.call(current || {}, "message_parts")
-    && ["pending", "generated"].includes(current?.status)
-    && current?.retry_blocked === false
-    && current?.send_attempted === false);
-}
-
-// What the send drivers already said about a pre-send failure (stage, paste method, send-button state,
-// input-point source, script line, exception type ...). Until 2026-11-24 a pre-send skip recorded only
-// {reasonCode, deliveryStatus}: image_paste_not_accepted, atomic_conversation_changed and
-// message_input_failed reached the field reports with no cause, although the driver had returned one.
-// Kept: numbers, booleans and ASCII identifiers (customer names and chat text are never ASCII-only
-// identifiers here), under keys that cannot hold contact data; one level of nesting.
-const UNSAFE_EVIDENCE_KEY = /(?:message|text|title|name|nickname|remark|wechat_?id|wxid|account|customer|user|contact|phone|mobile|path|file|dir|raw|exception|content|clipboard_?text|draft|token|secret|key|url|query)/iu;
-const DRIVER_EVIDENCE_KEY = /^(?:ok|reason|blocked_reason|rule_?id|errorid)$|(?:stage|phase|method|color|offset|source|ratio|attempts|line|type|hresult|attempted|verified|mode|_ms|elapsedms|count|index|exhausted|operation|status)$/u;
-// A WeChat id or a phone-length digit run is contact data whatever the key is called.
-const UNSAFE_EVIDENCE_VALUE = /(?:^wxid_|\d{7,})/iu;
-function finiteDriverEvidence(source, depth = 0) {
-  if (!source || typeof source !== "object" || Array.isArray(source)) return {};
-  const kept = {};
-  for (const [key, value] of Object.entries(source)) {
-    if (Object.keys(kept).length >= 40) break;
-    if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(key) || UNSAFE_EVIDENCE_KEY.test(key)) continue;
-    // Only keys that name a diagnostic (stage, method, colour, source, ratio, count, line, type, time,
-    // state ...); an unknown key such as "expected" or "target" may hold a contact and is dropped.
-    if (!(value && typeof value === "object") && !DRIVER_EVIDENCE_KEY.test(key.toLowerCase())) continue;
-    if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) kept[key] = value;
-    else if (typeof value === "string" && /^[A-Za-z0-9_.:\-]{1,80}$/u.test(value) && !UNSAFE_EVIDENCE_VALUE.test(value)) kept[key] = value;
-    else if (depth === 0 && value && typeof value === "object" && !Array.isArray(value)) {
-      const nested = finiteDriverEvidence(value, 1);
-      if (Object.keys(nested).length) kept[key] = nested;
-    }
-  }
-  return kept;
-}
-function preSendEvidence(result) {
-  const sources = { result, diagnostics: result?.diagnostics, send_diagnostics: result?.send_diagnostics || result?.state?.send_diagnostics };
-  const evidence = {};
-  for (const [name, source] of Object.entries(sources)) {
-    const kept = finiteDriverEvidence(name === "result" ? Object.fromEntries(Object.entries(source || {})
-      .filter(([key]) => !["diagnostics", "send_diagnostics", "state"].includes(key))) : source);
-    if (Object.keys(kept).length) evidence[name] = kept;
-  }
-  return evidence;
-}
-// The few fields that say the most go straight onto the field-report event (diagnostics keeps
-// *_stage / *_kind / *_code strings readable); the rest is in the passport.
-function preSendCause(evidence) {
-  const pick = (...keys) => { for (const source of [evidence.result, evidence.send_diagnostics, evidence.diagnostics]) for (const key of keys) {
-    const value = source?.[key]; if (value !== undefined && value !== "") return value; } return undefined; };
-  const stage = pick("driverStage", "driver_stage", "stage", "failure_stage", "phase");
-  const errorType = pick("errorType", "error_type");
-  const line = pick("source_line", "sourceLine", "errorLine", "script_line");
-  const send = pick("sendAttempted", "send_attempted");
-  return {
-    ...(typeof stage === "string" ? { pre_send_stage: stage.slice(0, 48) } : {}),
-    ...(typeof errorType === "string" ? { pre_send_error_kind: errorType.slice(0, 64) } : {}),
-    ...((typeof line === "number" && Number.isInteger(line)) || (typeof line === "string" && /^\d+$/u.test(line)) ? { pre_send_line: Number(line) } : {}),
-    ...(typeof send === "boolean" ? { pre_send_attempted: send } : {})
-  };
-}
-
-// Why a contact no longer matched the task's snapshot (cfe8221b, 2026-11-21: 734 contacts skipped as
-// contact_snapshot_changed in two hours and the record could not say why). Field names, counts and
-// ages only, never the names themselves:
-//   missing_from_contacts      the contact is gone from the synced address book
-//   excluded_<reason>          still there but no longer touchable (disabled, duplicate name, ...)
-//   identity_changed           still touchable, but these fields differ from the snapshot
-const SNAPSHOT_FIELDS = ["wxid", "wechatId", "wechatAccountId", "name", "remark", "nickname"];
-function snapshotChange(current, liveContacts, liveClassification, at) {
-  const id = String(current.id);
-  const snapshot = current.contact || {};
-  const present = (Array.isArray(liveContacts) ? liveContacts : []).find((contact) => String(contact?.id) === id);
-  const excluded = (liveClassification.excluded || []).find((entry) => String(entry?.contact?.id) === id);
-  const eligible = (liveClassification.eligible || []).find((contact) => String(contact?.id) === id);
-  const hours = (value) => { const time = Date.parse(String(value || "")); return Number.isFinite(time) ? Math.round((at.getTime() - time) / 360000) / 10 : -1; };
-  // Compared in the snapshot's own form (publicContact: name falls back to remark/nickname).
-  const live = eligible ? publicContact(eligible) : null;
-  const changed = live ? SNAPSHOT_FIELDS.filter((field) => String(live[field] ?? "").trim() !== String(snapshot[field] ?? "").trim()) : [];
-  const kind = !present ? "missing_from_contacts"
-    : excluded ? `excluded_${String(excluded.reason_code || "unknown").replace(/[^a-z0-9_]/giu, "_")}`.slice(0, 48)
-      : "identity_changed";
-  const labels = { wxid: "微信内部号", wechatId: "微信号", wechatAccountId: "所属微信账号", name: "名称", remark: "备注", nickname: "昵称" };
-  const reason = !present ? "联系人已不在同步的通讯录里，已跳过"
-    : excluded ? `联系人现在不能触达（${excluded.reason || "已排除"}），已跳过`
-      : changed.length ? `联系人资料已变化（${changed.map((field) => labels[field]).join("、")}），为防发错人已跳过`
-        : "联系人已变化或不再允许触达，已跳过";
-  return {
-    reason,
-    details: {
-      change_kind: kind,
-      ...(changed.length ? { changed_fields_code: changed.join(".") } : {}),
-      contact_resynced: Boolean(present) && String(present.syncedAt ?? "") !== String(snapshot.syncedAt ?? ""),
-      snapshot_sync_age_hours: hours(snapshot.syncedAt),
-      live_sync_age_hours: hours(present?.syncedAt),
-      live_contact_count: Array.isArray(liveContacts) ? liveContacts.length : 0,
-      live_eligible_count: (liveClassification.eligible || []).length
-    }
-  };
-}
-
-// The core of a found-but-not-opened contact in one word, straight into the field report (user
-// 2026-11-24: a failure must say its actual cause, not only "not opened"):
-//   dropdown_stayed_after_retry  WeChat ignored both presses on the verified row
-//   dropdown_stayed_<why>        it ignored the press and no retry was allowed (WeChat-ID mode, input...)
-//   dropdown_closed              the dropdown went away, yet the chat title is not the contact's
-// plus the first foreign window over the row and WeChat's keyboard language at the press.
-const CLICK_EXPLAINED_REASONS = new Set(["search_result_not_opened", "search_result_identity_unverified",
-  "wechat_search_result_landing_unverified", "wechat_search_network_lookup_misclick"]);
-function clickCause(click) {
-  if (!click || typeof click !== "object") return {};
-  const retry = String(click.retry || "");
-  const cause = click.dropdown_after_retry === true ? "dropdown_stayed_after_retry"
-    : click.dropdown_after_retry === false ? "dropdown_closed_after_retry"
-      : retry === "skipped_dropdown_closed" ? "dropdown_closed_before_retry"
-        : click.dropdown_after_press === true ? `dropdown_stayed_${(retry || "unknown").replace(/^skipped_/u, "")}`
-          : click.dropdown_after_press === false ? "dropdown_closed" : "";
-  const cover = (Array.isArray(click.covering) ? click.covering : [])
-    .map((window) => String(window?.process || window?.class || "").toLowerCase().replace(/[^a-z0-9_]/gu, "")).find(Boolean) || "";
-  return {
-    ...(cause ? { click_cause_code: cause.slice(0, 48) } : {}),
-    click_cover_code: cover ? cover.slice(0, 40) : "none",
-    ...(/^[0-9a-f]{4}$/u.test(String(click.keyboard_language || "")) ? { click_keyboard_code: click.keyboard_language } : {})
-  };
-}
-
-function finiteSearchEvidence(diagnostics = {}, includeAttempts = true) {
-  const evidence = {};
-  if (['wechat_id', 'name', 'name_fallback'].includes(diagnostics.search_query_type)) evidence.search_query_type = diagnostics.search_query_type;
-  if (['', 'wechat_id_empty', 'wechat_id_no_result', 'wechat_id_near_title_mismatch', 'wechat_id_invalid_placeholder', 'wechat_id_unverified'].includes(diagnostics.fallback_reason)) evidence.fallback_reason = diagnostics.fallback_reason;
-  if (includeAttempts && Array.isArray(diagnostics.search_attempts)) evidence.search_attempts = diagnostics.search_attempts.slice(0,2).map(attempt => ({
-    ...finiteSearchEvidence(attempt, false), rule_id: /^search-r\d+$/u.test(attempt?.rule_id) ? attempt.rule_id : ''
-  }));
-  const comparison = diagnostics.title_comparison;
-  if (comparison && typeof comparison === 'object') {
-    const summary = value => ({ length: Number.isInteger(value?.length) && value.length >= 0 ? value.length : 0,
-      sha256_16: /^[a-f0-9]{16}$/u.test(value?.sha256_16) ? value.sha256_16 : '' });
-    evidence.title_comparison = { expected: summary(comparison.expected),
-      titles: (Array.isArray(comparison.titles) ? comparison.titles : []).slice(0,10).map(title => ({ ...summary(title),
-        exact: title.exact === true, punctuation_whitespace_width_only: title.punctuation_whitespace_width_only === true })) };
-    // The OCR title read after the UIA miss: line count, lengths and first difference only.
-    const header = comparison.header;
-    if (header && typeof header === 'object') {
-      const kinds = new Set(['digit', 'latin', 'han', 'han_yi', 'other', 'end']);
-      evidence.title_comparison.header = {
-        ...Object.fromEntries(['lines', 'expected_length', 'observed_length', 'first_diff_index']
-          .filter(key => Number.isInteger(header[key]) && header[key] >= 0).map(key => [key, header[key]])),
-        ...(kinds.has(header.expected_class) ? { expected_class: header.expected_class } : {}),
-        ...(kinds.has(header.observed_class) ? { observed_class: header.observed_class } : {}),
-        ...(typeof header.cut === 'boolean' ? { cut: header.cut } : {}),
-        // Confirmed with one Chinese character read differently (wechat_header_title.cjs).
-        ...(header.near_cjk === true ? { near_cjk: true } : {}),
-        // Whether the chat-title reader ran, how long its reading was and whether it matched (never the text).
-        ...(header.line_ocr && typeof header.line_ocr === 'object' ? { line_ocr: {
-          read: header.line_ocr.read === true, match: header.line_ocr.match === true,
-          ...(header.line_ocr.near_cjk === true ? { near_cjk: true } : {}),
-          ...(Number.isInteger(header.line_ocr.observed_length) ? { observed_length: header.line_ocr.observed_length } : {}),
-          ...(Number.isFinite(header.line_ocr.score) ? { score: Math.round(header.line_ocr.score * 1000) / 1000 } : {}),
-          ...(/^[A-Za-z]{1,40}$/u.test(String(header.line_ocr.error || '')) ? { error: header.line_ocr.error } : {}) } } : {})
-      };
-    }
-  }
-  if (["popup", "formula_fallback", "formula_crop"].includes(diagnostics.capture_source)) {
-    evidence.capture_source = diagnostics.capture_source === "formula_crop" ? "formula_fallback" : diagnostics.capture_source;
-  }
-  for (const key of ["popup_bounds", "crop_bounds"]) {
-    if (!diagnostics[key] || typeof diagnostics[key] !== "object") continue;
-    const bounds = Object.fromEntries(Object.entries(diagnostics[key])
-      .filter(([name, value]) => ["left", "top", "right", "bottom", "width", "height"].includes(name) && Number.isFinite(value)));
-    if (Object.keys(bounds).length) evidence[key] = bounds;
-  }
-  if (Number.isFinite(diagnostics.popup_dpi)) evidence.popup_dpi = diagnostics.popup_dpi;
-  if (Number.isInteger(diagnostics.avatar_unsegmented_line_count) && diagnostics.avatar_unsegmented_line_count >= 0) {
-    evidence.avatar_unsegmented_line_count = diagnostics.avatar_unsegmented_line_count;
-  }
-  if (Array.isArray(diagnostics.search_columns)) evidence.search_columns = diagnostics.search_columns.filter(Number.isFinite);
-  if (Number.isFinite(diagnostics.popup_candidate_count)) evidence.popup_candidate_count = diagnostics.popup_candidate_count;
-  // Which rule picked the row, where it was pressed and what WeChat did after (47d2578f, 2026-11-24:
-  // the record of a found-but-not-opened contact could not say any of this).
-  if (/^[a-z_]{1,48}$/u.test(String(diagnostics.resolver_mode || ""))) evidence.resolver_mode = diagnostics.resolver_mode;
-  if (diagnostics.candidate_point && typeof diagnostics.candidate_point === "object") {
-    const point = Object.fromEntries(Object.entries(diagnostics.candidate_point)
-      .filter(([name, value]) => ["x", "y", "left", "top", "right", "bottom"].includes(name) && Number.isFinite(value)));
-    if (Object.keys(point).length) evidence.candidate_point = point;
-  }
-  const click = diagnostics.click_observation;
-  if (click && typeof click === "object") {
-    const name = (value) => /^[A-Za-z0-9_.:\- ]{1,64}$/u.test(String(value || "")) ? String(value) : "";
-    const flag = (value) => value === true ? true : value === false ? false : null;
-    evidence.click_observation = {
-      ...Object.fromEntries(["x", "y", "elapsed_ms"].filter((key) => Number.isFinite(click[key])).map((key) => [key, click[key]])),
-      over_dropdown: flag(click.over_dropdown), header_before: flag(click.header_before), header_changed: flag(click.header_changed),
-      dropdown_after_press: flag(click.dropdown_after_press), dropdown_after_retry: flag(click.dropdown_after_retry),
-      retry: /^[a-z_]{1,32}$/u.test(String(click.retry || "")) ? click.retry : "",
-      keyboard_language: /^[0-9a-f]{4}$/u.test(String(click.keyboard_language || "")) ? click.keyboard_language : "",
-      covering: (Array.isArray(click.covering) ? click.covering : click.covering && typeof click.covering === "object" ? [click.covering] : [])
-        .slice(0, 6).map((window) => ({ class: name(window?.class), process: name(window?.process),
-          layered: window?.layered === true, transparent: window?.transparent === true, topmost: window?.topmost === true }))
-    };
-  }
-  const observed = diagnostics.ocr_observation;
-  if (observed && typeof observed === "object") {
-    const classes = new Set(["empty", "han", "letter", "number", "punctuation", "symbol", "other"]);
-    const boxes = Array.isArray(observed.ocr_boxes) ? observed.ocr_boxes.slice(0, 80).map((box) => ({
-      ...Object.fromEntries(["left", "top", "right", "bottom", "char_count"].filter((key) => Number.isFinite(box?.[key]))
-        .map((key) => [key, box[key]])),
-      first_class: classes.has(box?.first_class) ? box.first_class : "other",
-      last_class: classes.has(box?.last_class) ? box.last_class : "other",
-      boundary_distance: Array.isArray(box?.boundary_distance) ? box.boundary_distance.filter((value) => Number.isInteger(value) && value >= 0).slice(0, 9) : [],
-      starts_with_wechat_id: box?.starts_with_wechat_id === true,
-      contains_network_lookup: box?.contains_network_lookup === true,
-      equals_query: box?.equals_query === true,
-      // How far a listed "微信号" line is from the query, without its text: tells an OCR
-      // misread from a stale ID (both looked like search-r015 in the 2026-11-15 capsules).
-      ...Object.fromEntries(["id_length", "query_length", "id_query_distance"].filter((key) => Number.isInteger(box?.[key]) && box[key] >= 0)
-        .map((key) => [key, box[key]])),
-      ...(box?.id_first_mismatch && Number.isInteger(box.id_first_mismatch.index) ? { id_first_mismatch: {
-        index: box.id_first_mismatch.index,
-        query_class: classes.has(box.id_first_mismatch.query_class) ? box.id_first_mismatch.query_class : "other",
-        ocr_class: classes.has(box.id_first_mismatch.ocr_class) ? box.id_first_mismatch.ocr_class : "other" } } : {})
-    })) : [];
-    evidence.ocr_observation = {
-      ocr_box_count: boxes.length, ocr_boxes: boxes,
-      crop_bounds: observed.crop_bounds && typeof observed.crop_bounds === "object"
-        ? Object.fromEntries(["left", "top", "right", "bottom"].filter((key) => Number.isFinite(observed.crop_bounds[key]))
-          .map((key) => [key, observed.crop_bounds[key]])) : null,
-      web_search_boundary_tops: Array.isArray(observed.web_search_boundary_tops)
-        ? observed.web_search_boundary_tops.filter(Number.isFinite).slice(0, 80) : [],
-      bottom_gap: Number.isFinite(observed.bottom_gap) ? observed.bottom_gap : null
-    };
-  }
-  return evidence;
-}
 
 function createTouchWorkflow(options = {}) {
   const contactsDir = String(options.dataDir || "");
@@ -514,16 +187,8 @@ function createTouchWorkflow(options = {}) {
     };
   }
 
-  function identitySkipReason(result) {
-    const code = String(result?.blocked_reason || result?.state?.blocked_reason || "");
-    if (code === "wechat_search_network_lookup_misclick"
-      && result?.landing_recovered !== true && result?.state?.landing_recovered !== true) return "";
-    return IDENTITY_SKIP_REASONS.has(code) ? code : "";
-  }
-
   function poisonSearchCandidate(current, result) {
-    if (identitySkipReason(result) !== "wechat_search_network_lookup_misclick") return;
-    current.poisoned = poisonedSearchCandidate(result, now().toISOString());
+    poisonSearchCandidateOnMisclick(current, result, now().toISOString(), true);
   }
 
   function prepareWorkflowTask(input = {}) {
@@ -624,7 +289,7 @@ function createTouchWorkflow(options = {}) {
         if (queued) return response("pending", { ...extra, ...spacing, result: { ...(extra.result || {}), autoRetryQueued: queued } });
       }
       const current = task?.results?.[task.current_index] || task?.results?.at(-1) || {};
-      const passportTaskId = `${id}-${Math.max(0, Number(current.contact_index ?? task?.current_index) || 0)}`;
+      const passportTaskId = formatPassportTaskId(id, current.contact_index ?? task?.current_index);
       const reasonCode = String(extra.reasonCode || extra.result?.blocked_reason || current.skip_record?.reasonCode || current.blocked_reason || "");
       const ruleId = String(current.search_evidence?.rule_id || extra.result?.state?.search_evidence?.rule_id || "");
       passport?.recordEvent("active_touch", passportTaskId, {
@@ -644,7 +309,7 @@ function createTouchWorkflow(options = {}) {
       }
       if (status === "completed" && task) {
         passport?.writeRunBill("active_touch", id, (task.results || []).map((result, index) => ({
-          taskId: `${id}-${Math.max(0, Number(result.contact_index ?? index) || 0)}`, status: result.status,
+          taskId: formatPassportTaskId(id, result.contact_index ?? index), status: result.status,
            reasonCode: result.skip_record?.reasonCode !== "outcome_unknown" && result.skip_record && result.message_parts?.some((part) => part.status === "sent_verified")
              ? `partial_sent_${result.skip_record?.reasonCode || "search_result_identity_unverified"}`
              : result.skip_record?.reasonCode || result.blocked_reason || result.ai_error_code || "",
@@ -1330,7 +995,7 @@ function createTouchWorkflow(options = {}) {
             runStep: (command, args = []) => options.runStep([command, ...args,
               ...(command === "click-search-result-dry-run" ? ["--capture-search-failure"] : []),
               ...(multipart ? ["--task-data-dir", taskDir] : []),
-              "--task-id", id, "--contact-id", current.id, "--current-index", String(index)
+              ...taskCommandArgs(id, current.id, index)
             ], {
               dataDir: executionDir,
               parentTraceId: sendOperation.traceId,
@@ -1652,43 +1317,47 @@ function createTouchWorkflow(options = {}) {
           });
         }
         if (failurePolicy.classification === "environment") {
-          let environmentStartedAt = Date.parse(current.environment_recovery_started_at);
-          if (!Number.isFinite(environmentStartedAt)) {
-            current.environment_recovery_started_at = now().toISOString();
-            environmentStartedAt = now().getTime();
-          }
-          const environmentElapsedMs = Math.max(0, now().getTime() - environmentStartedAt);
-          if (WECHAT_WINDOW_PAUSE_REASONS.has(failurePolicy.reasonCode) && environmentElapsedMs >= WECHAT_WINDOW_PAUSE_AFTER_MS) {
+          const envStep = evaluateEnvironmentRecovery({
+            result: current,
+            nowMs: now().getTime(),
+            nowIso: now().toISOString(),
+            maxMs: ENVIRONMENT_RECOVERY_MAX_MS,
+            waitMs: ENVIRONMENT_RECOVERY_WAIT_MS
+          });
+          if (WECHAT_WINDOW_PAUSE_REASONS.has(failurePolicy.reasonCode) && envStep.elapsedMs >= WECHAT_WINDOW_PAUSE_AFTER_MS) {
             return pauseForWechatWindow(failurePolicy.reasonCode);
           }
-          if (environmentElapsedMs >= ENVIRONMENT_RECOVERY_MAX_MS) {
-            return preSendSkip(failurePolicy.reasonCode, "运行环境持续不可用，消息未发送；等待十分钟后已加入可重试名单", failurePolicy.classification, result);
+          if (envStep.action === "skip") {
+            return preSendSkip(failurePolicy.reasonCode, envStep.reason, failurePolicy.classification, result);
           }
           current.status = "generated";
-          current.reason = "运行环境暂不可用，消息尚未发送，等待恢复";
+          current.reason = envStep.reason;
           current.retry_blocked = false;
           current.send_attempted = false;
           current.updated_at = now().toISOString();
           persist();
           return response("pending", {
-            retryAfterMs: Math.min(ENVIRONMENT_RECOVERY_WAIT_MS, ENVIRONMENT_RECOVERY_MAX_MS - environmentElapsedMs),
+            retryAfterMs: envStep.waitMs,
             waitingReason: "wechat_environment_recovery",
             reasonCode: failurePolicy.reasonCode,
             result: { deliveryStatus: "not_attempted", classification: failurePolicy.classification }
           });
         }
         if (result?.send_attempted === false && !TOUCH_PRE_SEND_STOP_REASONS.has(failurePolicy.reasonCode)) {
-          delete current.environment_recovery_started_at;
-          current.pre_send_recovery_attempts = Math.max(0, Number(current.pre_send_recovery_attempts) || 0) + 1;
-          if (current.pre_send_recovery_attempts <= PRE_SEND_RECOVERY_ATTEMPTS) {
+          const preStep = evaluatePreSendRecovery({
+            result: current,
+            maxAttempts: PRE_SEND_RECOVERY_ATTEMPTS,
+            delaysMs: PRE_SEND_RECOVERY_DELAYS_MS
+          });
+          if (preStep.action === "retry") {
             current.status = "generated";
-            current.reason = `发送前检查未通过，正在自动恢复（${current.pre_send_recovery_attempts}/${PRE_SEND_RECOVERY_ATTEMPTS}）`;
+            current.reason = `发送前检查未通过，正在自动恢复（${preStep.attempts}/${PRE_SEND_RECOVERY_ATTEMPTS}）`;
             current.retry_blocked = false;
             current.send_attempted = false;
             current.updated_at = now().toISOString();
             persist();
             return response("pending", {
-              retryAfterMs: PRE_SEND_RECOVERY_DELAYS_MS[current.pre_send_recovery_attempts - 1],
+              retryAfterMs: preStep.delayMs,
               waitingReason: "wechat_pre_send_recovery",
               reasonCode: failurePolicy.reasonCode,
               result: { deliveryStatus: "not_attempted", classification: failurePolicy.classification }
@@ -1728,293 +1397,23 @@ function createTouchWorkflow(options = {}) {
     }
   }
 
-  function canRetryWorkflowTask(record, payload) {
-    const task = loadWorkflowTask(record.id);
-    const current = task.results[task.current_index];
-    const media = current?.delivery_media || payload;
-    const multipart = media ? (Array.isArray(media.imageIds) && media.imageIds.length > 0 || Boolean(media.link)) : undefined;
-    const resumableStatus = task.status === "paused"
-      || (record?.status === "cancelled" && task.status === "running" && task.current_index < task.total);
-    return !task.integrity_error && resumableStatus
-      && (COMPLETED_ROW_STATES.has(current?.status)
-        || resumableFreshEdit(task, multipart) || canContinueTouchResult(current, multipart)
-        || (record?.status === "cancelled" && Boolean(current
-          && ["pending", "generated", "not_attempted"].includes(current.status)
-          && current.retry_blocked === false && current.send_attempted === false
-          && (!Array.isArray(current.message_parts)
-            || current.message_parts.every((part) => ["pending", "not_attempted", "sent_verified"].includes(part?.status))))));
-  }
-
-  function describeUnknownWorkflowTask(record) {
-    const id = String(record?.id || record || "").trim();
-    if (!id) return null;
-    const task = readWorkflowTask(id);
-    const current = task?.results?.[task.current_index];
-    if (!task || task.integrity_error) return null;
-    if (task.status === "paused" && current?.status === "outcome_unknown") {
-      const unknown = unknownMessagePart(current);
-      if (Array.isArray(current.message_parts) && !unknown) return null;
-      return {
-        required: true,
-        contactLabel: String(current.name || current.contact?.name || current.id || "当前联系人"),
-        partKind: unknown ? String(unknown.part.kind || "") : "text"
-      };
-    }
-    if (task.manual_resolution_pending?.resolutionId) {
-      return { required: false, reconciliation: task.manual_resolution_pending };
-    }
-    return null;
-  }
-
-  function resolveUnknownWorkflowTask(record, resolution, resolutionId = crypto.randomUUID()) {
-    const id = String(record?.id || record || "").trim();
-    if (!id || !["sent", "not_sent", "skip"].includes(resolution) || !/^[a-f0-9-]{36}$/u.test(String(resolutionId))) throw new Error("请选择有效的发送结果。");
-    const taskDir = workflowDirectory(id);
-    const task = loadWorkflowTask(id);
-    if (task.manual_resolution_pending?.resolutionId === resolutionId) return task.manual_resolution_pending;
-    const current = task.results?.[task.current_index];
-    if (task.integrity_error) throw new Error("触达任务进度校验失败，暂不能处理。");
-    if (task.status !== "paused" || current?.status !== "outcome_unknown") throw new Error("这项任务没有待确认的发送结果。");
-    const unknown = unknownMessagePart(current);
-    const multipart = Array.isArray(current.message_parts);
-    if (multipart && !unknown) throw new Error("不确定的消息段记录不完整，无法安全处理。");
-
-    const resolvedAt = now().toISOString();
-    const priorRequestId = String(current.request_id || "");
-    const history = Array.isArray(current.manual_resolution_history) ? current.manual_resolution_history : [];
-    current.manual_resolution_history = [...history, {
-      resolution,
-      resolution_id: resolutionId,
-      resolved_at: resolvedAt,
-      previous_request_id: priorRequestId,
-      previous_attempt_key: String(current.attempt_key || ""),
-      previous_attempt_id: unknown ? `${priorRequestId}:${unknown.index}` : String(current.attempt_key || priorRequestId),
-      previous_status: "outcome_unknown",
-      ...(unknown ? { part_index: unknown.index, part_kind: String(unknown.part.kind || "") } : {})
-    }];
-    current.manual_resolution = resolution;
-    delete task.identity_skip_streak;
-    delete task.pre_send_skip_streak;
-    current.manual_resolved_at = resolvedAt;
-    current.awaiting_resolution = false;
-    current.reason = MANUAL_RESOLUTION_REASONS[resolution];
-    current.updated_at = resolvedAt;
-
-    let advance = resolution === "skip";
-    if (resolution === "skip") {
-      current.status = "outcome_unknown_skipped";
-      current.retry_blocked = true;
-      current.send_attempted = null;
-      if (current.message_parts?.some((part) => part.status === "sent_verified")) {
-        current.reason = "部分内容已发送，后续发送结果未知；请核对微信，勿重复发送";
-      }
-      recordSkippedResult(current, task.current_index, {
-        reasonCode: "outcome_unknown",
-        blockedReason: current.reason,
-        at: resolvedAt,
-        traceId: current.last_trace_id
-      });
-    } else if (multipart) {
-      const resolved = resolveUnknownMessagePart(current, resolution, resolvedAt);
-      advance = resolved.allSent;
-      current.status = advance ? "sent_verified" : "generated";
-      current.retry_blocked = advance;
-      current.send_attempted = advance ? true : false;
-    } else if (resolution === "sent") {
-      current.status = "sent_verified";
-      current.retry_blocked = true;
-      current.send_attempted = true;
-      advance = true;
-    } else {
-      current.status = "generated";
-      current.retry_blocked = false;
-      current.send_attempted = false;
-    }
-
-    if (resolution === "not_sent") {
-      current.request_id = crypto.randomUUID();
-      current.attempt_key = "";
-      current.manual_resolution_history.at(-1).next_request_id = current.request_id;
-      current.manual_resolution_history.at(-1).next_attempt_id = unknown ? `${current.request_id}:${unknown.index}` : current.request_id;
-    }
-    if (advance) {
-      task.current_index += 1;
-      if (resolution === "sent" && task.current_index < task.total) {
-        task.next_send_not_before = new Date(now().getTime() + sendDelayMs()).toISOString();
-      }
-    }
-    task.status = task.current_index >= task.total ? "completed" : "paused";
-    task.phase = task.status === "completed" ? "completed" : "preparing_batch";
-    task.pause_reason = task.status === "completed" ? "" : "人工处理已保存，请再次点击启动程序继续。";
-    if (task.status === "completed") task.completed_at = resolvedAt;
-    const outcome = {
-      resolution, resolutionId, resolvedAt, completed: task.status === "completed",
-      progress: { done: task.current_index, total: task.total },
-      partKind: unknown ? String(unknown.part.kind || "") : "text",
-      partIndex: unknown ? unknown.index : null,
-      identityRotated: resolution === "not_sent"
-    };
-    current.manual_resolution_history.at(-1).outcome = outcome;
-    task.manual_resolution_pending = outcome;
-    saveTaskState(taskDir, task);
-    return outcome;
-  }
-
-  function acknowledgeUnknownWorkflowResolution(record, resolutionId) {
-    const id = String(record?.id || record || "").trim();
-    if (!id || !resolutionId) return false;
-    const taskDir = workflowDirectory(id);
-    const task = loadWorkflowTask(id);
-    if (task.manual_resolution_pending?.resolutionId !== resolutionId) return false;
-    delete task.manual_resolution_pending;
-    saveTaskState(taskDir, task);
-    return true;
-  }
-
-  function updateWorkflowTask(id, payload = {}, previousPayload = payload) {
-    if (activeStep) throw new Error("正在暂停触达，请等待当前操作结束后再保存。");
-    const taskId = String(id || "").trim();
-    const taskDir = workflowDirectory(taskId);
-    const bindingFile = path.join(taskDir, "workflow-binding.json");
-    if (!taskId || !fs.existsSync(bindingFile)) throw new Error("触达任务尚未建立可编辑的执行记录，请先暂停后重试。");
-    let task = loadWorkflowTask(taskId);
-    const current = task.results[task.current_index];
-    if (task.integrity_error) throw new Error("触达任务进度校验失败，暂不能编辑。");
-    if (task.current_index >= task.total || ["completed", "stopped"].includes(task.status)) throw new Error("这项触达任务已经结束，不能继续编辑。");
-    if (current && !COMPLETED_ROW_STATES.has(current.status)
-      && (UNCERTAIN_SEND_STATES.has(current.status) || current.retry_blocked)) {
-      throw new Error("当前联系人发送结果尚未确认，请先核对微信后再编辑。");
-    }
-    const expectedIds = task.results.map((result) => String(result?.id || ""));
-    const nextContacts = Array.isArray(payload.contacts) ? payload.contacts : [];
-    if (JSON.stringify(expectedIds) !== JSON.stringify(nextContacts.map((contact) => String(contact?.id || "")))) {
-      throw new Error("任务已经开始，不能修改已冻结的联系人范围。");
-    }
-    const script = String(payload.script || "");
-    if (!script.trim()) throw new Error("请填写触达话术");
-    for (const result of task.results.slice(task.current_index)) validateTouchMessage(fillRespectfulTemplate(script, result.contact));
-    const aiPolish = payload.aiPolish === true;
-    const imageIds = options.mediaStore ? options.mediaStore.validateIds(payload.imageIds || []) : [];
-    if (!options.mediaStore && payload.imageIds?.length) throw new Error("图片服务未连接，请重新打开程序。");
-    const link = normalizeTouchLink(payload.link);
-    const binding = JSON.parse(fs.readFileSync(bindingFile, "utf8"));
-    if (binding.taskId !== taskId || binding.signature !== workflowSignature(previousPayload)) {
-      throw new Error("触达任务内容与执行记录不一致，请重新打开任务后再编辑。");
-    }
-    for (const [index, result] of task.results.entries()) {
-      if (index < task.current_index || COMPLETED_ROW_STATES.has(result?.status)) continue;
-      if (result?.message_parts?.some((part) => part.status === "sent_verified") && canContinueTouchResult(result, true)) {
-        const fullySent = result.message_parts.every((part) => part.status === "sent_verified");
-        result.status = fullySent ? "sent_verified" : "partial_sent_skipped";
-        result.reason = fullySent ? "发送成功并已核验" : "部分内容已发送，编辑任务后已跳过剩余内容；已发送内容不会重发";
-        result.retry_blocked = true;
-        result.send_attempted = true;
-        result.awaiting_resolution = false;
-        result.updated_at = now().toISOString();
-        delete result.delivery_media;
-        if (fullySent) { delete result.skip_record; delete result.blocked_reason; }
-        else {
-          result.blocked_reason = "task_edited_after_partial_send";
-          recordSkippedResult(result, index, { reasonCode: result.blocked_reason, at: result.updated_at });
-        }
-        continue;
-      }
-      if (!result || !["pending", "generated", "not_attempted"].includes(result.status)
-        || result.send_attempted !== false
-        || result.retry_blocked
-        || result.message_parts?.some((part) => ["preparing", "sending", "prepared", "clicked", "sent_verified", "outcome_unknown"].includes(part?.status))) {
-        throw new Error("任务中存在尚未确认的发送结果，请先核对微信后再编辑。");
-      }
-      result.status = "pending";
-      result.reason = "";
-      result.message = "";
-      result.ai_status = "";
-      result.ai_reason = "";
-      result.ai_error_code = "";
-      result.ai_attempts = 0;
-      result.awaiting_resolution = false;
-      result.retry_blocked = false;
-      result.send_attempted = false;
-      delete result.message_parts;
-      delete result.delivery_media;
-      result.updated_at = now().toISOString();
-    }
-    task.script = script;
-    delete task.identity_skip_streak;
-    delete task.pre_send_skip_streak;
-    setTouchTaskStatus(task, "paused");
-    task.phase = "preparing_batch";
-    task.pause_reason = "触达内容已修改，点击启动程序继续；部分已发送的联系人已跳过剩余内容。";
-    task.snapshot_hash = taskSnapshotHash(task);
-    task = authorizeTask(task, now().toISOString());
-    saveTaskState(taskDir, task);
-    writeJsonAtomic(bindingFile, { taskId, signature: workflowSignature({ script, contacts: task.results.map((result) => result.contact), imageIds, link, aiPolish }), copyMode: aiPolish ? 'polish' : 'original' });
-    return { script, aiPolish, ...(imageIds.length || link ? { imageIds, link } : {}), contacts: task.results.map((result) => result.contact), preparedAt: now().toISOString() };
-  }
-  function hasStartedWorkflowTask(id) {
-    const taskDir = workflowDirectory(String(id || "").trim());
-    return fs.existsSync(path.join(taskDir, "touch_task.json"));
-  }
-  // Changes whenever anything describe*/canRetry read for this task changes on disk (the status view reuses
-  // their answers until then).
-  function workflowTaskStamp(record) {
-    const taskDir = workflowDirectory(String(record?.id || record || "").trim());
-    return ["touch_task.json", "touch_task.json.bak"].map((name) => {
-      try { const stat = fs.statSync(path.join(taskDir, name)); return `${stat.ino}:${stat.mtimeMs}:${stat.size}`; } catch { return "-"; }
-    }).join("|");
-  }
-  function describeSkippedWorkflowTask(record) {
-    const id = String(record?.id || record || "").trim();
-    if (!id) return null;
-    const taskDir = workflowDirectory(id);
-    // Before the task starts, those skipped from the start are already known (payload.excluded).
-    const started = fs.existsSync(path.join(taskDir, "touch_task.json"));
-    const task = started ? readWorkflowTask(id) : null;
-    if (started && (!task || task.integrity_error)) return null;
-    const summary = task ? skippedTaskSummary(task) : { breakdown: {}, records: [] };
-    // Who blocked or deleted the user: found by this task, plus those an earlier task found and
-    // this one skipped from the start (payload.excluded).
-    const unreachableSummary = { blocked: [], deleted: [] };
-    for (const row of summary.records) {
-      if (row.unreachable_kind) unreachableSummary[row.unreachable_kind].push({ name: String(row.displayName || ""), found: "this_task" });
-    }
-    for (const entry of Array.isArray(record?.payload?.excluded) ? record.payload.excluded : []) {
-      const kind = entry?.reason_code === "recipient_blocked_before" ? "blocked" : entry?.reason_code === "recipient_deleted_before" ? "deleted" : "";
-      if (kind) unreachableSummary[kind].push({ name: String(entry.contact?.remark || entry.contact?.name || ""), found: "earlier" });
-    }
-    if (!task && !unreachableSummary.blocked.length && !unreachableSummary.deleted.length) return null;
-    return { ...(task ? { skipped_breakdown: summary.breakdown, skipped_records: summary.records } : {}),
-      unreachable_summary: { blocked_count: unreachableSummary.blocked.length, deleted_count: unreachableSummary.deleted.length,
-        blocked: unreachableSummary.blocked.slice(0, 500), deleted: unreachableSummary.deleted.slice(0, 500) } };
-  }
-  function retrySkippedWorkflowTask(record, contactIds) {
-    const id = String(record?.id || record || "").trim();
-    const taskDir = workflowDirectory(id);
-    if (!id || !fs.existsSync(path.join(taskDir, "touch_task.json"))) {
-      return { ok: false, blocked_reason: "retry_skipped_task_mismatch", error: "所选任务已变化，请刷新后重试" };
-    }
-    const retried = retrySkippedResults(loadWorkflowTask(id), contactIds, now().toISOString());
-    if (!retried.ok) return retried;
-    delete retried.task.identity_skip_streak;
-    delete retried.task.pre_send_skip_streak;
-    for (const result of retried.task.results) {
-      if (result.status === "generated" && result.reason === "已重新加入，等待继续任务") {
-        // A contact picked by hand starts over: its next failure is uploaded again.
-        delete result.auto_retried;
-        delete result.auto_retry_from;
-        if (result.search_evidence) delete result.search_evidence.fingerprint;
-      }
-    }
-    const saved = saveTaskState(taskDir, retried.task);
-    return {
-      ok: true,
-      task: saved,
-      retriedCount: retried.retriedCount,
-      excludedCount: retried.excludedCount,
-      excludedReasons: retried.excludedReasons
-    };
-  }
-  return { prepareWorkflowTask, updateWorkflowTask, hasStartedWorkflowTask, runWorkflowStep, canRetryWorkflowTask, describeUnknownWorkflowTask, resolveUnknownWorkflowTask, acknowledgeUnknownWorkflowResolution,
+  const ops = createTouchWorkflowOps({
+    options,
+    now,
+    workflowDirectory,
+    readWorkflowTask,
+    loadWorkflowTask,
+    isActiveStep: () => activeStep
+  });
+  return {
+    prepareWorkflowTask,
+    updateWorkflowTask: ops.updateWorkflowTask,
+    hasStartedWorkflowTask: ops.hasStartedWorkflowTask,
+    runWorkflowStep,
+    canRetryWorkflowTask: ops.canRetryWorkflowTask,
+    describeUnknownWorkflowTask: ops.describeUnknownWorkflowTask,
+    resolveUnknownWorkflowTask: ops.resolveUnknownWorkflowTask,
+    acknowledgeUnknownWorkflowResolution: ops.acknowledgeUnknownWorkflowResolution,
     diagnosticSnapshot: (id) => id ? readWorkflowTask(id) : null,
     receiptProgress: (id) => {
       const task = readWorkflowTask(id);
@@ -2023,9 +1422,12 @@ function createTouchWorkflow(options = {}) {
         ...verifiedTouchProgress(task.results || [])
       } : null;
     },
-    describeSkippedWorkflowTask, retrySkippedWorkflowTask, workflowTaskStamp,
+    describeSkippedWorkflowTask: ops.describeSkippedWorkflowTask,
+    retrySkippedWorkflowTask: ops.retrySkippedWorkflowTask,
+    workflowTaskStamp: ops.workflowTaskStamp,
     describeImages: (ids = []) => ids.map((id) => options.mediaStore.describe(id)),
-    importImages: (paths) => options.mediaStore.importFiles(paths) };
+    importImages: (paths) => options.mediaStore.importFiles(paths)
+  };
 }
 
 async function restoreWechatChatSurface() {
@@ -2038,16 +1440,6 @@ async function restoreWechatChatSurface() {
   // The window this step just prepared is handed to the send executor, which prepared it a second
   // time about a second later (2.2 s per contact in the 1.3.13 field data).
   return returned && typeof returned === "object" ? { ...returned, preparedWindow: prepared, preparedAt } : returned;
-}
-
-function workflowSignature({ script, contacts, imageIds = [], link = "", aiPolish = false }) {
-  const multipart = imageIds.length > 0 || Boolean(link);
-  return crypto.createHash("sha256").update(JSON.stringify({
-    script: String(script || ""),
-    ...(aiPolish === true ? { aiPolish: true } : {}),
-    contacts: contacts.map(identityKey),
-    ...(multipart ? { imageIds, link } : {})
-  })).digest("hex");
 }
 
 function createLiveTouchWorkflow({

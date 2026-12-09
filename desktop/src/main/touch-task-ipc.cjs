@@ -12,6 +12,18 @@ const { TOUCH_RECOVERY_CONSTANTS } = require("../shared/wechat-module-state.cjs"
 const { classifyWechatFailure } = require("../shared/wechat-failure-policy.cjs");
 const { createClassificationQualityLedger } = require("./classification-quality-ledger.cjs");
 const {
+  IPC_IDENTITY_SKIP_REASONS,
+  applyManualUnknownResolution,
+  evaluateEnvironmentRecovery,
+  evaluatePreSendRecovery,
+  formatPassportTaskId,
+  identitySkipReason,
+  mapPassportBillItems,
+  poisonSearchCandidateOnMisclick,
+  resultReasonCode,
+  taskCommandArgs: sharedTaskCommandArgs
+} = require("./touch-task-shared.cjs");
+const {
   authorizeTask,
   classifyContacts,
   cleanupTaskCache,
@@ -96,7 +108,7 @@ function readContacts() {
 }
 
 function resultCode(result) {
-  return String(result?.blocked_reason || result?.state?.blocked_reason || "");
+  return resultReasonCode(result);
 }
 
 function resultReason(result, fallback) {
@@ -335,7 +347,7 @@ function classifyTaskTransitionDiagnostic(task, current) {
 function emitTaskUpdate(task) {
   const sourceTask = task || loadTaskState(activeTouchDir());
   const sourceResult = sourceTask.results?.[sourceTask.current_index] || sourceTask.results?.at(-1) || {};
-  const passportTaskId = `${sourceTask.id || "touch-task"}-${Math.max(0, Number(sourceResult.contact_index ?? sourceTask.current_index) || 0)}`;
+  const passportTaskId = formatPassportTaskId(sourceTask.id, sourceResult.contact_index ?? sourceTask.current_index);
   taskPassportStore?.recordEvent("active_touch", passportTaskId, {
     stage: sourceTask.phase || "task_transition",
     direction: "point",
@@ -362,13 +374,7 @@ function emitTaskUpdate(task) {
     }
   }
   if (["completed", "stopped"].includes(sourceTask.status)) {
-    taskPassportStore?.writeRunBill("active_touch", sourceTask.id, (sourceTask.results || []).map((result, index) => ({
-      taskId: `${sourceTask.id}-${Math.max(0, Number(result.contact_index ?? index) || 0)}`,
-      status: result.status,
-      reasonCode: result.skip_record?.reasonCode || result.blocked_reason || result.ai_error_code || "",
-      ruleId: result.skip_record?.ruleId || result.search_evidence?.rule_id || result.rule_id || "",
-      attachments: taskPassportAttachments.get(`${sourceTask.id}-${Math.max(0, Number(result.contact_index) || 0)}`) || []
-    })));
+    taskPassportStore?.writeRunBill("active_touch", sourceTask.id, mapPassportBillItems(sourceTask.id, sourceTask.results, taskPassportAttachments));
   }
   const payload = compactTaskPayload(sourceTask);
   const current = payload.task?.current_result;
@@ -430,7 +436,7 @@ function updateCurrentTask(mutator) {
 }
 
 function taskCommandArgs(task, result) {
-  return ["--task-id", task.id, "--contact-id", result.id, "--current-index", String(task.current_index)];
+  return sharedTaskCommandArgs(task.id, result.id, task.current_index);
 }
 
 async function runStep(task, result, command, args, blockReason, parentTraceId = "") {
@@ -496,25 +502,7 @@ function shouldContinueRunning() {
 }
 
 function isIdentitySkip(result) {
-  const reason = resultCode(result);
-  if (reason === "wechat_search_network_lookup_misclick"
-    && result?.landing_recovered !== true && result?.state?.landing_recovered !== true) return false;
-  return new Set([
-    "contact_unavailable",
-    "wechat_search_network_lookup_misclick",
-    "exact_search_result_not_found",
-    "search_result_identity_unverified",
-    "search_result_not_opened",
-    "customer_conversation_not_found",
-    "customer_not_allowed",
-    "contact_snapshot_changed",
-    "contact_disabled",
-    "contact_identity_missing",
-    "wechat_id_missing",
-    "wechat_account_identity_missing",
-    "contact_name_not_unique",
-    "contact_identity_not_unique"
-  ]).has(reason);
+  return Boolean(identitySkipReason(result, IPC_IDENTITY_SKIP_REASONS));
 }
 
 function advanceTask(task, index) {
@@ -766,9 +754,7 @@ async function runRealContact(task, current, index) {
       return false;
     }
     if (isIdentitySkip(response)) {
-      if (resultCode(response) === "wechat_search_network_lookup_misclick") {
-        result.poisoned = poisonedSearchCandidate(response, new Date().toISOString());
-      }
+      poisonSearchCandidateOnMisclick(result, response, new Date().toISOString(), true);
       result.status = "identity_skipped";
       result.reason = resultReason(response, "联系人身份无法唯一确认，已跳过");
       result.updated_at = new Date().toISOString();
@@ -794,15 +780,16 @@ async function runRealContact(task, current, index) {
       result.send_attempted = false;
     }
     if (safeNotAttempted && failurePolicy.classification === "environment") {
-      let environmentStartedAt = Date.parse(result.environment_recovery_started_at);
-      if (!Number.isFinite(environmentStartedAt)) {
-        result.environment_recovery_started_at = new Date().toISOString();
-        environmentStartedAt = Date.now();
-      }
-      const environmentElapsedMs = Math.max(0, Date.now() - environmentStartedAt);
-      if (environmentElapsedMs >= ENVIRONMENT_RECOVERY_MAX_MS) {
+      const envStep = evaluateEnvironmentRecovery({
+        result,
+        nowMs: Date.now(),
+        nowIso: new Date().toISOString(),
+        maxMs: ENVIRONMENT_RECOVERY_MAX_MS,
+        waitMs: ENVIRONMENT_RECOVERY_WAIT_MS
+      });
+      if (envStep.action === "skip") {
         result.status = "pre_send_skipped";
-        result.reason = "运行环境持续不可用，消息未发送；等待十分钟后已加入可重试名单";
+        result.reason = envStep.reason;
         result.retry_blocked = true;
         result.send_attempted = false;
         result.updated_at = new Date().toISOString();
@@ -817,7 +804,7 @@ async function runRealContact(task, current, index) {
         classification: failurePolicy.classification
       };
       result.status = "generated";
-      result.reason = "运行环境暂不可用，消息尚未发送，等待恢复";
+      result.reason = envStep.reason;
       result.blocked_reason = failureCode;
       result.last_failure_context = failureContext;
       result.updated_at = new Date().toISOString();
@@ -831,14 +818,18 @@ async function runRealContact(task, current, index) {
         ...failureContext
       }, { level: "warning", code: failureCode });
       emitTaskUpdate(waiting);
-      if (!(await waitForPreDraftInputRecovery(Math.min(ENVIRONMENT_RECOVERY_WAIT_MS, ENVIRONMENT_RECOVERY_MAX_MS - environmentElapsedMs)))) return false;
+      if (!(await waitForPreDraftInputRecovery(envStep.waitMs))) return false;
       continue;
     }
     if (safeNotAttempted && failurePolicy.classification === "recoverable" && failurePolicy.known) {
-      delete result.environment_recovery_started_at;
-      recoveryAttempts = Math.max(recoveryAttempts, Math.max(0, Number(result.pre_send_recovery_attempts) || 0)) + 1;
-      result.pre_send_recovery_attempts = recoveryAttempts;
-      if (recoveryAttempts <= PRE_SEND_RECOVERY_ATTEMPTS) {
+      const preStep = evaluatePreSendRecovery({
+        result,
+        priorAttempts: recoveryAttempts,
+        maxAttempts: PRE_SEND_RECOVERY_ATTEMPTS,
+        delaysMs: PRE_SEND_RECOVERY_DELAYS_MS
+      });
+      recoveryAttempts = preStep.attempts;
+      if (preStep.action === "retry") {
         const failureContext = { ...executionFailureContext(response, recoveryAttempts), recovery_action: "bounded_retry", classification: failurePolicy.classification };
         result.status = "generated";
         result.reason = `发送前检查未通过，正在自动恢复（${recoveryAttempts}/${PRE_SEND_RECOVERY_ATTEMPTS}）`;
@@ -849,7 +840,7 @@ async function runRealContact(task, current, index) {
         task.pause_reason = "";
         const waiting = saveTaskState(activeTouchDir(), task);
         emitTaskUpdate(waiting);
-        if (!(await waitForPreDraftInputRecovery(PRE_SEND_RECOVERY_DELAYS_MS[recoveryAttempts - 1]))) return false;
+        if (!(await waitForPreDraftInputRecovery(preStep.delayMs))) return false;
         continue;
       }
       result.status = "pre_send_skipped";
@@ -1352,24 +1343,21 @@ function registerTouchTaskIpc({ getMainWindow, dataDir, coordinator, deepSeekCli
     runnerOwner = lock?.lock.owner || "";
     const resolvedAt = new Date().toISOString();
     const resolutionId = randomUUID();
-    current.manual_resolution_history = [...(Array.isArray(current.manual_resolution_history) ? current.manual_resolution_history : []), {
-      resolution, resolution_id: resolutionId, resolved_at: resolvedAt, previous_request_id: String(current.request_id || ""), previous_status: "outcome_unknown"
-    }];
-    current.status = resolution === "sent" ? "sent_verified" : resolution === "not_sent" ? "generated" : "outcome_unknown_skipped";
-    current.reason = resolution === "sent" ? "用户确认该消息已发送" : resolution === "not_sent" ? "用户确认该消息未发送，已保存为可重试" : "用户选择跳过该联系人且不再补发";
-    current.manual_resolution = resolution;
-    current.awaiting_resolution = false;
-    current.retry_blocked = resolution !== "not_sent";
-    current.send_attempted = resolution === "sent" ? true : resolution === "not_sent" ? false : null;
-    current.updated_at = resolvedAt;
-    if (resolution === "not_sent") { current.request_id = randomUUID(); current.attempt_key = ""; current.manual_resolution_history.at(-1).next_request_id = current.request_id; }
-    if (current.status === "outcome_unknown_skipped") recordSkippedResult(current, task.current_index, {
-      reasonCode: "outcome_unknown",
-      blockedReason: current.reason,
-      at: current.updated_at,
-      traceId: current.last_trace_id
+    const ipcReasonText = resolution === "sent"
+      ? "用户确认该消息已发送"
+      : resolution === "not_sent"
+        ? "用户确认该消息未发送，已保存为可重试"
+        : "用户选择跳过该联系人且不再补发";
+    applyManualUnknownResolution({
+      current,
+      task,
+      index: task.current_index,
+      resolution,
+      resolutionId,
+      resolvedAt,
+      reasonText: ipcReasonText,
+      sendDelayMsValue: sendDelayMs()
     });
-    if (resolution === "sent") task.next_send_not_before = new Date(Date.now() + sendDelayMs()).toISOString();
     let nextTask = resolution === "not_sent" ? task : advanceTask(task, task.current_index);
     if (nextTask.status !== "completed") {
       nextTask.status = "paused";
