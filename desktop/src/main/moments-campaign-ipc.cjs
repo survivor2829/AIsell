@@ -26,6 +26,8 @@ const {
   momentsCommentTextContainsPrevious
 } = require("../../rpa/active_touch/moments_dry_run.dev.cjs");
 
+const { MOMENTS_CAMPAIGN_TRANSITIONS, assertTransition } = require("../shared/wechat-module-state.cjs");
+
 const DEFAULT_MAX_POSTS = 10;
 const MAX_POSTS_PER_RUN = 50;
 const DAILY_BUSY_RETRY_MS = 60_000;
@@ -356,6 +358,9 @@ function createMomentsCampaignController(options = {}) {
         }
         saveWorkflowProgress({ metrics, stage: campaignPatch.last_reason || state.last_reason,
           skip_reason: campaignPatch.last_comment_skip_reason ?? workflowContext.progress.skip_reason ?? "" });
+      }
+      if (campaignPatch?.status && state?.status) {
+        assertTransition(MOMENTS_CAMPAIGN_TRANSITIONS, state.status, campaignPatch.status, "moments_campaign");
       }
       state = publicState({ ...state, ...campaignPatch, updated_at: updatedAt });
     }

@@ -29,7 +29,12 @@ const {
   taskSnapshotHash
 } = require("../../rpa/active_touch/touch_task_state.cjs");
 
-const UNCERTAIN_SEND_STATES = new Set(["sending", "prepared", "clicked", "outcome_unknown"]);
+const {
+  TOUCH_RECOVERY_CONSTANTS,
+  TOUCH_TASK_TRANSITIONS,
+  UNCERTAIN_SEND_STATES,
+  assertTransition
+} = require("../shared/wechat-module-state.cjs");
 function verifiedTouch(row) {
   return row?.status === "sent_verified" && row.needs_internal_review !== true
     && !row.message_parts?.some((part) => part.manual_resolution === "sent" && part.db_confirmed !== true);
@@ -73,7 +78,13 @@ function sentWindow(executionDir) {
     return state.window_pid && state.window_handle ? { pid: state.window_pid, hWnd: String(state.window_handle), inputPoint: state.message_input_point } : null;
   } catch { return null; }
 }
-const PRE_SEND_RECOVERY_ATTEMPTS = 1; // One retry, then skip and move on (user 2026-11-07).
+function setTouchTaskStatus(task, nextStatus) {
+  if (!task) return nextStatus;
+  task.status = assertTransition(TOUCH_TASK_TRANSITIONS, task.status || "idle", nextStatus, "touch_task");
+  return task.status;
+}
+
+const { PRE_SEND_RECOVERY_ATTEMPTS } = TOUCH_RECOVERY_CONSTANTS; // One retry, then skip and move on (user 2026-11-07).
 const AUTO_RETRY_REASONS = new Set(["search_result_not_opened", "search_result_identity_unverified", "exact_search_result_not_found"]);
 // Pre-send skips the end-of-list round leaves alone: the contact's own data decides them, so a
 // second try ends the same way.
@@ -121,10 +132,12 @@ function isDraftInputFailureReason(reasonCode) {
     || code === "message_input_failed"
     || code.startsWith("message_input_failed_");
 }
-const PRE_SEND_RECOVERY_DELAYS_MS = [3_000];
+const {
+  PRE_SEND_RECOVERY_DELAYS_MS,
+  ENVIRONMENT_RECOVERY_WAIT_MS,
+  ENVIRONMENT_RECOVERY_MAX_MS
+} = TOUCH_RECOVERY_CONSTANTS;
 const TOUCH_PREPARE_SLOW_MS = 10_000;
-const ENVIRONMENT_RECOVERY_WAIT_MS = 30_000;
-const ENVIRONMENT_RECOVERY_MAX_MS = 10 * 60_000;
 const WECHAT_LOCK_RETRY_MS = 1_000;
 const IDENTITY_RECOVERY_DELAYS_MS = Object.freeze([2_000]); // One retry, then skip (user 2026-11-07).
 const IDENTITY_RECOVERY_ATTEMPTS = IDENTITY_RECOVERY_DELAYS_MS.length;
@@ -674,7 +687,7 @@ function createTouchWorkflow(options = {}) {
     const queueAutoRetryRound = () => {
       // A list whose index reached the end may still say "running" (an exit between the two
       // writes): it is finished, and retrySkippedResults only reopens a finished task.
-      if (task.current_index >= task.total && task.status === "running") task.status = "completed";
+      if (task.current_index >= task.total && task.status === "running") setTouchTaskStatus(task, "completed");
       const ids = eligibleAutoRetryIds(task.results || []);
       const nextSendNotBefore = task.next_send_not_before;
       const retriedFrom = new Map((task.results || []).map((row) => [String(row?.id), String(row?.status || "")]));
@@ -695,7 +708,7 @@ function createTouchWorkflow(options = {}) {
         row.reason = "自动再试一次";
         if (row.search_evidence) delete row.search_evidence.fingerprint;
       }
-      task.status = "running";
+      setTouchTaskStatus(task, "running");
       task.pause_reason = "";
       persist();
       try {
@@ -712,7 +725,7 @@ function createTouchWorkflow(options = {}) {
         }
         if (task.current_index >= task.auto_retry_resume_index) delete task.auto_retry_resume_index;
         if (task.current_index >= task.total) {
-          task.status = "completed";
+          setTouchTaskStatus(task, "completed");
           task.completed_at ||= now().toISOString();
         }
         return;
@@ -727,7 +740,7 @@ function createTouchWorkflow(options = {}) {
             const nextSendNotBefore = task.next_send_not_before;
             const prevStatus = task.status;
             const retriedFrom = new Map((task.results || []).map((row) => [String(row?.id), String(row?.status || "")]));
-            task.status = "paused";
+            setTouchTaskStatus(task, "paused");
             const retried = retrySkippedResults(task, ids, now().toISOString());
             if (retried?.ok) {
               task = retried.task;
@@ -743,13 +756,13 @@ function createTouchWorkflow(options = {}) {
                 row.reason = "分段自动再试一次";
                 if (row.search_evidence) delete row.search_evidence.fingerprint;
               }
-              task.status = "running";
+              setTouchTaskStatus(task, "running");
               task.pause_reason = "";
               try {
                 diagnostics().event("active_touch", "auto_retry_checkpoint", { task_id: id, checkpoint: task.auto_retry_resume_index, retried: ids.length }, { level: "info", code: "touch_auto_retry_checkpoint" });
               } catch { /* Diagnostics never stop the task. */ }
             } else {
-              task.status = prevStatus;
+              setTouchTaskStatus(task, prevStatus);
             }
           }
         }
@@ -790,7 +803,7 @@ function createTouchWorkflow(options = {}) {
     };
     const attention = (error, result, reasonCode = "") => {
       if (task) reportContact("needs_attention", reasonCode || result?.reasonCode || "unspecified", { delivery_status: String(result?.deliveryStatus || "") });
-      task.status = "paused";
+      setTouchTaskStatus(task, "paused");
       task.pause_reason = error;
       persist();
       return response("needs_attention", { error, ...(reasonCode ? { reasonCode } : {}), ...(result ? { result } : {}) });
@@ -1929,7 +1942,7 @@ function createTouchWorkflow(options = {}) {
     task.script = script;
     delete task.identity_skip_streak;
     delete task.pre_send_skip_streak;
-    task.status = "paused";
+    setTouchTaskStatus(task, "paused");
     task.phase = "preparing_batch";
     task.pause_reason = "触达内容已修改，点击启动程序继续；部分已发送的联系人已跳过剩余内容。";
     task.snapshot_hash = taskSnapshotHash(task);
@@ -2037,4 +2050,46 @@ function workflowSignature({ script, contacts, imageIds = [], link = "", aiPolis
   })).digest("hex");
 }
 
-module.exports = { createTouchWorkflow, restoreWechatChatSurface };
+function createLiveTouchWorkflow({
+  appVersion,
+  dataDir,
+  mediaStore,
+  coordinator,
+  readContacts,
+  client,
+  realSendExecutor,
+  wechatEyes,
+  detectDeliveryNotice,
+  runStep,
+  restoreChatSurface,
+  passport
+}) {
+  // The chat-title reader is up before a contact is searched (a no-op once running; when it
+  // cannot start the scripts keep Windows' own reading).
+  // A cold start waits at most 5 s; past that the reader keeps starting in the background and
+  // this contact uses Windows' reading.
+  const withTitleReader = (fn) => typeof fn === "function" ? async (...args) => {
+    try {
+      const ready = require("./line-ocr-service.cjs").lineOcrService()?.ensure();
+      if (ready) await Promise.race([ready, new Promise((resolve) => setTimeout(resolve, 5000).unref?.())]);
+    } catch { /* optional */ }
+    return fn(...args);
+  } : fn;
+  return createTouchWorkflow({
+    appVersion,
+    dataDir,
+    mediaStore,
+    coordinator,
+    readContacts,
+    client,
+    execute: withTitleReader(realSendExecutor && wechatEyes
+      ? (options) => realSendExecutor({ ...options, visionRescue: wechatEyes.searchRow, visionTitle: wechatEyes.chatTitle })
+      : realSendExecutor),
+    detectDeliveryNotice,
+    runStep: withTitleReader(runStep),
+    restoreChatSurface,
+    passport
+  });
+}
+
+module.exports = { createLiveTouchWorkflow, createTouchWorkflow, restoreWechatChatSurface };

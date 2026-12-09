@@ -1,5 +1,6 @@
 import { Pause, Play, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ModuleTechDetails, OutcomeKpiStrip } from "./WechatModulePrimitives";
 import "./MomentsDryRunPanel.css";
 import "./WechatModulePolish.css";
 
@@ -528,17 +529,27 @@ export default function MomentsCampaignPanel() {
           </label>
         </div>
       )}
-      <div className="wechat-outcome-strip" aria-label="朋友圈互动结果概览">
-        <div className="wechat-outcome-tile"><span>当前状态</span><strong className={running ? "is-ok" : state.outcome_unknown || state.status === "paused" ? "is-warn" : ""}>{STATUS_LABELS[state.status] || state.status}</strong></div>
-        <div className="wechat-outcome-tile"><span>{state.comment_enabled ? "评论目标" : "本轮完成"}</span><strong>{state.completed_post_count}/{state.max_posts} 条</strong></div>
-        <div className="wechat-outcome-tile"><span>新点赞</span><strong>{state.liked_count} 个</strong></div>
-        <div className="wechat-outcome-tile"><span>已评论</span><strong>{state.commented_count} 条</strong></div>
-      </div>
-      <details
-        className="wechat-tech-details"
+      <OutcomeKpiStrip
+        ariaLabel="朋友圈互动结果概览"
+        items={[
+          {
+            label: "当前状态",
+            value: STATUS_LABELS[state.status] || state.status,
+            tone: running ? "ok" : state.outcome_unknown || state.status === "paused" ? "warn" : "default"
+          },
+          {
+            label: state.comment_enabled ? "评论目标" : "本轮完成",
+            value: `${state.completed_post_count}/${state.max_posts} 条`
+          },
+          { label: "新点赞", value: `${state.liked_count} 个` },
+          { label: "已评论", value: `${state.commented_count} 条` }
+        ]}
+      />
+      <ModuleTechDetails
+        summary="执行细节与跳过统计"
+        needsAttention={state.outcome_unknown || Boolean(daily.blocked_reason)}
         open={state.outcome_unknown || Boolean(daily.blocked_reason) || Boolean(error)}
       >
-        <summary>执行细节与跳过统计{state.outcome_unknown || daily.blocked_reason ? "（需要留意）" : ""}</summary>
         <div className="moments-campaign-metrics">
           <span>状态：{STATUS_LABELS[state.status] || state.status}</span>
           <span>已检查：{state.processed_count}</span>
@@ -549,7 +560,7 @@ export default function MomentsCampaignPanel() {
           <span>评论跳过：{state.comment_skipped_count}</span>
           <span>下滑：{state.scroll_count}</span>
         </div>
-      </details>
+      </ModuleTechDetails>
       <p className="dev-contact-summary">
         启动后自动打开朋友圈并逐帖执行。AI评论只依据当前帖子正文生成；单条生成或发送前检查失败时跳过该评论并继续，发送结果不确定时会暂停，避免重复评论。
       </p>

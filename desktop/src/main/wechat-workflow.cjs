@@ -5,6 +5,14 @@ const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { classifyWechatFailureReason, normalizeFailureReasonCode } = require("../shared/wechat-failure-policy.cjs");
 const { createClassificationQualityLedger, THRESHOLD: UNKNOWN_REASON_TASK_THRESHOLD } = require("./classification-quality-ledger.cjs");
 
+const { WORKFLOW_TASK_TRANSITIONS, assertTransition } = require("../shared/wechat-module-state.cjs");
+
+function setWorkflowTaskStatus(task, nextStatus) {
+  if (!task) return nextStatus;
+  task.status = assertTransition(WORKFLOW_TASK_TRANSITIONS, task.status || "pending", nextStatus, "workflow_task");
+  return task.status;
+}
+
 const TASK_TYPES = new Set(["touch", "publish", "interact"]);
 const TITLES = { touch: "精准触达", publish: "发布朋友圈", interact: "朋友圈互动" };
 const WORKFLOW_REASON_CODES = Object.freeze({
@@ -190,7 +198,7 @@ function createWechatWorkflowController(options) {
           }
         } catch { /* Leave older runs without readable receipts uncounted. */ }
       }
-      if (task.status === "running") task.status = task.cancelRequested ? "cancelled" : "pending";
+      if (task.status === "running") setWorkflowTaskStatus(task, task.cancelRequested ? "cancelled" : "pending");
     }
     const clean = persistedStore();
     if (original !== JSON.stringify(clean)) writeJsonAtomic(stateFile, clean);
@@ -317,7 +325,7 @@ function createWechatWorkflowController(options) {
     }
     task.progress = { ...task.progress, done, total };
     task.error = "";
-    task.status = outcome.completed ? "completed" : "pending";
+    setWorkflowTaskStatus(task, outcome.completed ? "completed" : "pending");
     if (outcome.completed) {
       if (task.type === "touch") task.skipsHoldReply = true;
       task.completedAt = String(outcome.resolvedAt || new Date(now()).toISOString());
@@ -515,7 +523,7 @@ function createWechatWorkflowController(options) {
           const runs = Array.isArray(task.runs) ? task.runs.filter((entry) => entry.occurrence !== occurrence) : [];
           task.runs = [...runs, { occurrence, completedAt: task.startedAt || new Date(`${occurrence}T23:59:00`).toISOString(), done: Number(task.progress.done), total: Number(task.progress?.total) || 0, verifiedSent: task.progress?.verifiedSent, verifiedDays: task.progress?.verifiedDays, unfinished: true }].slice(-RUN_HISTORY_LIMIT);
         }
-        task.status = "pending";
+        setWorkflowTaskStatus(task, "pending");
         task.progress = { done: 0, total: payload.maxPosts };
         task.occurrenceDate = today;
         task.error = "";
@@ -526,7 +534,7 @@ function createWechatWorkflowController(options) {
         changed = true;
       }
       if (task.status === "pending" && task.scheduledAt && localDate(task.scheduledAt) < today && !task.startedAt) {
-        task.status = "missed";
+        setWorkflowTaskStatus(task, "missed");
         task.missedAt = new Date(now()).toISOString();
         task.error = "已错过原定日期，请重新安排时间。";
         changed = true;
@@ -541,7 +549,7 @@ function createWechatWorkflowController(options) {
       if (task.type !== "publish" || task.status !== "needs_attention") continue;
       const receipt = executors.publish?.workflowOutcome?.(task.id);
       if (receipt?.status === "completed") {
-        task.status = "completed";
+        setWorkflowTaskStatus(task, "completed");
         task.progress = workflowProgressSummary(receipt.progress);
         task.error = "";
         task.completedAt = new Date(now()).toISOString();
@@ -549,7 +557,7 @@ function createWechatWorkflowController(options) {
         recordRun(task);
         changed = true;
       } else if (receipt?.status === "not_published") {
-        task.status = "cancelled";
+        setWorkflowTaskStatus(task, "cancelled");
         task.error = "已核实未发布，需要时请重新安排。";
         changed = true;
       }
@@ -680,7 +688,7 @@ function createWechatWorkflowController(options) {
   function applyTaskAttention(task, reasonCode, message, requiresGlobalAttention = false) {
     reasonCode = normalizeFailureReasonCode(reasonCode);
     const policy = classifyWechatFailureReason(reasonCode);
-    task.status = "needs_attention";
+    setWorkflowTaskStatus(task, "needs_attention");
     task.attentionAt = new Date(now()).toISOString();
     task.error = String(message || "任务需要处理，请查看任务详情。");
     task.reasonCode = reasonCode;
@@ -802,7 +810,7 @@ function createWechatWorkflowController(options) {
     currentExecution = null;
     lastTaskId = task.id;
     phase = "working";
-    task.status = "running";
+    setWorkflowTaskStatus(task, "running");
     delete task.recovery;
     persist();
     emit();
@@ -848,7 +856,7 @@ function createWechatWorkflowController(options) {
       if (result.progress) task.progress = workflowProgressSummary(result.progress);
       if (task.progress.done > 0) task.startedAt ||= new Date(now()).toISOString();
       task.error = result.error || "";
-      task.status = result.status;
+      setWorkflowTaskStatus(task, result.status);
       const pendingDiagnosticReason = String(result?.result?.reason || "");
       const controlledPendingReason = result.status === "pending"
         && (pendingDiagnosticReason === "wechat_operation_busy" || /^message_input_failed_wechat_user_active(?:_attempts_[1-9]\d*)?$/u.test(pendingDiagnosticReason))
@@ -863,7 +871,7 @@ function createWechatWorkflowController(options) {
         task.reasonCode = reason;
         task.reasonClassification = classifyWechatFailureReason(reason).classification;
       } else { delete task.reasonCode; delete task.reasonClassification; }
-      if (task.cancelRequested && result.status !== "needs_attention") task.status = "cancelled";
+      if (task.cancelRequested && result.status !== "needs_attention") setWorkflowTaskStatus(task, "cancelled");
       if (task.status === "completed") {
         // Finished by this code: its retryable skips hold reply until settled (2026-11-18 rule).
         if (task.type === "touch") task.skipsHoldReply = true;
@@ -901,7 +909,7 @@ function createWechatWorkflowController(options) {
       // send receipts, so a retry never repeats a confirmed or unconfirmed send.
       if (!task.exceptionRetried && !RUN_STOP_REASONS.has(reason)) {
         task.exceptionRetried = true;
-        task.status = "pending";
+        setWorkflowTaskStatus(task, "pending");
         task.notBefore = new Date(now()).getTime() + 5000;
         log("task.exception_retry", { task_kind: task.type, task_id: task.id, stage: cycleStage, reason }, { level: "warn", code: reason });
       } else applyTaskAttention(task, reason, failure.message || "任务执行中断，已跳过。", true);
@@ -1112,7 +1120,7 @@ function createWechatWorkflowController(options) {
     const retried = executors.touch.retrySkippedWorkflowTask(task, contactIds);
     if (!retried?.ok) throw Object.assign(new Error(retried?.error || "跳过联系人未能重新加入。"), { code: retried?.blocked_reason });
     task.progress = { ...task.progress, done: retried.task.current_index, total: retried.task.total };
-    task.status = "pending";
+    setWorkflowTaskStatus(task, "pending");
     task.error = "";
     delete task.skippedSettledAt;
     delete task.cancelRequested;
@@ -1133,7 +1141,7 @@ function createWechatWorkflowController(options) {
 
   function requeueTask(task) {
     if (!canRetry(task) && !canResumeCancelled(task)) throw new Error("无法确认这项任务尚未执行，请先核对微信中的实际结果，不能直接重试。");
-    task.status = "pending"; task.error = "";
+    setWorkflowTaskStatus(task, "pending"); task.error = "";
     delete task.cancelRequested;
     delete task.reasonCode;
     delete task.reasonClassification;
@@ -1287,7 +1295,7 @@ function createWechatWorkflowController(options) {
       const previousReason = task.reasonCode || "";
       const hadError = Boolean(task.error);
       if (task.status === "running") task.cancelRequested = true;
-      else if (task.status !== "completed" || task.repeat === "daily") task.status = "cancelled";
+      else if (task.status !== "completed" || task.repeat === "daily") setWorkflowTaskStatus(task, "cancelled");
       log("task.cancelled", {
         task_kind: task.type, task_id: task.id, previous_status: previousStatus, previous_reason: previousReason,
         done: Number(task.progress?.done || 0), total: Number(task.progress?.total || 0),

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { subscribeToStatus } from "./status-subscription";
 import { PageHero } from "./TouchHero";
 import { useLiveClock } from "./useLiveClock";
+import { ModuleFailureBanner, ModuleTechDetails, OutcomeKpiStrip } from "./WechatModulePrimitives";
 import { ExampleBanner } from "./VideoExamples";
 import { WorkflowRecipients, WorkflowToggle, workflowStatusText, type WorkflowController, type WorkflowView, type WorkflowContact } from "./WechatWorkflow";
 import "./WechatModulePolish.css";
@@ -535,17 +536,19 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
       <ExampleBanner topic="wechat-reply" /></>}
 
       {state.system_error && (
-        <section className="auto-reply-system-error" role="alert" aria-labelledby="auto-reply-system-error-title">
-          <div>
-            <strong id="auto-reply-system-error-title">AI 服务故障，自动回复已暂停</strong>
-            <p>{state.system_error.message}</p>
-          </div>
-          {!workflow && <span>{state.system_error.category} · {state.system_error.code}</span>}
-        </section>
+        <ModuleFailureBanner
+          className="auto-reply-system-error"
+          title="AI 服务故障，自动回复已暂停"
+          titleId="auto-reply-system-error-title"
+          message={state.system_error.message}
+          badge={!workflow && <span>{state.system_error.category} · {state.system_error.code}</span>}
+        />
       )}
 
       {workflow && <>
-        {(workflow.error || workflow.state.replyError) && <div className="workflow-alert" role="alert">{workflow.error || workflow.state.replyError}</div>}
+        {(workflow.error || workflow.state.replyError) && (
+          <ModuleFailureBanner message={workflow.error || workflow.state.replyError} />
+        )}
         <WorkflowRecipients workflow={workflow} contacts={contacts} />
       </>}
 
@@ -616,13 +619,21 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
 
       {/* Scan health and recovery codes are for support, not customers: surface outcomes first, and collapse technical details unless attention is needed. */}
       {!workflow && <>
-      <div className="wechat-outcome-strip" aria-label="自动回复结果概览">
-        <div className="wechat-outcome-tile"><span>今日已回复</span><strong>{state.reply_count} 条</strong></div>
-        <div className="wechat-outcome-tile"><span>待人工跟进</span><strong className={heldContacts.length > 0 ? "is-warn" : ""}>{heldContacts.length} 位</strong></div>
-        <div className="wechat-outcome-tile"><span>当前状态</span><strong className={running ? "is-ok" : state.system_error ? "is-danger" : ""}>{statusLabel}</strong></div>
-        <div className="wechat-outcome-tile"><span>监听健康</span><strong className={healthClass === "ok" ? "is-ok" : healthClass === "danger" ? "is-danger" : healthClass === "warn" ? "is-warn" : ""}>{healthLabel}</strong></div>
-      </div>
-      <details className="workflow-details workflow-diagnostics wechat-tech-details" open={diagnosticsNeedsAttention}><summary>运行详情与诊断{diagnosticsNeedsAttention ? "（需要留意）" : ""}</summary>
+      <OutcomeKpiStrip
+        ariaLabel="自动回复结果概览"
+        items={[
+          { label: "今日已回复", value: `${state.reply_count} 条` },
+          { label: "待人工跟进", value: `${heldContacts.length} 位`, tone: heldContacts.length > 0 ? "warn" : "default" },
+          { label: "当前状态", value: statusLabel, tone: running ? "ok" : state.system_error ? "danger" : "default" },
+          { label: "监听健康", value: healthLabel, tone: healthClass === "ok" ? "ok" : healthClass === "danger" ? "danger" : healthClass === "warn" ? "warn" : "default" }
+        ]}
+      />
+      <ModuleTechDetails
+        className="workflow-details workflow-diagnostics wechat-tech-details"
+        summary="运行详情与诊断"
+        needsAttention={diagnosticsNeedsAttention}
+        open={diagnosticsNeedsAttention}
+      >
       <div className="status-strip auto-reply-status">
         <div className="status-card"><span>运行状态</span><strong className={starting ? "warn" : ""}>{statusLabel}</strong></div>
         <div className="status-card"><span>扫描健康</span><strong className={healthClass}>{healthLabel}</strong></div>
@@ -663,8 +674,8 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
           已保留一条尚未确认的新消息证据并后台复核（{pendingRetries} 次）；证据明确前不会发送，也不会停止其他轮询。
         </div>
       )}
-      </details></>}
-      {visibleError && <div className="touch-notice" role="alert">{visibleError}</div>}
+      </ModuleTechDetails></>}
+      {visibleError && <ModuleFailureBanner className="touch-notice" message={visibleError} />}
     </section>
   );
 }
