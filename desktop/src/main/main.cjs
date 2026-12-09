@@ -81,9 +81,12 @@ const {
 const { createProductDetailSidecar } = require("./product-detail-sidecar.cjs");
 const {
   EXPORT_ROOT_NAME: PRODUCT_DETAIL_EXPORT_ROOT_NAME,
+  formatFriendlyLocation,
   isAllowedProductDetailUrl,
+  readDownloadSettings,
   registerProductDetailDownloads,
-  readProductDetailHistory
+  readProductDetailHistory,
+  saveDownloadSettings
 } = require("./product-detail-download.cjs");
 const { registerProductDetailIpc } = require("./product-detail-ipc.cjs");
 const { runProductDetailReleaseSmoke } = require("./product-detail-release-smoke.cjs");
@@ -726,14 +729,51 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         ? () => ({})
         : getProductDetailProviderEnvironment
     });
+    const productDetailDownloadSettingsFile = path.join(productDetailDataDir, "download-settings.json");
+    const getProductDetailExportRoot = () => {
+      const configured = readDownloadSettings(productDetailDownloadSettingsFile).exportDir;
+      return configured || path.join(app.getPath("pictures"), PRODUCT_DETAIL_EXPORT_ROOT_NAME);
+    };
+    const getProductDetailDownloadSettings = () => {
+      const settings = readDownloadSettings(productDetailDownloadSettingsFile);
+      return {
+        exportDir: settings.exportDir,
+        displayLocation: formatFriendlyLocation({
+          rootDir: getProductDetailExportRoot(),
+          picturesDir: app.getPath("pictures"),
+          desktopDir: app.getPath("desktop")
+        }),
+        autoOpenFolder: settings.autoOpenFolder
+      };
+    };
     productDetailIpcRegistration = registerProductDetailIpc({
       controller: productDetailController,
       getMainWindow: () => mainWindow,
       openFolder: async (filename) => {
-        const folder = productDetailDownloadRegistration?.savedFolder(filename);
+        const root = getProductDetailExportRoot();
+        const folder = filename ? (productDetailDownloadRegistration?.savedFolder(filename) || root) : root;
+        if (folder === root) {
+          try { fs.mkdirSync(root, { recursive: true }); } catch {}
+        }
         return folder ? shell.openPath(folder) : "nothing saved yet";
       },
-      readHistory: () => readProductDetailHistory(path.join(productDetailDataDir, "made-history.json"))
+      readHistory: () => readProductDetailHistory(path.join(productDetailDataDir, "made-history.json")),
+      getDownloadSettings: getProductDetailDownloadSettings,
+      chooseExportDir: async () => {
+        const chosen = await dialog.showOpenDialog(mainWindow, {
+          title: "选择产品详情图保存文件夹",
+          defaultPath: getProductDetailExportRoot(),
+          properties: ["openDirectory", "createDirectory"]
+        });
+        if (!chosen.canceled && chosen.filePaths?.[0]) {
+          saveDownloadSettings(productDetailDownloadSettingsFile, { exportDir: chosen.filePaths[0] });
+        }
+        return { canceled: chosen.canceled, data: getProductDetailDownloadSettings() };
+      },
+      setAutoOpenFolder: (enabled) => {
+        saveDownloadSettings(productDetailDownloadSettingsFile, { autoOpenFolder: enabled });
+        return getProductDetailDownloadSettings();
+      }
     });
     if (productDetailReleaseSmokeMode) {
       completeProductDetailReleaseSmoke();
@@ -1293,8 +1333,15 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       getMainWindow: () => mainWindow,
       getProductDetailOrigin: () => productDetailController?.status().origin || "",
       getDesktopPath: () => app.getPath("desktop"),
-      // Pictures/小玺产品详情图/<product> (user 2026-11-16); the desktop stays the fallback.
-      getExportRoot: () => path.join(app.getPath("pictures"), PRODUCT_DETAIL_EXPORT_ROOT_NAME),
+      getExportRoot: getProductDetailExportRoot,
+      formatLocation: (root, folder) => formatFriendlyLocation({
+        rootDir: root,
+        folderName: folder,
+        picturesDir: app.getPath("pictures"),
+        desktopDir: app.getPath("desktop")
+      }),
+      shouldAutoOpenFolder: () => readDownloadSettings(productDetailDownloadSettingsFile).autoOpenFolder,
+      onCompletedFolder: (dir) => { void shell.openPath(dir); },
       diagnostics: logger,
       historyFile: path.join(app.getPath("userData"), "product-detail", "made-history.json")
     });

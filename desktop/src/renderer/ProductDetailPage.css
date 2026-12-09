@@ -187,3 +187,9 @@
  .product-detail-intro .product-detail-persona { width:180px; height:250px; }
 }
 .detail-example-stepper{display:flex;align-items:center;gap:4px;font-size: var(--t-note);color:#556174;font-variant-numeric:tabular-nums}
+.product-detail-export-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;padding:10px 14px;border:1px solid var(--border);border-radius:10px;background:#fafbfd}
+.product-detail-export-path{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px;font-size:var(--t-small);color:#283047;min-width:0}
+.product-detail-export-path small{color:#556174;font-size:var(--t-note)}
+.product-detail-export-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.product-detail-export-actions .secondary-button{min-height:32px;padding:5px 11px;font-size:var(--t-small)}
+.product-detail-export-toggle{display:inline-flex;align-items:center;gap:6px;font-size:var(--t-small);color:#283047;cursor:pointer;user-select:none}

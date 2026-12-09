@@ -77,6 +77,8 @@ function FeedbackCenterInner({ appVersion, edition, buildId, context }: {
   const [nicknameOpen, setNicknameOpen] = useState(false);
   const publicPending = useRef(false);
   const adminPending = useRef(false);
+  const communityOffsetRef = useRef(0);
+  const adminOffsetRef = useRef(0);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -93,6 +95,9 @@ function FeedbackCenterInner({ appVersion, edition, buildId, context }: {
       if (value.snapshotSequence <= latestSnapshot.current) return;
       latestSnapshot.current = value.snapshotSequence;
     } else if (latestSnapshot.current >= 0) return;
+    if (typeof value?.community?.offset === "number") {
+      communityOffsetRef.current = value.community.offset;
+    }
     setState(value);
     if (!draftRef.current || value.draft.id !== draftRef.current.id) {
       const next = { ...value.draft };
@@ -149,6 +154,7 @@ function FeedbackCenterInner({ appVersion, edition, buildId, context }: {
   }, [tab, refresh]);
   const loadPublic = useCallback(async (offset = 0) => {
     if (!window.xiaoxiFeedback || publicPending.current) return;
+    communityOffsetRef.current = offset;
     publicPending.current = true; setListBusy(true);
     // The counts come from their own route; an older server without it just shows no board.
     void window.xiaoxiFeedback.publicStats?.().then(result => { if (result?.ok && result.data) setStats(result.data); }).catch(() => {});
@@ -158,6 +164,7 @@ function FeedbackCenterInner({ appVersion, edition, buildId, context }: {
   }, [receive]);
   const loadAdmin = useCallback(async (offset = 0) => {
     if (!window.xiaoxiFeedback || adminPending.current) return;
+    adminOffsetRef.current = offset;
     adminPending.current = true; setListBusy(true); setError("");
     try { const result = await window.xiaoxiFeedback.adminList({ offset, status: adminStatus }); if (!result.ok || !result.data) throw new Error(result.error); setAdminPage(result.data); }
     catch (reason) { setError((reason as Error).message || "开发者连接失败，请重试。"); }
@@ -167,7 +174,7 @@ function FeedbackCenterInner({ appVersion, edition, buildId, context }: {
     if (tab !== "community" && tab !== "admin") return;
     const update = () => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
-      if (tab === "community") void loadPublic(); else void loadAdmin();
+      if (tab === "community") void loadPublic(communityOffsetRef.current); else void loadAdmin(adminOffsetRef.current);
     };
     update(); const timer = setInterval(update, 60_000);
     window.addEventListener("focus", update); document.addEventListener("visibilitychange", update);
@@ -268,7 +275,7 @@ function FeedbackCenterInner({ appVersion, edition, buildId, context }: {
         <ol className="feedback-list is-feed">{state.community.items.map((item) => <li key={item.id} className={"feedback-post" + (item.images?.length ? " has-shots" : "")}><FeedbackRecord item={item} onZoom={setZoom} /></li>)}</ol>}
       <div className="feedback-pagination"><button className="secondary-button" disabled={listBusy || !state?.community?.offset} onClick={() => void loadPublic(Math.max(0, (state?.community?.offset || 0) - 30))}>上一页</button><span>第 {Math.floor((state?.community?.offset || 0) / 30) + 1} 页</span><button className="secondary-button" disabled={listBusy || (state?.community?.offset || 0) + 30 >= (state?.community?.total || 0)} onClick={() => void loadPublic((state?.community?.offset || 0) + 30)}>下一页</button></div>
     </div> : <div id={id + "-admin"} role="tabpanel" aria-labelledby={id + "-admin-tab"}>
-      <div className="feedback-list-toolbar"><label>处理状态 <select disabled={listBusy} value={adminStatus} onChange={(event) => { setAdminPage(undefined); setAdminStatus(event.target.value); }}><option value="">全部</option><option value="pending">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option></select></label><button className="secondary-button" disabled={listBusy} onClick={() => void loadAdmin(adminPage?.offset || 0)}><RefreshCw size={16} />{listBusy ? "正在读取…" : "刷新管理列表"}</button></div>
+      <div className="feedback-list-toolbar"><label>处理状态 <select disabled={listBusy} value={adminStatus} onChange={(event) => { adminOffsetRef.current = 0; setAdminPage(undefined); setAdminStatus(event.target.value); }}><option value="">全部</option><option value="pending">待处理</option><option value="in_progress">处理中</option><option value="resolved">已解决</option></select></label><button className="secondary-button" disabled={listBusy} onClick={() => void loadAdmin(adminPage?.offset || 0)}><RefreshCw size={16} />{listBusy ? "正在读取…" : "刷新管理列表"}</button></div>
       {!adminPage?.items.length ? <div className="feedback-empty"><h2>{listBusy ? "正在读取反馈…" : "暂无匹配的反馈"}</h2></div> : <ol className="feedback-list">{adminPage.items.map((item) => <li key={item.id}><AdminRecord item={item} onSaved={() => { void loadAdmin(adminPage.offset); void refresh(); }} /></li>)}</ol>}
       <div className="feedback-pagination"><button className="secondary-button" disabled={listBusy || !adminPage?.offset} onClick={() => void loadAdmin(Math.max(0, (adminPage?.offset || 0) - 100))}>上一页</button><span>共 {adminPage?.total || 0} 条</span><button className="secondary-button" disabled={listBusy || (adminPage?.offset || 0) + 100 >= (adminPage?.total || 0)} onClick={() => void loadAdmin((adminPage?.offset || 0) + 100)}>下一页</button></div>
     </div>}

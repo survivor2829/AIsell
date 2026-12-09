@@ -132,8 +132,11 @@ function registerWechatWorkflowIpc(options) {
     return pausePending;
   }
   function showMain(intent) {
-    if (["start", "history", "tasks"].includes(intent?.view)) main()?.webContents.send("wechat-workflow:navigate", { view: intent.view });
-    main()?.show(); main()?.focus();
+    const target = main();
+    if (!target || target.isDestroyed?.()) return { ok: true, state: viewState() };
+    if (["start", "history", "tasks"].includes(intent?.view)) target.webContents.send("wechat-workflow:navigate", { view: intent.view });
+    if (target.isMinimized?.()) target.restore();
+    target.show(); target.focus();
     return { ok: true, state: viewState() };
   }
 
@@ -239,8 +242,14 @@ function registerWechatWorkflowIpc(options) {
     if (disposed || !floatingWindow || floatingWindow.isDestroyed()) throw new Error("进度悬浮窗已关闭，请重新启动应用。");
     parkSpriteForWechat(controller.status());
     if (!spriteSuppressed || spriteStrip) revealSpriteWindow();
-    // A WeChat run hides the main window so it does not cover WeChat; Chrome runs keep it.
-    if (request?.keepMain !== true) main()?.hide();
+    // A WeChat run clears the main window so it does not cover WeChat, while keeping it in the taskbar; Chrome runs keep it.
+    if (request?.keepMain !== true) {
+      const target = main();
+      if (target && !target.isDestroyed?.()) {
+        if (typeof target.minimize === "function") target.minimize();
+        else target.hide?.();
+      }
+    }
     broadcast(controller.status());
     if (!progressTimer) {
       progressTimer = setInterval(() => {
@@ -539,7 +548,21 @@ function registerWechatWorkflowIpc(options) {
     if (target && !target.isDestroyed()) target.setProgressBar?.(total > 0 ? done / total : 2);
     if (!Tray || !Menu?.buildFromTemplate) return;
     try {
-      if (!progressTray) progressTray = new Tray(path.join(path.dirname(options.rendererPath), "app-icon.ico"));
+      if (!progressTray) {
+        progressTray = new Tray(path.join(path.dirname(options.rendererPath), "app-icon.ico"));
+        progressTray.on?.("click", () => {
+          if (!active()) { showMain({ view: "tasks" }); return; }
+          if (cleanupRunning) {
+            cleanup().stopWechatDelete();
+            say({ text: "收到！删完这一个就停", sub: "没删的人还在已移除名单里，可以再删" });
+            broadcast(controller.status());
+            return;
+          }
+          void Promise.resolve().then(showProgress).catch((failure) => {
+            progressTray?.setToolTip(failure.message || "暂时无法打开任务进度");
+          });
+        });
+      }
       progressTray.setToolTip(`${title}${total > 0 ? ` ${done}/${total}` : ""}`);
       progressTray.setContextMenu(Menu.buildFromTemplate([
         { label: `${title}${total > 0 ? ` · ${done}/${total}` : ""}`, enabled: false },

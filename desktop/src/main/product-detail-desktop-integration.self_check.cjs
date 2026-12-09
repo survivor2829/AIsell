@@ -25,11 +25,14 @@ function assertPreloadApiContract() {
 
   const api = createPreloadApis(ipcRenderer).productDetail;
   assert.deepEqual(Object.keys(api).sort(), [
+    "chooseExportDir",
+    "downloadSettings",
     "history",
     "onDownloadUpdate",
     "onUpdate",
     "openFolder",
     "restart",
+    "setAutoOpenFolder",
     "start",
     "status",
     "stop"
