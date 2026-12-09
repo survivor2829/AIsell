@@ -99,7 +99,7 @@ function describeRemaining(rows, roots) {
 // first and is never cut short. Our processes still running this long after it are stuck, not working.
 // The main process itself is never ended here.
 const FORCE_STOP_AFTER_MS = 30000;
-async function waitForExit(job, onStage, timeoutMs = 120000, { roots = [], appExecutable = "", forceStopAfterMs = FORCE_STOP_AFTER_MS } = {}) {
+async function waitForExit(job, onStage, timeoutMs = 120000, { roots = [], appExecutable = "", forceStopAfterMs = FORCE_STOP_AFTER_MS, pollIntervalMs = 1000 } = {}) {
   let tracked = job.processes, parentGoneAt = null;
   const started = Date.now(), until = started + timeoutMs;
   const recorded = new Set(job.processes.map(identity)), stopped = new Set();
@@ -134,7 +134,7 @@ async function waitForExit(job, onStage, timeoutMs = 120000, { roots = [], appEx
     } else {
       onStage("waiting", "等待软件和工作进程退出", `仍有 ${blocking.length} 个相关进程正在退出（${describeRemaining(blocking, roots)}），请保留此窗口。`);
     }
-    await sleep(1000);
+    await sleep(pollIntervalMs);
   }
 }
 function authorizeUpdateJob(file, job) {

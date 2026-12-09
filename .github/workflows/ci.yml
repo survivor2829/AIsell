@@ -142,7 +142,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [core, core-touch, moments-visual, reply-visual, rpa, rpa-moments, runtime]
+        group: [core, core-touch, moments-visual, reply-visual, rpa, rpa-moments, runtime, runtime-electron]
     if: ${{ always() && !inputs.install_acceptance && !inputs.protocol5_acceptance && needs.ci-source-proof.result != 'failure' && needs.ci-source-proof.result != 'cancelled' && needs.ci-source-proof.outputs.reuse != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -154,17 +154,25 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          # The failure-policy gate compares the full event range, not only the
-          # last commit in a multi-commit push or a synthetic PR merge.
-          fetch-depth: 0
+          # Only core runs git-history failure-policy diffing; other groups only need HEAD.
+          fetch-depth: ${{ matrix.group == 'core' && 0 || 1 }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
+      - name: Cache locked JavaScript dependencies
+        if: matrix.group == 'core' || matrix.group == 'core-touch' || matrix.group == 'runtime' || matrix.group == 'runtime-electron'
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: desktop/node_modules
+          key: ${{ runner.os }}-node24-nm-${{ matrix.group == 'runtime-electron' && 'electron' || 'no-electron' }}-${{ hashFiles('desktop/package-lock.json') }}
       - name: Install locked JavaScript dependencies
+        if: (matrix.group == 'core' || matrix.group == 'core-touch' || matrix.group == 'runtime' || matrix.group == 'runtime-electron') && steps.nm-cache.outputs.cache-hit != 'true'
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: ${{ matrix.group == 'runtime-electron' && '' || '1' }}
         run: npm ci --fetch-timeout=20000 --fetch-retries=1
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: matrix.group == 'rpa'
         with:
           python-version: '3.12'
       - name: Align Windows and Node clocks for local-time fixtures
@@ -263,10 +271,8 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: desktop/requirements-ci.txt
-      - name: Install Python service dependencies
-        run: python -m pip install -r desktop/requirements-ci.txt
+      - name: Install content-engine Python dependency
+        run: python -m pip install pillow==13.0.0
       - name: Content engine sidecar suites (parallel)
         run: >-
           python desktop/scripts/run-python-tests.py --cwd desktop/sidecars/content-engine
@@ -281,11 +287,11 @@ jobs:
           tests.test_auto_mix_voice_resources
           tests.test_builtin_music
 
-  service-and-content:
+  service-product-detail-tests:
     needs: [ci-source-proof]
     if: ${{ always() && !inputs.install_acceptance && !inputs.protocol5_acceptance && needs.ci-source-proof.result != 'failure' && needs.ci-source-proof.result != 'cancelled' && needs.ci-source-proof.outputs.reuse != 'true' }}
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     defaults:
       run:
         shell: pwsh
@@ -296,39 +302,29 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: desktop/requirements-ci.txt
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - name: Cache Python service environment
+        id: py-venv-cache
+        uses: actions/cache@v4
         with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-      - name: Install locked service dependencies in parallel
+          path: ${{ runner.temp }}/ci-venv
+          key: ${{ runner.os }}-py312-ci-venv-${{ hashFiles('desktop/requirements-ci.txt') }}
+      - name: Install locked Python service dependencies
         run: |
-          $jobs = @(
-            Start-Job -ArgumentList $env:GITHUB_WORKSPACE -ScriptBlock {
-              param($root)
-              Set-Location -LiteralPath $root
-              python -m pip install -r desktop/requirements-ci.txt
-              if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed' }
-            }
-            Start-Job -ArgumentList $env:GITHUB_WORKSPACE -ScriptBlock {
-              param($root)
-              Set-Location -LiteralPath (Join-Path $root 'desktop')
-              npm.cmd ci --fetch-timeout=20000 --fetch-retries=1
-              if ($LASTEXITCODE -ne 0) { throw 'JavaScript dependency installation failed' }
-            }
-          )
-          try {
-            $jobs | Wait-Job | Out-Null
-            foreach ($job in $jobs) {
-              # Native tools may write progress or warnings to stderr even on exit 0.
-              Receive-Job -Job $job -ErrorAction Continue
-              if ($job.State -ne 'Completed') { throw "Dependency job failed: $($job.Id)" }
-            }
-          } finally {
-            $jobs | Remove-Job -Force
+          $venvDir = Join-Path $env:RUNNER_TEMP 'ci-venv'
+          $venvPython = Join-Path $venvDir 'Scripts\python.exe'
+          $venvHealthy = $false
+          if (Test-Path -LiteralPath $venvPython) {
+            & $venvPython -c "import flask, pytest, playwright" 2>$null
+            if ($LASTEXITCODE -eq 0) { $venvHealthy = $true }
           }
+          if (-not $venvHealthy) {
+            if (Test-Path -LiteralPath $venvDir) { Remove-Item -LiteralPath $venvDir -Recurse -Force }
+            python -m venv $venvDir
+            if ($LASTEXITCODE -ne 0) { throw 'Python venv creation failed' }
+            & $venvPython -m pip install -r desktop/requirements-ci.txt
+            if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed' }
+          }
+          (Join-Path $venvDir 'Scripts') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Cache isolated E2E browser
         id: playwright-cache
         uses: actions/cache@v4
@@ -349,19 +345,20 @@ jobs:
         run: |
           $appDir = (Get-Location).Path
           $runnerTemp = $env:RUNNER_TEMP.Replace('\', '/')
+          $venvPython = Join-Path $env:RUNNER_TEMP 'ci-venv\Scripts\python.exe'
           $jobs = @(
-            Start-Job -ArgumentList $appDir, $runnerTemp -ScriptBlock {
-              param($dir, $tmp)
+            Start-Job -ArgumentList $appDir, $runnerTemp, $venvPython -ScriptBlock {
+              param($dir, $tmp, $py)
               Set-Location -LiteralPath $dir
               $env:DATABASE_URL = "sqlite:///$tmp/detail-tests.db"
-              python -m pytest ai_refine_v2/tests -q
+              & $py -m pytest ai_refine_v2/tests -q
               if ($LASTEXITCODE -ne 0) { throw 'ai_refine_v2 pytest failed' }
             }
-            Start-Job -ArgumentList $appDir, $runnerTemp -ScriptBlock {
-              param($dir, $tmp)
+            Start-Job -ArgumentList $appDir, $runnerTemp, $venvPython -ScriptBlock {
+              param($dir, $tmp, $py)
               Set-Location -LiteralPath $dir
               $env:DATABASE_URL = "sqlite:///$tmp/detail-sidecar-tests.db"
-              python -m pytest -q tests/test_desktop_paid_ai_safety.py tests/test_desktop_apimart_adapter.py tests/test_desktop_sidecar_contract.py
+              & $py -m pytest -q tests/test_desktop_paid_ai_safety.py tests/test_desktop_apimart_adapter.py tests/test_desktop_sidecar_contract.py
               if ($LASTEXITCODE -ne 0) { throw 'sidecar contracts pytest failed' }
             }
           )
@@ -374,10 +371,62 @@ jobs:
           } finally {
             $jobs | Remove-Job -Force
           }
+
+  service-and-content:
+    needs: [ci-source-proof]
+    if: ${{ always() && !inputs.install_acceptance && !inputs.protocol5_acceptance && needs.ci-source-proof.result != 'failure' && needs.ci-source-proof.result != 'cancelled' && needs.ci-source-proof.outputs.reuse != 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+      - name: Cache Python service environment
+        id: py-venv-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ci-venv
+          key: ${{ runner.os }}-py312-ci-venv-${{ hashFiles('desktop/requirements-ci.txt') }}
+      - name: Install locked Python service dependencies
+        run: |
+          $venvDir = Join-Path $env:RUNNER_TEMP 'ci-venv'
+          $venvPython = Join-Path $venvDir 'Scripts\python.exe'
+          $venvHealthy = $false
+          if (Test-Path -LiteralPath $venvPython) {
+            & $venvPython -c "import flask, pytest, playwright" 2>$null
+            if ($LASTEXITCODE -eq 0) { $venvHealthy = $true }
+          }
+          if (-not $venvHealthy) {
+            if (Test-Path -LiteralPath $venvDir) { Remove-Item -LiteralPath $venvDir -Recurse -Force }
+            python -m venv $venvDir
+            if ($LASTEXITCODE -ne 0) { throw 'Python venv creation failed' }
+            & $venvPython -m pip install -r desktop/requirements-ci.txt
+            if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed' }
+          }
+          (Join-Path $venvDir 'Scripts') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Cache isolated E2E browser
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('desktop/requirements-ci.txt') }}
+      - name: Install isolated E2E browser
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: python -m playwright install chromium
       - name: Product detail local E2E
         working-directory: desktop
         run: |
-          $env:XIAOXI_BUILD_PYTHON = (Get-Command python).Source
-          $env:XIAOXI_PRODUCT_DETAIL_BROWSER_PATH = python -c "from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()"
+          $venvPython = Join-Path $env:RUNNER_TEMP 'ci-venv\Scripts\python.exe'
+          $env:XIAOXI_BUILD_PYTHON = $venvPython
+          $env:XIAOXI_PRODUCT_DETAIL_BROWSER_PATH = & $venvPython -c "from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()"
           if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve E2E Chromium' }
           node scripts/product-detail-local-e2e.cjs --cleanup-on-success

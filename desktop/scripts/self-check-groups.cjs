@@ -208,7 +208,7 @@ const exclusivePatterns = [
   /^rpa\//,
   /^src\/main\/failure-evidence\.self_check\.cjs$/,
   /^scripts\/(?:update-helper\.|component-update-selftest\.|product-detail-download\.electron\.)/,
-  /^scripts\/(?:artifact-retention|build-renderer|dev-electron|build-product-detail-sidecar|build-content-engine-sidecar|product-detail-release-runtime|content-engine-release-runtime|remotion-packaging|installer-release|customer-edition|internal-release|development-launcher)\.self_check\.cjs$/
+  /^scripts\/artifact-retention\.self_check\.cjs$/
 ];
 // Pure in-memory JS unit tests under rpa/ (zero child_process, PowerShell, Win32,
 // Electron, clipboard, or OS-clock mutations) may run safely in the parallel pool.
@@ -217,29 +217,44 @@ const parallelSafeRpaChecks = new Set([
   "rpa/active_touch/moments_action.self_check.cjs",
   "rpa/active_touch/moments_action_cli.self_check.cjs",
   "rpa/active_touch/moments_action_driver.self_check.cjs",
+  "rpa/active_touch/moments_avatar_hash.self_check.cjs",
   "rpa/active_touch/moments_comment_readback_proof.self_check.cjs",
   "rpa/active_touch/moments_dry_run_cli.self_check.cjs",
+  "rpa/active_touch/moments_green_components.self_check.cjs",
+  "rpa/active_touch/moments_menu_dots.self_check.cjs",
+  "rpa/active_touch/moments_visual_geometry.self_check.cjs",
   "rpa/active_touch/session_title_rebind.self_check.cjs",
   "rpa/active_touch/vision_rescue.self_check.cjs",
+  "rpa/active_touch/vision_title.self_check.cjs",
   "rpa/active_touch/wechat_auto_reply_driver.self_check.cjs",
+  "rpa/active_touch/wechat_auto_reply_records_fallback.self_check.cjs",
   "rpa/active_touch/wechat_chat_edge.self_check.cjs",
   "rpa/active_touch/wechat_clipboard.self_check.cjs",
+  "rpa/active_touch/wechat_delete_contact_card.self_check.cjs",
   "rpa/active_touch/wechat_delivery_notice.self_check.cjs",
+  "rpa/active_touch/wechat_render_surface.self_check.cjs",
   "rpa/active_touch/wechat_search_42.self_check.cjs",
   "rpa/active_touch/wechat_search_capture_chain.self_check.cjs",
+  "rpa/active_touch/wechat_search_input.self_check.cjs",
+  "rpa/active_touch/wechat_search_line_ocr.self_check.cjs",
+  "rpa/active_touch/wechat_search_observation.self_check.cjs",
+  "rpa/active_touch/wechat_session_list_edge.self_check.cjs",
+  "rpa/active_touch/wechat_uia_open.self_check.cjs",
   "rpa/active_touch/wechat_window_layout.self_check.cjs",
   "rpa/active_touch/wechat_window_visual.self_check.cjs",
   "rpa/active_touch/worker_antivirus_block.self_check.cjs",
+  "rpa/contact_sync/self_check.cjs",
   "rpa/wechat_db/self_check.cjs"
 ]);
 const isExclusive = check => !parallelSafeRpaChecks.has(check) && exclusivePatterns.some(pattern => pattern.test(check));
 
-const groupNames = Object.freeze(["core", "core-touch", "moments-visual", "reply-visual", "rpa", "rpa-moments", "runtime"]);
+const groupNames = Object.freeze(["core", "core-touch", "moments-visual", "reply-visual", "rpa", "rpa-moments", "runtime", "runtime-electron"]);
 function groupFor(check) {
   if (check === "rpa/active_touch/moments_visual.self_check.cjs") return "moments-visual";
   if (/^rpa\/active_touch\/wechat_auto_reply_visual_(?:driver|send)\.self_check\.cjs$/.test(check)) return "reply-visual";
   if (/^rpa\/active_touch\/moments_/.test(check)) return "rpa-moments";
   if (check.startsWith("rpa/")) return "rpa";
+  if (/^scripts\/(?:update-helper\.|component-update-selftest\.|product-detail-download\.electron\.)/.test(check)) return "runtime-electron";
   if (check.startsWith("scripts/") && !/\/(?:run-self-checks|affected-checks|artifact-retention|wechat-failure-policy-review|analyze-diagnostics)/.test(check)) return "runtime";
   if (/^src\/main\/(?:touch-message-sequence|wechat-workflow|touch-task-ipc|touch-report|failure-capsule)\.self_check\.cjs$/.test(check)) return "core-touch";
   return "core";
@@ -254,6 +269,7 @@ const requiredCiJobs = Object.freeze([
   ...groupNames.map(name => "source-" + name),
   "source-and-renderer",
   "service-and-content",
+  "service-product-detail-tests",
   "service-gateway-maintenance",
   "service-content-engine"
 ]);

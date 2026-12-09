@@ -174,9 +174,9 @@ if (!process.versions.electron) {
     assert.deepEqual(stages, [], "an unrelated process with a reused parent PID must not hold back the update");
     // A short positive timeout: the first round reports "waiting" before a later round gives up
     // (with 0 a fast machine gives up in the first round, before any stage is reported).
-    const briefWait = 1500;
+    const briefWait = 60;
     snapshot = [self, { ProcessId: orphan.pid, ParentProcessId: orphan.parent, CreationDate: orphan.created }];
-    await assert.rejects(helperModule.exports.waitForExit({ parentPid: app.pid, processes: [app, worker] }, (...stage) => stages.push(stage), briefWait),
+    await assert.rejects(helperModule.exports.waitForExit({ parentPid: app.pid, processes: [app, worker] }, (...stage) => stages.push(stage), briefWait, { pollIntervalMs: 25 }),
       { message: "update_workers_still_running" });
     assert.equal(stages[0][0], "waiting", "a running child of an exited worker holds back the update");
     // The helper itself may get the PID of an exited app process: the app's recorded child of that
@@ -186,7 +186,7 @@ if (!process.versions.electron) {
     snapshot = [self, { ProcessId: recordedChild.pid, ParentProcessId: recordedChild.parent, CreationDate: recordedChild.created }];
     stages.length = 0;
     await assert.rejects(helperModule.exports.waitForExit({ parentPid: app.pid, processes: [app, exitedUnderHelperPid, recordedChild] },
-      (...stage) => stages.push(stage), briefWait), { message: "update_workers_still_running" });
+      (...stage) => stages.push(stage), briefWait, { pollIntervalMs: 25 }), { message: "update_workers_still_running" });
     assert.equal(stages[0][0], "waiting", "an app process recorded before the helper started is never the helper's own");
   }
 
@@ -233,12 +233,12 @@ if (!process.versions.electron) {
     assert.deepEqual(stages, [], "nothing to wait for");
 
     snapshot = [sidecar]; killed = []; stages.length = 0;
-    await assert.rejects(helperModule.exports.waitForExit(job(), (...stage) => stages.push(stage), 1500, roots), { message: "update_workers_still_running" });
+    await assert.rejects(helperModule.exports.waitForExit(job(), (...stage) => stages.push(stage), 60, { ...roots, pollIntervalMs: 25 }), { message: "update_workers_still_running" });
     assert.deepEqual(killed, [], "inside the grace nothing is ended");
     assert.equal(stages[0][2].includes("python.exe"), true, "the waiting window names the remaining process");
 
     snapshot = [hidden]; killed = []; stages.length = 0;
-    const failure = await helperModule.exports.waitForExit(job(), () => {}, 1500, { ...roots, forceStopAfterMs: 0 }).catch(error => error);
+    const failure = await helperModule.exports.waitForExit(job(), () => {}, 60, { ...roots, forceStopAfterMs: 0, pollIntervalMs: 25 }).catch(error => error);
     assert.equal(failure.message, "update_workers_still_running", "a process whose path Windows hides is still waited on");
     assert.deepEqual(killed, [], "and never force-ended");
     assert.deepEqual(failure.processes, [{ name: "mystery.exe", label: "Mystery.exe", kind: "unknown" }]);
@@ -250,8 +250,8 @@ if (!process.versions.electron) {
     // While the app's main process is still quitting, nothing is ended however long the grace is.
     const mainAlive = { ProcessId: appRow.pid, ParentProcessId: 4, CreationDate: appRow.created, ExecutablePath: join(installed, "AI获客 V1.0版本.exe"), Name: "AI获客 V1.0版本.exe" };
     snapshot = [mainAlive, { ...worker }]; killed = [];
-    const quitting = await helperModule.exports.waitForExit(job(), () => {}, 1500,
-      { ...roots, appExecutable: mainAlive.ExecutablePath, forceStopAfterMs: 0 }).catch(error => error);
+    const quitting = await helperModule.exports.waitForExit(job(), () => {}, 60,
+      { ...roots, appExecutable: mainAlive.ExecutablePath, forceStopAfterMs: 0, pollIntervalMs: 25 }).catch(error => error);
     assert.deepEqual(killed, [], "the app's quit cleanup is never cut short, and the main process is never ended");
     assert.deepEqual(quitting.processes.map(row => row.name).sort(), ["app", "ffmpeg.exe"], "the app's own Chinese-named executable is reported as app");
 
@@ -266,7 +266,7 @@ if (!process.versions.electron) {
 
     // Without roots nothing is classified away: the old wait-for-everything behaviour.
     snapshot = [{ ...worker }]; killed = [];
-    const noRoots = await helperModule.exports.waitForExit(job(), () => {}, 1500, { forceStopAfterMs: 0 }).catch(error => error);
+    const noRoots = await helperModule.exports.waitForExit(job(), () => {}, 60, { forceStopAfterMs: 0, pollIntervalMs: 25 }).catch(error => error);
     assert.equal(noRoots.message, "update_workers_still_running", "a call without roots keeps waiting");
     assert.deepEqual(killed, [], "and ends nothing");
 
