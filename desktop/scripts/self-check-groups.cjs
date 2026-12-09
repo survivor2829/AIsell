@@ -14,6 +14,7 @@ const checks = [
   "src/main/renderer-recovery.self_check.cjs",
   "src/main/telemetry-blind-spots.self_check.cjs",
   "src/main/wave1-ux-quickwins.self_check.cjs",
+  "src/main/wave2-geo-map-ux.self_check.cjs",
   "src/main/floating-progress-window.self_check.cjs",
   "src/main/license-auth-ipc.self_check.cjs",
   "src/main/map-acquisition.self_check.cjs",

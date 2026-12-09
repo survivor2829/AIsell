@@ -1,12 +1,13 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronRight, ExternalLink, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
-import type { GeoAccount, GeoBrand, GeoPublication, GeoResult, GeoState } from "./geo-types";
+import { Check, ChevronRight, ExternalLink, FileText, Globe, LayoutDashboard, Pencil, Plus, RefreshCw, Send, Sparkles, Trash2, Users, X } from "lucide-react";
+import type { GeoAccount, GeoBrand, GeoPlanItem, GeoPublication, GeoResult, GeoState } from "./geo-types";
 import "./GeoPanel.css";
 
 // GEO in the Apple-like layout the user chose (2026-11-26): one thing per screen on the first visit, then one home
 // page — four rings for the four assistants, three numbers, the one thing to do today, and the customers' questions.
 type Sheet = { kind: "plan" } | { kind: "article"; id: string } | { kind: "paste" } | { kind: "question"; id: string } | { kind: "inquiry" } | { kind: "accounts" } | { kind: "company" } | { kind: "records" };
+type GeoTab = "overview" | "accounts" | "check" | "articles" | "publish";
 type Look = { short: string; color: string };
 type Run = (key: string, action: string, payload?: Record<string, unknown>, success?: string) => Promise<GeoResult | undefined>;
 type Open = (sheet: Sheet) => void;
@@ -68,6 +69,7 @@ export function GeoPanel() {
   const [toast, setToast] = useState("");
   const [step, setStep] = useState<1 | 2 | 3 | null>(null);
   const [skipped, setSkipped] = useState(false);
+  const [activeTab, setActiveTab] = useState<GeoTab>("overview");
 
   useEffect(() => {
     if (!api) { setError("GEO 服务还没有连接，请重新打开软件。"); return; }
@@ -77,7 +79,7 @@ export function GeoPanel() {
     return () => { active = false; off(); };
   }, [api]);
   useEffect(() => { if (!toast) return undefined; const timer = window.setTimeout(() => setToast(""), 2800); return () => window.clearTimeout(timer); }, [toast]);
-  const needed = !state ? null : !state.brand.name || !state.brand.services ? 1 : !state.questions.length ? 2 : !skipped && !state.visibilityRuns.length && !state.publications.length && !state.plan ? 3 : null;
+  const needed = !state || skipped ? null : !state.brand.name || !state.brand.services ? 1 : !state.questions.length ? 2 : !state.visibilityRuns.length && !state.publications.length && !state.plan ? 3 : null;
   // The questions step stays until the user has looked at the list: AI suggestions arriving must not skip past it.
   useEffect(() => { if (needed === 2 && step === null) setStep(2); }, [needed, step]);
   useEffect(() => {
@@ -116,8 +118,8 @@ export function GeoPanel() {
   return <div className="ga">
     {error && <div className="ga-error" role="alert"><span>{error}</span><button type="button" aria-label="关闭提示" onClick={() => setError("")}><X size={16} /></button></div>}
     {onboarding
-      ? <Onboarding state={state} step={onboarding} reach={needed ?? 3} go={setStep} run={run} busy={busy} connect={connect} onSkip={() => { setSkipped(true); setStep(null); }} />
-      : <Home state={state} run={run} busy={busy} open={setSheet} />}
+      ? <Onboarding state={state} step={onboarding} reach={needed ?? 3} go={setStep} run={run} busy={busy} connect={connect} onSkip={() => { setSkipped(true); setStep(null); }} onOpenAccounts={() => { setSkipped(true); setStep(null); setActiveTab("accounts"); }} />
+      : <GeoWorkbench state={state} activeTab={activeTab} setActiveTab={setActiveTab} run={run} busy={busy} open={setSheet} connect={connect} />}
     {sheet && createPortal(<div className="ga-portal"><SheetView key={JSON.stringify(sheet)} sheet={sheet} state={state} run={run} busy={busy} open={setSheet} close={() => setSheet(null)} connect={connect} /></div>, document.body)}
     {toast && <div className="ga-toast" role="status">{toast}</div>}
   </div>;
@@ -130,7 +132,7 @@ function Steps({ step, reach, go }: { step: number; reach: number; go: (step: 1 
     return <li key={name}><button type="button" className={step === number ? "is-on" : step > number ? "is-done" : ""} aria-current={step === number ? "step" : undefined} disabled={number > reach} onClick={() => go(number)}><i>{step > number ? <Check size={13} /> : number}</i>{name}</button></li>;
   })}</ol>;
 }
-function Onboarding({ state, step, reach, go, run, busy, connect, onSkip }: { state: GeoState; step: 1 | 2 | 3; reach: number; go: (step: 1 | 2 | 3 | null) => void; run: Run; busy: boolean; connect: (platform: string) => Promise<void>; onSkip: () => void }) {
+function Onboarding({ state, step, reach, go, run, busy, connect, onSkip, onOpenAccounts }: { state: GeoState; step: 1 | 2 | 3; reach: number; go: (step: 1 | 2 | 3 | null) => void; run: Run; busy: boolean; connect: (platform: string) => Promise<void>; onSkip: () => void; onOpenAccounts: () => void }) {
   const [form, setForm] = useState(() => brandForm(state.brand));
   const set = (key: keyof typeof form) => (event: { target: { value: string } }) => setForm({ ...form, [key]: event.target.value });
   if (step === 1) return <section className="ga-ob">
@@ -147,7 +149,10 @@ function Onboarding({ state, step, reach, go, run, busy, connect, onSkip }: { st
         <label className="ga-field"><span>文章里不能说的</span><textarea rows={2} value={form.restrictions} onChange={set("restrictions")} /></label>
       </details>
     </div>
-    <button type="button" className="ga-btn" disabled={busy || !form.name.trim() || !form.services.trim()} onClick={() => void run("brand", "save-brand", form).then((result) => { if (result?.ok) go(2); })}>继续</button>
+    <div className="ga-actions">
+      <button type="button" className="ga-btn" disabled={busy || !form.name.trim() || !form.services.trim()} onClick={() => void run("brand", "save-brand", form).then((result) => { if (result?.ok) go(2); })}>继续</button>
+      <button type="button" className="ga-btn is-ghost" onClick={onSkip}>先跳过，直接进入工作台</button>
+    </div>
   </section>;
   if (step === 2) return <section className="ga-ob">
     <Steps step={2} reach={reach} go={go} />
@@ -163,6 +168,7 @@ function Onboarding({ state, step, reach, go, run, busy, connect, onSkip }: { st
     <div className="ga-center">
       <button type="button" className="ga-btn" disabled={busy || !state.questions.length} onClick={() => go(null)}>就用这些</button>
       {state.questions.length > 0 && <button type="button" className="ga-btn is-ghost" disabled={busy} onClick={() => void run("suggest", "suggest-questions", {}, "又想了几个。")}><Sparkles size={16} />再想几个</button>}
+      <button type="button" className="ga-btn is-ghost" onClick={onSkip}>先跳过</button>
     </div>
   </section>;
   return <section className="ga-ob">
@@ -177,7 +183,8 @@ function Onboarding({ state, step, reach, go, run, busy, connect, onSkip }: { st
     </div>
     <div className="ga-center">
       <button type="button" className="ga-btn" disabled={busy || !aiReady(state)} onClick={() => void run("check", "check-visibility", {}, "开始体检了，会弹出浏览器窗口去问 AI。").then((result) => { if (result?.ok) go(null); })}>开始体检</button>
-      <button type="button" className="ga-btn is-ghost" onClick={onSkip}>先跳过</button>
+      <button type="button" className="ga-btn is-ghost" onClick={onOpenAccounts}>先管理账号</button>
+      <button type="button" className="ga-btn is-ghost" onClick={onSkip}>先跳过，进入工作台</button>
     </div>
   </section>;
 }
@@ -286,7 +293,7 @@ function Dots({ state, ranks }: { state: GeoState; ranks?: string[] }) {
     {state.engines.map((engine, index) => <i key={engine.id} className={`${ranks?.[index] === "top" ? "is-top" : ranks?.[index] === "mention" ? "is-mention" : ""}${engine.available ? "" : " is-off"}`} style={{ "--c": (ENGINE_LOOK[engine.id] || GREY).color } as CSSProperties} />)}
   </span>;
 }
-function Home({ state, run, busy, open }: { state: GeoState; run: Run; busy: boolean; open: Open }) {
+function Home({ state, run, busy, open, onTab }: { state: GeoState; run: Run; busy: boolean; open: Open; onTab: (tab: GeoTab) => void }) {
   const task = todayTask(state, run, open);
   const now = new Date();
   const events = recentEvents(state);
@@ -294,7 +301,7 @@ function Home({ state, run, busy, open }: { state: GeoState; run: Run; busy: boo
   return <>
     <header className="ga-head">
       <div><p className="ga-eyebrow">{now.getMonth() + 1}月{now.getDate()}日 星期{WEEKDAY[now.getDay()]}</p><h1>{headline(state)}</h1></div>
-      <nav className="ga-links" aria-label="GEO 设置"><button type="button" onClick={() => open({ kind: "company" })}>公司资料</button><button type="button" onClick={() => open({ kind: "accounts" })}>账号</button><button type="button" onClick={() => open({ kind: "records" })}>文章和发布</button></nav>
+      <nav className="ga-links" aria-label="GEO 设置"><button type="button" onClick={() => open({ kind: "company" })}>公司资料</button><button type="button" onClick={() => onTab("accounts")}>账号</button><button type="button" onClick={() => onTab("publish")}>文章和发布</button></nav>
     </header>
     <div className="ga-hero">
       <section className="ga-card ga-ringcard" aria-label="四家 AI 提到你的比例">
@@ -514,4 +521,346 @@ function RecordsSheet({ state, run, busy, open, close }: { state: GeoState; run:
     <h4>全部文章 · {state.articles.length} 篇</h4>
     {state.articles.length ? <ul className="ga-artlist">{state.articles.slice(0, 40).map((article) => <li key={article.id}><button type="button" onClick={() => open({ kind: "article", id: article.id })}><b>{article.title}</b><small>{article.question ? `回答：${article.question}` : "自己的文章"} · {article.body.length} 字</small></button></li>)}</ul> : <p className="ga-muted">还没有文章。</p>}
   </SheetFrame>;
+}
+
+function GeoWorkbench({ state, activeTab, setActiveTab, run, busy, open, connect }: {
+  state: GeoState;
+  activeTab: GeoTab;
+  setActiveTab: (tab: GeoTab) => void;
+  run: Run;
+  busy: boolean;
+  open: Open;
+  connect: (platform: string) => Promise<void>;
+}) {
+  const activeAccounts = state.accounts.accounts.filter((account) => account.status === "active").length;
+  const brandReady = Boolean(state.brand.name && state.brand.services);
+  const completedChecks = state.visibilityRuns.filter((item) => item.status === "completed").length;
+  const scheduledCount = state.publications.filter((item) => item.status === "scheduled" || item.status === "queued" || item.status === "running").length;
+  const attentionCount = state.publications.filter((item) => item.status === "failed" || item.status === "unknown" || item.status === "reviewing").length;
+
+  const pipelineSteps: Array<{ step: number; tab: GeoTab; label: string; summary: string; done: boolean }> = [
+    {
+      step: 1,
+      tab: "accounts",
+      label: "账号与资料",
+      summary: `${brandReady ? state.brand.name : "待补公司资料"} · ${activeAccounts} 个在线账号`,
+      done: brandReady && activeAccounts > 0,
+    },
+    {
+      step: 2,
+      tab: "check",
+      label: "AI 曝光检测",
+      summary: state.stats.asked ? `已测 ${state.stats.asked} 次 · 提及 ${state.stats.mentioned}` : "尚未检测曝光",
+      done: completedChecks > 0,
+    },
+    {
+      step: 3,
+      tab: "articles",
+      label: "批量生成文章",
+      summary: `${state.articles.length} 篇文章${state.plan?.status === "ready" ? " · 待确认" : ""}`,
+      done: state.articles.length > 0,
+    },
+    {
+      step: 4,
+      tab: "publish",
+      label: "批量确认发布",
+      summary: state.publications.length ? `共 ${state.publications.length} 条${attentionCount ? ` · ${attentionCount} 待处理` : ""}` : "暂无发布记录",
+      done: state.publications.some((item) => item.status === "public" || item.status === "scheduled" || item.status === "reviewing"),
+    },
+  ];
+
+  const railItems: Array<{ tab: GeoTab; label: string; badge?: string; icon: ReactNode }> = [
+    { tab: "overview", label: "工作台总览", icon: <LayoutDashboard size={15} /> },
+    { tab: "accounts", label: "账号管理", badge: String(activeAccounts), icon: <Users size={15} /> },
+    { tab: "check", label: "AI 曝光检测", badge: String(state.questions.length), icon: <Globe size={15} /> },
+    { tab: "articles", label: "批量生成文章", badge: String(state.articles.length), icon: <FileText size={15} /> },
+    { tab: "publish", label: "批量确认发布", badge: String(scheduledCount + attentionCount || state.publications.length), icon: <Send size={15} /> },
+  ];
+
+  return <div className="ga-workbench">
+    <section className="ga-pipeline" aria-label="GEO精准获客 4 步流水线">
+      {pipelineSteps.map((item) => {
+        const active = activeTab === item.tab;
+        return <button
+          key={item.tab}
+          type="button"
+          className={`ga-stage${active ? " is-active" : ""}${item.done ? " is-done" : ""}`}
+          aria-current={active ? "step" : undefined}
+          onClick={() => setActiveTab(item.tab)}
+        >
+          <span className="ga-stage-num">{item.done ? <Check size={13} /> : item.step}</span>
+          <span className="ga-stage-meta">
+            <b>{item.step}. {item.label}</b>
+            <small>{item.summary}</small>
+          </span>
+        </button>;
+      })}
+    </section>
+
+    <div className="ga-shell">
+      <aside className="ga-rail" aria-label="GEO 模块导航">
+        <div className="ga-rail-nav">
+          {railItems.map((item) => (
+            <button
+              key={item.tab}
+              type="button"
+              className={`ga-rail-btn${activeTab === item.tab ? " is-on" : ""}`}
+              aria-current={activeTab === item.tab ? "page" : undefined}
+              onClick={() => setActiveTab(item.tab)}
+            >
+              <span className="ga-rail-label">{item.icon}{item.label}</span>
+              {item.badge !== undefined && <span className="ga-rail-badge">{item.badge}</span>}
+            </button>
+          ))}
+        </div>
+        <div className="ga-rail-foot">
+          <button type="button" className="ga-btn sm is-quiet" onClick={() => open({ kind: "company" })}><Pencil size={13} />公司资料</button>
+          <button type="button" className="ga-btn sm is-ghost" onClick={() => open({ kind: "inquiry" })}>录入询盘</button>
+        </div>
+      </aside>
+
+      <main className="ga-main">
+        {activeTab === "overview" && <Home state={state} run={run} busy={busy} open={open} onTab={setActiveTab} />}
+        {activeTab === "accounts" && <GeoAccountsTab state={state} run={run} busy={busy} open={open} connect={connect} />}
+        {activeTab === "check" && <GeoCheckTab state={state} run={run} busy={busy} open={open} />}
+        {activeTab === "articles" && <GeoArticlesTab state={state} run={run} busy={busy} open={open} />}
+        {activeTab === "publish" && <GeoPublishTab state={state} run={run} busy={busy} open={open} />}
+      </main>
+    </div>
+  </div>;
+}
+
+function AccountGroupRow({ platform, name, look, available, note, state, run, busy, connect }: {
+  platform: string;
+  name: string;
+  look: Look;
+  available: boolean;
+  note?: string;
+  state: GeoState;
+  run: Run;
+  busy: boolean;
+  connect: (platform: string) => Promise<void>;
+}) {
+  const list = accountsOf(state, platform);
+  return <li className="ga-acc-row">
+    <span className="ga-acc-name"><Mark look={look} dim={!available} /><span><b>{name}</b>{note && <small>{note}</small>}</span></span>
+    <span className="ga-acc-list">{list.length === 0
+      ? <span className="ga-muted">{available ? "未登录" : "暂未开放"}</span>
+      : list.map((account) => <span key={account.id} className="ga-acc">
+        <i className={`ga-dot is-${account.loggingIn ? "warn" : account.status === "active" ? "ok" : "bad"}`} />
+        <span>{account.label || name}</span>
+        {account.status !== "active" && !account.loggingIn && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`login-${account.id}`, "account-login", { id: account.id }, "登录窗口打开了，扫码后会自动认出来。")}>扫码</button>}
+        <button type="button" className="ga-icon" aria-label={`删除账号 ${account.label}`} disabled={busy} onClick={() => { if (window.confirm(`删除账号「${account.label}」？这台电脑上的登录也会退出。`)) void run(`rm-${account.id}`, "account-remove", { id: account.id }); }}><Trash2 size={13} /></button>
+      </span>)}</span>
+    {available && <button type="button" className="ga-btn sm is-quiet" disabled={busy || state.accounts.browserReady === false} onClick={() => { if (list.length) void run(`add-${platform}`, "account-add", { platform }); else void connect(platform); }}><Plus size={14} />{list.length ? "再加一个" : "扫码登录"}</button>}
+  </li>;
+}
+
+function GeoAccountsTab({ state, run, busy, open, connect }: {
+  state: GeoState;
+  run: Run;
+  busy: boolean;
+  open: Open;
+  connect: (platform: string) => Promise<void>;
+}) {
+  return <section className="ga-tab" aria-label="GEO 账号管理">
+    <header className="ga-tab-head">
+      <div>
+        <h2>账号与公司资料</h2>
+        <p className="ga-muted">AI 检测与自媒体发布账号共用本地持久化缓存，登录一次即可长期复用。</p>
+      </div>
+      <div className="ga-actions">
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("refresh-acc", "account-refresh", {}, "已刷新全部账号登录状态。")}><RefreshCw size={14} />刷新登录状态</button>
+        <button type="button" className="ga-btn sm is-ghost" onClick={() => open({ kind: "company" })}><Pencil size={14} />公司资料</button>
+      </div>
+    </header>
+
+    {state.accounts.browserReady === false && <p className="ga-error">浏览器引擎未就绪，请先重启客户端后再尝试扫码登录。</p>}
+
+    <section className="ga-card">
+      <div className="ga-row-head"><h3>公司推广名片</h3><button type="button" className="ga-link" onClick={() => open({ kind: "company" })}>编辑资料</button></div>
+      <div className="ga-brand-summary">
+        <div><small>公司 / 品牌</small><b>{state.brand.name || "未填写"}</b></div>
+        <div><small>主营业务</small><b>{state.brand.services || "未填写"}</b></div>
+        <div><small>重点地区</small><b>{state.brand.regions.length ? state.brand.regions.join("、") : "全国"}</b></div>
+      </div>
+    </section>
+
+    <section className="ga-card">
+      <h3>AI 大模型检测账号（豆包 / 千问 / DeepSeek / 元宝）</h3>
+      <ul className="ga-accs">
+        {state.engines.map((engine) => <AccountGroupRow key={engine.id} platform={engine.id} name={engine.name} look={ENGINE_LOOK[engine.id] || GREY} available={engine.available} state={state} run={run} busy={busy} connect={connect} />)}
+      </ul>
+    </section>
+
+    <section className="ga-card">
+      <h3>自媒体发布渠道账号（头条 / 百家号 / 搜狐号 / 知乎）</h3>
+      <ul className="ga-accs">
+        {state.channels.map((channel) => <AccountGroupRow key={channel.id} platform={channel.id} name={channel.name} look={PLATFORM_LOOK[channel.id] || GREY} available={channel.available} note={channel.reason} state={state} run={run} busy={busy} connect={connect} />)}
+      </ul>
+    </section>
+  </section>;
+}
+
+function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; busy: boolean; open: Open }) {
+  const questions = sortedQuestions(state);
+  const runs = [...state.visibilityRuns].slice(-8).reverse();
+  return <section className="ga-tab" aria-label="AI 曝光检测">
+    <header className="ga-tab-head">
+      <div>
+        <h2>AI 曝光检测</h2>
+        <p className="ga-muted">自动向主流 AI 大模型提问，检查你的品牌是否被提到、排名位置以及引用来源。</p>
+      </div>
+      <div className="ga-actions">
+        <button type="button" className="ga-btn sm" disabled={busy || !aiReady(state) || !questions.length} onClick={() => void run("check", "check-visibility", {}, "开始体检了，会弹出浏览器窗口去问 AI。")}>开始检测</button>
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("suggest", "suggest-questions", {}, "已补充一批客户常问问题。")}><Sparkles size={14} />AI 扩展问题</button>
+        <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => open({ kind: "paste" })}>手动粘回答</button>
+      </div>
+    </header>
+
+    <section className="ga-card">
+      <div className="ga-row-head"><h3>客户常问的问题（{questions.length}）</h3><span className="ga-muted">已检测 {state.stats.asked} 次 · 被提及 {state.stats.mentioned} 次</span></div>
+      <AddQuestion run={run} busy={busy} />
+      {questions.length ? <ul className="ga-qs">{questions.map((question) => (
+        <li key={question.id}>
+          <button type="button" onClick={() => open({ kind: "question", id: question.id })}>
+            <Tag group={question.group} />
+            <span className="ga-qtext">{question.text}</span>
+            <Dots state={state} ranks={state.stats.questions[question.id]} />
+          </button>
+        </li>
+      ))}</ul> : <p className="ga-muted">还没有问题，先在上方输入框添加或点“AI 扩展问题”。</p>}
+    </section>
+
+    <section className="ga-card">
+      <h3>最近检测记录</h3>
+      {runs.length ? <ul className="ga-events">{runs.map((item) => (
+        <li key={item.id}>
+          <span>{engineName(state, item.engine)} · {item.question}</span>
+          <small>{item.status === "completed" ? (item.rank === "top" ? "前排推荐" : item.mentioned ? "已提及" : "未提及") : item.reason || "进行中"} · {when(item.finishedAt || item.startedAt)}</small>
+        </li>
+      ))}</ul> : <p className="ga-muted">暂无检测记录，登录至少一个 AI 账号即可开始检测。</p>}
+    </section>
+  </section>;
+}
+
+function PlanItemRow({ item, state, ready, confirmed, busy, run, open }: {
+  item: GeoPlanItem;
+  state: GeoState;
+  ready: boolean;
+  confirmed: boolean;
+  busy: boolean;
+  run: Run;
+  open: Open;
+}) {
+  const choices = publishingAccounts(state);
+  const value = `${item.platform}|${item.accountId}`;
+  const listed = choices.some((account) => `${account.platform}|${account.id}` === value);
+  return <li className="ga-plan-item">
+    <span className="ga-plan-day">{dayName(item.due)}<small>{timeOf(item.due)}</small></span>
+    <button type="button" className="ga-plan-title" onClick={() => open({ kind: "article", id: item.articleId })}><b>{item.title}</b><small>{item.question ? `回答：${item.question}` : "自己的文章"}</small></button>
+    {ready ? <select aria-label="发到哪个账号" value={value} disabled={busy} onChange={(event) => { const [platform, accountId] = event.target.value.split("|"); void run(`acc-${item.id}`, "set-plan-item", { id: item.id, platform, accountId }); }}>
+      {!listed && <option value={value}>{channelName(state, item.platform) || "还没选"} · {item.accountLabel || "账号没登录"}</option>}
+      {choices.map((account) => <option key={account.id} value={`${account.platform}|${account.id}`}>{channelName(state, account.platform)} · {account.label}</option>)}
+    </select> : <span className="ga-plan-where"><Mark look={PLATFORM_LOOK[item.platform] || GREY} />{channelName(state, item.platform)} · {item.accountLabel}</span>}
+    {ready && <button type="button" className="ga-icon" aria-label={`不要这一篇：${item.title}`} disabled={busy} onClick={() => void run(`rm-${item.id}`, "set-plan-item", { id: item.id, remove: true })}><Trash2 size={15} /></button>}
+    {confirmed && <span className="ga-plan-end"><span className={`ga-pill is-${item.status || "none"}`}>{item.status ? STATUS_TEXT[item.status] : "没排上"}</span>
+      {item.url ? <button type="button" className="ga-icon" aria-label="打开文章" onClick={() => void run(`o-${item.publicationId}`, "open-link", { id: item.publicationId })}><ExternalLink size={15} /></button>
+        : item.status === "scheduled" ? <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`c-${item.publicationId}`, "cancel-scheduled", { id: item.publicationId }, "这一篇不发了。")}>取消</button> : null}</span>}
+  </li>;
+}
+
+function GeoArticlesTab({ state, run, busy, open }: { state: GeoState; run: Run; busy: boolean; open: Open }) {
+  const plan = state.plan;
+  const ready = plan?.status === "ready";
+  const confirmed = plan?.status === "confirmed";
+  return <section className="ga-tab" aria-label="批量生成文章">
+    <header className="ga-tab-head">
+      <div>
+        <h2>批量生成文章</h2>
+        <p className="ga-muted">针对 AI 未提及的高价值问题批量撰写推广内容，预览并微调后再进入批量发布。</p>
+      </div>
+      <div className="ga-actions">
+        <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run("plan", "plan-week", {}, "开始生成本周文章了。")}>批量生成本周文章（{state.usage.weekSize} 篇）</button>
+      </div>
+    </header>
+
+    {plan && <section className="ga-card">
+      <div className="ga-row-head">
+        <h3>{ready ? `待确认发布计划（${plan.items.length} 篇）` : confirmed ? "本周已排期文章" : plan.status === "writing" ? "正在生成文章…" : "上次生成结果"}</h3>
+        {ready && <div className="ga-actions">
+          <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => { if (window.confirm("放弃这一批？写好的文章仍保留在下方列表。")) void run("discard", "discard-plan", {}, "这一批放弃了。"); }}>放弃这一批</button>
+          <button type="button" className="ga-btn sm" disabled={busy || !plan.items.length} onClick={() => { if (window.confirm(`确认将这 ${plan.items.length} 篇加入待发布队列？`)) void run("confirm-plan", "confirm-plan", {}, "已确认加入发布队列。"); }}>全部确认排期</button>
+        </div>}
+      </div>
+      {plan.message && <p className="ga-note">{plan.message}</p>}
+      <ul className="ga-plan">{plan.items.map((item) => <PlanItemRow key={item.id} item={item} state={state} ready={Boolean(ready)} confirmed={Boolean(confirmed)} busy={busy} run={run} open={open} />)}</ul>
+    </section>}
+
+    <section className="ga-card">
+      <h3>已生成文章库（{state.articles.length} 篇）</h3>
+      {state.articles.length ? <ul className="ga-artlist">{state.articles.slice(0, 50).map((article) => (
+        <li key={article.id}>
+          <button type="button" onClick={() => open({ kind: "article", id: article.id })}>
+            <b>{article.title}</b>
+            <small>{article.question ? `回答：${article.question}` : "自备文章"} · {article.body.length} 字 · {when(article.updatedAt || article.createdAt)}</small>
+          </button>
+        </li>
+      ))}</ul> : <p className="ga-muted">还没有文章，点击右上角“批量生成本周文章”即可开始。</p>}
+    </section>
+  </section>;
+}
+
+function PublicationRow({ item, state, busy, run }: { item: GeoPublication; state: GeoState; busy: boolean; run: Run }) {
+  return <li className="ga-rec">
+    <div>
+      <b>{item.title}</b>
+      <small>{channelName(state, item.platform)} · {item.accountLabel} · {item.status === "scheduled" ? when(item.dueAt) : when(item.finishedAt || item.clickedAt || item.confirmedAt)}{item.reason ? ` · ${item.reason}` : ""}</small>
+    </div>
+    <span className={`ga-pill is-${item.status}`}>{STATUS_TEXT[item.status]}</span>
+    {item.status === "failed" || item.status === "unknown" || item.status === "reviewing" ? <span className="ga-resolve">
+      <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`ok-${item.id}`, "resolve-publication", { id: item.id, outcome: "public" }, "记下了。")}>已发出</button>
+      <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "记下了。")}>没发出</button>
+    </span> : item.status === "public" ? <span className="ga-muted">已发布</span> : <span />}
+    {item.url ? <button type="button" className="ga-icon" aria-label="打开文章" onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}><ExternalLink size={15} /></button>
+      : item.status === "scheduled" ? <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`c-${item.id}`, "cancel-scheduled", { id: item.id }, "这一篇不发了。")}>取消</button> : <span />}
+  </li>;
+}
+
+function GeoPublishTab({ state, run, busy, open }: { state: GeoState; run: Run; busy: boolean; open: Open }) {
+  const [filter, setFilter] = useState<"all" | "scheduled" | "public" | "attention">("all");
+  const rows = [...state.publications].reverse().filter((item) => {
+    if (filter === "scheduled") return item.status === "scheduled" || item.status === "queued" || item.status === "running";
+    if (filter === "public") return item.status === "public";
+    if (filter === "attention") return item.status === "failed" || item.status === "unknown" || item.status === "reviewing";
+    return true;
+  });
+  return <section className="ga-tab" aria-label="批量确认发布">
+    <header className="ga-tab-head">
+      <div>
+        <h2>批量确认发布与状态追踪</h2>
+        <p className="ga-muted">集中确认待发队列、取消不需要的篇目，或核对平台审核结果。</p>
+      </div>
+      <div className="ga-actions">
+        {state.plan?.status === "ready" && <button type="button" className="ga-btn sm" onClick={() => open({ kind: "plan" })}>确认本周计划（{state.plan.items.length}）</button>}
+        <button type="button" className="ga-btn sm is-quiet" onClick={() => open({ kind: "inquiry" })}>录入客户询盘</button>
+      </div>
+    </header>
+
+    <div className="ga-filters" role="group" aria-label="发布状态筛选">
+      {([
+        ["all", `全部 (${state.publications.length})`],
+        ["scheduled", `待发 (${state.publications.filter((item) => item.status === "scheduled" || item.status === "queued" || item.status === "running").length})`],
+        ["public", `已发出 (${state.publications.filter((item) => item.status === "public").length})`],
+        ["attention", `需处理 (${state.publications.filter((item) => item.status === "failed" || item.status === "unknown" || item.status === "reviewing").length})`],
+      ] as const).map(([key, label]) => (
+        <button key={key} type="button" className={`ga-chip${filter === key ? " is-active" : ""}`} aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>
+      ))}
+    </div>
+
+    <section className="ga-card">
+      {rows.length ? <ul className="ga-records">{rows.slice(0, 60).map((item) => <PublicationRow key={item.id} item={item} state={state} busy={busy} run={run} />)}</ul>
+        : <p className="ga-muted">当前筛选条件下暂无发布记录。</p>}
+    </section>
+  </section>;
 }

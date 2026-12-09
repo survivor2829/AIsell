@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Bookmark, ExternalLink, MapPin, Pause, Play, Download, Search, Phone, History, SlidersHorizontal, ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Bookmark, ExternalLink, MapPin, Pause, Play, Download, Search, Phone, History, SlidersHorizontal, ArrowRight, ChevronLeft, ChevronRight, CheckCircle2 } from 'lucide-react';
 import { dateText, safeExternalUrl, statusText, useWorkbench } from './business-workbench';
 import './BusinessWorkbench.css';
 import mapRegions from '../shared/map-regions.json';
+import { INDUSTRY_PRESETS, POPULAR_CITIES, matchRegionFromText } from '../shared/map-wizard-helpers.cjs';
+
+const LAST_REGION_KEY = 'xiaoxi.map.lastRegion';
 
 type MapTask = { id: string; province?: string; city: string; district?: string; device: string; keywords: string[]; status: string; count: number; newCount: number; message?: string; updatedAt?: string; limit: number; maxMinutes: number; processedCount?: number; skippedCount?: number; failedCount?: number; phoneCount?: number; stopReason?: string };
 type Evidence = { id: string; level: string; url?: string; date?: string; description: string; contactIdentity?: string; confirmedAt?: string };
@@ -17,6 +20,10 @@ export function MapAcquisitionPanel() {
   const runningTask = useRef('');
   const [tab, setTab] = useState('customers');
   const [creating, setCreating] = useState(false);
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
+  const [autoRegionSource, setAutoRegionSource] = useState('');
+  const [selectedIndustry, setSelectedIndustry] = useState('property');
+  const initializedWizard = useRef(false);
   const [query, setQuery] = useState('');
   const [favorites, setFavorites] = useState(false);
   const [level, setLevel] = useState('all');
@@ -30,7 +37,7 @@ export function MapAcquisitionPanel() {
   const listRef = useRef<HTMLElement>(null);
   const previousPage = useRef(page);
   useEffect(() => { if (previousPage.current !== page) listRef.current?.scrollIntoView({ block: 'start' }); previousPage.current = page; }, [page]);
-  const [taskDraft, setTaskDraft] = useState({ province: '', city: '', device: '清洁设备', keywords: '物业公司', district: '', limit: 10, maxMinutes: 30 });
+  const [taskDraft, setTaskDraft] = useState({ province: '', city: '', device: '清洁设备', keywords: '物业公司、写字楼物业、产业园', district: '', limit: 10, maxMinutes: 30 });
   const [customerType, setCustomerType] = useState('物业公司');
   const [evidence, setEvidence] = useState({ level: 'signal', description: '', url: '', date: '', contactIdentity: '', confirmedAt: '', nextStep: '' });
   const [followUp, setFollowUp] = useState({ content: '', nextStep: '' });
@@ -57,6 +64,9 @@ export function MapAcquisitionPanel() {
   const resetFilter = () => { setPage(1); };
   const saveTask = async (event: React.FormEvent) => {
     event.preventDefault();
+    try {
+      window.localStorage.setItem(LAST_REGION_KEY, JSON.stringify({ province: taskDraft.province, city: taskDraft.city, district: taskDraft.district }));
+    } catch { /* ignore storage restrictions */ }
     const saved = await run('save-task', { ...taskDraft, keywords: taskDraft.keywords.split(/[，,、\n]/).map(value => value.trim()).filter(Boolean) });
     const task = (saved?.state as MapState | undefined)?.tasks.at(-1);
     if (task) { showResults(task.id); await startSearch(task); }
@@ -71,6 +81,52 @@ export function MapAcquisitionPanel() {
   const invalidRegion = !!resultTask && !regionValid(resultTask);
   const exhausted = resultTask?.status === 'completed' && resultTask.stopReason !== 'limit_reached';
   useEffect(() => { setSelectedId(current?.id || ''); }, [current?.id]);
+  useEffect(() => {
+    if (!state || initializedWizard.current) return;
+    initializedWizard.current = true;
+    if (!state.tasks.length) {
+      setCreating(true);
+      setWizardStep(1);
+    }
+    let cancelled = false;
+    const fillDefaultRegion = async () => {
+      if (taskDraft.province && taskDraft.city) return;
+      try {
+        const storedRaw = window.localStorage.getItem(LAST_REGION_KEY);
+        if (storedRaw) {
+          const parsed = JSON.parse(storedRaw) as { province?: string; city?: string; district?: string };
+          const hit = parsed.province && parsed.city && mapRegions.find(p => p.name === parsed.province && p.cities.some(c => c.name === parsed.city));
+          if (hit) {
+            setTaskDraft(prev => prev.province ? prev : { ...prev, province: parsed.province || '', city: parsed.city || '', district: parsed.district || '' });
+            setAutoRegionSource('上次搜索记录');
+            return;
+          }
+        }
+      } catch { /* ignore storage parse error */ }
+
+      const recent = state.tasks.at(-1);
+      if (recent) {
+        const region = mapRegions.find(p => p.cities.some(c => c.name === recent.city));
+        if (region) {
+          setTaskDraft(prev => prev.province ? prev : { ...prev, province: region.name, city: recent.city, district: recent.district || '' });
+          setAutoRegionSource('最近一次任务');
+          return;
+        }
+      }
+
+      try {
+        const geoRes = await window.xiaoxiGeo?.invoke('status');
+        const regionsText = geoRes?.state?.brand?.regions?.join('、') || '';
+        const matched = matchRegionFromText(regionsText, mapRegions);
+        if (!cancelled && matched) {
+          setTaskDraft(prev => prev.province ? prev : { ...prev, province: matched.province, city: matched.city, district: '' });
+          setAutoRegionSource('GEO 公司资料地区');
+        }
+      } catch { /* ignore GEO bridge unavailable */ }
+    };
+    void fillDefaultRegion();
+    return () => { cancelled = true; };
+  }, [state]);
   const changeRange = (previous = resultTask || latestTask) => {
     if (previous) {
       const keywords = previous.keywords.join('、');
@@ -79,6 +135,7 @@ export function MapAcquisitionPanel() {
       setTaskDraft({ province: region?.name || '', city, district: city ? previous.district || '' : '', device: previous.device, keywords, limit: previous.limit, maxMinutes: previous.maxMinutes });
       setCustomerType(['物业公司', '保洁公司', '物业公司、保洁公司'].includes(keywords) ? keywords : 'custom');
     }
+    setWizardStep(1);
     setCreating(true);
   };
   const startSearch = async (task?: MapTask) => {
@@ -118,16 +175,115 @@ export function MapAcquisitionPanel() {
     {(activeTask || resultTask?.status === 'paused') && <div className="map-progress" role="status">{activeTask ? '正在查找' : '已暂停'} · 已处理 {(activeTask || resultTask)?.processedCount || 0} 家 / 已保存 {(activeTask || resultTask)?.count || 0} 家 · {invalidRegion ? '原任务地区不匹配，请重新选择省、市、区县。' : !activeTask && connected && resultTask?.stopReason === 'verification_required' ? '账号已核对，可继续任务。' : (activeTask || resultTask)?.message}</div>}
     {resultTask && <div className="map-progress"><button className="map-link" disabled={busy} onClick={async () => { const task = activeTask || resultTask; const result = await run('return-results', { taskId: task.id }); if (result) showResults(task.id); }}>返回结果</button>{resultTask.status !== 'completed' && <button className="map-link" disabled={busy} onClick={async () => { const task = activeTask || resultTask; const result = await run('finish-task', { taskId: task.id }); if (result) showResults(task.id); }}>结束本次</button>}</div>}
     {exhausted && <p className="map-progress">{resultTask?.stopReason === 'user_finished' ? '本次已结束，已保存结果保留。' : '本范围已查完，可换地区继续查找。'}</p>}
-    {creating && <form className="bw-editor" onSubmit={event => void saveTask(event)}>
-      <h3>这次想找哪些客户？</h3><div className="bw-form-grid">
-        <label>省份<select required value={taskDraft.province} onChange={e => setTaskDraft({ ...taskDraft, province: e.target.value, city: '', district: '' })}><option value="">选择省份</option>{mapRegions.map(p => <option key={p.name}>{p.name}</option>)}</select></label><label>城市<select required value={taskDraft.city} disabled={!taskDraft.province} onChange={e => setTaskDraft({ ...taskDraft, city: e.target.value, district: '' })}><option value="">选择城市</option>{regionCities.map(c => <option key={c.name}>{c.name}</option>)}</select></label>
-        <label>客户类型<select value={customerType} onChange={event => { const value = event.target.value; setCustomerType(value); setTaskDraft({ ...taskDraft, keywords: value === 'custom' ? '' : value }); }}><option>物业公司</option><option>保洁公司</option><option value="物业公司、保洁公司">物业与保洁公司</option><option value="custom">自定义关键词</option></select></label>
-        {customerType === 'custom' && <label>搜索关键词<input required value={taskDraft.keywords} onChange={event => setTaskDraft({ ...taskDraft, keywords: event.target.value })} placeholder="例如：物业公司、工厂、保洁公司，用逗号分隔" /></label>}
-        <label>区县<select value={taskDraft.district} disabled={!taskDraft.city} onChange={e => setTaskDraft({ ...taskDraft, district: e.target.value })}><option value="">全市</option>{regionDistricts.map(d => <option key={d}>{d}</option>)}</select></label>
-      </div><details><summary>范围与运行设置</summary><div className="bw-form-grid">
-        <label>最多保存企业数<input type="number" min="1" max="1000" value={taskDraft.limit} onChange={event => setTaskDraft({ ...taskDraft, limit: Number(event.target.value) })} /></label>
-        <label>单次最长运行（分钟）<input type="number" min="1" max="120" value={taskDraft.maxMinutes} onChange={event => setTaskDraft({ ...taskDraft, maxMinutes: Number(event.target.value) })} /></label>
-      </div></details><div className="bw-actions"><button className="primary-button" type="submit" disabled={busy}>开始找企业</button><button className="secondary-button" type="button" onClick={() => setCreating(false)}>收起</button></div>
+    {creating && <form className="bw-editor map-wizard" onSubmit={event => void saveTask(event)}>
+      <div className="map-wizard-head">
+        <h3>3 步新建地图找客任务</h3>
+        <ol className="map-wizard-steps" aria-label="地图获客向导步骤">
+          {([
+            [1, '① 选地区'],
+            [2, '② 选行业与关键词'],
+            [3, '③ 确认并开始找'],
+          ] as const).map(([stepNum, label]) => (
+            <li key={stepNum}>
+              <button
+                type="button"
+                className={`map-wizard-step${wizardStep === stepNum ? ' is-current' : wizardStep > stepNum ? ' is-done' : ''}`}
+                disabled={stepNum === 2 ? !(taskDraft.province && taskDraft.city) : stepNum === 3 ? !(taskDraft.province && taskDraft.city && taskDraft.keywords.trim()) : false}
+                onClick={() => setWizardStep(stepNum)}
+              >{label}</button>
+            </li>
+          ))}
+        </ol>
+      </div>
+
+      {wizardStep === 1 && <div className="map-wizard-body">
+        {autoRegionSource && taskDraft.city && <p className="map-autofill-hint">已自动定位默认地区：<strong>{taskDraft.province} · {taskDraft.city}</strong>（来源：{autoRegionSource}）</p>}
+        <div className="map-city-group">
+          <span className="map-wizard-label">热门城市一键选择</span>
+          <div className="map-city-chips">
+            {POPULAR_CITIES.map((city) => {
+              const selected = taskDraft.province === city.province && taskDraft.city === city.city;
+              return <button
+                key={city.label}
+                type="button"
+                className={`map-city-chip${selected ? ' is-selected' : ''}`}
+                onClick={() => {
+                  setTaskDraft({ ...taskDraft, province: city.province, city: city.city, district: '' });
+                  setAutoRegionSource('');
+                }}
+              >{city.label}</button>;
+            })}
+          </div>
+        </div>
+        <div className="bw-form-grid">
+          <label>省份<select required value={taskDraft.province} onChange={e => setTaskDraft({ ...taskDraft, province: e.target.value, city: '', district: '' })}><option value="">选择省份</option>{mapRegions.map(p => <option key={p.name}>{p.name}</option>)}</select></label>
+          <label>城市<select required value={taskDraft.city} disabled={!taskDraft.province} onChange={e => setTaskDraft({ ...taskDraft, city: e.target.value, district: '' })}><option value="">选择城市</option>{regionCities.map(c => <option key={c.name}>{c.name}</option>)}</select></label>
+          <label>区县<select value={taskDraft.district} disabled={!taskDraft.city} onChange={e => setTaskDraft({ ...taskDraft, district: e.target.value })}><option value="">全市</option>{regionDistricts.map(d => <option key={d}>{d}</option>)}</select></label>
+        </div>
+        <div className="bw-actions">
+          <button className="primary-button" type="button" disabled={!taskDraft.province || !taskDraft.city} onClick={() => setWizardStep(2)}>下一步：选行业与关键词<ArrowRight size={16} /></button>
+          <button className="secondary-button" type="button" onClick={() => setCreating(false)}>收起</button>
+        </div>
+      </div>}
+
+      {wizardStep === 2 && <div className="map-wizard-body">
+        <div className="map-city-group">
+          <span className="map-wizard-label">选择目标客户行业预设</span>
+          <div className="map-preset-grid">
+            {INDUSTRY_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={`map-preset-card${selectedIndustry === preset.id ? ' is-selected' : ''}`}
+                onClick={() => {
+                  setSelectedIndustry(preset.id);
+                  setCustomerType('custom');
+                  setTaskDraft({ ...taskDraft, device: preset.device, keywords: preset.keywords });
+                }}
+              >
+                <strong>{preset.label}</strong>
+                <small>{preset.description}</small>
+                <span>推荐关键词：{preset.keywords}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="bw-form-grid">
+          <label>推荐产品 / 设备<input required value={taskDraft.device} onChange={event => setTaskDraft({ ...taskDraft, device: event.target.value })} placeholder="例如：清洁设备、商用洗地机" /></label>
+          <label>搜索关键词（逗号/顿号分隔）<input required value={taskDraft.keywords} onChange={event => { setCustomerType('custom'); setTaskDraft({ ...taskDraft, keywords: event.target.value }); }} placeholder="例如：物业公司、写字楼物业、产业园" /></label>
+        </div>
+        <details><summary>采集上限与运行时长</summary><div className="bw-form-grid">
+          <label>最多保存企业数<input type="number" min="1" max="1000" value={taskDraft.limit} onChange={event => setTaskDraft({ ...taskDraft, limit: Number(event.target.value) })} /></label>
+          <label>单次最长运行（分钟）<input type="number" min="1" max="120" value={taskDraft.maxMinutes} onChange={event => setTaskDraft({ ...taskDraft, maxMinutes: Number(event.target.value) })} /></label>
+        </div></details>
+        <div className="bw-actions">
+          <button className="secondary-button" type="button" onClick={() => setWizardStep(1)}>上一步</button>
+          <button className="primary-button" type="button" disabled={!taskDraft.keywords.trim()} onClick={() => setWizardStep(3)}>下一步：确认并开始找<ArrowRight size={16} /></button>
+        </div>
+      </div>}
+
+      {wizardStep === 3 && <div className="map-wizard-body">
+        <div className="map-wizard-summary">
+          <div><small>目标地区</small><strong>{taskDraft.province} · {taskDraft.city}{taskDraft.district ? ` · ${taskDraft.district}` : ' · 全市'}</strong></div>
+          <div><small>匹配产品 / 行业词</small><strong>{taskDraft.device}</strong></div>
+          <div><small>地图搜索关键词</small><strong>{taskDraft.keywords}</strong></div>
+          <div><small>单次上限</small><strong>{taskDraft.limit} 家 / 最长 {taskDraft.maxMinutes} 分钟</strong></div>
+        </div>
+        <div className={`map-amap-card${connected ? ' is-connected' : ''}`}>
+          <div>
+            <strong>{connected ? '高德地图账号已连接' : '尚未连接高德地图窗口'}</strong>
+            <span>{connected ? `${state?.browser.account?.nickname || state?.browser.account?.name || '账号状态正常'}，点击开始即可自动检索并提取联系信息。` : '建议先打开高德窗口确认登录，避免采集过程中中断。'}</span>
+          </div>
+          {connected
+            ? <span className="map-amap-badge"><CheckCircle2 size={16} />就绪</span>
+            : <div className="bw-actions"><button className="secondary-button" type="button" disabled={busy} onClick={() => { setAccountOpen(true); void run('open-account'); }}>连接高德账号</button><button className="secondary-button" type="button" disabled={busy} onClick={() => void run('refresh-account')}>核对状态</button></div>}
+        </div>
+        <div className="bw-actions">
+          <button className="secondary-button" type="button" onClick={() => setWizardStep(2)}>上一步</button>
+          <button className="primary-button" type="submit" disabled={busy || !taskDraft.province || !taskDraft.city || !taskDraft.keywords.trim()}>开始找企业</button>
+          <button className="secondary-button" type="button" onClick={() => setCreating(false)}>收起</button>
+        </div>
+      </div>}
     </form>}
 
     {tab === 'tasks' && <div className="map-history"><div className="map-pane-title"><h3>历史任务</h3><button className="map-link" onClick={() => setTab('customers')}>返回本次结果</button></div>
