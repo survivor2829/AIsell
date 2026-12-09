@@ -3,6 +3,7 @@ const checks = [
   "scripts/affected-checks.self_check.cjs",
   "scripts/release-sop.self_check.cjs",
   "scripts/handoff-scope.self_check.cjs",
+  "scripts/typecheck.self_check.cjs",
   "scripts/minify-app-source.self_check.cjs",
   "scripts/media-tools-capabilities.self_check.cjs",
   "scripts/artifact-retention.self_check.cjs",
@@ -125,6 +126,7 @@ const checks = [
   "src/main/feedback.self_check.cjs",
   "src/shared/plain-words.self_check.cjs",
   "src/shared/wechat-module-state.self_check.cjs",
+  "src/shared/wechat-invariants.self_check.cjs",
   "src/main/failure-capsule.self_check.cjs",
   "src/main/environment-checkup.self_check.cjs",
   "src/main/sprite-activity.self_check.cjs",
@@ -257,7 +259,7 @@ function groupFor(check) {
   if (/^rpa\/active_touch\/moments_/.test(check)) return "rpa-moments";
   if (check.startsWith("rpa/")) return "rpa";
   if (/^scripts\/(?:update-helper\.|component-update-selftest\.|product-detail-download\.electron\.)/.test(check)) return "runtime-electron";
-  if (check.startsWith("scripts/") && !/\/(?:run-self-checks|affected-checks|artifact-retention|wechat-failure-policy-review|analyze-diagnostics)/.test(check)) return "runtime";
+  if (check.startsWith("scripts/") && !/\/(?:run-self-checks|affected-checks|artifact-retention|wechat-failure-policy-review|analyze-diagnostics|typecheck)/.test(check)) return "runtime";
   if (/^src\/main\/(?:touch-message-sequence|wechat-workflow|touch-task-ipc|touch-report|failure-capsule)\.self_check\.cjs$/.test(check)) return "core-touch";
   return "core";
 }

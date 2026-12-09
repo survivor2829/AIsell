@@ -1,3 +1,4 @@
+// @ts-check
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -159,7 +160,7 @@ function createTouchReportService(options = {}) {
     return lo < list.length ? list[lo] : null;
   }
 
-  async function computeTaskReport(entry, sentTimesByWxid, { refreshDb = true, runAi = false, windowDays = DEFAULT_WINDOW_DAYS, sharedReceipts } = {}) {
+  async function computeTaskReport(entry, sentTimesByWxid, { refreshDb = true, runAi = false, windowDays = DEFAULT_WINDOW_DAYS, sharedReceipts = undefined } = {}) {
     const { record, task } = entry;
     const currentAccount = String(getAccount() || "");
     const accountMismatch = Boolean(record?.accountName && currentAccount && record.accountName !== currentAccount);

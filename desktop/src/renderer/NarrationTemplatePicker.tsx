@@ -13,7 +13,8 @@ const cues = [
 ];
 const current = catalog.templates.filter((item) => item.version === catalog.version);
 // allowRandom (lead mixes): a batch may take the templates in turn, one per video.
-export function NarrationTemplatePicker({ value, onChange, poster, disabled, plan, title, allowRandom }: { value?: string; onChange: (value: string) => void; poster?: string; disabled?: boolean; plan?: NarrationPlan; title?: string; allowRandom?: boolean }) {
+type PreviewPlan = Pick<NarrationPlan, 'templateId' | 'reasons' | 'warnings' | 'variant'>;
+export function NarrationTemplatePicker({ value, onChange, poster, disabled, plan, title, allowRandom }: { value?: string; onChange: (value: string) => void; poster?: string; disabled?: boolean; plan?: NarrationPlan | PreviewPlan; title?: string; allowRandom?: boolean }) {
   const [now, setNow] = useState(0), [playing, setPlaying] = useState<string | null>(null);
   useEffect(() => {
     if (!playing || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -30,7 +31,7 @@ export function NarrationTemplatePicker({ value, onChange, poster, disabled, pla
       onFocus={() => { setNow(0); setPlaying(item.id); }} onBlur={() => setPlaying(null)} onClick={() => onChange(item.id)}>
       <span className="rh-template-preview"><span className="rh-template-canvas">
         {poster && <img src={poster} alt="" />}
-        <NarrationLayout styleId={item.id} title={plan?.templateId === item.id ? title || '' : '洗地机怎么选'} cues={cues} plan={plan?.templateId === item.id ? plan : undefined} nowMs={playing === item.id ? now : 1000} emphasis={['别只看价格', '再选设备', '清洁才省心']} />
+        <NarrationLayout styleId={item.id} title={plan?.templateId === item.id ? title || '' : '洗地机怎么选'} cues={cues} plan={plan?.templateId === item.id ? (plan as NarrationPlan) : undefined} nowMs={playing === item.id ? now : 1000} emphasis={['别只看价格', '再选设备', '清洁才省心']} />
       </span></span><strong>{item.name}</strong><small>{item.description}</small>
     </button>)}
     {allowRandom && <button type="button" aria-pressed={value === 'random'}
