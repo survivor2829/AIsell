@@ -1,6 +1,7 @@
 import { Pause, Play, Square } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import "./MomentsDryRunPanel.css";
+import "./WechatModulePolish.css";
 
 type MomentsCampaignState = {
   status: string;
@@ -255,6 +256,8 @@ export default function MomentsCampaignPanel() {
   const [dailyStartTime, setDailyStartTime] = useState("09:00");
   const [state, setState] = useState<MomentsCampaignState>(EMPTY_STATE);
   const [error, setError] = useState("");
+  const [pendingAction, setPendingAction] = useState<"start" | "pause" | "stop" | "save_daily" | "daily_run" | null>(null);
+  const [confirmStop, setConfirmStop] = useState(false);
   const dailyFormDirty = useRef(false);
   const dailyFormHydrated = useRef(false);
   const acceptState = useCallback((next: MomentsCampaignState) => {
@@ -298,13 +301,21 @@ export default function MomentsCampaignPanel() {
 
   const running = state.status === "running";
 
+  useEffect(() => {
+    if (!running && confirmStop) setConfirmStop(false);
+    if (!confirmStop) return undefined;
+    const timer = window.setTimeout(() => setConfirmStop(false), 5_000);
+    return () => window.clearTimeout(timer);
+  }, [confirmStop, running]);
+
   const start = () => {
-    if (!api) return;
+    if (!api || pendingAction) return;
     if (!likeEnabled && !commentEnabled) {
       setError("请至少选择点赞或AI评论中的一项。");
       return;
     }
     setError("");
+    setPendingAction("start");
     void api.start({
       maxPosts,
       likeEnabled,
@@ -313,31 +324,39 @@ export default function MomentsCampaignPanel() {
     }).then((result) => {
       if (result?.state) acceptState(result.state);
       if (!result?.ok) setError(result?.reason || "朋友圈连续任务未能启动");
-    }).catch(() => setError("朋友圈连续任务启动失败"));
+    }).catch(() => setError("朋友圈连续任务启动失败")).finally(() => setPendingAction(null));
   };
 
   const pause = () => {
-    if (!api) return;
+    if (!api || pendingAction) return;
+    setPendingAction("pause");
     void api.pause().then((result) => {
       if (result?.state) acceptState(result.state);
-    });
+    }).finally(() => setPendingAction(null));
   };
 
   const stop = () => {
-    if (!api) return;
+    if (!api || pendingAction) return;
+    if (!confirmStop) {
+      setConfirmStop(true);
+      return;
+    }
+    setConfirmStop(false);
+    setPendingAction("stop");
     void api.stop().then((result) => {
       if (result?.state) acceptState(result.state);
-    });
+    }).finally(() => setPendingAction(null));
   };
 
   const saveDaily = () => {
-    if (!api) return;
+    if (!api || pendingAction) return;
     dailyFormDirty.current = true;
     if (dailyEnabled && !likeEnabled && !commentEnabled) {
       setError("启用每日计划前，请至少选择点赞或AI评论中的一项。");
       return;
     }
     setError("");
+    setPendingAction("save_daily");
     void api.configureDaily({
       enabled: dailyEnabled,
       target: dailyTarget,
@@ -348,16 +367,17 @@ export default function MomentsCampaignPanel() {
     }).then((result) => {
       if (result?.state) acceptState(result.state);
       if (!result?.ok) setError(reasonLabel(result?.reason || "", "每日计划保存失败"));
-    }).catch(() => setError("每日计划保存失败"));
+    }).catch(() => setError("每日计划保存失败")).finally(() => setPendingAction(null));
   };
 
   const runDailyNow = () => {
-    if (!api) return;
+    if (!api || pendingAction) return;
     setError("");
+    setPendingAction("daily_run");
     void api.runDailyNow().then((result) => {
       if (result?.state) acceptState(result.state);
       if (!result?.ok) setError(reasonLabel(result?.reason || "", "今日剩余任务未能启动"));
-    }).catch(() => setError("今日剩余任务启动失败"));
+    }).catch(() => setError("今日剩余任务启动失败")).finally(() => setPendingAction(null));
   };
 
   const daily = state.daily_automation || EMPTY_DAILY_STATE;
@@ -413,14 +433,14 @@ export default function MomentsCampaignPanel() {
               }}
             />
           </label>
-          <button onClick={saveDaily} disabled={running}>保存每日计划</button>
+          <button onClick={saveDaily} disabled={running || pendingAction !== null}>{pendingAction === "save_daily" ? "正在保存…" : "保存每日计划"}</button>
           <button
             data-xiaoxi-moments-daily-run
             className="primary-button"
             onClick={runDailyNow}
-            disabled={running || !daily.enabled || daily.remaining_count <= 0}
+            disabled={running || pendingAction !== null || !daily.enabled || daily.remaining_count <= 0}
           >
-            <Play size={15} />立即执行今日剩余
+            <Play size={15} />{pendingAction === "daily_run" ? "正在启动…" : "立即执行今日剩余"}
           </button>
         </div>
         <div className="moments-daily-summary">
@@ -478,12 +498,18 @@ export default function MomentsCampaignPanel() {
           data-xiaoxi-moments-campaign-start
           className="primary-button"
           onClick={start}
-          disabled={running}
+          disabled={running || pendingAction !== null}
         >
-          <Play size={15} />{startLabel}
+          <Play size={15} />{pendingAction === "start" ? "正在启动…" : startLabel}
         </button>
-        <button onClick={pause} disabled={!running}><Pause size={15} />暂停</button>
-        <button onClick={stop} disabled={!running}><Square size={15} />结束</button>
+        <button onClick={pause} disabled={!running || pendingAction !== null}><Pause size={15} />{pendingAction === "pause" ? "正在暂停…" : "暂停"}</button>
+        <button
+          className={confirmStop ? "wechat-confirm-stop" : undefined}
+          onClick={stop}
+          disabled={!running || pendingAction !== null}
+        >
+          <Square size={15} />{pendingAction === "stop" ? "正在结束…" : confirmStop ? "再次点击确认结束" : "结束"}
+        </button>
       </div>
       {commentEnabled && (
         <div className="moments-comment-field">
@@ -502,16 +528,28 @@ export default function MomentsCampaignPanel() {
           </label>
         </div>
       )}
-      <div className="moments-campaign-metrics">
-        <span>状态：{STATUS_LABELS[state.status] || state.status}</span>
-        <span>已检查：{state.processed_count}</span>
-        <span>{state.comment_enabled ? "评论目标" : "目标完成"}：{state.completed_post_count}/{state.max_posts}</span>
-        <span>新点赞：{state.liked_count}</span>
-        <span>原已点赞：{state.already_liked_count}</span>
-        <span>已评论：{state.commented_count}</span>
-        <span>评论跳过：{state.comment_skipped_count}</span>
-        <span>下滑：{state.scroll_count}</span>
+      <div className="wechat-outcome-strip" aria-label="朋友圈互动结果概览">
+        <div className="wechat-outcome-tile"><span>当前状态</span><strong className={running ? "is-ok" : state.outcome_unknown || state.status === "paused" ? "is-warn" : ""}>{STATUS_LABELS[state.status] || state.status}</strong></div>
+        <div className="wechat-outcome-tile"><span>{state.comment_enabled ? "评论目标" : "本轮完成"}</span><strong>{state.completed_post_count}/{state.max_posts} 条</strong></div>
+        <div className="wechat-outcome-tile"><span>新点赞</span><strong>{state.liked_count} 个</strong></div>
+        <div className="wechat-outcome-tile"><span>已评论</span><strong>{state.commented_count} 条</strong></div>
       </div>
+      <details
+        className="wechat-tech-details"
+        open={state.outcome_unknown || Boolean(daily.blocked_reason) || Boolean(error)}
+      >
+        <summary>执行细节与跳过统计{state.outcome_unknown || daily.blocked_reason ? "（需要留意）" : ""}</summary>
+        <div className="moments-campaign-metrics">
+          <span>状态：{STATUS_LABELS[state.status] || state.status}</span>
+          <span>已检查：{state.processed_count}</span>
+          <span>{state.comment_enabled ? "评论目标" : "目标完成"}：{state.completed_post_count}/{state.max_posts}</span>
+          <span>新点赞：{state.liked_count}</span>
+          <span>原已点赞：{state.already_liked_count}</span>
+          <span>已评论：{state.commented_count}</span>
+          <span>评论跳过：{state.comment_skipped_count}</span>
+          <span>下滑：{state.scroll_count}</span>
+        </div>
+      </details>
       <p className="dev-contact-summary">
         启动后自动打开朋友圈并逐帖执行。AI评论只依据当前帖子正文生成；单条生成或发送前检查失败时跳过该评论并继续，发送结果不确定时会暂停，避免重复评论。
       </p>

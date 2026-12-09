@@ -5492,6 +5492,39 @@ async function main() {
     "manual input during a paused send is left to the person typing");
   assert.equal(pausedManual.queue.length, 0, "the message is not handed back for an automatic reply");
 
+  // Unexpected pauses and manual-review stops emit error-level diagnostics so failure capsules auto-upload.
+  {
+    const { configureDiagnostics } = require("./diagnostics.cjs");
+    const unexpectedRoot = fs.mkdtempSync(path.join(root, "unexpected-pause-capsule-"));
+    const logger = configureDiagnostics({ rootDir: unexpectedRoot });
+    const observedEvents = [];
+    const unsubscribe = logger.subscribe((entry) => {
+      if (entry?.module === "auto_reply") observedEvents.push(entry);
+    });
+    try {
+      const unexpectedController = createAutoReplyController({
+        dataDir: unexpectedRoot,
+        activeTouchDir,
+        coordinator,
+        expertStore: readyExpert(),
+        deepSeekClient: { assertAvailable: () => true, reply: async () => { const err = new Error("upstream"); err.code = "AI_UPSTREAM_TIMEOUT"; throw err; } },
+        primeIncoming: () => ({ ok: true, source: "session_prime", primed: true, latestRole: "assistant" }),
+        scanIncoming: () => ({ ok: true, contactId: "c1", conversation: "张总", message: "请问设备怎么租赁？", messageSignature: "c".repeat(64), unread: true }),
+        verifyIncoming: () => ({ ok: true }),
+        send: async () => ({ ok: true }),
+        sendHandoff: async () => ({ ok: true })
+      });
+      unexpectedController.pause("paused_by_user");
+      assert.equal(observedEvents.some((entry) => entry.event === "paused" && entry.level === "error"), false,
+        "user-initiated pause must not emit an error/capsule event");
+      unexpectedController.pause("system_error_paused");
+      assert.ok(observedEvents.some((entry) => entry.event === "paused" && entry.code === "system_error_paused" && entry.level === "error"),
+        "unexpected auto-reply pause must emit error level for automatic capsule capture");
+    } finally {
+      unsubscribe();
+    }
+  }
+
   console.log("auto-reply v4 self-check passed");
 }
 

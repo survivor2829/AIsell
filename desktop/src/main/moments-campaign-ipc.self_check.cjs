@@ -2045,6 +2045,21 @@ async function main() {
     assert.equal(rejectedController.canRetryWorkflowTask(retryTask), expected);
   }
 
+  // Unexpected finish reasons trigger error-level logging for automatic capsule capture, while user pauses stay warn.
+  const capsuleRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-capsule-"));
+  const capsuleEvents = [];
+  const capsuleController = createMomentsCampaignController({
+    baseDir: capsuleRoot,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "owner" } }), release: () => undefined },
+    logger: { event: (_module, event, details, options) => capsuleEvents.push({ event, level: options?.level, code: options?.code, reason: details?.reason }) },
+    openMoments: async () => ({ ok: false, reason: "moments_window_not_found" })
+  });
+  assert.equal(capsuleController.start({ maxPosts: 1 }).ok, true);
+  await waitFor(() => capsuleController.status().state, (state) => !["running", "starting"].includes(state.status));
+  const abnormalFinish = capsuleEvents.find((entry) => entry.event === "campaign.paused" && entry.reason === "moments_window_not_found");
+  assert.ok(abnormalFinish && abnormalFinish.level === "error" && abnormalFinish.code === "moments_window_not_found",
+    "abnormal moments stop must emit error level with code for capsule upload");
+
   fs.rmSync(root, { recursive: true, force: true });
   fs.rmSync(readingRoot, { recursive: true, force: true });
   fs.rmSync(standaloneRoot, { recursive: true, force: true });
@@ -2067,6 +2082,7 @@ async function main() {
   fs.rmSync(visibleTextMissingRoot, { recursive: true, force: true });
   fs.rmSync(foregroundRecoveryRoot, { recursive: true, force: true });
   fs.rmSync(rejectedRoot, { recursive: true, force: true });
+  fs.rmSync(capsuleRoot, { recursive: true, force: true });
   console.log("moments campaign IPC self-check passed");
 }
 
