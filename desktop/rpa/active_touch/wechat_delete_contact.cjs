@@ -595,6 +595,7 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
   // reason alone, so 152 misses on one computer could not be told apart (浩阳, 1.3.91, 2026-12-03).
   if (!opened?.ok) return { ok: false, stage: "open", reason: String(opened?.reason || "chat_not_opened"), visual: true,
     ...(searchFrame ? { frame_code: searchFrame } : {}), ...searchSeen(opened, openedType) };
+  if (stopped()) return { ok: false, stage: "open", reason: "stopped_by_user", visual: true };
   const title = await Promise.resolve(titleCheck(name, { pid: window.pid, hWnd: window.hWnd, verificationMode: "conversation_title" }));
   // The title is read from the screen too and can lose a character (a 1 read as l, dev machine 2026-11-26). The
   // card's 微信号 then decides alone: it must match exactly; without one to compare, stop.
@@ -602,6 +603,7 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
   // A row opened from a 微信号 one or two characters off (touch re-checks it strictly): the card must match exactly.
   const near = String(opened?.searchResultMode || "") === "sectioned_wechat_id_near";
   if (near && !wechatId) return { ok: false, stage: "open", reason: "chat_title_mismatch", visual: true };
+  if (stopped()) return { ok: false, stage: "prepare", reason: "stopped_by_user", visual: true };
   const environment = { XIAOXI_DELETE_NAME: name, XIAOXI_DELETE_WECHAT_ID: wechatId, XIAOXI_EXPECTED_PID: String(window.pid || ""),
     XIAOXI_EXPECTED_HWND: String(window.hWnd || ""), XIAOXI_DELETE_UNIQUE_NAME: uniqueName === true ? "1" : "0",
     XIAOXI_DELETE_REQUIRE_ID: title?.ok && !near ? "0" : "1", XIAOXI_DELETE_OPENED_BY_ID: openedType === "wechat_id" ? "1" : "0", ...(folder ? { XIAOXI_VDEL_ASK_DIR: folder } : {}) };
@@ -614,6 +616,7 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
     try { onLongConfirm?.(prepared.long_confirm); } catch { /* Diagnostics never stop a cleanup. */ }
   }
   if (!prepared?.ok || prepared.ready !== true) return prepared || { ok: false, stage: "script", reason: "delete_script_failed", visual: true };
+  if (stopped()) return { ok: false, stage: "prepare", reason: "stopped_by_user", visual: true };
   markCommitting();
   // The windows that were already open before prepare: commit never takes, closes or counts them.
   const committed = await Promise.resolve(runner(VISUAL_DELETE_SCRIPT, { ...environment, XIAOXI_VDEL_PHASE: "commit",
@@ -674,6 +677,7 @@ async function deleteOnce(contact, { confirm = false, uniqueName = false, runner
   // The 微信号 is compared on the profile card only when it is a real one (a placeholder falls back to the name).
   const wechatId = plan.queryType === "wechat_id" ? String(contact?.wechatId || "").trim() : "";
   if (!wechatId && uniqueName !== true) return { ok: false, stage: "input", reason: "contact_name_not_unique" };
+  if (stopped()) return { ok: false, stage: "window", reason: "stopped_by_user" };
   const window = await Promise.resolve(focus({}));
   if (!window?.ok) return { ok: false, stage: "window", reason: String(window?.reason || "wechat_window_not_ready") };
   // The steps below are the WeChat 4 (Weixin.exe) layout measured on 4.2.0.53; WeChat 3 runs as WeChat.exe.
@@ -681,6 +685,7 @@ async function deleteOnce(contact, { confirm = false, uniqueName = false, runner
   if (!/^weixin$/iu.test(String(window.processName || ""))) {
     return { ok: false, stage: "window", reason: "wechat_version_unsupported" };
   }
+  if (stopped()) return { ok: false, stage: "window", reason: "stopped_by_user" };
   const shapeVisual = (result) => ({ ok: result?.ok === true && result?.deleted === true, deleted: result?.deleted === true, outcomeUnknown: result?.outcomeUnknown === true,
     dryRun: result?.dryRun === true, stage: String(result?.stage || "script"), reason: String(result?.reason || (result?.deleted ? "" : "delete_script_failed")), visual: true,
     ...(result?.notClicked === true ? { notClicked: true } : {}),
@@ -731,8 +736,10 @@ async function deleteOnce(contact, { confirm = false, uniqueName = false, runner
     ...(Array.isArray(result?.window_kind) ? { window_kind: result.window_kind.map(String).slice(0, 12) } : {}),
     ...(result?.id_check && typeof result.id_check === "object" ? { idCheck: result.id_check } : {}) });
   // 1) Up to the confirm dialog, every identity checked; nothing is deleted.
+  if (stopped()) return { ok: false, stage: "prepare", reason: "stopped_by_user" };
   const prepared = await Promise.resolve(runner(DELETE_SCRIPT, { ...environment, XIAOXI_DELETE_PHASE: "prepare", XIAOXI_DELETE_CONFIRM: confirm ? "1" : "0" }, { ensure: false, timeout: 40000 }));
   if (!prepared?.ok || prepared.ready !== true) return shape(prepared, "delete_script_failed");
+  if (stopped()) return { ok: false, stage: "prepare", reason: "stopped_by_user" };
   // 2) Press 删除 and read it back. Whatever this call returns short of a clear answer is unknown, never retried.
   markCommitting();
   const committed = await Promise.resolve(runner(DELETE_SCRIPT, { ...environment, XIAOXI_DELETE_PHASE: "commit", XIAOXI_DELETE_CONFIRM: "1" }, { ensure: false, timeout: 20000 }));

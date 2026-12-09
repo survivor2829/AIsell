@@ -461,7 +461,12 @@ function registerWechatWorkflowIpc(options) {
     });
     return { ...cleanup().list(), removedNow: result.removedNow, wechatStarted: true, wechatSkipped: plan.skipped.length };
   }, true);
-  handle("stop-unreachable-delete", () => cleanup().stopWechatDelete());
+  handle("stop-unreachable-delete", () => {
+    const result = cleanup().stopWechatDelete();
+    if (result.stopping) say({ text: "收到！删完这一个就停", sub: "没删的人还在已移除名单里，可以再删" });
+    broadcast(controller.status());
+    return result;
+  });
   handle("restore-unreachable", (payload) => cleanup().restore(payload?.entry), true);
   handle("add-recipients", (payload) => controller.addRecipients(payload?.contactIds), true);
   handle("set-reply-enabled", (payload) => controller.setReplyEnabled(payload?.enabled));
@@ -518,7 +523,13 @@ function registerWechatWorkflowIpc(options) {
       progressTray.setToolTip(`${title}${total > 0 ? ` ${done}/${total}` : ""}`);
       progressTray.setContextMenu(Menu.buildFromTemplate([
         { label: `${title}${total > 0 ? ` · ${done}/${total}` : ""}`, enabled: false },
-        { label: sync || cleanupRunning ? "完成后可查看详情" : "暂停并查看进度", enabled: !sync && !cleanupRunning && !waiting, click: () => {
+        { label: sync ? "完成后可查看详情" : cleanupRunning ? "暂停清理无效好友" : "暂停并查看进度", enabled: !sync && !waiting, click: () => {
+          if (cleanupRunning) {
+            cleanup().stopWechatDelete();
+            say({ text: "收到！删完这一个就停", sub: "没删的人还在已移除名单里，可以再删" });
+            broadcast(controller.status());
+            return;
+          }
           void Promise.resolve().then(showProgress).catch((failure) => {
             progressTray?.setToolTip(failure.message || "暂时无法打开任务进度");
           });

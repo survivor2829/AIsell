@@ -36,6 +36,13 @@ assert.equal(detect("d x"), false);
 assert.match(HOOK_CSHARP, /\(flags & 0x10u\) == 0/u);
 assert.match(HOOK_CSHARP, /if \(swallow && WechatInFront\(\)\) return new IntPtr\(1\);/u);
 assert.doesNotMatch(HOOK_CSHARP, /Post\([^)]*vk/u, "no key code ever leaves the hook");
+const hookCallbackBody = HOOK_CSHARP.match(/private static IntPtr OnKeyboard\([\s\S]*?\n  \}/u)?.[0] || "";
+assert.ok(hookCallbackBody, "OnKeyboard callback must exist");
+assert.doesNotMatch(hookCallbackBody, /GetProcessById|GetForegroundWindow|GetWindowThreadProcessId/u, "foreground lookup must stay off WH_KEYBOARD_LL");
+assert.match(HOOK_CSHARP, /RefreshWechatInFront\(\)/u);
+assert.match(HOOK_CSHARP, /lastSpaceDownTime/u, "must recover from missed WM_KEYUP");
+assert.match(HOOK_CSHARP, /MonitorLoop\(\)/u, "must keep a background monitor fallback for UIPI or detached hooks");
+assert.match(HOOK_CSHARP, /Held\(0x20\)/u, "fallback monitor must poll physical space key state");
 
 function fakeChild() {
   const child = new EventEmitter();

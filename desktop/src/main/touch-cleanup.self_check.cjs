@@ -136,6 +136,18 @@ async function checkWechatDelete(base) {
   assert.equal(halted.failed, plan.wanted.length, "the rest are marked with the same reason, not tried");
   const haltedStatus = cleanup.list().entries.filter((entry) => plan.wanted.some((item) => item.key === entry.key)).map((entry) => entry.wechatDelete?.reason);
   assert.ok(haltedStatus.every((reason) => reason === "wechat_main_window_not_found"));
+  for (const wholeReason of ["personal_wechat_main_window_not_found", "wechat_window_not_found", "wechat_pid_missing", "wechat_login_required"]) {
+    tries = 0;
+    const stoppedWhole = await cleanup.deleteInWechat(plan.wanted, { currentAccount: "当前号", verifyLiveAccount: live, coordinator, wait: async () => {},
+      deleteContact: async () => { tries += 1; return { ok: false, stage: "window", reason: wholeReason }; } });
+    assert.equal(tries, 1, `${wholeReason} stops without retrying the first person`);
+    assert.equal(stoppedWhole.halted, wholeReason);
+    assert.equal(stoppedWhole.failed, plan.wanted.length);
+  }
+  tries = 0;
+  await cleanup.deleteInWechat([plan.wanted[0]], { currentAccount: "当前号", verifyLiveAccount: live, coordinator, wait: async () => {},
+    deleteContact: async () => { tries += 1; return { ok: false, stage: "open", reason: "wechat_window_not_foreground" }; } });
+  assert.equal(tries, 1, "wechat_window_not_foreground stops without retrying");
   tries = 0;
   await cleanup.deleteInWechat([plan.wanted[0]], { currentAccount: "当前号", verifyLiveAccount: live, coordinator, wait: async () => { cleanup.stopWechatDelete(); },
     deleteContact: async () => { tries += 1; return { ok: false, stage: "open", reason: "search_result_identity_unverified" }; } });
@@ -258,6 +270,21 @@ async function checkDeleteModule() {
   const halted = await deleteWechatContact(contact, { confirm: true, focus, stopped: () => stopNow, runner: async (_s, env) => { calls.push(env.XIAOXI_DELETE_QUERY); stopNow = true;
     return { ok: false, stage: "open", reason: "search_result_not_found" }; } });
   assert.deepEqual([halted.reason, calls], ["stopped_by_user", ["test_alias"]]);
+  // Stopping right after open/prepare must abort before commit without pressing 删除.
+  let stopAfterPrepare = false;
+  calls.length = 0;
+  const haltedBeforeCommit = await deleteWechatContact(contact, {
+    confirm: true,
+    focus,
+    stopped: () => stopAfterPrepare,
+    runner: async (_s, env) => {
+      calls.push({ phase: env.XIAOXI_DELETE_PHASE });
+      if (env.XIAOXI_DELETE_PHASE === "open") return { ok: true, opened: true };
+      if (env.XIAOXI_DELETE_PHASE === "prepare") { stopAfterPrepare = true; return ready; }
+      throw new Error("commit must not run after stop");
+    }
+  });
+  assert.deepEqual([haltedBeforeCommit.reason, calls.map((c) => c.phase)], ["stopped_by_user", ["open", "prepare"]]);
   const nowhere = await deleteWechatContact(contact, { confirm: true, focus, runner: runner({ open: { ok: false, stage: "open", reason: "search_result_not_found", result_count: 0 } }) });
   assert.deepEqual([nowhere.stage, nowhere.reason, nowhere.resultCount], ["open", "search_result_not_found", 0]);
   calls.length = 0;

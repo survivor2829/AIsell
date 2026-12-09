@@ -40,6 +40,7 @@ const evidenceOf = (result) => ({
 const ATTEMPTS = 2;
 const NO_RETRY = new Set(["contact_name_not_unique", "delete_name_missing", "contact_not_saved", "wechat_version_unsupported",
   "wechat_account_changed", "wechat_account_unverified", "wechat_account_mismatch", "stopped_by_user", "wechat_operation_busy",
+  "personal_wechat_main_window_not_found", "wechat_window_not_found", "wechat_pid_missing", "wechat_login_required", "wechat_window_not_foreground",
   // Someone is using the computer: never take the mouse back from them; the person stays for 再删一次.
   "wechat_external_input_detected",
   // Same answer every time: WeChat shows no such person, or the person in front is not this one.
@@ -61,7 +62,11 @@ const coreName = (value) => String(value ?? "").replace(/\[[^\[\]]{1,12}\]/gu, "
 
 // Not about this person: WeChat itself cannot be read. Every next person would fail the same way, so the run stops
 // and says why (b070e34b, 2026-11-26: no chat window found, all 36 people skipped one by one, nothing deleted).
-const WHOLE_RUN = new Set(["wechat_main_window_not_found", "search_box_not_found", "wechat_version_unsupported", "wechat_window_not_ready", "ocr_unavailable"]);
+const WHOLE_RUN = new Set([
+  "wechat_main_window_not_found", "personal_wechat_main_window_not_found", "wechat_window_not_found",
+  "wechat_pid_missing", "wechat_login_required", "search_box_not_found",
+  "wechat_version_unsupported", "wechat_window_not_ready", "ocr_unavailable"
+]);
 
 function createTouchCleanup(activeTouchDir) {
   const registry = createUnreachableRegistry(activeTouchDir);

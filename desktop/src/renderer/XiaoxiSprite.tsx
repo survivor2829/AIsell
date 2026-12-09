@@ -200,7 +200,7 @@ export function XiaoxiSprite({ workflow, activity, alert }: { workflow: Workflow
         {stripSub && <span className="xiaoxi-strip-sub" {...(activity?.ticking ? { "aria-live": "off" as const, "aria-hidden": true } : {})}>{stripSub}</span>}
         {stripCount && <b className="xiaoxi-strip-count">{stripCount}</b>}
         {percent !== null && <span className="xiaoxi-strip-bar" aria-hidden="true"><span style={{ width: `${percent}%` }} /></span>}
-        {activity?.pausable && activity.spacePause && <span className="xiaoxi-strip-hint">双击空格暂停</span>}
+        {activity?.pausable && <span className="xiaoxi-strip-hint">{activity.spacePause ? "双击空格暂停" : "托盘可暂停"}</span>}
       </section>
     </main>;
   }
@@ -225,13 +225,12 @@ export function XiaoxiSprite({ workflow, activity, alert }: { workflow: Workflow
           {activity.detail && <span className="xiaoxi-sub" {...(activity.ticking ? { "aria-live": "off" as const, "aria-hidden": true } : {})}>{activity.detail}</span>}
           {percent !== null && <span className="xiaoxi-bar" aria-hidden="true"><span style={{ width: `${percent}%` }} /></span>}
         </>}
-        {/* Pausing is a double press of the space bar anywhere (space-pause-hotkey.cjs); the small
-            "先暂停" link it replaces was hard to hit (user decision 2026-11-18). It comes back only when
-            the keyboard hook is not running (blocked by security software, still starting), so the
-            bubble never promises a pause that cannot happen. */}
-        {activity?.pausable && (activity.spacePause
-          ? <span className="xiaoxi-space-hint"><b>双击空格</b>暂停</span>
-          : <button type="button" className="xiaoxi-link" onClick={() => void (activity.kind === "contactCleanup" ? api?.stopUnreachableDelete?.() : workflow.run(() => api!.pause()))}>先暂停</button>)}
+        {/* Always render a clickable "先暂停" fallback alongside the double-space hint so a user
+            never loses control if Windows blocks or detaches the global keyboard hook. */}
+        {activity?.pausable && <div className="xiaoxi-pause-bar">
+          {activity.spacePause && <span className="xiaoxi-space-hint"><b>双击空格</b>暂停</span>}
+          <button type="button" className="xiaoxi-link" onClick={() => void (activity.kind === "contactCleanup" ? api?.stopUnreachableDelete?.() : workflow.run(() => api!.pause()))}>先暂停</button>
+        </div>}
       </section>}
       <button type="button" className="xiaoxi-buddy" aria-label="吉祥物：双击回到软件，按住可以拖动，右键可以藏到边上或先隐藏"
         onClick={(event) => { if (event.detail === 0) void api?.showMain(); }}

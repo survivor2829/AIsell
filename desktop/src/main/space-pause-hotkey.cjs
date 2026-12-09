@@ -42,25 +42,30 @@ public static class XiaoxiSpacePause {
   private static readonly BlockingCollection<string> events = new BlockingCollection<string>(256);
   private static readonly HookCallback callback = OnKeyboard;
   private static readonly ManualResetEventSlim ready = new ManualResetEventSlim(false);
+  private static readonly ManualResetEventSlim stopping = new ManualResetEventSlim(false);
   private static readonly HashSet<string> wechatNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Weixin", "WeChat", "WeChatAppEx" };
   private static IntPtr hook = IntPtr.Zero, lastWindow = IntPtr.Zero;
   private static bool lastWechat, spaceDown;
-  private static volatile bool swallow;
+  private static uint lastSpaceDownTime;
+  private static int hasHookSpace, lastHookSpaceTick;
+  private static volatile bool swallow, wechatInFront;
   private static uint hookThread;
   private static int hookError;
 
   private static void Post(string line) { try { events.TryAdd(line); } catch (InvalidOperationException) { } }
   private static bool Held(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
-  private static bool WechatInFront() {
+  // Run foreground process lookups on the monitor thread, never inside WH_KEYBOARD_LL (Windows
+  // LowLevelHooksTimeout is ~200-300ms and silently drops slow hooks without notifying the process).
+  private static void RefreshWechatInFront() {
     IntPtr window = GetForegroundWindow();
-    if (window == lastWindow) return lastWechat;
+    if (window == lastWindow) { wechatInFront = lastWechat; return; }
     bool wechat = false;
     uint pid;
     GetWindowThreadProcessId(window, out pid);
     try { using (var process = System.Diagnostics.Process.GetProcessById((int)pid)) { wechat = wechatNames.Contains(process.ProcessName); } } catch { }
-    lastWindow = window; lastWechat = wechat;
-    return wechat;
+    lastWindow = window; lastWechat = wechat; wechatInFront = wechat;
   }
+  private static bool WechatInFront() { return wechatInFront; }
   private static IntPtr OnKeyboard(int code, IntPtr message, IntPtr data) {
     if (code >= 0) {
       int vk = Marshal.ReadInt32(data, 0);
@@ -70,11 +75,20 @@ public static class XiaoxiSpacePause {
       bool down = kind == 0x100 || kind == 0x104, up = kind == 0x101 || kind == 0x105;
       if ((flags & 0x10u) == 0) {
         if (vk == 0x20) {
-          if (down && !spaceDown) {
+          Volatile.Write(ref lastHookSpaceTick, Environment.TickCount);
+          Volatile.Write(ref hasHookSpace, 1);
+          // Recover from a missed WM_KEYUP (focus change/popup) after >= 1200ms while still
+          // ignoring key auto-repeat while the key stays physically held.
+          if (down && (!spaceDown || unchecked(time - lastSpaceDownTime) >= 1200u)) {
             spaceDown = true;
+            lastSpaceDownTime = time;
             bool modified = Held(0x11) || Held(0x12) || Held(0x10) || Held(0x5B) || Held(0x5C);
             Post((modified ? "o " : "d ") + time);
-          } else if (up) spaceDown = false;
+          } else if (down) {
+            lastSpaceDownTime = time;
+          } else if (up) {
+            spaceDown = false;
+          }
           if (swallow && WechatInFront()) return new IntPtr(1);
         } else if (down) {
           Post("o " + time);
@@ -82,6 +96,48 @@ public static class XiaoxiSpacePause {
       }
     }
     return CallNextHookEx(IntPtr.Zero, code, message, data);
+  }
+  private static void MonitorLoop() {
+    bool pollSpaceDown = false;
+    bool pollPending = false;
+    int pollPendingTick = 0;
+    int lastForegroundCheck = 0;
+    while (!stopping.IsSet) {
+      int tick = Environment.TickCount;
+      if (lastForegroundCheck == 0 || unchecked((uint)(tick - lastForegroundCheck)) >= 150u) {
+        RefreshWechatInFront();
+        lastForegroundCheck = tick;
+      }
+      // Fallback for UIPI-blocked elevated windows or a silently detached Windows LL hook:
+      // wait up to 35ms (or until key release) so WH_KEYBOARD_LL always takes priority first.
+      bool physicalDown = Held(0x20);
+      if (!physicalDown) {
+        spaceDown = false;
+        pollSpaceDown = false;
+        if (pollPending) {
+          pollPending = false;
+          int hookSeen = Volatile.Read(ref hasHookSpace);
+          int hookTick = Volatile.Read(ref lastHookSpaceTick);
+          if (hookSeen == 0 || unchecked((uint)(tick - hookTick)) >= 150u) {
+            bool modified = Held(0x11) || Held(0x12) || Held(0x10) || Held(0x5B) || Held(0x5C);
+            Post((modified ? "o " : "d ") + unchecked((uint)tick));
+          }
+        }
+      } else if (!pollSpaceDown) {
+        pollSpaceDown = true;
+        pollPending = true;
+        pollPendingTick = tick;
+      } else if (pollPending && unchecked((uint)(tick - pollPendingTick)) >= 35u) {
+        pollPending = false;
+        int hookSeen = Volatile.Read(ref hasHookSpace);
+        int hookTick = Volatile.Read(ref lastHookSpaceTick);
+        if (hookSeen == 0 || unchecked((uint)(tick - hookTick)) >= 150u) {
+          bool modified = Held(0x11) || Held(0x12) || Held(0x10) || Held(0x5B) || Held(0x5C);
+          Post((modified ? "o " : "d ") + unchecked((uint)tick));
+        }
+      }
+      stopping.Wait(25);
+    }
   }
   private static void HookLoop() {
     hookThread = GetCurrentThreadId();
@@ -95,24 +151,31 @@ public static class XiaoxiSpacePause {
     finally { UnhookWindowsHookEx(hook); }
   }
   public static void Run() {
+    RefreshWechatInFront();
+    var monitor = new Thread(MonitorLoop);
+    monitor.IsBackground = true;
+    monitor.Start();
     var worker = new Thread(HookLoop);
     worker.IsBackground = true;
     worker.Start();
     ready.Wait(5000);
     var output = Console.Out;
-    if (hook == IntPtr.Zero) { output.WriteLine("failed " + hookError); output.Flush(); return; }
+    if (hook == IntPtr.Zero) { stopping.Set(); output.WriteLine("failed " + hookError); output.Flush(); return; }
     output.WriteLine("ready"); output.Flush();
     // "s1"/"s0" from the desktop app turn swallowing on and off; it closes this pipe when the run stops
     // or the app exits, and the hook ends with it.
     var parent = new Thread(delegate () {
       try { string command; while ((command = Console.In.ReadLine()) != null) { if (command == "s1") swallow = true; else if (command == "s0") swallow = false; } } catch { }
+      stopping.Set();
       events.CompleteAdding();
     });
     parent.IsBackground = true;
     parent.Start();
     foreach (string line in events.GetConsumingEnumerable()) { output.WriteLine(line); output.Flush(); }
+    stopping.Set();
     PostThreadMessage(hookThread, 0x0012u, UIntPtr.Zero, IntPtr.Zero);
     worker.Join(1000);
+    monitor.Join(500);
   }
 }
 `;
