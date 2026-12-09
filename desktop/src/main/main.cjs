@@ -154,6 +154,8 @@ let feedbackController = null;
 let failureCapsules = null;
 let feedbackAdmin = null;
 let providerGatewayClient = null;
+let eventLoopWatchdog = null;
+let wechatDbWorker = null;
 let taskPassportStore = null;
 let developmentContentEngineLaunch = null;
 let developmentProductDetailLaunch = null;
@@ -1087,6 +1089,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       try { return String(JSON.parse(fs.readFileSync(path.join(runtime.contactSyncDir, "state.json"), "utf8")).account_name || ""); }
       catch { return ""; }
     };
+    eventLoopWatchdog = require("./event-loop-watchdog.cjs").startEventLoopWatchdog({ logger });
+    wechatDbWorker = require("./wechat-db-worker-client.cjs").createWechatDbWorkerClient({ rootDir: runtime.rootDir, logger });
     const touchReportService = require("./touch-report.cjs").createTouchReportService({
       activeTouchDir: runtime.activeTouchDir,
       dataRoot: runtime.rootDir,
@@ -1094,6 +1098,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       getTasks: () => workflowController?.status({ reconcile: false })?.tasks || [],
       readWorkflowTask: (id) => touchTaskController.diagnosticSnapshot(id),
       getReceipts: () => require("../../rpa/wechat_db/wechat-db.cjs").receiptsForDataRoot(runtime.rootDir),
+      scanReceiptsAsync: (args) => wechatDbWorker.touchScan(args),
       classifyInquiries: (input) => deepSeekClient.classifyTouchInquiries(input)
     });
     const moduleReportsService = require("./module-reports.cjs").createModuleReportsService({
@@ -1103,7 +1108,9 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       getAccount: getWorkflowAccount,
       getTasks: () => workflowController?.status({ reconcile: false })?.tasks || [],
       readWorkflowTask: (id) => touchTaskController.diagnosticSnapshot(id),
-      getReceipts: () => require("../../rpa/wechat_db/wechat-db.cjs").receiptsForDataRoot(runtime.rootDir)
+      getReceipts: () => require("../../rpa/wechat_db/wechat-db.cjs").receiptsForDataRoot(runtime.rootDir),
+      scanAutoReplyAsync: (args) => wechatDbWorker.autoReplyScan(args),
+      scanMomentsAsync: (args) => wechatDbWorker.momentsScan(args)
     });
     workflowController = registerWechatWorkflowIpc({
       ...runtime,
@@ -1392,6 +1399,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     failureCapsules?.stop();
     feedbackController?.stop();
     feedbackAdmin?.stop();
+    eventLoopWatchdog?.stop();
     const cleanupTimeout = new Promise((resolve) => {
       setTimeout(resolve, 8_000);
     });
@@ -1411,6 +1419,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         Promise.resolve(contentEngineController?.dispose()),
         Promise.resolve(workflowController?.dispose()),
         Promise.resolve(momentsPublishController?.dispose()),
+        Promise.resolve(wechatDbWorker?.dispose()),
         Promise.resolve(providerGatewayClient?.close())
       ]),
       cleanupTimeout

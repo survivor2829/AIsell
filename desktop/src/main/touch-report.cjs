@@ -90,6 +90,23 @@ function summarizeReport(report) {
   return rest;
 }
 
+function loadMessagesBatch(receipts, requests) {
+  if (!requests.length) return {};
+  if (typeof receipts?.messagesForUsers === "function") {
+    return receipts.messagesForUsers(requests);
+  }
+  const legacyReader = typeof receipts?.["messagesWith"] === "function" ? receipts["messagesWith"] : null;
+  if (!legacyReader) return null;
+  /** @type {Record<string, any[]>} */
+  const out = {};
+  for (const req of requests) {
+    const rows = legacyReader.call(receipts, req.username, req.sinceSeconds);
+    if (!Array.isArray(rows)) return null;
+    out[req.username] = rows;
+  }
+  return out;
+}
+
 function createTouchReportService(options = {}) {
   const activeTouchDir = String(options.activeTouchDir || options.dataDir || "");
   const cacheDir = path.join(activeTouchDir, "touch-reports");
@@ -97,8 +114,11 @@ function createTouchReportService(options = {}) {
   const getTasks = typeof options.getTasks === "function" ? options.getTasks : () => [];
   const readWorkflowTask = typeof options.readWorkflowTask === "function" ? options.readWorkflowTask : () => null;
   const getReceipts = typeof options.getReceipts === "function" ? options.getReceipts : () => null;
+  const scanReceiptsAsync = typeof options.scanReceiptsAsync === "function" ? options.scanReceiptsAsync : null;
   const classifyInquiries = typeof options.classifyInquiries === "function" ? options.classifyInquiries : null;
   const now = typeof options.now === "function" ? options.now : () => new Date();
+  /** @type {Map<string, Promise<any>>} */
+  const inFlight = new Map();
 
   const cacheFileFor = (taskId) => path.join(cacheDir, `${sha256(taskId)}.json`);
 
@@ -160,13 +180,7 @@ function createTouchReportService(options = {}) {
     return lo < list.length ? list[lo] : null;
   }
 
-  async function computeTaskReport(entry, sentTimesByWxid, { refreshDb = true, runAi = false, windowDays = DEFAULT_WINDOW_DAYS, sharedReceipts = undefined } = {}) {
-    const { record, task } = entry;
-    const currentAccount = String(getAccount() || "");
-    const accountMismatch = Boolean(record?.accountName && currentAccount && record.accountName !== currentAccount);
-    const windowMs = Math.max(1, Number(windowDays) || DEFAULT_WINDOW_DAYS) * 86_400_000;
-    const cached = readCache(record.id);
-
+  function collectTimedRows(task) {
     const results = Array.isArray(task?.results) ? task.results : [];
     const sentRows = [];
     let blockedCount = 0;
@@ -192,6 +206,72 @@ function createTouchReportService(options = {}) {
         });
       }
     }
+    return { sentRows, blockedCount, deletedCount, lastActivityMs };
+  }
+
+  async function scanReceiptsBatch(targets) {
+    const minByWxid = new Map();
+    let minSentSec = Infinity;
+    for (const target of targets) {
+      if (target.accountMismatch) continue;
+      for (const item of target.sentRows) {
+        if (!item.wxid || !Number.isFinite(item.sentAtMs)) continue;
+        const sec = Math.floor(item.sentAtMs / 1000);
+        if (sec < minSentSec) minSentSec = sec;
+        const prev = minByWxid.get(item.wxid);
+        if (prev === undefined || sec < prev) minByWxid.set(item.wxid, sec);
+      }
+    }
+    const requests = [...minByWxid.entries()].map(([wxid, sinceSec]) => ({ wxid, sinceSec }));
+    if (scanReceiptsAsync) {
+      try {
+        return await scanReceiptsAsync({
+          minSentSec: Number.isFinite(minSentSec) ? minSentSec : null,
+          requests
+        });
+      } catch {
+        return { dbAvailable: true, sessionsOk: false, messagesByWxid: {} };
+      }
+    }
+    const receipts = getReceipts?.();
+    if (!receipts?.available?.()) {
+      return { dbAvailable: false, sessionsOk: false, messagesByWxid: {} };
+    }
+    if (!requests.length || !Number.isFinite(minSentSec)) {
+      return { dbAvailable: true, sessionsOk: true, messagesByWxid: {} };
+    }
+    const sessions = receipts.recentSessions?.(minSentSec);
+    if (!Array.isArray(sessions)) {
+      return { dbAvailable: true, sessionsOk: false, messagesByWxid: {} };
+    }
+    const sessionByUser = new Map();
+    for (const session of sessions) {
+      if (session?.username) sessionByUser.set(String(session.username), Number(session.lastTimestamp || 0));
+    }
+    const activeRequests = [];
+    for (const req of requests) {
+      const lastTs = sessionByUser.get(req.wxid);
+      if (lastTs === undefined || lastTs < req.sinceSec) continue;
+      activeRequests.push({ username: req.wxid, sinceSeconds: req.sinceSec });
+    }
+    if (!activeRequests.length) {
+      return { dbAvailable: true, sessionsOk: true, messagesByWxid: {} };
+    }
+    const messagesByWxid = loadMessagesBatch(receipts, activeRequests);
+    if (!messagesByWxid || typeof messagesByWxid !== "object") {
+      return { dbAvailable: true, sessionsOk: false, messagesByWxid: {} };
+    }
+    return { dbAvailable: true, sessionsOk: true, messagesByWxid };
+  }
+
+  async function computeTaskReport(entry, sentTimesByWxid, { refreshDb = true, runAi = false, windowDays = DEFAULT_WINDOW_DAYS, batchScan = null } = {}) {
+    const { record, task } = entry;
+    const currentAccount = String(getAccount() || "");
+    const accountMismatch = Boolean(record?.accountName && currentAccount && record.accountName !== currentAccount);
+    const windowMs = Math.max(1, Number(windowDays) || DEFAULT_WINDOW_DAYS) * 86_400_000;
+    const cached = readCache(record.id);
+
+    const { sentRows, blockedCount, deletedCount, lastActivityMs } = entry.collected || collectTimedRows(task);
 
     const excludedContacts = Array.isArray(task?.excluded_contacts) ? task.excluded_contacts : [];
     const earlierBlockedCount = excludedContacts.filter((item) => item?.reason_code === "recipient_blocked_before").length;
@@ -229,51 +309,46 @@ function createTouchReportService(options = {}) {
       health
     };
 
-    const receipts = sharedReceipts !== undefined ? sharedReceipts : getReceipts?.();
-    let dbAvailable = Boolean(receipts?.available?.()) && !accountMismatch;
+    let dbAvailable = !accountMismatch;
     let dbNotice = "";
     if (accountMismatch) {
       dbNotice = "当前微信账号与该任务账号不一致，切换回原账号后可查看反馈与询盘。";
-    } else if (!dbAvailable) {
-      dbNotice = "请保持当前微信登录并完成联系人同步，即可自动统计反馈、询盘与响应时效。";
+    } else if (batchScan) {
+      dbAvailable = Boolean(batchScan.dbAvailable);
+      if (!dbAvailable) {
+        dbNotice = "请保持当前微信登录并完成联系人同步，即可自动统计反馈、询盘与响应时效。";
+      } else if (!batchScan.sessionsOk) {
+        dbAvailable = false;
+        dbNotice = "微信聊天数据库暂时不可读，请确认微信处于登录状态后点击刷新。";
+      }
+    } else if (!scanReceiptsAsync) {
+      const receipts = getReceipts?.();
+      dbAvailable = Boolean(receipts?.available?.());
+      if (!dbAvailable) {
+        dbNotice = "请保持当前微信登录并完成联系人同步，即可自动统计反馈、询盘与响应时效。";
+      }
     }
 
     const cachedByContact = cached?.byContact && typeof cached.byContact === "object" ? cached.byContact : {};
     let replyRecords = null;
 
-    if (dbAvailable && refreshDb) {
+    if (dbAvailable && refreshDb && batchScan?.sessionsOk) {
       const validTimedRows = sentRows.filter((item) => item.wxid && Number.isFinite(item.sentAtMs));
-      if (validTimedRows.length > 0) {
-        let minSentSec = Infinity;
-        for (const item of validTimedRows) {
-          const sec = Math.floor(item.sentAtMs / 1000);
-          if (sec < minSentSec) minSentSec = sec;
-        }
-        const sessions = receipts.recentSessions?.(minSentSec);
-        if (!Array.isArray(sessions)) {
-          dbAvailable = false;
-          dbNotice = "微信聊天数据库暂时不可读，请确认微信处于登录状态后点击刷新。";
-        } else {
-          const sessionByUser = new Map();
-          for (const session of sessions) {
-            if (session?.username) sessionByUser.set(String(session.username), session);
-          }
-          replyRecords = [];
-          for (const item of validTimedRows) {
-            const sentSec = Math.floor(item.sentAtMs / 1000);
-            const session = sessionByUser.get(item.wxid);
-            if (!session || Number(session.lastTimestamp) < sentSec) continue;
-            const nextSentMs = nextTouchAfter(sentTimesByWxid, item.wxid, item.sentAtMs);
-            const windowEndMs = nextSentMs ? Math.min(item.sentAtMs + windowMs, nextSentMs) : item.sentAtMs + windowMs;
-            const windowEndSec = Math.ceil(windowEndMs / 1000);
-            const messages = receipts.messagesWith?.(item.wxid, sentSec);
-            if (!Array.isArray(messages) || !messages.length) continue;
-            const incoming = messages.filter((msg) => msg
-              && msg.sender === item.wxid
-              && Number(msg.createTime) >= sentSec
-              && Number(msg.createTime) < windowEndSec
-              && Number(msg.localType) !== 10000);
-            if (!incoming.length) continue;
+      const messagesByWxid = batchScan.messagesByWxid || {};
+      replyRecords = [];
+      for (const item of validTimedRows) {
+        const sentSec = Math.floor(item.sentAtMs / 1000);
+        const messages = messagesByWxid[item.wxid];
+        if (!Array.isArray(messages) || !messages.length) continue;
+        const nextSentMs = nextTouchAfter(sentTimesByWxid, item.wxid, item.sentAtMs);
+        const windowEndMs = nextSentMs ? Math.min(item.sentAtMs + windowMs, nextSentMs) : item.sentAtMs + windowMs;
+        const windowEndSec = Math.ceil(windowEndMs / 1000);
+        const incoming = messages.filter((msg) => msg
+          && msg.sender === item.wxid
+          && Number(msg.createTime) >= sentSec
+          && Number(msg.createTime) < windowEndSec
+          && Number(msg.localType) !== 10000);
+        if (!incoming.length) continue;
             const firstReplyAtMs = Number(incoming[0].createTime) * 1000;
             const lastReplyAtMs = Number(incoming.at(-1).createTime) * 1000;
             const latencyMs = Math.max(0, firstReplyAtMs - item.sentAtMs);
@@ -318,10 +393,6 @@ function createTouchReportService(options = {}) {
               summary: triage.summary,
               classifiedBy: triage.classifiedBy
             });
-          }
-        }
-      } else {
-        replyRecords = [];
       }
     }
 
@@ -491,16 +562,22 @@ function createTouchReportService(options = {}) {
     };
   }
 
-  async function getReport({ taskId = "", refreshDb = true, runAi = false, windowDays = DEFAULT_WINDOW_DAYS } = {}) {
+  async function runGetReport({ taskId = "", refreshDb = true, runAi = false, windowDays = DEFAULT_WINDOW_DAYS } = {}) {
     const account = String(getAccount() || "");
     const loadedTasks = loadTouchTasksForAccount(account);
     const sentTimesByWxid = buildNextTouchIndex(loadedTasks);
-    const sharedReceipts = getReceipts?.();
 
     if (taskId) {
       const target = loadedTasks.find((entry) => entry.record.id === taskId);
       if (!target) return { ok: false, error: "未找到对应的触达任务。" };
-      const report = await computeTaskReport(target, sentTimesByWxid, { refreshDb, runAi, windowDays, sharedReceipts });
+      const collected = collectTimedRows(target.task);
+      const accountMismatch = Boolean(target.record?.accountName && account && target.record.accountName !== account);
+      const batchScan = refreshDb ? await scanReceiptsBatch([{ ...collected, accountMismatch }]) : null;
+      const report = await computeTaskReport(
+        { ...target, collected },
+        sentTimesByWxid,
+        { refreshDb, runAi, windowDays, batchScan }
+      );
       return {
         ok: true,
         taskId,
@@ -518,6 +595,13 @@ function createTouchReportService(options = {}) {
       };
     }
 
+    const enriched = loadedTasks.map((entry) => {
+      const collected = collectTimedRows(entry.task);
+      const accountMismatch = Boolean(entry.record?.accountName && account && entry.record.accountName !== account);
+      return { ...entry, collected, accountMismatch };
+    });
+    const batchScan = refreshDb ? await scanReceiptsBatch(enriched) : null;
+
     const tasks = {};
     const overview = {
       sent: 0,
@@ -531,8 +615,8 @@ function createTouchReportService(options = {}) {
       hasFeedbackData: false
     };
 
-    for (const entry of loadedTasks) {
-      const report = await computeTaskReport(entry, sentTimesByWxid, { refreshDb, runAi, windowDays, sharedReceipts });
+    for (const entry of enriched) {
+      const report = await computeTaskReport(entry, sentTimesByWxid, { refreshDb, runAi, windowDays, batchScan });
       tasks[entry.record.id] = summarizeReport(report);
       overview.sent += report.sentCount;
       overview.blocked += report.unreachable.blockedCount;
@@ -548,10 +632,22 @@ function createTouchReportService(options = {}) {
         overview.dbNotice ||= report.dbNotice;
       }
     }
-    if (!loadedTasks.length) {
-      overview.dbAvailable = Boolean(sharedReceipts?.available?.());
+    if (!enriched.length) {
+      if (batchScan) overview.dbAvailable = Boolean(batchScan.dbAvailable);
+      else if (!scanReceiptsAsync) overview.dbAvailable = Boolean(getReceipts?.()?.available?.());
     }
     return { ok: true, overview, tasks };
+  }
+
+  function getReport({ taskId = "", refreshDb = true, runAi = false, windowDays = DEFAULT_WINDOW_DAYS } = {}) {
+    const key = `${String(taskId || "")}|${Boolean(refreshDb)}|${Boolean(runAi)}|${Math.max(1, Number(windowDays) || DEFAULT_WINDOW_DAYS)}`;
+    const existing = inFlight.get(key);
+    if (existing) return existing;
+    const promise = runGetReport({ taskId, refreshDb, runAi, windowDays }).finally(() => {
+      inFlight.delete(key);
+    });
+    inFlight.set(key, promise);
+    return promise;
   }
 
   return { getReport };

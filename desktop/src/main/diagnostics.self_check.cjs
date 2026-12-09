@@ -353,7 +353,8 @@ try {
     keywordAcquisitionRegistration: undefined, socialAccountsRegistration: undefined, socialPublishRegistration: undefined, socialAcquisitionRegistration: undefined, geoWorkbenchRegistration: undefined, socialNurtureRegistration: undefined, phoneMatrixRegistration: undefined, businessWorkbenchRegistration: undefined, digitalHumanRegistration: undefined,
     productVideoRegistration: undefined, productDetailController: undefined,
     contentEngineController: undefined, momentsPublishController: undefined,
-    providerGatewayClient: undefined, productDetailIpcRegistration: undefined,
+    providerGatewayClient: undefined, eventLoopWatchdog: undefined, wechatDbWorker: undefined,
+    productDetailIpcRegistration: undefined,
     productDetailDownloadRegistration: undefined, contentEngineIpcRegistration: undefined,
     momentsCampaignController: undefined, setTimeout: () => undefined
   });

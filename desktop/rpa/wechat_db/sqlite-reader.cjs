@@ -47,13 +47,19 @@ function decodeRecord(payload) {
   return values;
 }
 
-function openDatabase(buffer) {
-  if (buffer.subarray(0, 16).toString("binary") !== "SQLite format 3\0") throw new Error("not a SQLite database");
-  let pageSize = buffer.readUInt16BE(16);
+function openDatabase(source) {
+  const isBuffer = Buffer.isBuffer(source);
+  const firstChunk = isBuffer ? source.subarray(0, 100) : source?.getPage?.(1);
+  if (!firstChunk || firstChunk.length < 100 || firstChunk.subarray(0, 16).toString("binary") !== "SQLite format 3\0") {
+    throw new Error("not a SQLite database");
+  }
+  let pageSize = firstChunk.readUInt16BE(16);
   if (pageSize === 1) pageSize = 65536;
-  const reserved = buffer[20];
+  const reserved = firstChunk[20];
   const usable = pageSize - reserved;
-  const page = (number) => buffer.subarray((number - 1) * pageSize, number * pageSize);
+  const page = isBuffer
+    ? (number) => source.subarray((number - 1) * pageSize, number * pageSize)
+    : (number) => (number === 1 && firstChunk.length >= pageSize ? firstChunk : source.getPage(number));
 
   function payloadOf(pageBuffer, cellOffset, payloadSize, headerLength) {
     const maxLocal = usable - 35;
@@ -131,6 +137,9 @@ function openDatabase(buffer) {
         names.forEach((name, index) => { row[name] = values[index] === undefined || values[index] === null ? (index === 0 ? rowid : null) : values[index]; });
         yield row;
       }
+    },
+    close: () => {
+      if (!isBuffer && typeof source?.close === "function") source.close();
     }
   };
 }

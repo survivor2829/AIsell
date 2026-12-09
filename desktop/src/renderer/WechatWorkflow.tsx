@@ -478,9 +478,11 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
   // How many blocked/deleted contacts wait to be cleared: an entry on the touch page even after their tasks are deleted.
   const [cleanupPending, setCleanupPending] = useState(0);
   const editorAnchor = useRef<HTMLDivElement>(null);
+  const lastBackgroundReportRefreshAt = useRef(0);
   const { state, loading, busy, error, run } = workflow;
   const api = window.xiaoxiWorkflow;
   const touchSignature = state.tasks.filter((task) => task.type === "touch").map((task) => `${task.id}:${task.status}:${task.progress?.done || 0}`).join("|");
+  const touchReportStructureKey = state.tasks.filter((task) => task.type === "touch").map((task) => `${task.id}:${task.status}`).join("|");
   useEffect(() => {
     if (mode !== "touch" || cleanupOpen) return;
     void api?.unreachableList?.().then((list) => setCleanupPending(cleanupCount(list))).catch(() => undefined);
@@ -488,7 +490,17 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
   useEffect(() => {
     if (mode !== "touch" || !api?.getTouchReport) return;
     let disposed = false;
+    void api.getTouchReport("", false).then((res) => {
+      if (disposed || !res?.ok) return;
+      if (res.overview) setReportOverview(res.overview);
+      if (res.tasks) setReportSummaries(res.tasks);
+    }).catch(() => undefined);
+    const elapsed = Date.now() - lastBackgroundReportRefreshAt.current;
+    if (elapsed < 60_000) {
+      return () => { disposed = true; };
+    }
     const timer = window.setTimeout(() => {
+      lastBackgroundReportRefreshAt.current = Date.now();
       void api.getTouchReport?.("", true).then((res) => {
         if (disposed || !res?.ok) return;
         if (res.overview) setReportOverview(res.overview);
@@ -496,7 +508,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
       }).catch(() => undefined);
     }, 300);
     return () => { disposed = true; window.clearTimeout(timer); };
-  }, [api, mode, touchSignature]);
+  }, [api, mode, touchReportStructureKey]);
   const loadTaskReport = useCallback(async (taskId: string, refreshDb = true) => {
     if (!api?.getTouchReport || !taskId) return;
     setReportLoadingId(taskId);
