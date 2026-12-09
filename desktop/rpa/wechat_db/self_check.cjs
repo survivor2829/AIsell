@@ -6,7 +6,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { createWechatDb, decryptDatabase, loadMasterKey } = require("./wechat-db.cjs");
+const { createWechatDb, decryptDatabase, openLazyDatabase, loadMasterKey } = require("./wechat-db.cjs");
 const { openDatabase } = require("./sqlite-reader.cjs");
 
 const PAGE = 4096, RESERVE = 80, USABLE = PAGE - RESERVE;
@@ -199,6 +199,17 @@ try {
   assert.equal(db.confirmSent(friend, 2500, { kind: "image" }), false);
   assert.equal(db.confirmSent(friend, 2100, { text: "压缩过的回复：好的，明天发货" }), true);
   assert.deepEqual(db.messagesWith("wxid_nobody"), []);
+  const batch = db.messagesForUsers([
+    { username: friend, sinceSeconds: 2100 },
+    { username: "wxid_nobody", sinceSeconds: 0 }
+  ]);
+  assert.deepEqual(batch[friend].map((row) => row.createTime), [2200, 3000]);
+  assert.deepEqual(batch["wxid_nobody"], []);
+
+  // Lazy reader opens and closes file handles deterministically without corrupting Windows unlink.
+  const lazyDb = openLazyDatabase(messageDb, masterHex);
+  assert.equal([...lazyDb.rows(messageTable)].length, 4);
+  lazyDb.close();
 
   // A damaged copy (WeChat mid-write) answers "unknown" instead of throwing into the workflow.
   fs.writeFileSync(`${messageDb}-wal`, wal(101, 7, [{ pageNumber: 2, commit: pageCount, salts: [101, 7], page: encryptPage(Buffer.alloc(PAGE, 0x0d), 2) }]));

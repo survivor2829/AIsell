@@ -98,6 +98,23 @@ function leadRank(category) {
   return category === "inquiry" ? 0 : category === "negative" ? 1 : 2;
 }
 
+function loadMessagesBatch(receipts, requests) {
+  if (!requests.length) return {};
+  if (typeof receipts?.messagesForUsers === "function") {
+    return receipts.messagesForUsers(requests);
+  }
+  const legacyReader = typeof receipts?.["messagesWith"] === "function" ? receipts["messagesWith"] : null;
+  if (!legacyReader) return null;
+  /** @type {Record<string, any[]>} */
+  const out = {};
+  for (const req of requests) {
+    const rows = legacyReader.call(receipts, req.username, req.sinceSeconds);
+    if (!Array.isArray(rows)) return null;
+    out[req.username] = rows;
+  }
+  return out;
+}
+
 function createModuleReportsService(options = {}) {
   const activeTouchDir = String(options.activeTouchDir || "");
   const autoReplyDir = String(options.autoReplyDir || "");
@@ -106,6 +123,8 @@ function createModuleReportsService(options = {}) {
   const getTasks = typeof options.getTasks === "function" ? options.getTasks : () => [];
   const readWorkflowTask = typeof options.readWorkflowTask === "function" ? options.readWorkflowTask : () => null;
   const getReceipts = typeof options.getReceipts === "function" ? options.getReceipts : () => null;
+  const scanAutoReplyAsync = typeof options.scanAutoReplyAsync === "function" ? options.scanAutoReplyAsync : null;
+  const scanMomentsAsync = typeof options.scanMomentsAsync === "function" ? options.scanMomentsAsync : null;
   const now = typeof options.now === "function" ? options.now : () => new Date();
 
   function collectTouchSentTimesSec(currentAccount, sinceMs) {
@@ -128,7 +147,7 @@ function createModuleReportsService(options = {}) {
     return map;
   }
 
-  function getAutoReplyReport({ days = DEFAULT_WINDOW_DAYS } = {}) {
+  function prepareAutoReplyInput({ days = DEFAULT_WINDOW_DAYS } = {}) {
     const windowDays = clampDays(days);
     const nowDate = now();
     const nowMs = nowDate.getTime();
@@ -252,15 +271,51 @@ function createModuleReportsService(options = {}) {
       handoffReasons
     };
 
-    const receipts = getReceipts();
-    let dbAvailable = Boolean(receipts?.available?.());
-    let dbNotice = dbAvailable ? "" : "请保持当前微信登录并完成联系人同步，即可统计真实响应时效、客户追问与人工接管情况。";
+    const wxidSet = new Set(servedSendTimesByWxid.keys());
+    for (const heldId of heldIds) {
+      const wxid = byId.get(heldId)?.wxid || "";
+      if (isRealWxid(wxid)) wxidSet.add(wxid);
+    }
 
-    if (!dbAvailable) {
+    return {
+      base,
+      sinceSec,
+      servedSendTimesByWxid,
+      contactIdByWxid,
+      heldIds,
+      byId,
+      processed,
+      neededWxids: [...wxidSet]
+    };
+  }
+
+  function scanAutoReplySync(sinceSec, neededWxids) {
+    const receipts = getReceipts();
+    if (!Boolean(receipts?.available?.())) {
+      return { dbAvailable: false, sessions: null, messagesByWxid: {} };
+    }
+    const sessions = receipts.recentSessions?.(sinceSec);
+    if (!Array.isArray(sessions)) {
+      return { dbAvailable: true, sessions: null, messagesByWxid: {} };
+    }
+    const activeSet = new Set();
+    for (const s of sessions) {
+      if (s?.username) activeSet.add(String(s.username));
+    }
+    const requests = neededWxids
+      .filter((wxid) => activeSet.has(wxid))
+      .map((wxid) => ({ username: wxid, sinceSeconds: sinceSec }));
+    const messagesByWxid = (requests.length ? loadMessagesBatch(receipts, requests) : {}) || {};
+    return { dbAvailable: true, sessions, messagesByWxid };
+  }
+
+  function finalizeAutoReplyReport(prepared, scan) {
+    const { base, sinceSec, servedSendTimesByWxid, contactIdByWxid, heldIds, byId, processed } = prepared;
+    if (!scan?.dbAvailable) {
       return {
         ...base,
         dbAvailable: false,
-        dbNotice,
+        dbNotice: "请保持当前微信登录并完成联系人同步，即可统计真实响应时效、客户追问与人工接管情况。",
         responseLatencyMedianSec: null,
         responseLatencyBuckets: null,
         engagedContacts: null,
@@ -273,7 +328,7 @@ function createModuleReportsService(options = {}) {
       };
     }
 
-    const sessions = receipts.recentSessions?.(sinceSec);
+    const sessions = scan.sessions;
     if (!Array.isArray(sessions)) {
       return {
         ...base,
@@ -296,14 +351,8 @@ function createModuleReportsService(options = {}) {
       if (s?.username) sessionByUser.set(String(s.username), s);
     }
 
-    const messagesCache = new Map();
-    const loadMessages = (wxid) => {
-      if (!messagesCache.has(wxid)) {
-        const msgs = receipts.messagesWith?.(wxid, sinceSec);
-        messagesCache.set(wxid, Array.isArray(msgs) ? msgs : []);
-      }
-      return messagesCache.get(wxid);
-    };
+    const messagesByWxid = scan.messagesByWxid || {};
+    const loadMessages = (wxid) => (Array.isArray(messagesByWxid[wxid]) ? messagesByWxid[wxid] : []);
 
     const latenciesSec = [];
     const buckets = { under1m: 0, under5m: 0, under30m: 0, over30m: 0 };
@@ -400,7 +449,20 @@ function createModuleReportsService(options = {}) {
     };
   }
 
-  function getMomentsReport({ days = DEFAULT_WINDOW_DAYS } = {}) {
+  function getAutoReplyReport(opts = {}) {
+    const prepared = prepareAutoReplyInput(opts);
+    return finalizeAutoReplyReport(prepared, scanAutoReplySync(prepared.sinceSec, prepared.neededWxids));
+  }
+
+  async function getAutoReplyReportAsync(opts = {}) {
+    const prepared = prepareAutoReplyInput(opts);
+    const scan = scanAutoReplyAsync
+      ? await scanAutoReplyAsync({ sinceSec: prepared.sinceSec, wxids: prepared.neededWxids }).catch(() => ({ dbAvailable: true, sessions: null, messagesByWxid: {} }))
+      : scanAutoReplySync(prepared.sinceSec, prepared.neededWxids);
+    return finalizeAutoReplyReport(prepared, scan);
+  }
+
+  function prepareMomentsInput({ days = DEFAULT_WINDOW_DAYS } = {}) {
     const windowDays = clampDays(days);
     const nowDate = now();
     const nowMs = nowDate.getTime();
@@ -485,8 +547,50 @@ function createModuleReportsService(options = {}) {
       commentSkippedCount
     };
 
+    return { base, sinceMs, sinceSec, currentAccount };
+  }
+
+  function scanMomentsSync(sinceSec) {
     const receipts = getReceipts();
     if (!receipts?.available?.()) {
+      return { dbAvailable: false, snap: null, sessions: null, messagesByWxid: {} };
+    }
+    const snap = receipts.momentsSnapshot?.(sinceSec);
+    const sessions = receipts.recentSessions?.(sinceSec);
+    if (!snap || !Array.isArray(sessions)) {
+      return { dbAvailable: true, snap: null, sessions: null, messagesByWxid: {} };
+    }
+    const sessionByUser = new Map();
+    for (const s of sessions) {
+      if (s?.username) sessionByUser.set(String(s.username), s);
+    }
+    const minActionByWxid = new Map();
+    const recordTrigger = (wxid, actionSec) => {
+      if (!wxid || wxid === snap.selfUsername || !Number.isFinite(actionSec) || actionSec < sinceSec) return;
+      const prev = minActionByWxid.get(wxid);
+      if (prev === undefined || actionSec < prev) minActionByWxid.set(wxid, actionSec);
+    };
+    for (const post of Array.isArray(snap.ownPosts) ? snap.ownPosts : []) {
+      for (const like of post.likes || []) recordTrigger(like.username, Number(like.createTime || post.createTime));
+      for (const comment of post.comments || []) recordTrigger(comment.username, Number(comment.createTime || post.createTime));
+    }
+    for (const item of Array.isArray(snap.myInteractions) ? snap.myInteractions : []) {
+      recordTrigger(item.authorUsername, Number(item.firstInteractionAt));
+    }
+    const requests = [];
+    for (const [wxid, actionSec] of minActionByWxid.entries()) {
+      const session = sessionByUser.get(wxid);
+      if (session && Number(session.lastTimestamp) >= actionSec) {
+        requests.push({ username: wxid, sinceSeconds: actionSec });
+      }
+    }
+    const messagesByWxid = (requests.length ? loadMessagesBatch(receipts, requests) : {}) || {};
+    return { dbAvailable: true, snap, sessions, messagesByWxid };
+  }
+
+  function finalizeMomentsReport(prepared, scan) {
+    const { base, sinceMs, sinceSec, currentAccount } = prepared;
+    if (!scan?.dbAvailable) {
       return {
         ...base,
         dbAvailable: false,
@@ -508,8 +612,8 @@ function createModuleReportsService(options = {}) {
       };
     }
 
-    const snap = receipts.momentsSnapshot?.(sinceSec);
-    const sessions = receipts.recentSessions?.(sinceSec);
+    const snap = scan.snap;
+    const sessions = scan.sessions;
     if (!snap || !Array.isArray(sessions)) {
       return {
         ...base,
@@ -594,6 +698,7 @@ function createModuleReportsService(options = {}) {
       if (s?.username) sessionByUser.set(String(s.username), s);
     }
     const touchSentSecByWxid = collectTouchSentTimesSec(currentAccount, sinceMs);
+    const messagesByWxid = scan.messagesByWxid || {};
 
     let dmConversionsCount = 0;
     let dmInquiryCount = 0;
@@ -604,7 +709,7 @@ function createModuleReportsService(options = {}) {
     for (const [wxid, trigger] of triggerByWxid.entries()) {
       const session = sessionByUser.get(wxid);
       if (!session || Number(session.lastTimestamp) < trigger.actionSec) continue;
-      const msgs = receipts.messagesWith?.(wxid, trigger.actionSec);
+      const msgs = messagesByWxid[wxid];
       if (!Array.isArray(msgs) || !msgs.length) continue;
       const incoming = msgs.filter((m) => m.sender === wxid && Number(m.createTime) >= trigger.actionSec && Number(m.localType) !== 10000);
       if (!incoming.length) continue;
@@ -654,7 +759,20 @@ function createModuleReportsService(options = {}) {
     };
   }
 
-  return { getAutoReplyReport, getMomentsReport };
+  function getMomentsReport(opts = {}) {
+    const prepared = prepareMomentsInput(opts);
+    return finalizeMomentsReport(prepared, scanMomentsSync(prepared.sinceSec));
+  }
+
+  async function getMomentsReportAsync(opts = {}) {
+    const prepared = prepareMomentsInput(opts);
+    const scan = scanMomentsAsync
+      ? await scanMomentsAsync({ sinceSec: prepared.sinceSec }).catch(() => ({ dbAvailable: true, snap: null, sessions: null, messagesByWxid: {} }))
+      : scanMomentsSync(prepared.sinceSec);
+    return finalizeMomentsReport(prepared, scan);
+  }
+
+  return { getAutoReplyReport, getAutoReplyReportAsync, getMomentsReport, getMomentsReportAsync };
 }
 
 module.exports = { createModuleReportsService };
