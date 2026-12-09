@@ -6,11 +6,12 @@ const { verifyManifest, compareVersions } = require("../src/shared/cloud-contrac
 const { hashFile, supportsComponentBridge } = require("../src/shared/component-contract.cjs");
 const support = require("../release-upgrade-support.json");
 function assertUpgradePaths(target, full, sources = support.sources) {
-  if (!full || full.appId !== target.appId || full.channel !== target.channel
-      || (full.version !== target.version && !supportsComponentBridge(full, target))) {
+  const effectiveChannel = target.channel === "beta" && full?.channel === "test" ? "test" : target.channel;
+  if (!full || full.appId !== target.appId || full.channel !== effectiveChannel
+      || (full.version !== target.version && !supportsComponentBridge(full, { ...target, channel: effectiveChannel }))) {
     throw Error("release_full_fallback_missing: a verified compatible installer bridge or same-version installer is required");
   }
-  const supported = sources.filter(source => source.supported && source.channel === target.channel);
+  const supported = sources.filter(source => source.supported && source.channel === effectiveChannel);
   if (!supported.length) throw Error("release_supported_sources_missing");
   for (const source of supported) {
     if (source.appId !== target.appId || !source.protocols.includes(1) || compareVersions(full.version, source.version) <= 0) {
@@ -20,16 +21,23 @@ function assertUpgradePaths(target, full, sources = support.sources) {
   return supported.map(source => ({ from: source.version, to: full.version, protocol: 1, artifact: full.sha256,
     ...(full.version !== target.version ? { then: target.version, componentProtocol: 2 } : {}) }));
 }
-async function verifyUpgradePaths({ config, target, request, expectedPayload, expectedComponentBasePayload, verifyArtifact = true,
+async function verifyUpgradePaths({ config, fallbackConfig = null, target, request, expectedPayload, expectedComponentBasePayload, verifyArtifact = true,
   cacheDir = path.resolve(__dirname, "../.build/release-upgrade-validation") }) {
   const transport = request ? null : createTransport(config);
   const send = request || transport.request;
   let temporary;
   try {
-    const envelope = await send(`/v1/releases/${config.channel}/latest`, {
+    let activeConfig = config;
+    let envelope = await send(`/v1/releases/${config.channel}/latest`, {
       headers: { "X-Xiaoxi-Update-Protocol": "5", "X-Xiaoxi-Version": target.version }
     });
-    const full = verifyManifest(envelope, config);
+    if (envelope?.empty === true && fallbackConfig) {
+      activeConfig = fallbackConfig;
+      envelope = await send(`/v1/releases/${fallbackConfig.channel}/latest`, {
+        headers: { "X-Xiaoxi-Update-Protocol": "5", "X-Xiaoxi-Version": target.version }
+      });
+    }
+    const full = verifyManifest(envelope, activeConfig);
     const paths = assertUpgradePaths(target, full);
     if (expectedPayload && envelope.payload !== expectedPayload) throw Error("release_full_fallback_changed");
     if (expectedComponentBasePayload !== undefined && (envelope.componentBaseEnvelope?.payload || null) !== expectedComponentBasePayload) throw Error("release_full_fallback_changed");

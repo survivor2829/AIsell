@@ -58,9 +58,25 @@ function harness(controller, { request, retryAfterRollback } = {}) {
     assert.deepEqual(run.holds, [true, false], "business work is held until the gate opens");
   }
 
-  // 2. 有新版：准备好就立即安装，不放行（安装后程序会重启）
+  // 1b. 常规更新（normal 或未标 urgency）：查到新版后立即放行进入软件，后台静默下载，不打断客户打开软件。
+  for (const patch of [
+    { stage: "preparing", nextVersion: "1.4.16", nextUrgency: "normal" },
+    { stage: "downloading", nextVersion: "1.4.16" },
+    { stage: "ready", nextVersion: "1.4.16", nextUrgency: "normal" }
+  ]) {
+    const controller = fakeController([patch]);
+    let requested = 0;
+    const run = harness(controller, { request: async () => { requested += 1; return controller.status(); } });
+    const result = await run.gate.start();
+    assert.equal(result.phase, "open");
+    assert.deepEqual(run.opened, ["background_update"]);
+    assert.deepEqual(run.holds, [true, false], "routine updates release the business hold immediately");
+    assert.equal(requested, 0, "routine updates never block-install on launch");
+  }
+
+  // 2. 关键热修（critical）：准备好就立即安装，不放行（安装后程序会重启）
   {
-    const controller = fakeController([{ stage: "ready", nextVersion: "1.2.14" }]);
+    const controller = fakeController([{ stage: "ready", nextVersion: "1.2.14", nextUrgency: "critical" }]);
     let requested = 0;
     const run = harness(controller, { request: async () => { requested += 1; controller.notify({ updateRequested: true, stage: "waiting" }); return controller.status(); } });
     const pending = run.gate.start();
@@ -74,8 +90,8 @@ function harness(controller, { request, retryAfterRollback } = {}) {
 
   // 3. 下载失败两次后成功：重试间隔逐渐拉长，准备好就安装，不提前放行
   {
-    const failures = Array.from({ length: 2 }, () => ({ stage: "error", nextVersion: "1.2.14", error: "更新检查或下载失败，已保留下载进度，请稍后重试。" }));
-    const controller = fakeController([...failures, { stage: "ready", nextVersion: "1.2.14" }]);
+    const failures = Array.from({ length: 2 }, () => ({ stage: "error", nextVersion: "1.2.14", nextUrgency: "critical", error: "更新检查或下载失败，已保留下载进度，请稍后重试。" }));
+    const controller = fakeController([...failures, { stage: "ready", nextVersion: "1.2.14", nextUrgency: "critical" }]);
     let requested = 0;
     const run = harness(controller, { request: async () => { requested += 1; controller.notify({ updateRequested: true, stage: "waiting" }); return controller.status(); } });
     void run.gate.start();
@@ -87,8 +103,8 @@ function harness(controller, { request, retryAfterRollback } = {}) {
   // 3b. 下载连续失败三次（现场 2026-11-18：网速慢、连接被掐断，客户一直进不去）：先放客户进当前版本，
   //     更新在后台继续（间隔 2 分钟起、最长 10 分钟），下好就停，已下载的部分保留
   {
-    const failures = Array.from({ length: 5 }, () => ({ stage: "error", nextVersion: "1.2.14", error: "更新检查或下载失败，已保留下载进度，请稍后重试。", errorCode: "cloud_timeout" }));
-    const controller = fakeController([...failures, { stage: "ready", nextVersion: "1.2.14" }]);
+    const failures = Array.from({ length: 5 }, () => ({ stage: "error", nextVersion: "1.2.14", nextUrgency: "critical", error: "更新检查或下载失败，已保留下载进度，请稍后重试。", errorCode: "cloud_timeout" }));
+    const controller = fakeController([...failures, { stage: "ready", nextVersion: "1.2.14", nextUrgency: "critical" }]);
     const run = harness(controller);
     const result = await run.gate.start();
     assert.equal(result.phase, "open"); assert.deepEqual(run.opened, ["download_failing"]);
@@ -100,7 +116,7 @@ function harness(controller, { request, retryAfterRollback } = {}) {
   }
   // 3c. 签名不对这类重试修不好的失败：不当成「网络不稳」提前放行（review 2026-11-18）
   {
-    const bad = Array.from({ length: 4 }, () => ({ stage: "error", nextVersion: "1.2.14", error: "更新签名校验失败", errorCode: "cloud_signature_invalid" }));
+    const bad = Array.from({ length: 4 }, () => ({ stage: "error", nextVersion: "1.2.14", nextUrgency: "critical", error: "更新签名校验失败", errorCode: "cloud_signature_invalid" }));
     const controller = fakeController([...bad, { stage: "current" }]);
     const run = harness(controller);
     await run.gate.start();
@@ -108,19 +124,19 @@ function harness(controller, { request, retryAfterRollback } = {}) {
   }
   // 3d. 下载卡住不动（连接开着但没有数据）：每次算一次失败，三次后放行；中间下好过一次就重新计数
   {
-    const controller = fakeController([{ hang: true }, { hang: true }, { hang: true }, { stage: "ready", nextVersion: "1.2.14" }]);
+    const controller = fakeController([{ hang: true }, { hang: true }, { hang: true }, { stage: "ready", nextVersion: "1.2.14", nextUrgency: "critical" }]);
     const opened = [];
     let clock = 0;
     const gate = createLaunchGate({ controller, request: async () => controller.status(), setHold() {}, onOpen: reason => opened.push(reason),
       checkTimeoutMs: 0, stallMs: 50, stallPollMs: 5, now: () => (clock += 20), sleep: async () => {} });
-    controller.notify({ nextVersion: "1.2.14" });
+    controller.notify({ nextVersion: "1.2.14", nextUrgency: "critical" });
     const keepAlive = setInterval(() => {}, 1000); // the stall watch is unref’d, as in the app
     try { await gate.start(); } finally { clearInterval(keepAlive); }
     assert.deepEqual(opened, ["download_failing"], "a download that never moves lets the customer in");
   }
   // 4. 安装助手没能启动：回到重试，不放行
   {
-    const controller = fakeController([{ stage: "ready", nextVersion: "1.2.14" }, { stage: "ready", nextVersion: "1.2.14" }]);
+    const controller = fakeController([{ stage: "ready", nextVersion: "1.2.14", nextUrgency: "critical" }, { stage: "ready", nextVersion: "1.2.14", nextUrgency: "critical" }]);
     let requested = 0;
     const run = harness(controller, { request: async () => {
       requested += 1;
@@ -160,13 +176,13 @@ function harness(controller, { request, retryAfterRollback } = {}) {
     const offline = harness(fakeController([{ stage: "error", error: "更新检查或下载失败" }], failure), { retryAfterRollback: () => ++claims === 1 });
     await offline.gate.start();
     assert.deepEqual(offline.opened, ["offline"]); assert.equal(claims, 0, "no install, so the retry is not spent");
-    const controller = fakeController([{ stage: "ready", nextVersion: "1.3.0" }], failure);
+    const controller = fakeController([{ stage: "ready", nextVersion: "1.3.0", nextUrgency: "critical" }], failure);
     const run = harness(controller, { retryAfterRollback: () => ++claims === 1,
       request: async () => { installs += 1; controller.notify({ stage: "current" }); return controller.status(); } });
     void run.gate.start();
     await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(installs, 1, "after a rollback the update installs again by itself");
-    const again = harness(fakeController([{ stage: "ready", nextVersion: "1.3.0" }], failure), { retryAfterRollback: () => ++claims === 1,
+    const again = harness(fakeController([{ stage: "ready", nextVersion: "1.3.0", nextUrgency: "critical" }], failure), { retryAfterRollback: () => ++claims === 1,
       request: async () => { installs += 1; return {}; } });
     await again.gate.start();
     assert.deepEqual(again.opened, ["rolled_back"], "a second rollback in a row keeps the old version");
@@ -174,7 +190,7 @@ function harness(controller, { request, retryAfterRollback } = {}) {
   }
   // 下载好了、安装时备份空间不够：再检查只会回到 ready 再失败一次，直接放行并提示要清多少
   {
-    const controller = fakeController([{ stage: "ready", nextVersion: "1.3.0" }, { stage: "ready", nextVersion: "1.3.0" }]);
+    const controller = fakeController([{ stage: "ready", nextVersion: "1.3.0", nextUrgency: "critical" }, { stage: "ready", nextVersion: "1.3.0", nextUrgency: "critical" }]);
     let requested = 0;
     const run = harness(controller, { request: async () => {
       requested += 1;
@@ -185,9 +201,9 @@ function harness(controller, { request, retryAfterRollback } = {}) {
     assert.equal(requested, 1, "the install is not repeated");
     assert.deepEqual(run.opened, ["disk_full"]);
   }
-  // 已经知道有新版之后再断网（还没到三次）：不放行，继续重试
+  // 已经知道有新版（critical）之后再断网（还没到三次）：不放行，继续重试
   {
-    const controller = fakeController([{ stage: "error", nextVersion: "1.2.14", error: "x" }, { hang: true }]);
+    const controller = fakeController([{ stage: "error", nextVersion: "1.2.14", nextUrgency: "critical", error: "x" }, { hang: true }]);
     const run = harness(controller);
     void run.gate.start();
     await new Promise(resolve => setTimeout(resolve, 80));

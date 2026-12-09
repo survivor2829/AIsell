@@ -67,10 +67,22 @@ function main(argv) {
   if (!fs.existsSync(CONFIG)) fail("缺少 " + CONFIG + "，参考 build/release-sop.example.json 创建。");
   const { worktree, python, authorizationFile } = JSON.parse(fs.readFileSync(CONFIG, "utf8"));
   for (const target of [worktree, python]) if (!target || !fs.existsSync(target)) fail("配置里的路径不存在：" + target);
-  const buildOnly = argv.includes("--build-only"), publishOnly = argv.includes("--publish-only"), full = argv.includes("--full");
+  let buildOnly = false, publishOnly = false, full = false, critical = false, channel = "test";
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--build-only") buildOnly = true;
+    else if (arg === "--publish-only") publishOnly = true;
+    else if (arg === "--full") full = true;
+    else if (arg === "--critical") critical = true;
+    else if (arg === "--channel") {
+      channel = argv[++i] || "";
+      if (!["test", "beta"].includes(channel)) fail("--channel 只支持 test 或 beta。");
+    } else {
+      fail("不认识的参数：" + arg);
+    }
+  }
   if (buildOnly && publishOnly) fail("--build-only 和 --publish-only 只能选一个。");
-  const unknown = argv.filter(arg => !["--build-only", "--publish-only", "--full"].includes(arg));
-  if (unknown.length) fail("不认识的参数：" + unknown.join(" "));
+  if (full && channel !== "test") fail("完整安装包仅发布到 test 通道。");
   if (capture(["status", "--porcelain"], worktree)) fail("发布工作区有未提交内容，不从脏工作区发布：" + worktree);
   const desktop = path.join(worktree, "desktop"), env = releaseEnv(process.env, python);
   if (!publishOnly) {
@@ -84,7 +96,10 @@ function main(argv) {
   }
   if (!buildOnly) {
     if (authorizationFile !== undefined) env.XIAOXI_RELEASE_AUTHORIZATION_FILE = authorizationFile;
-    run("npm.cmd", ["run", "publish:internal", ...(full ? ["--", "--full", ...fullInstallerFiles(worktree)] : [])], { cwd: desktop, env });
+    const publishFlags = full
+      ? ["--", "--full", ...fullInstallerFiles(worktree)]
+      : ["--", ...(channel !== "test" ? ["--channel", channel] : []), ...(critical ? ["--critical"] : [])];
+    run("npm.cmd", ["run", "publish:internal", ...(publishFlags.length > 1 ? publishFlags : [])], { cwd: desktop, env });
   }
   console.log("[release:sop] 完成，提交 " + capture(["rev-parse", "--short", "HEAD"], worktree));
 }

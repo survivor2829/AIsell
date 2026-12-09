@@ -174,5 +174,37 @@ class ComponentsTest(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_beta_ring_uses_test_full_fallback_and_isolates_pointer(self):
+        from service import APP_IDS
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            incoming, test_releases, beta_releases, artifacts = (
+                root / "incoming", root / "releases/test", root / "releases/beta", root / "artifacts"
+            )
+            for folder in (incoming, test_releases, artifacts):
+                folder.mkdir(parents=True)
+            data = b"beta ring fixture"
+            digest = hashlib.sha256(data).hexdigest()
+            (incoming / (digest + ".zip")).write_bytes(data)
+            (artifacts / (digest + ".exe")).write_bytes(data)
+            base = {"version": "1.2.48", "fingerprint": "b" * 64}
+            full = {"schema": 1, "appId": APP_IDS["test"], "channel": "test", "platform": "win32", "arch": "x64",
+                    "version": "1.3.52", "sequence": 1, "sha256": digest, "size": len(data), "file": f"/artifacts/{digest}.exe",
+                    "componentBaseProtocol": 5}
+            wrap = lambda value: {"payload": json.dumps(value), "signature": "SSH-only-fixture"}
+            full_env = {**wrap(full), "componentBaseEnvelope": wrap({**full, "componentBase": {**base, "dataSchema": 2, "updateProtocol": 5}})}
+            (test_releases / "latest.json").write_text(json.dumps(full_env), encoding="utf-8")
+            beta_manifest = {
+                "schema": 2, "appId": APP_IDS["beta"], "channel": "beta", "platform": "win32", "arch": "x64",
+                "version": "1.4.16", "sequence": 2, "updateProtocol": 5, "base": base, "dataSchema": 2, "urgency": "normal",
+                "components": {name: {"name": name, "sha256": digest, "size": len(data), "file": f"/components/{digest}.zip"}
+                               for name in ("application", "content-engine", "product-detail", "video", "updater", "assets")}
+            }
+            candidate = incoming / "manifest.json"
+            candidate.write_text(json.dumps(wrap(beta_manifest)), encoding="utf-8")
+            self.assertEqual(promote(candidate, incoming, root), {"published": True, "version": "1.4.16", "channel": "beta"})
+            self.assertTrue((beta_releases / "latest-components.json").exists())
+            self.assertFalse((test_releases / "latest-components.json").exists(), "publishing to beta must never touch test channel")
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@ import "./cloud-maintenance.css";
 type CloudStage = "disabled" | "idle" | "checking" | "downloading" | "preparing" | "verifying" | "waiting" | "ready" | "current" | "error";
 export type CloudAnnouncement = { id?: string; sequence: number; version: string; notes: string; publishedAt: string; read: boolean };
 export type CloudStatus = {
-  enabled: boolean; stage: CloudStage; version: string; nextVersion: string; progress: number;
+  enabled: boolean; stage: CloudStage; version: string; channel?: string; nextVersion: string; nextUrgency?: "normal" | "critical" | ""; progress: number;
   error: string; uploadError: string; consent: boolean; queued: number; lastUpload: string; canInstall: boolean; updateRequested?: boolean; waitingReason?: string;
   announcements: CloudAnnouncement[]; unreadAnnouncements: number; lastAnnouncementsCheck: string;
   announcementError: string; announcementsChecking: boolean;

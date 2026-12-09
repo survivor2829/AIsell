@@ -96,7 +96,7 @@ export function LaunchUpdateGate({ children }: { children: ReactNode }) {
       <div className="launch-update-hero">
         <MascotHello moment="work" width={132} />
         <div>
-          <strong>{gate.phase === "retrying" ? "网络有点慢，我再试一次～" : "我去换身新本领，马上回来～"}</strong>
+          <strong>{gate.phase === "retrying" ? "网络有点慢，我再试一次～" : state.nextUrgency === "critical" ? "检测到关键修复更新，装好后马上进入～" : "我去换身新本领，马上回来～"}</strong>
           {highlight && <p>这次会带回来：{highlight}</p>}
         </div>
       </div>

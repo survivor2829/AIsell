@@ -19,10 +19,14 @@ function componentPreflightCommand(archives, remote) {
   // stderr so an interrupted preflight cannot masquerade as a successful plan.
   return `plan=$(sudo -n -u ai-maintenance python3 -c ${shellQuote(inspect)}) && required=$(printf '%s' "$plan" | python3 -c ${shellQuote(`import json,sys; print(${reserveBytes}+${uploadCopies}*json.load(sys.stdin)['uploadBytes'])`)}) && sudo -n python3 /opt/ai-maintenance/release_cleanup.py --apply --require-free-bytes "$required" >&2 && mkdir -m 755 ${remote} && printf '%s\\n' "$plan"`;
 }
-async function publishComponentRelease({ metadataFile, notesFile }) {
+async function publishComponentRelease({ metadataFile, notesFile, channel, urgency = "normal" }) {
   const metadata = JSON.parse(fs.readFileSync(metadataFile, "utf8"));
-  const config = cloudConfig({ developmentEdition: true });
-  const manifest = { ...metadata.manifest };
+  const targetChannel = channel || metadata.manifest?.channel || "test";
+  if (!["test", "beta"].includes(targetChannel)) throw Error(`Unsupported internal component channel: ${targetChannel}`);
+  const targetUrgency = urgency === "critical" ? "critical" : "normal";
+  const config = cloudConfig({ developmentEdition: true, channel: targetChannel });
+  const fallbackConfig = targetChannel === "beta" ? cloudConfig({ developmentEdition: true, channel: "test" }) : null;
+  const manifest = { ...metadata.manifest, channel: targetChannel, appId: config.appId, urgency: targetUrgency };
   manifest.notes = matchingReleaseNotes(manifest.version, notesFile ? fs.readFileSync(notesFile, "utf8") : manifest.notes);
   validateManifest(manifest, config);
   const git = args => spawnSync("git", args, { cwd: path.resolve(__dirname, "../.."), encoding: "utf8", windowsHide: true });
@@ -41,7 +45,7 @@ async function publishComponentRelease({ metadataFile, notesFile }) {
     archives.push({ ...component, path: archive });
   }
   // Verify the legacy entry point and the actual full artifact before signing/uploading.
-  const upgradePaths = await verifyUpgradePaths({ config, target: manifest });
+  const upgradePaths = await verifyUpgradePaths({ config, fallbackConfig, target: manifest });
   manifest.sequence = Date.now(); manifest.publishedAt = new Date().toISOString();
   const payload = JSON.stringify(manifest);
   const envelope = { payload, signature: crypto.sign(null, Buffer.from(payload), fs.readFileSync(path.join(os.homedir(), ".ssh", "ai-release-signing.pem"))).toString("base64") };
@@ -67,7 +71,7 @@ async function publishComponentRelease({ metadataFile, notesFile }) {
     if (plan.uploadBytes !== missing.reduce((sum, item) => sum + item.size, 0)) throw Error("component_preflight_invalid");
     run("scp.exe", [...flags, ...missing.map(archive => archive.path), document, `${host}:${remote}/`]);
     const uploads = ["latest-components.json", ...missing.map(c => `${c.sha256}.zip`)].map(name => `${remote}/${name}`).join(" ");
-    await verifyUpgradePaths({ config, target: manifest, expectedPayload: upgradePaths.payload,
+    await verifyUpgradePaths({ config, fallbackConfig, target: manifest, expectedPayload: upgradePaths.payload,
       expectedComponentBasePayload: upgradePaths.componentBasePayload, verifyArtifact: false });
     run("ssh.exe", [...flags, host, `sudo -n install -d -o ai-maintenance -g ai-maintenance -m 700 ${incoming} && sudo -n install -o ai-maintenance -g ai-maintenance -m 600 ${uploads} ${incoming}/ && sudo -n -u ai-maintenance python3 /opt/ai-maintenance/promote_components.py ${incoming}/latest-components.json ${incoming}`]);
     const readback = await verifyPublishedRelease({ config, envelope, schema: 2 });
@@ -80,9 +84,21 @@ async function publishComponentRelease({ metadataFile, notesFile }) {
     fs.unlinkSync(document); fs.rmdirSync(temporary);
   }
 }
+function parseComponentPublishArgs(argv) {
+  const positional = [];
+  let channel, urgency = "normal";
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--channel") { channel = argv[++i]; if (!channel) throw Error("--channel requires a channel name"); }
+    else if (arg === "--critical") urgency = "critical";
+    else if (arg.startsWith("--")) throw Error(`Unknown option: ${arg}`);
+    else positional.push(arg);
+  }
+  const [metadataFile, notesFile] = positional;
+  if (!metadataFile) throw Error("Usage: node scripts/publish-component-release.cjs <unsigned-component-release.json> [notes.txt] [--channel test|beta] [--critical]");
+  return { metadataFile, notesFile, channel, urgency };
+}
 if (require.main === module) {
-  const [metadataFile, notesFile] = process.argv.slice(2);
-  if (!metadataFile) throw Error("Usage: node scripts/publish-component-release.cjs <unsigned-component-release.json> [notes.txt]");
-  publishComponentRelease({ metadataFile, notesFile }).then(console.log).catch(e => { console.error(e.message); process.exitCode = 1; });
+  publishComponentRelease(parseComponentPublishArgs(process.argv.slice(2))).then(console.log).catch(e => { console.error(e.message); process.exitCode = 1; });
 }
 module.exports = { publishComponentRelease, componentPreflightCommand };
