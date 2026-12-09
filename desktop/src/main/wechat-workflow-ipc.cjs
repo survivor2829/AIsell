@@ -369,6 +369,12 @@ function registerWechatWorkflowIpc(options) {
   handle("touch-report-analyze", (payload) => options.touchReport
     ? options.touchReport.getReport({ taskId: String(payload?.taskId || ""), refreshDb: true, runAi: true })
     : { ok: false, error: "触达报告服务暂不可用。" }, true);
+  handle("auto-reply-report", (payload) => options.moduleReports
+    ? { ok: true, report: options.moduleReports.getAutoReplyReport({ days: payload?.days }) }
+    : { ok: false, error: "自动回复效果报告服务暂不可用。" });
+  handle("moments-report", (payload) => options.moduleReports
+    ? { ok: true, report: options.moduleReports.getMomentsReport({ days: payload?.days }) }
+    : { ok: false, error: "朋友圈效果报告服务暂不可用。" });
   handle("remove-unreachable", (payload) => {
     const result = cleanup().remove(payload?.entries);
     if (payload?.deleteInWechat !== true) return result;

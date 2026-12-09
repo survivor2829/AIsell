@@ -6,6 +6,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { momentsProgressLabel } from "./MomentsCampaignPanel";
 import { XiaoxiSprite, type SpriteActivity } from "./XiaoxiSprite";
 import { MomentsHero, TouchHero } from "./TouchHero";
+import { MomentsReportSection, type AutoReplyReportData, type MomentsReportData } from "./ModuleReportPanel";
+import { ModuleFailureBanner } from "./WechatModulePrimitives";
 import "./WechatWorkflow.css";
 
 export type WorkflowTaskType = "touch" | "publish" | "interact";
@@ -144,6 +146,8 @@ declare global {
       unreachableList?: () => Promise<UnreachableList>;
       getTouchReport?: (taskId?: string, refreshDb?: boolean) => Promise<{ ok: boolean; taskId?: string; report?: TouchReportData; overview?: TouchReportOverview; tasks?: Record<string, TouchReportData>; error?: string }>;
       analyzeTouchReport?: (taskId: string) => Promise<{ ok: boolean; taskId?: string; report?: TouchReportData; overview?: TouchReportOverview; error?: string }>;
+      getAutoReplyReport?: (days?: number) => Promise<{ ok: boolean; report?: AutoReplyReportData; error?: string }>;
+      getMomentsReport?: (days?: number) => Promise<{ ok: boolean; report?: MomentsReportData; error?: string }>;
       removeUnreachable?: (entries: { accountId: string; key: string }[], deleteInWechat?: boolean) => Promise<UnreachableList>;
       restoreUnreachable?: (entry: { accountId: string; key: string }) => Promise<UnreachableList>;
       stopUnreachableDelete?: () => Promise<UnreachableList>;
@@ -804,11 +808,13 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
       {!state.enabled && bulkRetryTasks.length > 0 && <button type="button" className="text-button" data-xiaoxi-workflow-start disabled={busy || planLocked} onClick={() => void retryAll()}>全部重新加入并继续（{bulkRetryTasks.length} 项 / {bulkRetryContacts} 人）</button>}
     </div>
 
-    {(error || state.error) && <div className="workflow-alert" role="alert">{error || state.error}</div>}
-    {state.classificationQuality?.status === "needs_review" && <div className="workflow-alert" role="alert">
-      当前构建的失败分级表待补全：本轮已暂停 {state.classificationQuality.unknownPauseCount} 次。未知码：{state.classificationQuality.unknownReasonCodes.join("、")}。请导出诊断信息交技术人员处理。
-    </div>}
-    {state.replyBackoff ? <div className="workflow-notice" role="status">{state.replyStatus}</div> : state.replyError && <div className="workflow-alert" role="alert">自动回复需处理：{state.replyError}</div>}
+    {(error || state.error) && <ModuleFailureBanner message={error || state.error} />}
+    {state.classificationQuality?.status === "needs_review" && (
+      <ModuleFailureBanner
+        message={`当前构建的失败分级表待补全：本轮已暂停 ${state.classificationQuality.unknownPauseCount} 次。未知码：${state.classificationQuality.unknownReasonCodes.join("、")}。请导出诊断信息交技术人员处理。`}
+      />
+    )}
+    {state.replyBackoff ? <div className="workflow-notice" role="status">{state.replyStatus}</div> : state.replyError && <ModuleFailureBanner message={`自动回复需处理：${state.replyError}`} />}
     {notice && <div className="workflow-notice" role="status"><Check size={16} />{notice}</div>}
     {savedPlannedTask && !state.enabled && <div className="workflow-ready-start" role="status">
       <div><strong>已安排：{savedPlannedTask.title || TASK_LABELS[savedPlannedTask.type]}</strong><p>{savedPlannedTask.type === "touch"
@@ -816,6 +822,8 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
         : `本项会执行 ${savedPlannedTask.progress.total} ${savedPlannedTask.type === "interact" ? "条互动" : "条发布"}。`} 启动后会按顺序处理当前可执行任务。</p></div>
       <button type="button" className="primary-button" data-xiaoxi-workflow-start onClick={() => api && void run(() => api.start())} disabled={busy}>启动已安排任务<Play size={16} /></button>
     </div>}
+
+    {mode === "moments" && <MomentsReportSection />}
 
     {mode === "home" && <div className="workflow-add-row">
       <span>添加任务</span>

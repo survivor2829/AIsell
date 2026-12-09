@@ -1096,6 +1096,15 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       getReceipts: () => require("../../rpa/wechat_db/wechat-db.cjs").receiptsForDataRoot(runtime.rootDir),
       classifyInquiries: (input) => deepSeekClient.classifyTouchInquiries(input)
     });
+    const moduleReportsService = require("./module-reports.cjs").createModuleReportsService({
+      activeTouchDir: runtime.activeTouchDir,
+      autoReplyDir: runtime.autoReplyDir,
+      momentsDir: runtime.momentsDir,
+      getAccount: getWorkflowAccount,
+      getTasks: () => workflowController?.status({ reconcile: false })?.tasks || [],
+      readWorkflowTask: (id) => touchTaskController.diagnosticSnapshot(id),
+      getReceipts: () => require("../../rpa/wechat_db/wechat-db.cjs").receiptsForDataRoot(runtime.rootDir)
+    });
     workflowController = registerWechatWorkflowIpc({
       ...runtime,
       logger,
@@ -1112,6 +1121,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       spritePlaceFile: path.join(runtime.rootDir, "sprite-place.json"),
       getAccount: getWorkflowAccount,
       touchReport: touchReportService,
+      moduleReports: moduleReportsService,
       // Deleting a friend in WeChat is a real WeChat write: shipped where the other real operations are.
       deleteWechatContact: internalRealSend ? require("../../rpa/active_touch/wechat_delete_contact.cjs").deleteWechatContact : undefined,
       readCleanupFriendState: internalRealSend ? (contact) =>

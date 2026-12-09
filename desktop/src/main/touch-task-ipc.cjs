@@ -7,7 +7,8 @@ const { runActiveTouch } = require("./active-touch-ipc.cjs");
 const { preloadFile, rendererDir = "dist" } = require("./edition.cjs");
 const { diagnostics } = require("./diagnostics.cjs");
 const { FLOATING_PROGRESS_WINDOW, floatingProgressPosition } = require("./floating-progress-window.cjs");
-const { createTouchWorkflow, restoreWechatChatSurface } = require("./touch-workflow.cjs");
+const { createLiveTouchWorkflow, restoreWechatChatSurface } = require("./touch-workflow.cjs");
+const { TOUCH_RECOVERY_CONSTANTS } = require("../shared/wechat-module-state.cjs");
 const { classifyWechatFailure } = require("../shared/wechat-failure-policy.cjs");
 const { createClassificationQualityLedger } = require("./classification-quality-ledger.cjs");
 const {
@@ -59,10 +60,12 @@ const taskPassportFailureSignatures = new Set();
 const taskPassportAttachments = new Map();
 const consumedBatchTokens = new Set();
 const DRAFT_GENERATION_CONCURRENCY = 3;
-const PRE_SEND_RECOVERY_ATTEMPTS = 1; // One retry, then skip and move on (user 2026-11-07).
-const PRE_SEND_RECOVERY_DELAYS_MS = [3_000];
-const ENVIRONMENT_RECOVERY_WAIT_MS = 30_000;
-const ENVIRONMENT_RECOVERY_MAX_MS = 10 * 60_000;
+const {
+  PRE_SEND_RECOVERY_ATTEMPTS,
+  PRE_SEND_RECOVERY_DELAYS_MS,
+  ENVIRONMENT_RECOVERY_WAIT_MS,
+  ENVIRONMENT_RECOVERY_MAX_MS
+} = TOUCH_RECOVERY_CONSTANTS;
 
 function consumeBatchAuthorization(payload = {}) {
   if (executionMode !== "real_send") return true;
@@ -1394,28 +1397,17 @@ function registerTouchTaskIpc({ getMainWindow, dataDir, coordinator, deepSeekCli
     return taskPayload();
   });
 
-  // The chat-title reader is up before a contact is searched (a no-op once running; when it
-  // cannot start the scripts keep Windows' own reading).
-  // A cold start waits at most 5 s; past that the reader keeps starting in the background and
-  // this contact uses Windows' reading.
-  const withTitleReader = (fn) => typeof fn === "function" ? async (...args) => {
-    try {
-      const ready = require("./line-ocr-service.cjs").lineOcrService()?.ensure();
-      if (ready) await Promise.race([ready, new Promise((resolve) => setTimeout(resolve, 5000).unref?.())]);
-    } catch { /* optional */ }
-    return fn(...args);
-  } : fn;
-  const workflow = createTouchWorkflow({
+  const workflow = createLiveTouchWorkflow({
     appVersion: currentBuildVersion,
     dataDir: activeTouchDir(),
     mediaStore: require("./touch-media.cjs").createTouchMediaStore({ dataDir: activeTouchDir(), nativeImage: require("electron").nativeImage }),
     coordinator: runtimeCoordinator,
     readContacts,
     client: deepSeekClient,
-    execute: withTitleReader(realSendExecutor && wechatEyes
-      ? (options) => realSendExecutor({ ...options, visionRescue: wechatEyes.searchRow, visionTitle: wechatEyes.chatTitle }) : realSendExecutor),
+    realSendExecutor,
+    wechatEyes,
     detectDeliveryNotice,
-    runStep: withTitleReader(runActiveTouch),
+    runStep: runActiveTouch,
     restoreChatSurface: restoreWechatChatSurface,
     passport: taskPassportStore
   });

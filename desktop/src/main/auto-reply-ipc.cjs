@@ -1,3 +1,5 @@
+const { AUTO_REPLY_TRANSITIONS, assertTransition, canMutateDeliveryState } = require("../shared/wechat-module-state.cjs");
+
 const crypto = require("node:crypto");
 const { diagnostics, normalizeReceiptDiagnostics } = require("./diagnostics.cjs");
 const { reportFeatureOutcome } = require("./feature-outcome.cjs");
@@ -1239,7 +1241,7 @@ function createAutoReplyController(options = {}) {
     starting = true;
     runEpoch += 1;
     const startEpoch = runEpoch;
-    state.status = "starting";
+    state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status || "stopped", "starting", "auto_reply");
     state.last_event = "starting";
     state.last_error = "";
     state.system_error = null;
@@ -1350,7 +1352,7 @@ function createAutoReplyController(options = {}) {
         save();
         return { ok: false, error: state.last_error, state: publicState() };
       }
-      state.status = "running";
+      state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status || "starting", "running", "auto_reply");
       state.last_event = recoveredHandoffWarning ? "handoff_manual_followup_required" : "started";
       state.last_error = recoveredHandoffWarning;
       setActivity(primeRetryNeeded ? "prime" : "listening", { detailCode: state.last_scan_reason || "started" });
@@ -1364,7 +1366,7 @@ function createAutoReplyController(options = {}) {
     } catch (error) {
       if (runEpoch === startEpoch && state.status === "starting") {
         clearTestContactScope();
-        state.status = "paused";
+        state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status, "paused", "auto_reply");
         state.last_event = "start_failed";
         state.last_error = String(error?.message || error || "自动回复启动失败");
         setActivity("error", { detailCode: state.last_scan_reason || "start_failed" });
@@ -1379,7 +1381,7 @@ function createAutoReplyController(options = {}) {
 
   function pauseWithError(event, error) {
     clearTestContactScope();
-    state.status = "paused";
+    state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status || "stopped", "paused", "auto_reply");
     state.last_event = event;
     state.last_error = String(error || "自动回复已暂停");
     setActivity("error", { detailCode: event });
@@ -1388,7 +1390,7 @@ function createAutoReplyController(options = {}) {
   function pauseForFailure(event, error) {
     if (!state.pending_handoff || !handoffConfirmationRequired) return pauseWithError(event, error);
     clearTestContactScope();
-    state.status = "paused";
+    state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status || "stopped", "paused", "auto_reply");
     state.last_event = "handoff_confirmation_required";
     const detail = normalizeText(error);
     const confirmation = handoffInterruptedMessage(state.pending_handoff);
@@ -1398,7 +1400,7 @@ function createAutoReplyController(options = {}) {
 
   function pauseForSystemError(error, { traceId = "", durationMs } = {}) {
     const failure = sanitizeSystemError(error);
-    state.status = "paused";
+    state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status || "stopped", "paused", "auto_reply");
     state.last_event = "system_error_paused";
     state.last_error = failure.message;
     state.system_error = failure;
@@ -1478,7 +1480,9 @@ function createAutoReplyController(options = {}) {
   // resume re-offers it from the driver queue and a restart restores it.
   function deferInterruptedReply(fingerprint, candidate) {
     retryGenerations.delete(fingerprint);
-    if (state.processed[fingerprint]) state.processed[fingerprint].status = "retryable";
+    if (state.processed[fingerprint] && canMutateDeliveryState(state.processed[fingerprint].status, "retryable")) {
+      state.processed[fingerprint].status = "retryable";
+    }
     requeueCandidate(candidate);
     save();
     return publicState();
@@ -2348,7 +2352,7 @@ function createAutoReplyController(options = {}) {
           recordReplyGuard(contact, candidate, fingerprint, incomingEvidence, staleSentAt, "sent_verified", turnEpoch);
           clearPendingObservation(candidate);
           if (workflowMode) {
-            state.status = "paused";
+            state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status || "running", "paused", "auto_reply");
             state.last_event = "workflow_paused";
             state.last_error = "";
             setActivity("paused", { deliveryStatus: "sent_verified", detailCode: "workflow_paused" });
@@ -2374,7 +2378,7 @@ function createAutoReplyController(options = {}) {
             ...sendReceipt
           });
           if (workflowMode) {
-            state.status = "paused";
+            state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status || "running", "paused", "auto_reply");
             state.last_event = "workflow_paused";
             state.last_error = "";
             setActivity("paused", { deliveryStatus: "outcome_unknown", detailCode: "workflow_paused" });
@@ -2779,7 +2783,7 @@ function createAutoReplyController(options = {}) {
         expertDocuments(expertStore);
         if (typeof send !== "function" || typeof runStep !== "function") throw new Error("当前版本未连接自动回复执行器");
         runEpoch += 1;
-        state.status = "running";
+        state.status = assertTransition(AUTO_REPLY_TRANSITIONS, state.status || "paused", "running", "auto_reply");
         state.last_event = "workflow_started";
         state.last_error = "";
         state.system_error = null;
