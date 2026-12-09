@@ -17,9 +17,22 @@ function completeSourceJobs(jobs) {
     step.name === "Product detail local E2E" && step.conclusion === "success"));
 }
 
+const TRANSIENT_GH_ERROR = /\b(EOF|TLS|timeout|timed out|connection reset|ECONNRESET|ETIMEDOUT|socket hang up|unexpected eof|502|503|504)\b/i;
+
+function runGh(execute, args, options, attempts = 6) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const result = execute("gh", args, options);
+    if (result?.status === 0) return result;
+    const errText = `${result?.stderr || ""}\n${result?.error?.message || ""}`;
+    if (attempt + 1 >= attempts || !TRANSIENT_GH_ERROR.test(errText)) return result;
+    if (execute === spawnSync) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500 * (attempt + 1));
+  }
+}
+
 function command(execute, tool, args) {
-  const result = execute(tool, args, { cwd: root, encoding: "utf8", windowsHide: true,
-    timeout: 30000, maxBuffer: 4 * 1024 * 1024 });
+  const options = { cwd: root, encoding: "utf8", windowsHide: true,
+    timeout: 30000, maxBuffer: 4 * 1024 * 1024 };
+  const result = tool === "gh" ? runGh(execute, args, options) : execute(tool, args, options);
   if (result.status !== 0) throw Error("CI proof query failed");
   return result.stdout.trim();
 }
@@ -93,4 +106,4 @@ if (require.main === module) {
     console.log(proof ? JSON.stringify(proof) : "No complete identical-tree PR evidence; running all required checks.");
   } else throw Error("Expected --write or --reuse");
 }
-module.exports = { completeSourceJobs, mergedSourceProof };
+module.exports = { completeSourceJobs, mergedSourceProof, runGh };

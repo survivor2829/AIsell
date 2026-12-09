@@ -168,6 +168,25 @@ async function main() {
     ({ data }) => { data["actions/runs/84"].head_repository.full_name = "foreign/repo"; }
   ]) assert.equal(verifiedCiRun({ execute: reusedFixture(mutate) }), null,
     "A changed tree/range, unproven checkout, incomplete run or expired/foreign evidence must fail closed");
+  {
+    let transient = true, transientCalls = 0, fatalCalls = 0;
+    const base = reusedFixture();
+    const flaked = verifiedCiRun({ execute: (cmd, args, opts) => {
+      if (cmd === "gh" && transient && args[0] === "run" && args[1] === "list") {
+        transient = false; transientCalls += 1;
+        return { status: 1, stderr: 'Get "https://api.github.com/repos/x/y/actions/runs": EOF' };
+      }
+      if (cmd === "gh") transientCalls += 1;
+      return base(cmd, args, opts);
+    } });
+    assert.equal(flaked?.sourceRunId, 84, "Transient gh TLS EOF is retried without dropping valid CI proof");
+    assert.ok(transientCalls >= 2);
+    assert.equal(verifiedCiRun({ execute: (cmd, args) => {
+      if (cmd === "gh") { fatalCalls += 1; return { status: 1, stderr: "permission denied" }; }
+      return base(cmd, args);
+    } }), null);
+    assert.equal(fatalCalls, 1, "Non-transient gh failure fails immediately without retrying");
+  }
 
   const { waitForCi } = require("./internal-release-pipeline.cjs");
   let polls = 0, clock = 0;
