@@ -30,10 +30,11 @@ function verifiedCiRun({ forceChecks = false, execute = spawnSync } = {}) {
       // skipped matrix is one literal-name job rather than five skipped jobs.
       const skippedGroups = groups.every(name => single(name)?.conclusion === "skipped")
         || single("source-${{ matrix.group }}")?.conclusion === "skipped" && groups.every(name => !run.jobs.some(job => job.name === name));
+      const serviceJobs = requiredCiJobs.filter(name => name.startsWith("service-"));
       if (candidate.event !== "push" || single("ci-source-proof")?.conclusion !== "success"
           || single("source-and-renderer")?.conclusion !== "success"
           || !single("ci-source-proof").steps?.some(step => step.name === "Verify unchanged merge tree and required CI" && step.conclusion === "success")
-          || !skippedGroups || single("service-and-content")?.conclusion !== "skipped") continue;
+          || !skippedGroups || !serviceJobs.every(name => single(name)?.conclusion === "skipped")) continue;
       const repositoryResult = execute("gh", ["repo", "view", "--json", "nameWithOwner"], options);
       if (repositoryResult.status !== 0) continue;
       const repository = JSON.parse(repositoryResult.stdout).nameWithOwner;

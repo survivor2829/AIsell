@@ -142,7 +142,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [core, moments-visual, reply-visual, rpa, runtime]
+        group: [core, core-touch, moments-visual, reply-visual, rpa, rpa-moments, runtime]
     if: ${{ always() && !inputs.install_acceptance && !inputs.protocol5_acceptance && needs.ci-source-proof.result != 'failure' && needs.ci-source-proof.result != 'cancelled' && needs.ci-source-proof.outputs.reuse != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -208,21 +208,78 @@ jobs:
   source-and-renderer:
     if: ${{ always() && !inputs.install_acceptance && !inputs.protocol5_acceptance }}
     needs: [ci-source-proof, source-checks]
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require all five source groups
-        shell: pwsh
+      - name: Require all source groups
+        shell: bash
         env:
           SOURCE_RESULT: ${{ needs.source-checks.result }}
           PROOF_RESULT: ${{ needs.ci-source-proof.result }}
           REUSED: ${{ needs.ci-source-proof.outputs.reuse }}
         run: |
-          if ($env:REUSED -eq 'true') {
-            if ($env:PROOF_RESULT -ne 'success' -or $env:SOURCE_RESULT -ne 'skipped') { throw 'Invalid source reuse chain' }
-          } elseif ($env:SOURCE_RESULT -ne 'success') {
-            throw 'A required source group failed, was skipped or cancelled'
-          }
+          if [ "$REUSED" = "true" ]; then
+            if [ "$PROOF_RESULT" != "success" ] || [ "$SOURCE_RESULT" != "skipped" ]; then
+              echo "Invalid source reuse chain" >&2
+              exit 1
+            fi
+          elif [ "$SOURCE_RESULT" != "success" ]; then
+            echo "A required source group failed, was skipped or cancelled" >&2
+            exit 1
+          fi
+
+  service-gateway-maintenance:
+    needs: [ci-source-proof]
+    if: ${{ always() && !inputs.install_acceptance && !inputs.protocol5_acceptance && needs.ci-source-proof.result != 'failure' && needs.ci-source-proof.result != 'cancelled' && needs.ci-source-proof.outputs.reuse != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Maintenance HTTP and feedback contracts
+        run: python desktop/scripts/run-python-tests.py --cwd server/maintenance --pattern 'test_*.py'
+      - name: Gateway sessions, video protocol, billing and prompt library
+        run: >-
+          python desktop/scripts/run-python-tests.py --cwd server/provider-gateway
+          test_service test_digital_human_routes test_narration_script_routes
+          test_bailian_video_routes test_billing test_prompt_library
+
+  service-content-engine:
+    needs: [ci-source-proof]
+    if: ${{ always() && !inputs.install_acceptance && !inputs.protocol5_acceptance && needs.ci-source-proof.result != 'failure' && needs.ci-source-proof.result != 'cancelled' && needs.ci-source-proof.outputs.reuse != 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: desktop/requirements-ci.txt
+      - name: Install Python service dependencies
+        run: python -m pip install -r desktop/requirements-ci.txt
+      - name: Content engine sidecar suites (parallel)
+        run: >-
+          python desktop/scripts/run-python-tests.py --cwd desktop/sidecars/content-engine
+          --start-dir tests --pattern 'test_narrated*.py'
+          tests.test_production_summary
+          tests.test_creative_workbench.CreativeWorkbenchTests.test_metadata_ready_defers_render_probe_until_first_comparison_read
+          tests.test_creative_workbench.CreativeWorkbenchTests.test_visual_comparison_preflight_is_local_exact_and_fail_closed
+          tests.test_video_presentation
+          tests.test_provider_usage
+          tests.test_provider_billing
+          tests.test_digital_human_audio_upload
+          tests.test_auto_mix_voice_resources
+          tests.test_builtin_music
 
   service-and-content:
     needs: [ci-source-proof]
@@ -241,9 +298,6 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: desktop/requirements-ci.txt
-      - name: Maintenance HTTP and feedback contracts
-        working-directory: server/maintenance
-        run: python -m unittest discover -s . -p 'test_*.py'
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
@@ -275,7 +329,16 @@ jobs:
           } finally {
             $jobs | Remove-Job -Force
           }
-      - name: Product detail planning, caption and billing boundaries
+      - name: Cache isolated E2E browser
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('desktop/requirements-ci.txt') }}
+      - name: Install isolated E2E browser
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: python -m playwright install chromium
+      - name: Product detail planning, paid recovery, and sidecar contracts (parallel)
         working-directory: desktop/sidecars/product-detail/app
         env:
           FLASK_ENV: development
@@ -284,15 +347,33 @@ jobs:
           REFINE_API_BASE_URL: https://api.test-refine.local/v1
           ARK_API_KEY: ark-test-fake
         run: |
-          $env:DATABASE_URL = "sqlite:///$($env:RUNNER_TEMP.Replace('\', '/'))/detail-tests.db"
-          python -m pytest ai_refine_v2/tests -q
-      - name: Install isolated E2E browser
-        run: python -m playwright install chromium
-      - name: Product detail paid recovery and sidecar contracts
-        working-directory: desktop/sidecars/product-detail/app
-        run: >-
-          python -m pytest -q tests/test_desktop_paid_ai_safety.py
-          tests/test_desktop_apimart_adapter.py tests/test_desktop_sidecar_contract.py
+          $appDir = (Get-Location).Path
+          $runnerTemp = $env:RUNNER_TEMP.Replace('\', '/')
+          $jobs = @(
+            Start-Job -ArgumentList $appDir, $runnerTemp -ScriptBlock {
+              param($dir, $tmp)
+              Set-Location -LiteralPath $dir
+              $env:DATABASE_URL = "sqlite:///$tmp/detail-tests.db"
+              python -m pytest ai_refine_v2/tests -q
+              if ($LASTEXITCODE -ne 0) { throw 'ai_refine_v2 pytest failed' }
+            }
+            Start-Job -ArgumentList $appDir, $runnerTemp -ScriptBlock {
+              param($dir, $tmp)
+              Set-Location -LiteralPath $dir
+              $env:DATABASE_URL = "sqlite:///$tmp/detail-sidecar-tests.db"
+              python -m pytest -q tests/test_desktop_paid_ai_safety.py tests/test_desktop_apimart_adapter.py tests/test_desktop_sidecar_contract.py
+              if ($LASTEXITCODE -ne 0) { throw 'sidecar contracts pytest failed' }
+            }
+          )
+          try {
+            $jobs | Wait-Job | Out-Null
+            foreach ($job in $jobs) {
+              Receive-Job -Job $job -ErrorAction Continue
+              if ($job.State -ne 'Completed') { throw "Product detail pytest job failed: $($job.Id)" }
+            }
+          } finally {
+            $jobs | Remove-Job -Force
+          }
       - name: Product detail local E2E
         working-directory: desktop
         run: |
@@ -300,43 +381,3 @@ jobs:
           $env:XIAOXI_PRODUCT_DETAIL_BROWSER_PATH = python -c "from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()"
           if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve E2E Chromium' }
           node scripts/product-detail-local-e2e.cjs --cleanup-on-success
-      - name: Gateway sessions, avatar isolation and script quota
-        working-directory: server/provider-gateway
-        run: python -m unittest test_service test_digital_human_routes test_narration_script_routes
-      - name: Official video gateway protocol
-        working-directory: server/provider-gateway
-        run: python -m unittest discover -s . -p 'test_bailian_video_routes.py'
-      - name: Customer compute credit
-        working-directory: server/provider-gateway
-        run: python -m unittest discover -s . -p 'test_billing.py'
-      - name: Confirmed production, task summaries and provider accounting
-        working-directory: desktop/sidecars/content-engine
-        run: >-
-          python -m unittest discover -s tests -p 'test_narrated*.py'
-      - name: Production summaries
-        working-directory: desktop/sidecars/content-engine
-        run: python -m unittest discover -s tests -p 'test_production_summary.py'
-      - name: Local editor startup and render guards
-        working-directory: desktop/sidecars/content-engine
-        run: >-
-          python -m unittest
-          tests.test_creative_workbench.CreativeWorkbenchTests.test_metadata_ready_defers_render_probe_until_first_comparison_read
-          tests.test_creative_workbench.CreativeWorkbenchTests.test_visual_comparison_preflight_is_local_exact_and_fail_closed
-      - name: Video captions and presentation
-        working-directory: desktop/sidecars/content-engine
-        run: python -m unittest discover -s tests -p 'test_video_presentation.py'
-      - name: Provider accounting
-        working-directory: desktop/sidecars/content-engine
-        run: python -m unittest discover -s tests -p 'test_provider_usage.py'
-      - name: Compute credit job tags
-        working-directory: desktop/sidecars/content-engine
-        run: python -m unittest discover -s tests -p 'test_provider_billing.py'
-      - name: Reuse frozen avatar audio
-        working-directory: desktop/sidecars/content-engine
-        run: python -m unittest discover -s tests -p 'test_digital_human_audio_upload.py'
-      - name: Voice approvals and saved previews
-        working-directory: desktop/sidecars/content-engine
-        run: python -m unittest discover -s tests -p 'test_auto_mix_voice_resources.py'
-      - name: Bundled music and deep Windows installation paths
-        working-directory: desktop/sidecars/content-engine
-        run: python -m unittest discover -s tests -p 'test_builtin_music.py'
