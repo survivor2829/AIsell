@@ -59,7 +59,6 @@ function validateManifest(m, config) {
       || typeof m.notes !== "string" || m.notes.length > 2000
       || !m.components || Object.keys(m.components).sort().join() !== [...componentsFor(m)].sort().join()) fail("component_manifest_invalid");
   if (m.publishedAt !== undefined && (typeof m.publishedAt !== "string" || !Number.isFinite(Date.parse(m.publishedAt)))) fail("component_manifest_invalid");
-  if (m.urgency !== undefined && !["normal", "critical"].includes(m.urgency)) fail("component_manifest_invalid");
   
   for (const name of componentsFor(m)) {
     const c = m.components[name];

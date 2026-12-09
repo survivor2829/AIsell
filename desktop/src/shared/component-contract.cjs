@@ -9,6 +9,9 @@ async function hashFile(file) {
 }
 function validateManifest(manifest, config) {
   launcher.validateManifest(manifest, config);
+  if (manifest.urgency !== undefined && !["normal", "critical"].includes(manifest.urgency)) {
+    throw Error("component_manifest_invalid");
+  }
   if (manifest.verification !== undefined) require("./component-verification.cjs").validatePolicy(manifest.verification);
   return manifest;
 }
