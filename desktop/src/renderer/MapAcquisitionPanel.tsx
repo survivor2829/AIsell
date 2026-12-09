@@ -3,7 +3,7 @@ import { Bookmark, ExternalLink, MapPin, Pause, Play, Download, Search, Phone, H
 import { dateText, safeExternalUrl, statusText, useWorkbench } from './business-workbench';
 import './BusinessWorkbench.css';
 import mapRegions from '../shared/map-regions.json';
-import { INDUSTRY_PRESETS, POPULAR_CITIES, matchRegionFromText } from '../shared/map-wizard-helpers.cjs';
+import { INDUSTRY_PRESETS, POPULAR_CITIES, matchRegionFromText } from '../shared/map-wizard-helpers';
 
 const LAST_REGION_KEY = 'xiaoxi.map.lastRegion';
 
