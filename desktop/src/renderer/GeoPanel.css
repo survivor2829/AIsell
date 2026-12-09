@@ -259,3 +259,71 @@ html[data-beat="1"] .ga-live-dot { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .ga-answer blockquote { font-size: var(--t-body); }
 .ga-stat { align-content: center; }
 .ga-settle { display: flex; gap: 14px; margin-top: 4px; }
+
+/* Wave 2: 4-Stage Pipeline + 2-Column Workspace Layout */
+.ga-workbench { display: grid; gap: 16px; }
+.ga-pipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.ga-stage {
+  display: flex; align-items: center; gap: 10px; padding: 12px 14px; text-align: left;
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px; cursor: pointer;
+  transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
+}
+.ga-stage:hover { border-color: rgba(242, 61, 61, 0.35); }
+.ga-stage.is-active { border-color: var(--red); background: var(--soft); box-shadow: 0 6px 16px rgba(242, 61, 61, 0.1); }
+.ga-stage-num {
+  width: 26px; height: 26px; border-radius: 999px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700; background: #f2f2f7; color: var(--ink2);
+}
+.ga-stage.is-done .ga-stage-num { background: var(--ok-bg); color: var(--ok); }
+.ga-stage.is-active .ga-stage-num { background: var(--red); color: #fff; }
+.ga-stage-meta { display: grid; gap: 2px; min-width: 0; }
+.ga-stage-meta b { font-size: 13px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ga-stage-meta small { font-size: 12px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.ga-shell { display: grid; grid-template-columns: 204px minmax(0, 1fr); gap: 16px; align-items: start; }
+.ga-rail {
+  position: sticky; top: 12px; display: grid; gap: 12px; padding: 12px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+}
+.ga-rail-nav { display: grid; gap: 4px; }
+.ga-rail-btn {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; padding: 9px 11px; border: 0; border-radius: 10px; background: transparent;
+  color: var(--ink2); font-size: 13px; font-weight: 600; cursor: pointer; text-align: left;
+}
+.ga-rail-btn:hover { background: #f5f5f7; color: var(--ink); }
+.ga-rail-btn.is-on { background: var(--soft); color: var(--red); }
+.ga-rail-label { display: inline-flex; align-items: center; gap: 8px; }
+.ga-rail-badge { padding: 1px 7px; border-radius: 999px; background: #f2f2f7; color: var(--mute); font-size: 11px; font-weight: 600; }
+.ga-rail-btn.is-on .ga-rail-badge { background: rgba(242, 61, 61, 0.14); color: var(--red); }
+.ga-rail-foot { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+
+.ga-main { min-width: 0; display: grid; gap: 16px; }
+.ga-tab { display: grid; gap: 14px; }
+.ga-tab-head {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 16px 18px; background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+}
+.ga-tab-head h2 { margin: 0 0 4px; font-size: 18px; }
+.ga-tab-head p { margin: 0; font-size: 13px; }
+.ga-row-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.ga-row-head h3 { margin: 0; font-size: 15px; }
+.ga-brand-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.ga-brand-summary div { display: grid; gap: 3px; padding: 10px 12px; border-radius: 10px; background: #f8f8fa; }
+.ga-brand-summary small { font-size: 12px; color: var(--mute); }
+.ga-brand-summary b { font-size: 13px; color: var(--ink); word-break: break-word; }
+
+.ga-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.ga-chip {
+  padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--card); color: var(--ink2); font-size: 13px; cursor: pointer;
+}
+.ga-chip.is-active { border-color: var(--red); background: var(--soft); color: var(--red); font-weight: 600; }
+
+@media (max-width: 900px) {
+  .ga-pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ga-shell { grid-template-columns: 1fr; }
+  .ga-rail { position: static; }
+  .ga-brand-summary { grid-template-columns: 1fr; }
+}
