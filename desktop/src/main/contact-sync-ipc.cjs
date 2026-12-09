@@ -1,4 +1,6 @@
-const { app, dialog, ipcMain } = process.versions.electron ? require("electron") : {};
+let electron = {};
+try { electron = require("electron"); } catch {}
+const { app, dialog, ipcMain } = electron || {};
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
