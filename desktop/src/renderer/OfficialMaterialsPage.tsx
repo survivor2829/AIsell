@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { ExternalLink, PlayCircle, RefreshCw, Search, Settings2, X } from "lucide-react";
+import { ExternalLink, PlayCircle, RefreshCw, Search, Settings2, Video, X } from "lucide-react";
 import { appearanceStyle, portraitAsset, type RoleAppearance, type RolePreference } from "./role-appearance";
 import type { OfficialCatalog, OfficialMaterial, SearchUpdate } from "./official-materials-types";
+import type { Collection } from "./batch-studio-api";
+import { MaterialsCollectionsPage } from "./BatchAssets";
 import { WorkClip } from "./WorkClip";
 import "./OfficialMaterialsPage.css";
 
@@ -9,12 +11,16 @@ import "./OfficialMaterialsPage.css";
 const RETIRED_CATEGORIES = new Set(["robot", "cleaning"]);
 const SCENE_INCLUDES: Record<string, string> = { factory: "工厂、仓储物流", facilities: "卫生间、地下车库、食堂茶水间" };
 
-export function OfficialMaterialsPage({ onUseMaterial, preference, appearance, onPersonalize }: {
-  onUseMaterial: (ids: string[]) => void;
+export function OfficialMaterialsPage({ onUseMaterial, onOpenFinished, preference, appearance, onPersonalize }: {
+  onUseMaterial: (ids: string[], collection?: Collection) => void;
+  onOpenFinished?: () => void;
   preference: RolePreference;
   appearance: RoleAppearance;
   onPersonalize: () => void;
 }) {
+  const [hubTab, setHubTab] = useState<"mine" | "official">("official");
+  const touchedTab = useRef(false);
+  const [localCount, setLocalCount] = useState<number | null>(null);
   const [catalog, setCatalog] = useState<OfficialCatalog | null>(null);
   const [category, setCategory] = useState("");
   const [query, setQuery] = useState("");
@@ -46,6 +52,12 @@ export function OfficialMaterialsPage({ onUseMaterial, preference, appearance, o
   useEffect(() => {
     disposed.current = false;
     void refresh().then(() => { if (!disposed.current) void refresh(true); });
+    void window.xiaoxiContent?.library.list({ limit: 500 }).then((res) => {
+      if (disposed.current || !res?.ok || !res.data) return;
+      const count = res.data.items.length;
+      setLocalCount(count);
+      if (count > 0 && !touchedTab.current) setHubTab("mine");
+    }).catch(() => {});
     const unsubscribe = window.xiaoxiOfficialMaterials?.onSearchUpdate((update) => {
       if (update.taskId === taskId.current) setSearch(update);
     });
@@ -113,6 +125,36 @@ export function OfficialMaterialsPage({ onUseMaterial, preference, appearance, o
   const scenes = (catalog?.categories || []).filter((item) => !RETIRED_CATEGORIES.has(item.id));
   const sceneLabel = scenes.find((item) => item.id === category);
   return <section className="page official-materials-page" style={appearanceStyle(appearance, true)}>
+    <div className="materials-hub-bar">
+      <div className="materials-hub-tabs" role="tablist" aria-label="素材库视图切换">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={hubTab === "mine"}
+          className={hubTab === "mine" ? "is-active" : ""}
+          onClick={() => { touchedTab.current = true; setHubTab("mine"); }}
+        >
+          我的素材库（含产品详情图）{localCount !== null ? ` · ${localCount}` : ""}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={hubTab === "official"}
+          className={hubTab === "official" ? "is-active" : ""}
+          onClick={() => { touchedTab.current = true; setHubTab("official"); }}
+        >
+          官方场景素材{catalog?.items?.length ? ` · ${catalog.items.length}` : ""}
+        </button>
+      </div>
+      {onOpenFinished && <button type="button" className="secondary-button materials-finished-link" onClick={onOpenFinished}><Video size={16} />成片中心</button>}
+    </div>
+
+    {hubTab === "mine" ? (
+      <MaterialsCollectionsPage
+        embedded
+        onCreate={(assetIds, collection) => onUseMaterial(assetIds, collection)}
+      />
+    ) : <>
     <header className="official-materials-head">
       <div />
       <div className="official-materials-head-actions">
@@ -145,5 +187,6 @@ export function OfficialMaterialsPage({ onUseMaterial, preference, appearance, o
     {items.length > visible && <button className="secondary-button" onClick={() => setVisible((value) => value + 24)}>显示更多素材</button>}
     {results.length > 0 && <section className="official-reference-results"><h2>查找到的相关内容</h2><p>参考网页可在原网站查看，使用前请确认素材的使用条件。</p>{results.map((item) => <article key={item.id}>{item.thumbnailUrl && <img loading="lazy" src={item.thumbnailUrl} alt="" />}<div><h3>{item.title}</h3><p>{item.description}</p><small>{item.source} · {item.usage === "usable" && item.materialId ? "可用于制作" : "参考链接"}</small></div>{item.usage === "usable" && item.materialId ? <button className="primary-button" disabled={Boolean(importing)} onClick={() => void useMaterial(item.materialId!)}>用于线索视频混剪</button> : <button className="secondary-button" onClick={() => void openSource(item.url)}>去原网站查看<ExternalLink size={14} /></button>}</article>)}</section>}
     {preview && <div className="official-preview-backdrop" onClick={() => setPreview(null)}><section className="official-preview" role="dialog" aria-modal="true" aria-label={preview.title} onClick={(event) => event.stopPropagation()}><header><h2>{preview.title}</h2><button autoFocus className="secondary-button" onClick={() => setPreview(null)} aria-label="关闭预览"><X size={20} /></button></header>{preparingPreview ? <p role="status">正在准备预览…</p> : previewError ? <p role="alert">暂时无法预览，可刷新素材后重试。</p> : preview.kind === "video" ? <video controls preload="metadata" src={preview.previewUrl || preview.thumbnailUrl} onError={() => setPreviewError(true)} /> : <img src={preview.previewUrl || preview.thumbnailUrl} alt={preview.title} onError={() => setPreviewError(true)} />}<p>{preview.description}</p><small>作者：{preview.author} · 使用条件：{preview.license}</small><footer><button className="secondary-button" onClick={() => void openSource(preview.sourceUrl)}>查看来源与使用条件<ExternalLink size={14} /></button><button className="primary-button" disabled={Boolean(importing)} onClick={() => void useMaterial(preview.id)}>{importing === preview.id ? "正在准备素材…" : "用于线索视频混剪"}</button></footer></section></div>}
+  </>}
   </section>;
 }

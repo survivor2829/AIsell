@@ -179,6 +179,7 @@ function registerProductDetailDownloads({
   formatLocation,
   shouldAutoOpenFolder,
   onCompletedFolder,
+  onCompletedImages,
   autoOpenDebounceMs = 3000,
   mkdirSync = fs.mkdirSync,
   extractZip = extractImageZip,
@@ -271,6 +272,14 @@ function registerProductDetailDownloads({
         }
         savedFolders.set(folder, directory);
         lastSavedFolder = directory;
+        const savedImagePaths = extracted.length
+          ? extracted.map((name) => path.join(directory, name))
+          : (IMAGE_EXTENSIONS.has(path.extname(target.candidate).toLowerCase()) ? [target.candidate] : []);
+        if (savedImagePaths.length && typeof onCompletedImages === "function") {
+          try {
+            void Promise.resolve(onCompletedImages({ productTitle: folder, directory, filePaths: savedImagePaths })).catch(() => {});
+          } catch { /* Non-blocking library ingest hook. */ }
+        }
         notify({ state: "completed", filename: target.candidateName, ...where, ...(extracted.length ? { extracted: extracted.length } : {}) });
         record("completed", { ...diagnosticPayload, ...(extracted.length ? { extracted: extracted.length } : {}) });
         reportFeatureOutcome(diagnostics, { module: "product_detail", taskKind: "product_detail", status: "succeeded" });

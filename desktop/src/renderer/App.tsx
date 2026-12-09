@@ -854,10 +854,10 @@ export default function App() {
           {active === "ai-video" && <DigitalHumanPage />}
           {active === "product-video" && <ProductVideoPage />}
           {active === "guide" && <TutorialsPage />}
-          {active === "materials" && <OfficialMaterialsPage preference={visiblePreference("materials")} appearance={appearanceFor("materials", visiblePreference("materials").appearanceId)} onPersonalize={() => setPersonalizingRole("materials")} onUseMaterial={(assetIds) => {
-            setBatchInitial({ assetIds }); setCreativeView("studio"); setActive("workspace");
+          {active === "materials" && <OfficialMaterialsPage preference={visiblePreference("materials")} appearance={appearanceFor("materials", visiblePreference("materials").appearanceId)} onPersonalize={() => setPersonalizingRole("materials")} onOpenFinished={() => setActive("finished")} onUseMaterial={(assetIds, collection) => {
+            setBatchInitial({ assetIds, collection }); setCreativeView("studio"); setActive("workspace");
           }} />}
-          {active === "workspace" && (creativeView === "materials" ? <MaterialsCollectionsPage onCreate={(assetIds, collection) => {
+          {active === "workspace" && (creativeView === "materials" ? <MaterialsCollectionsPage onOpenFinished={() => setActive("finished")} onCreate={(assetIds, collection) => {
                 setBatchInitial({ assetIds, collection }); setCreativeView("studio");
               }} /> : creativeView === "history" ? <CreativeStudioPage
                 onOpenBatch={(batchId) => { setBatchInitial({ batchId }); setCreativeView("studio"); }}

@@ -88,6 +88,7 @@ const {
   readProductDetailHistory,
   saveDownloadSettings
 } = require("./product-detail-download.cjs");
+const { ingestProductDetailImagesToLibrary } = require("./product-detail-material-ingest.cjs");
 const { registerProductDetailIpc } = require("./product-detail-ipc.cjs");
 const { runProductDetailReleaseSmoke } = require("./product-detail-release-smoke.cjs");
 const { createContentEngineSidecar } = require("./content-engine-sidecar.cjs");
@@ -1342,6 +1343,12 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       }),
       shouldAutoOpenFolder: () => readDownloadSettings(productDetailDownloadSettingsFile).autoOpenFolder,
       onCompletedFolder: (dir) => { void shell.openPath(dir); },
+      onCompletedImages: ({ productTitle, filePaths }) => ingestProductDetailImagesToLibrary({
+        controller: contentEngineController,
+        productTitle,
+        filePaths,
+        logger,
+      }),
       diagnostics: logger,
       historyFile: path.join(app.getPath("userData"), "product-detail", "made-history.json")
     });
