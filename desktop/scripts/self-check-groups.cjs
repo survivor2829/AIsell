@@ -106,6 +106,7 @@ const checks = [
   "src/main/touch-message-sequence.self_check.cjs",
   "src/main/wechat-workflow.self_check.cjs",
   "src/main/touch-report.self_check.cjs",
+  "src/main/module-reports.self_check.cjs",
   "src/main/touch-task-ipc.self_check.cjs",
   "src/main/cloud-maintenance.self_check.cjs",
   "src/main/update-coordinator.self_check.cjs",

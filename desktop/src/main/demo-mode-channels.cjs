@@ -44,7 +44,8 @@ const READS = new Set([
   "wechat-workflow:pause", "wechat-workflow:show-floating", "wechat-workflow:show-main", "wechat-workflow:sprite-dock-state",
   "wechat-workflow:sprite-drag-end", "wechat-workflow:sprite-drag-start", "wechat-workflow:sprite-interactive",
   "wechat-workflow:sprite-menu", "wechat-workflow:sprite-peek", "wechat-workflow:sprite-walk",
-  "wechat-workflow:sprite-walk-stop", "wechat-workflow:status", "wechat-workflow:touch-report", "wechat-workflow:unreachable-list"
+  "wechat-workflow:sprite-walk-stop", "wechat-workflow:status", "wechat-workflow:auto-reply-report",
+  "wechat-workflow:moments-report", "wechat-workflow:touch-report", "wechat-workflow:unreachable-list"
 ]);
 const QUIET = new Set([
   "contact-sync:auto-detect-paths", "content-engine:backfill-covers", "phone-matrix:checkPhones", "phone-matrix:watch",

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { momentsProgressLabel } from "./MomentsCampaignPanel";
 import { XiaoxiSprite, type SpriteActivity } from "./XiaoxiSprite";
 import { MomentsHero, TouchHero } from "./TouchHero";
+import { MomentsReportSection, type AutoReplyReportData, type MomentsReportData } from "./ModuleReportPanel";
 import { ModuleFailureBanner } from "./WechatModulePrimitives";
 import "./WechatWorkflow.css";
 
@@ -145,6 +146,8 @@ declare global {
       unreachableList?: () => Promise<UnreachableList>;
       getTouchReport?: (taskId?: string, refreshDb?: boolean) => Promise<{ ok: boolean; taskId?: string; report?: TouchReportData; overview?: TouchReportOverview; tasks?: Record<string, TouchReportData>; error?: string }>;
       analyzeTouchReport?: (taskId: string) => Promise<{ ok: boolean; taskId?: string; report?: TouchReportData; overview?: TouchReportOverview; error?: string }>;
+      getAutoReplyReport?: (days?: number) => Promise<{ ok: boolean; report?: AutoReplyReportData; error?: string }>;
+      getMomentsReport?: (days?: number) => Promise<{ ok: boolean; report?: MomentsReportData; error?: string }>;
       removeUnreachable?: (entries: { accountId: string; key: string }[], deleteInWechat?: boolean) => Promise<UnreachableList>;
       restoreUnreachable?: (entry: { accountId: string; key: string }) => Promise<UnreachableList>;
       stopUnreachableDelete?: () => Promise<UnreachableList>;
@@ -819,6 +822,8 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
         : `本项会执行 ${savedPlannedTask.progress.total} ${savedPlannedTask.type === "interact" ? "条互动" : "条发布"}。`} 启动后会按顺序处理当前可执行任务。</p></div>
       <button type="button" className="primary-button" data-xiaoxi-workflow-start onClick={() => api && void run(() => api.start())} disabled={busy}>启动已安排任务<Play size={16} /></button>
     </div>}
+
+    {mode === "moments" && <MomentsReportSection />}
 
     {mode === "home" && <div className="workflow-add-row">
       <span>添加任务</span>

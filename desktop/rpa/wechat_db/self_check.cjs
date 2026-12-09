@@ -242,6 +242,14 @@ try {
   assert.equal(snsDb.momentInteraction("comment", 7000, { text: "已撤回的评论" }), false, "a deleted comment is not a receipt");
   assert.equal(snsDb.momentInteraction("comment", 7000, { text: "别人的评论" }), false, "someone else's comment is not ours");
   assert.equal(snsDb.momentInteraction("comment", 0, { text: "" }), null);
+  const snap = snsDb.momentsSnapshot(1000);
+  assert.equal(snap.ownPosts.length, 1);
+  assert.equal(snap.myInteractions.length, 1);
+  assert.equal(snap.myInteractions[0].authorUsername, friend);
+  assert.equal(snap.myInteractions[0].myLikesCount, 1);
+  assert.equal(snap.myInteractions[0].myCommentsCount, 1);
+  assert.equal(snap.myInteractions[0].replyBacks.length, 1);
+  assert.equal(snap.myInteractions[0].replyBacks[0].isAuthor, true);
 
   // Without a key every query reports "unknown" so callers fall back to the screen checks.
   const keyless = createWechatDb({ accountDir, contactSyncDir: root, loadKey: () => null });

@@ -781,6 +781,8 @@ function createPreloadApis(ipcRenderer) {
       unreachableList: () => ipcRenderer.invoke("wechat-workflow:unreachable-list"),
       getTouchReport: (taskId = "", refreshDb = true) => ipcRenderer.invoke("wechat-workflow:touch-report", { taskId: String(taskId || ""), refreshDb: refreshDb !== false }),
       analyzeTouchReport: (taskId = "") => ipcRenderer.invoke("wechat-workflow:touch-report-analyze", { taskId: String(taskId || ""), clickToken: consumeWorkflowSave() }),
+      getAutoReplyReport: (days = 7) => ipcRenderer.invoke("wechat-workflow:auto-reply-report", { days }),
+      getMomentsReport: (days = 7) => ipcRenderer.invoke("wechat-workflow:moments-report", { days }),
       removeUnreachable: (entries, deleteInWechat) => ipcRenderer.invoke("wechat-workflow:remove-unreachable", { entries, deleteInWechat: deleteInWechat === true, clickToken: consumeWorkflowSave() }),
       stopUnreachableDelete: () => ipcRenderer.invoke("wechat-workflow:stop-unreachable-delete"),
       restoreUnreachable: (entry) => ipcRenderer.invoke("wechat-workflow:restore-unreachable", { entry, clickToken: consumeWorkflowSave() }),

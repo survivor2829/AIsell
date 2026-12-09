@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { subscribeToStatus } from "./status-subscription";
 import { PageHero } from "./TouchHero";
 import { useLiveClock } from "./useLiveClock";
+import { AutoReplyReportSection } from "./ModuleReportPanel";
 import { ModuleFailureBanner, ModuleTechDetails, OutcomeKpiStrip } from "./WechatModulePrimitives";
 import { ExampleBanner } from "./VideoExamples";
 import { WorkflowRecipients, WorkflowToggle, workflowStatusText, type WorkflowController, type WorkflowView, type WorkflowContact } from "./WechatWorkflow";
@@ -550,6 +551,7 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
           <ModuleFailureBanner message={workflow.error || workflow.state.replyError} />
         )}
         <WorkflowRecipients workflow={workflow} contacts={contacts} />
+        <AutoReplyReportSection />
       </>}
 
       {heldContacts.length > 0 && (

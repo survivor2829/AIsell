@@ -256,6 +256,62 @@ function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(
         return Number(/<createTime>(\d+)<\/createTime>/u.exec(xml)?.[1] || 0) >= sinceSeconds
           && unescapeXml(/<contentDesc>([\s\S]*?)<\/contentDesc>/u.exec(xml)?.[1]).replace(/\s+/gu, "").startsWith(head);
       });
+    }),
+    // Single-decrypt snapshot of our Moments posts (likes/comments received) and our interactions on others' posts.
+    momentsSnapshot: guarded((sinceSeconds = 0) => {
+      const db = open(path.join("sns", "sns.db"));
+      if (!db) return null;
+      const field = (entry, tag) => new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "u").exec(entry)?.[1] ?? "";
+      const parseComments = (xml) => {
+        const items = [];
+        for (const [, entry] of xml.matchAll(/<user_comment>([\s\S]*?)<\/user_comment>/gu)) {
+          if (field(entry, "b_deleted") === "1") continue;
+          const username = String(field(entry, "username") || "").trim();
+          const type = String(field(entry, "type") || "").trim();
+          const createTime = Number(field(entry, "create_time") || 0);
+          const content = type === "2" ? unescapeXml(field(entry, "content")) : "";
+          if (username && (type === "1" || type === "2")) items.push({ username, type, createTime, content });
+        }
+        return items;
+      };
+      const ownMarker = selfUsername ? `<username>${selfUsername}</username>` : "";
+      const ownPosts = [];
+      const myInteractions = [];
+      for (const row of db.rows("SnsTimeLine")) {
+        const xml = String(row.content || "");
+        const postCreateTime = Number(/<createTime>(\d+)<\/createTime>/u.exec(xml)?.[1] || 0);
+        if (selfUsername && row.user_name === selfUsername) {
+          if (postCreateTime < sinceSeconds) continue;
+          const parsed = parseComments(xml);
+          const text = unescapeXml(/<contentDesc>([\s\S]*?)<\/contentDesc>/u.exec(xml)?.[1]);
+          const likes = parsed.filter((c) => c.type === "1" && c.username !== selfUsername).map(({ username, createTime }) => ({ username, createTime }));
+          const comments = parsed.filter((c) => c.type === "2" && c.username !== selfUsername).map(({ username, content, createTime }) => ({ username, content, createTime }));
+          ownPosts.push({ tid: String(row.tid), createTime: postCreateTime, text, likes, comments });
+        } else if (ownMarker && row.user_name !== selfUsername && xml.includes(ownMarker)) {
+          const parsed = parseComments(xml);
+          const myLikes = parsed.filter((c) => c.username === selfUsername && c.type === "1" && c.createTime >= sinceSeconds);
+          const myComments = parsed.filter((c) => c.username === selfUsername && c.type === "2" && c.createTime >= sinceSeconds);
+          if (!myLikes.length && !myComments.length) continue;
+          const firstInteractionAt = Math.min(...[...myLikes, ...myComments].map((c) => c.createTime));
+          const firstCommentAt = myComments.length ? Math.min(...myComments.map((c) => c.createTime)) : null;
+          const replyAfter = firstCommentAt ?? firstInteractionAt;
+          const authorUsername = String(row.user_name || "");
+          const replyBacks = parsed
+            .filter((c) => c.type === "2" && c.username !== selfUsername && c.createTime > replyAfter)
+            .map(({ username, content, createTime }) => ({ username, content, createTime, isAuthor: username === authorUsername }));
+          myInteractions.push({
+            tid: String(row.tid),
+            authorUsername,
+            postCreateTime,
+            myLikesCount: myLikes.length,
+            myCommentsCount: myComments.length,
+            firstInteractionAt,
+            firstCommentAt,
+            replyBacks
+          });
+        }
+      }
+      return { selfUsername, ownPosts, myInteractions };
     })
   };
 }
