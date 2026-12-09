@@ -1,6 +1,28 @@
-"use strict";
+export type MapPopularCity = {
+  label: string;
+  province: string;
+  city: string;
+};
 
-const POPULAR_CITIES = [
+export type MapIndustryPreset = {
+  id: string;
+  label: string;
+  device: string;
+  keywords: string;
+  description: string;
+};
+
+export type MapRegionNode = {
+  name: string;
+  cities?: Array<{ name: string; districts?: string[] }>;
+};
+
+export type MatchedRegion = {
+  province: string;
+  city: string;
+};
+
+export const POPULAR_CITIES: MapPopularCity[] = [
   { label: "上海", province: "上海市", city: "上海市" },
   { label: "北京", province: "北京市", city: "北京市" },
   { label: "杭州", province: "浙江省", city: "杭州市" },
@@ -13,7 +35,7 @@ const POPULAR_CITIES = [
   { label: "重庆", province: "重庆市", city: "重庆市" },
 ];
 
-const INDUSTRY_PRESETS = [
+export const INDUSTRY_PRESETS: MapIndustryPreset[] = [
   {
     id: "property",
     label: "物业园区",
@@ -44,11 +66,11 @@ const INDUSTRY_PRESETS = [
   },
 ];
 
-function stripProvinceSuffix(name) {
+function stripProvinceSuffix(name: string): string {
   return String(name || "").replace(/(?:特别行政区|壮族自治区|回族自治区|维吾尔自治区|自治区|省|市)$/, "");
 }
 
-function stripCitySuffix(name) {
+function stripCitySuffix(name: string): string {
   return String(name || "").replace(/(?:自治州|地区|市|盟)$/, "");
 }
 
@@ -56,7 +78,7 @@ function stripCitySuffix(name) {
  * Match a free-text location string (e.g. "杭州" or "江苏省苏州市") to a
  * `{ province, city }` pair from map-regions.json.
  */
-function matchRegionFromText(rawText, regions) {
+export function matchRegionFromText(rawText: string, regions: MapRegionNode[]): MatchedRegion | null {
   const text = String(rawText || "").trim();
   if (!text || !Array.isArray(regions)) return null;
 
@@ -84,9 +106,3 @@ function matchRegionFromText(rawText, regions) {
 
   return null;
 }
-
-module.exports = {
-  POPULAR_CITIES,
-  INDUSTRY_PRESETS,
-  matchRegionFromText,
-};
