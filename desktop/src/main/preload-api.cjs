@@ -913,6 +913,9 @@ function createPreloadApis(ipcRenderer) {
       stop: () => ipcRenderer.invoke(PRODUCT_DETAIL_CHANNELS.stop),
       history: () => ipcRenderer.invoke(PRODUCT_DETAIL_CHANNELS.history),
       openFolder: (filename) => ipcRenderer.invoke(PRODUCT_DETAIL_CHANNELS.openFolder, String(filename || "")),
+      downloadSettings: () => ipcRenderer.invoke(PRODUCT_DETAIL_CHANNELS.downloadSettings),
+      chooseExportDir: () => ipcRenderer.invoke(PRODUCT_DETAIL_CHANNELS.chooseExportDir),
+      setAutoOpenFolder: (enabled) => ipcRenderer.invoke(PRODUCT_DETAIL_CHANNELS.setAutoOpenFolder, Boolean(enabled)),
       onUpdate: (callback) => {
         const handler = (_event, payload) => callback(payload);
         ipcRenderer.on(PRODUCT_DETAIL_CHANNELS.update, handler);

@@ -53,9 +53,12 @@ async function main() {
   });
 
   assert.deepEqual([...handlers.keys()].sort(), [
+    PRODUCT_DETAIL_CHANNELS.chooseExportDir,
+    PRODUCT_DETAIL_CHANNELS.downloadSettings,
     PRODUCT_DETAIL_CHANNELS.history,
     PRODUCT_DETAIL_CHANNELS.openFolder,
     PRODUCT_DETAIL_CHANNELS.restart,
+    PRODUCT_DETAIL_CHANNELS.setAutoOpenFolder,
     PRODUCT_DETAIL_CHANNELS.start,
     PRODUCT_DETAIL_CHANNELS.status,
     PRODUCT_DETAIL_CHANNELS.stop
@@ -76,6 +79,9 @@ async function main() {
   assert.deepEqual((await api.history()).data.completed, [{ at: "2026-12-01T00:00:00.000Z" }]);
   assert.equal((await api.openFolder("unknown.png")).ok, false);
   assert.deepEqual(await api.openFolder("known.png"), { ok: true });
+  assert.equal((await api.downloadSettings()).ok, true);
+  assert.equal((await api.chooseExportDir()).ok, true);
+  assert.equal((await api.setAutoOpenFolder(false)).data.autoOpenFolder, false);
   for (const channel of [
     PRODUCT_DETAIL_CHANNELS.status,
     PRODUCT_DETAIL_CHANNELS.start,

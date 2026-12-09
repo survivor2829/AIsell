@@ -118,12 +118,68 @@ async function extractImageZip(zipFile, folder, { existsSync = fs.existsSync, re
   return saved;
 }
 
+function readDownloadSettings(file) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    const exportDir = typeof raw?.exportDir === "string" && path.isAbsolute(raw.exportDir.trim()) ? raw.exportDir.trim() : "";
+    const autoOpenFolder = raw?.autoOpenFolder !== false;
+    return { exportDir, autoOpenFolder };
+  } catch {
+    return { exportDir: "", autoOpenFolder: true };
+  }
+}
+
+function saveDownloadSettings(file, patch = {}) {
+  const prev = readDownloadSettings(file);
+  const nextExportDir = Object.hasOwn(patch, "exportDir")
+    ? (typeof patch.exportDir === "string" && path.isAbsolute(patch.exportDir.trim()) ? path.resolve(patch.exportDir.trim()) : "")
+    : prev.exportDir;
+  const nextAutoOpen = Object.hasOwn(patch, "autoOpenFolder") ? Boolean(patch.autoOpenFolder) : prev.autoOpenFolder;
+  const next = { version: 1, exportDir: nextExportDir, autoOpenFolder: nextAutoOpen };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  fs.renameSync(temp, file);
+  return { exportDir: nextExportDir, autoOpenFolder: nextAutoOpen };
+}
+
+function formatFriendlyLocation({ rootDir, folderName = "", picturesDir = "", desktopDir = "" } = {}) {
+  const resolvedRoot = rootDir ? path.resolve(rootDir) : "";
+  const resolvedPics = picturesDir ? path.resolve(picturesDir) : "";
+  const resolvedDesktop = desktopDir ? path.resolve(desktopDir) : "";
+  let base = resolvedRoot;
+  if (resolvedRoot && resolvedPics) {
+    const defaultPicturesRoot = path.join(resolvedPics, EXPORT_ROOT_NAME);
+    if (resolvedRoot.toLowerCase() === defaultPicturesRoot.toLowerCase()) {
+      base = `此电脑 → 图片 → ${EXPORT_ROOT_NAME}`;
+    } else if (resolvedRoot.toLowerCase().startsWith(`${resolvedPics.toLowerCase()}${path.sep}`)) {
+      const rel = resolvedRoot.slice(resolvedPics.length + 1).split(path.sep).filter(Boolean);
+      base = ["此电脑", "图片", ...rel].join(" → ");
+    }
+  }
+  if (base === resolvedRoot && resolvedRoot && resolvedDesktop) {
+    if (resolvedRoot.toLowerCase() === resolvedDesktop.toLowerCase()) {
+      base = "桌面";
+    } else if (resolvedRoot.toLowerCase().startsWith(`${resolvedDesktop.toLowerCase()}${path.sep}`)) {
+      const rel = resolvedRoot.slice(resolvedDesktop.length + 1).split(path.sep).filter(Boolean);
+      base = ["桌面", ...rel].join(" → ");
+    }
+  }
+  const cleanFolder = String(folderName || "").trim();
+  if (!cleanFolder) return base;
+  return base ? `${base} → ${cleanFolder}` : cleanFolder;
+}
+
 function registerProductDetailDownloads({
   session,
   getMainWindow,
   getProductDetailOrigin,
   getDesktopPath,
   getExportRoot,
+  formatLocation,
+  shouldAutoOpenFolder,
+  onCompletedFolder,
+  autoOpenDebounceMs = 3000,
   mkdirSync = fs.mkdirSync,
   extractZip = extractImageZip,
   existsSync = fs.existsSync,
@@ -134,6 +190,8 @@ function registerProductDetailDownloads({
   const reservedPaths = new Set();
   // Where each product of this run was saved, by the folder name its files carry.
   const savedFolders = new Map();
+  let lastSavedFolder = "";
+  const autoOpenedAt = new Map();
 
   const notify = (payload) => {
     const window = getMainWindow();
@@ -182,7 +240,7 @@ function registerProductDetailDownloads({
       if (exportRoot) {
         mkdirSync(path.join(exportRoot, folder), { recursive: true });
         directory = path.join(exportRoot, folder);
-        location = `图片\\${EXPORT_ROOT_NAME}\\${folder}`;
+        location = typeof formatLocation === "function" ? formatLocation(exportRoot, folder) : `图片\\${EXPORT_ROOT_NAME}\\${folder}`;
       }
     } catch {
       directory = getDesktopPath();
@@ -212,10 +270,20 @@ function registerProductDetailDownloads({
           catch { record("unzip_failed", { code: "PRODUCT_DETAIL_UNZIP_FAILED" }, { level: "warn", code: "PRODUCT_DETAIL_UNZIP_FAILED" }); }
         }
         savedFolders.set(folder, directory);
+        lastSavedFolder = directory;
         notify({ state: "completed", filename: target.candidateName, ...where, ...(extracted.length ? { extracted: extracted.length } : {}) });
         record("completed", { ...diagnosticPayload, ...(extracted.length ? { extracted: extracted.length } : {}) });
         reportFeatureOutcome(diagnostics, { module: "product_detail", taskKind: "product_detail", status: "succeeded" });
         if (historyFile) rememberProductDetailDownload(historyFile, now().toISOString());
+        if (typeof shouldAutoOpenFolder === "function" && shouldAutoOpenFolder() === true && typeof onCompletedFolder === "function") {
+          const openKey = directory.toLowerCase();
+          const currentMs = now().getTime();
+          const lastOpened = autoOpenedAt.get(openKey) || 0;
+          if (!lastOpened || currentMs - lastOpened >= autoOpenDebounceMs) {
+            autoOpenedAt.set(openKey, currentMs);
+            try { onCompletedFolder(directory); } catch {}
+          }
+        }
         return;
       }
 
@@ -228,7 +296,7 @@ function registerProductDetailDownloads({
 
   session.on("will-download", onWillDownload);
   return {
-    savedFolder: (filename) => savedFolders.get(productFolderName(filename)) || "",
+    savedFolder: (filename) => filename ? (savedFolders.get(productFolderName(filename)) || "") : lastSavedFolder,
     dispose() {
       session.removeListener("will-download", onWillDownload);
       reservedPaths.clear();
@@ -239,10 +307,13 @@ function registerProductDetailDownloads({
 module.exports = {
   EXPORT_ROOT_NAME,
   extractImageZip,
+  formatFriendlyLocation,
   productFolderName,
+  readDownloadSettings,
   readProductDetailHistory,
   PRODUCT_DETAIL_DOWNLOAD_CHANNEL,
   isAllowedProductDetailUrl,
   registerProductDetailDownloads,
-  sanitizeDownloadFilename
+  sanitizeDownloadFilename,
+  saveDownloadSettings
 };

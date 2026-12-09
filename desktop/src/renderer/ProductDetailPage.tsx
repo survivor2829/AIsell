@@ -33,6 +33,12 @@ type ProductDetailDownloadUpdate = {
   extracted?: number;
 };
 
+type ProductDetailDownloadSettings = {
+  exportDir: string;
+  displayLocation: string;
+  autoOpenFolder: boolean;
+};
+
 type ProductDetailApi = {
   status: () => Promise<ProductDetailResult>;
   start: () => Promise<ProductDetailResult>;
@@ -40,6 +46,9 @@ type ProductDetailApi = {
   stop: () => Promise<ProductDetailResult>;
   onUpdate: (callback: (status: ProductDetailStatus) => void) => () => void;
   openFolder: (filename: string) => Promise<{ ok: boolean; error?: string }>;
+  downloadSettings: () => Promise<{ ok: boolean; data?: ProductDetailDownloadSettings; error?: string }>;
+  chooseExportDir: () => Promise<{ ok: boolean; canceled?: boolean; data?: ProductDetailDownloadSettings; error?: string }>;
+  setAutoOpenFolder: (enabled: boolean) => Promise<{ ok: boolean; data?: ProductDetailDownloadSettings; error?: string }>;
   onDownloadUpdate: (callback: (update: ProductDetailDownloadUpdate) => void) => () => void;
 };
 
@@ -99,9 +108,24 @@ export function ProductDetailPage({ preference, onPersonalize }: { preference: R
   const frame = useRef<HTMLIFrameElement>(null);
   // The folder button belongs to the notice of the image it saved; any other notice has none.
   const [saved, setSaved] = useState<{ notice: string; filename: string } | null>(null);
+  const [exportSettings, setExportSettings] = useState<ProductDetailDownloadSettings | null>(null);
   const openFolder = async (filename: string) => {
     const result = await window.xiaoxiProductDetail?.openFolder(filename);
     if (result && !result.ok) { setNotice(result.error || "文件夹打不开，请重试。"); }
+  };
+  const chooseExportDir = async () => {
+    const result = await window.xiaoxiProductDetail?.chooseExportDir?.();
+    if (result?.ok && result.data) {
+      setExportSettings(result.data);
+      if (!result.canceled) {
+        setSaved(null);
+        setNotice(`已更新保存位置：之后下载的图片会自动按产品名称归类存到「${result.data.displayLocation}」里。`);
+      }
+    }
+  };
+  const toggleAutoOpen = async (enabled: boolean) => {
+    const result = await window.xiaoxiProductDetail?.setAutoOpenFolder?.(enabled);
+    if (result?.ok && result.data) setExportSettings(result.data);
   };
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -186,6 +210,9 @@ export function ProductDetailPage({ preference, onPersonalize }: { preference: R
       .finally(() => {
         if (active) setLoadingStatus(false);
       });
+    void api.downloadSettings?.().then((result) => {
+      if (active && result?.ok && result.data) setExportSettings(result.data);
+    }).catch(() => {});
     const unsubscribe = api.onUpdate((nextStatus) => {
       if (active) {
         setStatus(nextStatus);
@@ -198,9 +225,11 @@ export function ProductDetailPage({ preference, onPersonalize }: { preference: R
       if (frame.current) frame.current.contentWindow?.postMessage({ type: "xiaoxi-download", state: update.state, filename: update.filename }, new URL(frame.current.src).origin);
       const place = update.location || "桌面";
       if (update.state === "started") {
-        setNotice(`正在保存到 ${place}：${update.filename}`);
+        setNotice(`正在保存到「${place}」：${update.filename}`);
       } else if (update.state === "completed") {
-        const text = update.extracted ? `已解压 ${update.extracted} 张图片到 ${place}` : `已保存到 ${place}：${update.filename}`;
+        const text = update.extracted
+          ? `已解压 ${update.extracted} 张图片到「${place}」`
+          : `已保存到「${place}」（文件：${update.filename}）`;
         setNotice(text);
         setSaved({ notice: text, filename: update.filename });
       } else {
@@ -277,7 +306,29 @@ export function ProductDetailPage({ preference, onPersonalize }: { preference: R
         </div>
       </div>}
 
-      {notice && <div className="touch-notice" role="alert">{notice}{saved && saved.notice === notice && <button type="button" className="text-button" onClick={() => void openFolder(saved.filename)}>打开文件夹</button>}</div>}
+      {exportSettings && (
+        <div className="product-detail-export-bar" aria-label="详情图保存位置设置">
+          <div className="product-detail-export-path">
+            <strong>保存位置：</strong>
+            <span>{exportSettings.displayLocation || "此电脑 → 图片 → 小玺产品详情图"}</span>
+            <small>（按产品标题自动建子文件夹）</small>
+          </div>
+          <div className="product-detail-export-actions">
+            <button type="button" className="secondary-button" onClick={() => void chooseExportDir()}>更改文件夹</button>
+            <button type="button" className="secondary-button" onClick={() => void openFolder("")}>打开保存文件夹</button>
+            <label className="product-detail-export-toggle">
+              <input
+                type="checkbox"
+                checked={exportSettings.autoOpenFolder}
+                onChange={(event) => void toggleAutoOpen(event.target.checked)}
+              />
+              下载后自动打开文件夹
+            </label>
+          </div>
+        </div>
+      )}
+
+      {notice && <div className="touch-notice" role="alert">{notice}{saved && saved.notice === notice && <button type="button" className="text-button" onClick={() => void openFolder(saved.filename)}>立即打开文件夹</button>}</div>}
 
       {canShowWorkspace && (
         <div className="product-detail-workspace">

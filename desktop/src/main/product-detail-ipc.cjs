@@ -6,7 +6,10 @@ const PRODUCT_DETAIL_CHANNELS = Object.freeze({
   update: "product-detail:update",
   downloadUpdate: "product-detail:download-update",
   history: "product-detail:history",
-  openFolder: "product-detail:open-folder"
+  openFolder: "product-detail:open-folder",
+  downloadSettings: "product-detail:download-settings",
+  chooseExportDir: "product-detail:choose-export-dir",
+  setAutoOpenFolder: "product-detail:set-auto-open-folder"
 });
 
 const PUBLIC_STATES = new Set([
@@ -106,11 +109,30 @@ function registerProductDetailIpc(options = {}) {
   // Times of saved detail images (see product-detail-download.cjs); nothing else leaves the main process.
   handle(PRODUCT_DETAIL_CHANNELS.history, async () => ({ ok: true, data: { completed: options.readHistory ? options.readHistory() : [] } }));
 
-  // Opens the folder of the last image saved here; the page never names a path.
+  // Opens the folder of the last image saved here (or the export root when no file is named).
   handle(PRODUCT_DETAIL_CHANNELS.openFolder, async (filename) => {
     const error = options.openFolder ? await options.openFolder(String(filename || "").slice(0, 200)) : "unavailable";
     return error ? { ok: false, error: "文件夹打不开，可能已被移动或删除。" } : { ok: true };
   });
+
+  handle(PRODUCT_DETAIL_CHANNELS.downloadSettings, async () => ({
+    ok: true,
+    data: options.getDownloadSettings ? options.getDownloadSettings() : { exportDir: "", displayLocation: "", autoOpenFolder: true }
+  }));
+
+  handle(PRODUCT_DETAIL_CHANNELS.chooseExportDir, async () => {
+    const result = options.chooseExportDir ? await options.chooseExportDir() : { canceled: true };
+    return {
+      ok: true,
+      canceled: Boolean(result?.canceled),
+      data: result?.data || (options.getDownloadSettings ? options.getDownloadSettings() : { exportDir: "", displayLocation: "", autoOpenFolder: true })
+    };
+  });
+
+  handle(PRODUCT_DETAIL_CHANNELS.setAutoOpenFolder, async (enabled) => ({
+    ok: true,
+    data: options.setAutoOpenFolder ? await options.setAutoOpenFolder(Boolean(enabled)) : { exportDir: "", displayLocation: "", autoOpenFolder: Boolean(enabled) }
+  }));
 
   const unsubscribe = controller.onUpdate((status) => {
     const mainWindow = getMainWindow();
