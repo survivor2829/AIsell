@@ -31,10 +31,15 @@ function fail(message) {
 }
 
 function run(command, args, options) {
-  console.log("[release:sop] " + command + " " + args.join(" "));
+  const attempts = command === "git" && args[0] === "fetch" ? 4 : 1;
   const shell = command.endsWith(".cmd");
-  const result = spawnSync(command, shell ? shellArgs(args) : args, { stdio: "inherit", shell, ...options });
-  if (result.status !== 0) fail(command + " " + args[0] + " " + (args[1] || "") + " 失败，停在这一步。不要换别的流程绕过去，先看上面的报错。");
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    console.log("[release:sop] " + command + " " + args.join(" "));
+    const result = spawnSync(command, shell ? shellArgs(args) : args, { stdio: "inherit", shell, ...options });
+    if (result.status === 0) return;
+    if (attempt + 1 < attempts) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  }
+  fail(command + " " + args[0] + " " + (args[1] || "") + " 失败，停在这一步。不要换别的流程绕过去，先看上面的报错。");
 }
 
 function capture(args, cwd) {
