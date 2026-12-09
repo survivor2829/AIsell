@@ -1,0 +1,126 @@
+@media (max-width: 1180px) {
+  .app-shell {
+    grid-template-columns: 216px 1fr;
+  }
+
+  .topbar {
+    left: 216px;
+  }
+
+  .workspace {
+    padding-right: 20px;
+  }
+
+  .account-grid,
+  .touch-grid,
+  .touch-flow,
+  .flow-steps,
+    .simple-touch-panel,
+    .touch-setup-grid,
+    .advanced-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .platform-panel {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .deepseek-key-row {
+    grid-template-columns: 1fr;
+  }
+
+  .provider-readonly-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .deepseek-key-row .primary-button {
+    width: 100%;
+  }
+
+  .deepseek-settings-footer {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .deepseek-actions {
+    justify-content: flex-end;
+  }
+
+  .touch-sync-card,
+  .contact-list-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .touch-sync-actions {
+    justify-content: flex-start;
+  }
+
+  .auto-reply-test-scope-head,
+  .auto-reply-test-scope-controls,
+  .auto-reply-system-error,
+  .auto-reply-held li {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .auto-reply-test-scope-controls select,
+  .auto-reply-test-scope-controls .primary-button {
+    width: 100%;
+  }
+
+  .ai-expert-document-row {
+    grid-template-columns: 1fr;
+  }
+
+  .ai-expert-actions {
+    justify-content: flex-start;
+  }
+}
+
+/* Keep the shared desktop header on one line at 125% and narrow windows. */
+.topbar-current-module { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.topbar .account-menu-wrap { min-width:0; }
+.topbar .account-trigger { min-width:0; }
+@media (max-width:1080px) { .module-return { padding: 4px 12px 4px 8px; font-size: 15px; } }
+/* Narrow windows: the update caption gives way so the back button never pushes the tools over the account menu. */
+@media (max-width:1000px) { .topbar-end .topbar-update-caption { display: none; } }
+@media (max-width:1080px) { .topbar { column-gap:8px; padding-right:12px; }.topbar .account-name { max-width:110px; } }
+@media (max-width:860px) { .topbar .account-name { max-width:70px; }.topbar-current-module { font-size: var(--t-body); } }
+
+/* Type for people over 30 (user 2026-12-01): three sizes, growing with the window. What to read and press is big
+   and bold; only what can be skipped is small, and even that stays dark enough to read. */
+:root {
+  --t-number: clamp(40px, 3vw, 60px);
+  --t-title: clamp(20px, 1.35vw, 26px);
+  --t-main: clamp(17px, 1.1vw, 21px);
+  --t-body: clamp(16px, 1vw, 19px);
+  --t-tiny: clamp(13px, .78vw, 15px);
+  --t-small: clamp(14px, .85vw, 16px);
+  --t-note: clamp(15px, .92vw, 17px);
+  --t-ink-soft: #4b5563;
+}
+
+
+/* Readable everywhere (user 2026-12-01, customers over 30): the menu, page titles and buttons are big and bold; the
+   small print is the shared scale's smallest step, never below it. */
+.nav-role-copy strong { font-size: var(--t-main); font-weight: 900; }
+.nav-role-avatar.is-business + .nav-role-copy strong { font-size: min(var(--t-main), 17px); }
+@media (max-width: 1180px) {
+  .nav-role-avatar.is-business + .nav-role-copy strong { font-size: var(--t-small, 14px); }
+}
+.nav-role-copy small { font-size: var(--t-small); color: rgba(255, 255, 255, .82); }
+.nav-item { font-size: var(--t-body); }
+.sub-nav-item { min-height: 46px; }
+.sub-nav-label strong { font-size: var(--t-body); font-weight: 800; }
+.page-head h1 { font-size: clamp(24px, 1.6vw, 32px); font-weight: 900; }
+.page-head p { color: #4b5563; }
+.secondary-button, .primary-button, .danger-button { height: auto; min-height: 40px; padding: 0 20px; font-size: var(--t-body); font-weight: 800; }
+.text-button { font-size: var(--t-body); }
+.brand-copy small { white-space: nowrap; font-size: clamp(12px, .78vw, 14px); }
+
+/* The open page's own menu icon before its title (user 2026-12-02: an icon, not a face). */
+.topbar-start { min-width: 0; display: flex; align-items: center; gap: 10px; }
+.topbar-page-icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--brand-red); color: #fff;
+  box-shadow: 0 4px 10px color-mix(in srgb, var(--brand-red) 28%, transparent); }
