@@ -107,12 +107,28 @@ function readLogs(baseDir = __dirname, limit = 50) {
   }
 }
 
-function readContacts(baseDir = __dirname) {
-  const raw = readJson(contactsPath(baseDir));
-  const rows = Array.isArray(raw) ? raw : Array.isArray(raw.contacts) ? raw.contacts : [];
+const contactsCache = new Map();
 
-  return rows
-    .map((row, index) => {
+function readContactsEntry(baseDir = __dirname) {
+  const filePath = path.resolve(contactsPath(baseDir));
+  let stat = null;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    stat = null;
+  }
+  if (!stat || !stat.isFile()) {
+    contactsCache.delete(filePath);
+    return null;
+  }
+  const cached = contactsCache.get(filePath);
+  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+    return cached;
+  }
+  const raw = readJson(filePath);
+  const rows = Array.isArray(raw) ? raw : Array.isArray(raw.contacts) ? raw.contacts : [];
+  const normalized = rows
+    .map((row) => {
       const remark = String(row.remark ?? "").trim();
       const nickname = String(row.nickname ?? row.nick_name ?? "").trim();
       const wxid = String(row.wxid ?? row.username ?? row.user_name ?? "").trim();
@@ -136,6 +152,32 @@ function readContacts(baseDir = __dirname) {
     })
     .filter(Boolean)
     .map((row, index) => ({ ...row, id: row.id || String(index + 1) }));
+
+  const entry = {
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    rows: normalized,
+    titleNearCache: new Map()
+  };
+  contactsCache.set(filePath, entry);
+  return entry;
+}
+
+function readContacts(baseDir = __dirname) {
+  const entry = readContactsEntry(baseDir);
+  return entry ? entry.rows.map((row) => ({ ...row })) : [];
+}
+
+function cachedTitleNearNames(baseDir, contacts, customer) {
+  const entry = readContactsEntry(baseDir);
+  if (!entry) return titleNearNames(contacts, customer);
+  const cacheKey = `${String(customer?.id ?? "")}\0${String(customer?.name ?? "")}`;
+  if (entry.titleNearCache.has(cacheKey)) {
+    return [...entry.titleNearCache.get(cacheKey)];
+  }
+  const near = titleNearNames(entry.rows, customer);
+  entry.titleNearCache.set(cacheKey, near);
+  return [...near];
 }
 
 function customerSearchQuery(customer) {
@@ -461,7 +503,7 @@ function selectCustomer(baseDir = __dirname, customerId = "", contactsDir = base
     conversation_verified: false,
     selected_customer: customer,
     // Names an OCR title read one Chinese character off could also be (wechat_header_title.cjs).
-    title_near_names: titleNearNames(contacts, customer),
+    title_near_names: cachedTitleNearNames(contactsDir, contacts, customer),
     conversation_title: "",
     conversation_verification_mode: "",
     vision_title_band: null,

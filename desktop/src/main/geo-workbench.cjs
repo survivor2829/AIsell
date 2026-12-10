@@ -467,24 +467,35 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     const n = item.checks || 0;
     return Date.parse(item.clickedAt) + (n < CHECK_AFTER.length ? CHECK_AFTER[n] : CHECK_AFTER[CHECK_AFTER.length - 1] + (n - CHECK_AFTER.length + 1) * DAY);
   };
+  const MAX_CONCURRENT_RECHECKS = 3;
   function recheck() {
     if (closed || busy || checking || typeof adapter?.check !== "function") return;
     const now = clock(), active = new Set(accountList().filter((account) => account.status === "active").map((account) => account.id));
     const due = state.publications.filter((row) => (row.status === "unknown" || row.status === "reviewing") && row.clickedAt && active.has(row.accountId)
       && !row.lookupEnded && (!row.retryAt || Date.parse(row.retryAt) <= now) && checkDueAt(row) <= now);
     // An account whose window is in use (signing in, publishing) waits; the others are looked up meanwhile.
-    let item = null, release;
-    for (const row of due) { try { release = accounts.lease(row.accountId); item = row; break; } catch { /* the next one */ } }
-    if (!item) return;
-    checking = (async () => {
+    // At most one due publication per distinct accountId is leased in a batch so same-account checks stay serialized across ticks.
+    const batch = [], seenAccounts = new Set();
+    for (const row of due) {
+      if (seenAccounts.has(row.accountId)) continue;
+      try {
+        const release = accounts.lease(row.accountId);
+        seenAccounts.add(row.accountId);
+        batch.push({ item: row, release });
+        if (batch.length >= MAX_CONCURRENT_RECHECKS) break;
+      } catch { /* the next one */ }
+    }
+    if (!batch.length) return;
+    checking = Promise.allSettled(batch.map(async ({ item, release }) => {
       let result;
       try { result = await adapter.check({ platform: item.platform, profileDir: accounts.profileDir(item.accountId), title: item.approved?.title || item.title, clickedAtMs: Date.parse(item.clickedAt) }); }
       catch { report(item, "GEO_RECHECK_EXCEPTION", { step: "recheck" }); result = { status: "unchecked" }; }
       finally { release?.(); }
-      if (closed) return;
-      settleChecked(item, result);
-      commit();
-    })().finally(() => { checking = null; });
+      if (!closed) settleChecked(item, result);
+    })).finally(() => {
+      if (!closed) commit();
+      checking = null;
+    });
   }
   function settleChecked(item, result) {
     const now = stamp(), url = /^https?:\/\//.test(result?.url || "") ? str(result.url, 3000) : item.url;
@@ -543,13 +554,19 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     if (!askers.length) throw fail("GEO_ACCOUNT_REQUIRED", p.accountId ? "这个账号还没登录，请先扫码。" : "还没有登录可以查的 AI，先扫码登录豆包、千问、DeepSeek 或元宝。");
     const questions = Array.isArray(p.questionIds) ? state.questions.filter((item) => p.questionIds.includes(item.id)) : state.questions;
     if (!questions.length) throw fail("GEO_QUESTION_REQUIRED", Array.isArray(p.questionIds) ? "请选择要查的问题。" : "还没有问题，先加几个客户会问的问题。");
-    const perEngine = Math.max(1, Math.floor(MAX_ASKS / askers.length)), chosen = questions.slice(0, perEngine);
-    busy = "visibility"; progress = { done: 0, total: chosen.length * askers.length }; stopping = false;
+    const seenAskers = new Set();
+    const uniqueAskers = askers.filter((account) => {
+      if (seenAskers.has(account.id)) return false;
+      seenAskers.add(account.id);
+      return true;
+    });
+    const perEngine = Math.max(1, Math.floor(MAX_ASKS / uniqueAskers.length)), chosen = questions.slice(0, perEngine);
+    busy = "visibility"; progress = { done: 0, total: chosen.length * uniqueAskers.length }; stopping = false;
     emit();
     running = (async () => {
       try {
-        for (const account of askers) {
-          if (closed || stopping) break;
+        await Promise.allSettled(uniqueAskers.map(async (account) => {
+          if (closed || stopping) return;
           let release;
           try {
             release = accounts.lease(account.id);
@@ -568,7 +585,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
                   report({ platform: account.platform, clickedAt: "" }, /^(GEO|SOCIAL)_/.test(String(error?.code || "")) ? String(error.code) : "GEO_CHECK_FAILED", { step: "visibility_check" });
                 }
                 Object.assign(run, { status: "failed", reason: /^(GEO|SOCIAL)_/.test(String(error.code || "")) ? error.message : "这次没查成，可以再查一次。" });
-                if (/LOGIN|VERIFY/.test(String(error.code))) { run.finishedAt = stamp(); progress.done = Math.min(progress.total, progress.done + 1); break; }
+                if (/LOGIN|VERIFY/.test(String(error.code))) { run.finishedAt = stamp(); progress.done = Math.min(progress.total, progress.done + 1); commit(); break; }
               }
               run.finishedAt = stamp(); progress.done = Math.min(progress.total, progress.done + 1); commit();
             }
@@ -578,7 +595,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
             }
             state.visibilityRuns.push({ id: randomUUID(), question: chosen[0].text, engine: account.platform, accountId: account.id, status: "failed", reason: /^(GEO|SOCIAL)_/.test(String(error.code || "")) ? error.message : "这次没查成，可以再查一次。", startedAt: stamp(), finishedAt: stamp() });
           } finally { release?.(); }
-        }
+        }));
       } finally {
         if (state.visibilityRuns.length > KEEP_RUNS) state.visibilityRuns = state.visibilityRuns.slice(-KEEP_RUNS);
         busy = ""; progress = null; commit(); setImmediate(() => { void pump(); tick(); });

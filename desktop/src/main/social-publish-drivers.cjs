@@ -20,6 +20,32 @@ const titleThenText = (value, job) => squash(value).startsWith(squash(job.title)
 
 // Sources of the images shown now; a cover that took effect adds a new one.
 async function visibleImages(page) {
+  if (typeof page.findInJs === "function") {
+    try {
+      const fast = await page.evaluate(`(() => {
+        const out = [];
+        const walk = (root) => {
+          if (!root) return;
+          const els = root.querySelectorAll ? root.querySelectorAll("*") : [];
+          for (let i = 0; i < els.length; i++) {
+            const el = els[i];
+            if (el.localName === "img") {
+              const src = el.getAttribute("src");
+              if (src) {
+                const r = el.getBoundingClientRect();
+                if (r.width >= 2 && r.height >= 2) out.push(src);
+              }
+            }
+            if (el.shadowRoot) walk(el.shadowRoot);
+            if (el.localName === "iframe") { try { if (el.contentDocument) walk(el.contentDocument); } catch {} }
+          }
+        };
+        walk(document);
+        return out;
+      })()`);
+      if (Array.isArray(fast) && fast.length > 0) return fast;
+    } catch {}
+  }
   const view = await page.tree(), sources = [];
   for (const node of view.nodes) if (node.localName === "img" && attr(node, "src") && await page.visible(node)) sources.push(attr(node, "src"));
   return sources;
@@ -31,6 +57,31 @@ const CROP_DIALOG = (node) => node.localName === "h3" && ownText(node) === "裁�
 // open box's footer button.
 const CONFIRM = /^(确定|确认)$/;
 async function confirmButton(page) {
+  if (typeof page.findInJs === "function") {
+    try {
+      const hit = await page.findInJs(`(() => {
+        let last = null;
+        const re = /^(确定|确认)$/;
+        const walk = (root) => {
+          if (!root) return;
+          const els = root.querySelectorAll ? root.querySelectorAll("*") : [];
+          for (let i = 0; i < els.length; i++) {
+            const el = els[i];
+            const own = Array.from(el.childNodes || []).filter((c) => c.nodeType === 3).map((c) => c.nodeValue).join("").trim();
+            if (re.test(own)) {
+              const r = el.getBoundingClientRect();
+              if (r.width >= 2 && r.height >= 2) last = el;
+            }
+            if (el.shadowRoot) walk(el.shadowRoot);
+            if (el.localName === "iframe") { try { if (el.contentDocument) walk(el.contentDocument); } catch {} }
+          }
+        };
+        walk(document);
+        return last;
+      })()`);
+      if (hit) return hit;
+    } catch {}
+  }
   const view = await page.tree();
   let last = null;
   for (const node of view.nodes) if (node.nodeType === 1 && CONFIRM.test(ownText(node)) && await page.visible(node)) last = node;
@@ -41,7 +92,31 @@ async function waitFor(ready, ms) {
   for (const end = Date.now() + ms; ;) { if (await ready()) return true; if (Date.now() > end) return false; await sleep(750); }
 }
 
+async function findFileInputInJs(page, acceptSource) {
+  if (typeof page.findInJs !== "function") return null;
+  try {
+    return await page.findInJs(`(() => {
+      const re = new RegExp(${JSON.stringify(acceptSource)});
+      const walk = (root) => {
+        if (!root) return null;
+        const els = root.querySelectorAll ? root.querySelectorAll("*") : [];
+        for (let i = 0; i < els.length; i++) {
+          const el = els[i];
+          if (el.localName === "input" && el.getAttribute("type") === "file" && re.test(el.getAttribute("accept") || "")) return el;
+          if (el.shadowRoot) { const found = walk(el.shadowRoot); if (found) return found; }
+          if (el.localName === "iframe") { try { if (el.contentDocument) { const found = walk(el.contentDocument); if (found) return found; } } catch {} }
+        }
+        return null;
+      };
+      return walk(document);
+    })()`);
+  } catch {
+    return null;
+  }
+}
 async function fileInput(page) {
+  const fast = await findFileInputInJs(page, "video|mp4");
+  if (fast) return fast;
   const view = await page.tree();
   return view.nodes.find((node) => node.nodeType === 1 && isVideoInput(node)) || null;
 }
@@ -171,8 +246,11 @@ const DRIVERS = {
       const uploadTab = await page.find(page.byText("上传封面"));
       if (uploadTab) { await page.click(uploadTab); await sleep(800); }
       const opened = await visibleImages(page);
-      const view = await page.tree();
-      const input = view.nodes.find((node) => node.nodeType === 1 && node.localName === "input" && attr(node, "type") === "file" && /image\/(jpe?g|png)/.test(attr(node, "accept") || ""));
+      let input = await findFileInputInJs(page, "image\\/(jpe?g|png)");
+      if (!input) {
+        const view = await page.tree();
+        input = view.nodes.find((node) => node.nodeType === 1 && node.localName === "input" && attr(node, "type") === "file" && /image\/(jpe?g|png)/.test(attr(node, "accept") || ""));
+      }
       if (!input) throw fail("SOCIAL_COVER_FAILED", "没有找到视频号的封面上传入口，没有发布，可以重新发起。");
       await page.setFile(input, file);
       // Confirm only once the uploaded picture is in the editor (or its crop box opened), so a video frame
@@ -227,9 +305,10 @@ async function listed(page, driver, marker) {
     await sleep(1500);
     let here; try { here = new URL(await page.url()); } catch { continue; }
     if (here.hostname !== target.hostname || !here.pathname.startsWith(target.pathname)) continue;
+    if (typeof page.shownText === "function" && (await page.shownText()).includes(marker)) return true;
     if ((await page.text()).includes(marker)) return true;
   }
   return false;
 }
 
-module.exports = { DRIVERS, driverFor, findVideoInput, signedOut, verificationShown, listed, VERIFY };
+module.exports = { DRIVERS, driverFor, findVideoInput, signedOut, verificationShown, listed, visibleImages, confirmButton, fileInput, VERIFY };
