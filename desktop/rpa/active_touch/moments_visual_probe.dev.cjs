@@ -161,6 +161,7 @@ public static class Win32WechatMomentsVisualReadOnly {
     return components.ToArray();
   }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
@@ -168,6 +169,8 @@ public static class Win32WechatMomentsVisualReadOnly {
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 }
 "@
 [void][Win32WechatMomentsVisualReadOnly]::SetThreadDpiAwarenessContext([IntPtr](-4))
@@ -197,21 +200,49 @@ ${WECHAT_RENDER_SURFACE_POWERSHELL}
 function Test-MomentsVisualViewportOwned($windowRect, [IntPtr]$expectedHWnd, [int]$expectedPid) {
   $width = [double]($windowRect.Right - $windowRect.Left)
   $height = [double]($windowRect.Bottom - $windowRect.Top)
-  foreach ($xRatio in @(0.08, 0.5, 0.92)) {
-    foreach ($yRatio in @(0.08, 0.5, 0.92)) {
+  $windowArea = $width * $height
+  if ($width -le 0 -or $height -le 0) { return $false }
+  $xRatios = if ($width -ge 700) { @(0.36, 0.58, 0.80) } else { @(0.20, 0.50, 0.80) }
+  $yRatios = @(0.18, 0.50, 0.78)
+  $ownedCount = 0
+  $occludedCount = 0
+  $centerDirectlyOwned = $false
+  for ($xi = 0; $xi -lt 3; $xi++) {
+    for ($yi = 0; $yi -lt 3; $yi++) {
       $point = New-Object Win32WechatMomentsVisualReadOnly+POINT
-      $point.X = [int][Math]::Round($windowRect.Left + ($width * $xRatio))
-      $point.Y = [int][Math]::Round($windowRect.Top + ($height * $yRatio))
+      $point.X = [int][Math]::Round($windowRect.Left + ($width * $xRatios[$xi]))
+      $point.Y = [int][Math]::Round($windowRect.Top + ($height * $yRatios[$yi]))
       $hit = [Win32WechatMomentsVisualReadOnly]::WindowFromPoint($point)
       if ($hit -eq [IntPtr]::Zero) { return $false }
       $hitRoot = [Win32WechatMomentsVisualReadOnly]::GetAncestor($hit, 2)
-      if ($hitRoot -ne $expectedHWnd) { return $false }
       [uint32]$hitPid = 0
       [void][Win32WechatMomentsVisualReadOnly]::GetWindowThreadProcessId($hit, [ref]$hitPid)
-      if ([int]$hitPid -ne $expectedPid) { return $false }
+      $directOwned = ($hitRoot -eq $expectedHWnd) -or ([int]$hitPid -eq $expectedPid)
+      $cloaked = 0
+      $isCloaked = ($hitRoot -ne [IntPtr]::Zero) -and (-not $directOwned) -and
+        ([Win32WechatMomentsVisualReadOnly]::DwmGetWindowAttribute($hitRoot, 14, [ref]$cloaked, 4) -eq 0) -and
+        ($cloaked -ne 0)
+      if ($xi -eq 1 -and $yi -eq 1) {
+        $centerDirectlyOwned = $directOwned
+      }
+      if ($directOwned -or $isCloaked) {
+        $ownedCount += 1
+        continue
+      }
+      if ($xi -eq 1 -and $yi -eq 1) { return $false }
+      $occludedCount += 1
+      if ($occludedCount -ge 2) { return $false }
+      $foreignRect = New-Object Win32WechatMomentsVisualReadOnly+RECT
+      $rectTarget = if ($hitRoot -ne [IntPtr]::Zero) { $hitRoot } else { $hit }
+      if (-not [Win32WechatMomentsVisualReadOnly]::GetWindowRect($rectTarget, [ref]$foreignRect)) { return $false }
+      $foreignWidth = [Math]::Max(0.0, [double]($foreignRect.Right - $foreignRect.Left))
+      $foreignHeight = [Math]::Max(0.0, [double]($foreignRect.Bottom - $foreignRect.Top))
+      $foreignArea = $foreignWidth * $foreignHeight
+      if ($foreignArea -le 0 -or $foreignArea -ge (0.08 * $windowArea)) { return $false }
     }
   }
-  return $true
+  if ($ownedCount -eq 9) { return $true }
+  return $ownedCount -ge 8 -and $occludedCount -eq 1 -and $centerDirectlyOwned
 }
 
 # Flight recorder hooks stay inert where the evidence script is not loaded.

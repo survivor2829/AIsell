@@ -3310,6 +3310,160 @@ assert.deepEqual(JSON.parse(postSendFocusLostProbe.stdout.trim()), {
   neverVerifiedStateReason: "moments_window_not_foreground",
 });
 
+const postSendObscuredProbeSource = `
+${postSendSurfaceSettleSource}
+function Start-Sleep { param([int]$Milliseconds) }
+function Test-VisualPostSendBudget($context, [int64]$settleDeadlineMs) { return $true }
+$script:obscuredReads = 0
+function Get-VisualPostSendCommentState($context, $opened) {
+  $script:obscuredReads += 1
+  if ($script:obscuredReads -eq 1 -and $script:obscuredScenario -ceq "after_verified") {
+    return @{
+      ok = $true
+      diagnostics = @{
+        composerCompleted = $true
+        composerClosed = $true
+        sendInactive = $false
+        sendCandidateCount = 0
+      }
+    }
+  }
+  return @{
+    ok = $false
+    reason = "moments_window_obscured"
+    diagnostics = @{ stateReason = "moments_window_obscured"; obscured = $true }
+  }
+}
+$script:obscuredScenario = "after_verified"
+$script:obscuredReads = 0
+$verifiedThenObscured = Wait-VisualPostSendSurfaceSettled @{} @{} 1
+$script:obscuredScenario = "never_verified"
+$script:obscuredReads = 0
+$obscuredFirst = Wait-VisualPostSendSurfaceSettled @{} @{} 1
+@{
+  verifiedThenObscuredOk = [bool]$verifiedThenObscured.ok
+  confirmedBeforeFocusLost = [bool]$verifiedThenObscured.diagnostics.confirmedBeforeFocusLost
+  obscuredFirstOk = [bool]$obscuredFirst.ok
+  obscuredFirstStateReason = [string]$obscuredFirst.diagnostics.stateReason
+} | ConvertTo-Json -Compress
+`;
+const postSendObscuredProbe = await spawnSync(
+  "powershell.exe",
+  [
+    "-NoProfile",
+    "-NonInteractive",
+    "-EncodedCommand",
+    Buffer.from(postSendObscuredProbeSource, "utf16le").toString("base64"),
+  ],
+  { encoding: "utf8", windowsHide: true },
+);
+assert.equal(
+  postSendObscuredProbe.status,
+  0,
+  postSendObscuredProbe.stderr || "post-send obscured probe must run",
+);
+assert.deepEqual(JSON.parse(postSendObscuredProbe.stdout.trim()), {
+  verifiedThenObscuredOk: true,
+  confirmedBeforeFocusLost: true,
+  obscuredFirstOk: false,
+  obscuredFirstStateReason: "moments_window_obscured",
+});
+
+const viewportOwnedFunctionSource = (
+  MOMENTS_VISUAL_READONLY_POWERSHELL.match(/function Test-MomentsVisualViewportOwned\([\s\S]*?\n\}/u)?.[0] ?? ""
+).replace(/Win32WechatMomentsVisualReadOnly/gu, "StubViewportOwnedWin32");
+assert.ok(viewportOwnedFunctionSource, "Test-MomentsVisualViewportOwned must be present");
+const viewportOwnedProbeSource = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class StubViewportOwnedWin32 {
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  public static string Scenario = "all_owned";
+  public static IntPtr WindowFromPoint(POINT p) {
+    if (Scenario == "wide_sidebar_occluded" && p.X < 280) return new IntPtr(901);
+    if (Scenario == "narrow_edge_occluded" && p.X < 100) return new IntPtr(901);
+    if (Scenario == "wide_tiny_corner_pill" && p.X >= 750 && p.Y >= 600) return new IntPtr(901);
+    if (Scenario == "wide_center_occluded" && p.X >= 500 && p.X <= 660 && p.Y >= 350 && p.Y <= 450) return new IntPtr(901);
+    if (Scenario == "wide_large_overlap" && p.X >= 750 && p.Y >= 600) return new IntPtr(902);
+    if (Scenario == "wide_two_tiny" && p.X >= 750 && (p.Y <= 200 || p.Y >= 600)) return new IntPtr(901);
+    if (Scenario == "wide_cloaked_and_pill") {
+      if (p.X >= 750 && p.Y <= 200) return new IntPtr(903);
+      if (p.X >= 750 && p.Y >= 600) return new IntPtr(901);
+    }
+    return new IntPtr(100);
+  }
+  public static IntPtr GetAncestor(IntPtr hWnd, uint flags) { return hWnd; }
+  public static uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid) {
+    pid = (hWnd == new IntPtr(100)) ? 4242u : 9999u;
+    return 1u;
+  }
+  public static int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int val, int cb) {
+    if (hwnd == new IntPtr(903) && attr == 14) { val = 1; return 0; }
+    val = 0;
+    return 0;
+  }
+  public static bool GetWindowRect(IntPtr hWnd, out RECT rect) {
+    rect = new RECT();
+    if (hWnd == new IntPtr(901)) { rect.Left = 0; rect.Top = 0; rect.Right = 100; rect.Bottom = 200; return true; }
+    if (hWnd == new IntPtr(902)) { rect.Left = 0; rect.Top = 0; rect.Right = 400; rect.Bottom = 200; return true; }
+    return false;
+  }
+}
+"@
+${viewportOwnedFunctionSource}
+$wideRect = @{ Left = 0; Top = 0; Right = 1000; Bottom = 800 }
+$narrowRect = @{ Left = 0; Top = 0; Right = 550; Bottom = 700 }
+[StubViewportOwnedWin32]::Scenario = "wide_sidebar_occluded"
+$wideSidebarOk = Test-MomentsVisualViewportOwned $wideRect ([IntPtr]100) 4242
+[StubViewportOwnedWin32]::Scenario = "wide_tiny_corner_pill"
+$wideTinyPillOk = Test-MomentsVisualViewportOwned $wideRect ([IntPtr]100) 4242
+[StubViewportOwnedWin32]::Scenario = "wide_center_occluded"
+$wideCenterOk = Test-MomentsVisualViewportOwned $wideRect ([IntPtr]100) 4242
+[StubViewportOwnedWin32]::Scenario = "wide_large_overlap"
+$wideLargeOk = Test-MomentsVisualViewportOwned $wideRect ([IntPtr]100) 4242
+[StubViewportOwnedWin32]::Scenario = "wide_two_tiny"
+$wideTwoTinyOk = Test-MomentsVisualViewportOwned $wideRect ([IntPtr]100) 4242
+[StubViewportOwnedWin32]::Scenario = "wide_cloaked_and_pill"
+$wideCloakedAndPillOk = Test-MomentsVisualViewportOwned $wideRect ([IntPtr]100) 4242
+[StubViewportOwnedWin32]::Scenario = "narrow_edge_occluded"
+$narrowCleanOk = Test-MomentsVisualViewportOwned $narrowRect ([IntPtr]100) 4242
+@{
+  wideSidebarOk = [bool]$wideSidebarOk
+  wideTinyPillOk = [bool]$wideTinyPillOk
+  wideCenterOk = [bool]$wideCenterOk
+  wideLargeOk = [bool]$wideLargeOk
+  wideTwoTinyOk = [bool]$wideTwoTinyOk
+  wideCloakedAndPillOk = [bool]$wideCloakedAndPillOk
+  narrowCleanOk = [bool]$narrowCleanOk
+} | ConvertTo-Json -Compress
+`;
+const viewportOwnedProbe = await spawnSync(
+  "powershell.exe",
+  [
+    "-NoProfile",
+    "-NonInteractive",
+    "-EncodedCommand",
+    Buffer.from(viewportOwnedProbeSource, "utf16le").toString("base64"),
+  ],
+  { encoding: "utf8", windowsHide: true },
+);
+assert.equal(
+  viewportOwnedProbe.status,
+  0,
+  viewportOwnedProbe.stderr || "viewport ownership probe must run",
+);
+assert.deepEqual(JSON.parse(viewportOwnedProbe.stdout.trim()), {
+  wideSidebarOk: true,
+  wideTinyPillOk: true,
+  wideCenterOk: false,
+  wideLargeOk: false,
+  wideTwoTinyOk: false,
+  wideCloakedAndPillOk: true,
+  narrowCleanOk: true,
+});
+
 const openMenuBoundsSource = actionSource.match(
   /function Get-VisualOpenMenuBounds\([\s\S]*?\n\}/u,
 )?.[0] ?? "";

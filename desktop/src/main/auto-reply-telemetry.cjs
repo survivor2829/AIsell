@@ -355,6 +355,7 @@ function createAutoReplyTelemetry(ctx) {
       "paused",
       "paused_by_user",
       "workflow_paused",
+      "workflow_takeover",
       "recovered_after_restart",
       "state_upgraded_paused",
       USER_IDLE_WAIT_REASON,
