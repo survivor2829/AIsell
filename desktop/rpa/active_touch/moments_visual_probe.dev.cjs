@@ -1271,10 +1271,17 @@ function Get-MomentsVisualPostCandidates($frame, $viewportBounds, [bool]$include
     if (-not $identityText -or $identityText.Length -gt 2000) { continue }
     $regionHash = Get-MomentsPixelHash $frame $postRect
     if (-not $regionHash) { continue }
+    $hasTopRightAdBadge = @($ocr.lines | Where-Object {
+      $_.bounds -ne $null -and
+      [double]$_.bounds.top -le ([double]$avatar.bounds.height + 18.0) -and
+      [double]$_.bounds.left -ge ([double]$postRect.width * 0.58) -and
+      [string]$_.text -match '广告'
+    }).Count -gt 0
     [void]$posts.Add(@{
       text = [string]$ocr.text
       identityText = [string]$identityText
       stableAnchorText = [string]$stableAnchorText
+      isAd = [bool]$hasTopRightAdBadge
       regionHash = $regionHash
       avatarHash = $avatarHash
       layoutHash = [string]$ocr.layoutHash

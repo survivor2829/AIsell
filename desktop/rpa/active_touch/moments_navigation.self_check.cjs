@@ -215,6 +215,14 @@ assert.deepEqual(resolveMomentsScrollPlan({ height: 1200 }, "advance_feed"), {
   viewportHeight: 1200,
   delta: -600
 });
+assert.deepEqual(
+  resolveMomentsScrollPlan({ renderPaneBounds: { height: 752 } }, "seek_post_menu_down", { targetPixels: 682 }),
+  { mode: "seek_post_menu_down", viewportHeight: 752, delta: -600 }
+);
+assert.deepEqual(
+  resolveMomentsScrollPlan({ renderPaneBounds: { height: 752 } }, "seek_post_menu_down", { targetPixels: 200 }),
+  { mode: "seek_post_menu_down", viewportHeight: 752, delta: -360 }
+);
 assert.equal(resolveMomentsScrollPlan({ height: 900 }, "seek_post_mneu_down"), null,
   "an unknown internal scroll intent must never silently advance the feed");
 assert.equal(MOMENTS_NAVIGATION_OPEN_TIMEOUT_MS, 45_000);

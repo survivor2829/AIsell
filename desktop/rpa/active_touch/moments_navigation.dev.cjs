@@ -1578,7 +1578,7 @@ async function openWechatMoments(options = {}) {
   };
 }
 
-function resolveMomentsScrollPlan(expectedWindow, requestedMode = "advance_feed") {
+function resolveMomentsScrollPlan(expectedWindow, requestedMode = "advance_feed", options = null) {
   const normalizedMode = requestedMode === "align_partial_post"
     ? "seek_post_menu_down"
     : requestedMode;
@@ -1589,9 +1589,13 @@ function resolveMomentsScrollPlan(expectedWindow, requestedMode = "advance_feed"
   const observedHeight = Number(expectedWindow?.renderPaneBounds?.height ?? expectedWindow?.height);
   if (!Number.isFinite(observedHeight) || observedHeight < 300) return null;
   const viewportHeight = Math.round(observedHeight);
-  const targetDistance = mode === "advance_feed"
+  const baseDistance = mode === "advance_feed"
     ? Math.max(420, Math.min(600, viewportHeight * 0.55))
     : Math.max(240, Math.min(360, viewportHeight * 0.30));
+  const requestedPixels = Number(options?.targetPixels);
+  const targetDistance = mode === "seek_post_menu_down" && Number.isFinite(requestedPixels) && requestedPixels > 0
+    ? Math.max(baseDistance, Math.min(600, Math.max(240, Math.ceil((requestedPixels * 1.6) / 60) * 60)))
+    : baseDistance;
   const roundedDistance = Math.max(60, Math.round(targetDistance / 60) * 60);
   return {
     mode,
@@ -1608,7 +1612,7 @@ async function scrollWechatMomentsFeed(options = {}) {
   const minIdleMs = Number.isFinite(Number(options.minIdleMs))
     ? Math.max(0, Math.min(60_000, Math.trunc(Number(options.minIdleMs))))
     : 0;
-  const scrollPlan = resolveMomentsScrollPlan(expectedWindow, options.scrollMode);
+  const scrollPlan = resolveMomentsScrollPlan(expectedWindow, options.scrollMode, options);
   if (!scrollPlan) return { ok: false, reason: "moments_scroll_target_invalid" };
   const shouldContinue = typeof options.shouldContinue === "function"
     ? options.shouldContinue

@@ -3250,6 +3250,119 @@ assert.deepEqual(JSON.parse(postSendTransientMissingProbe.stdout.trim()), {
   reason: "moments_comment_readback_seed_timeout",
   stateReads: 2,
 });
+
+const postSendFocusLostProbeSource = `
+${postSendSurfaceSettleSource}
+function Start-Sleep { param([int]$Milliseconds) }
+function Test-VisualPostSendBudget($context, [int64]$settleDeadlineMs) { return $true }
+$script:focusLostReads = 0
+function Get-VisualPostSendCommentState($context, $opened) {
+  $script:focusLostReads += 1
+  if ($script:focusLostReads -eq 1 -and $script:focusScenario -ceq "after_verified") {
+    return @{
+      ok = $true
+      diagnostics = @{
+        composerCompleted = $true
+        composerClosed = $true
+        sendInactive = $false
+        sendCandidateCount = 0
+      }
+    }
+  }
+  return @{
+    ok = $false
+    reason = "moments_window_not_foreground"
+    diagnostics = @{ stateReason = "moments_window_not_foreground"; foregroundLost = $true }
+  }
+}
+$script:focusScenario = "after_verified"
+$script:focusLostReads = 0
+$verifiedFirst = Wait-VisualPostSendSurfaceSettled @{} @{} 1
+$script:focusScenario = "never_verified"
+$script:focusLostReads = 0
+$neverVerified = Wait-VisualPostSendSurfaceSettled @{} @{} 1
+@{
+  verifiedFirstOk = [bool]$verifiedFirst.ok
+  confirmedBeforeFocusLost = [bool]$verifiedFirst.diagnostics.confirmedBeforeFocusLost
+  neverVerifiedOk = [bool]$neverVerified.ok
+  neverVerifiedStateReason = [string]$neverVerified.diagnostics.stateReason
+} | ConvertTo-Json -Compress
+`;
+const postSendFocusLostProbe = await spawnSync(
+  "powershell.exe",
+  [
+    "-NoProfile",
+    "-NonInteractive",
+    "-EncodedCommand",
+    Buffer.from(postSendFocusLostProbeSource, "utf16le").toString("base64"),
+  ],
+  { encoding: "utf8", windowsHide: true },
+);
+assert.equal(
+  postSendFocusLostProbe.status,
+  0,
+  postSendFocusLostProbe.stderr || "post-send focus-lost probe must run",
+);
+assert.deepEqual(JSON.parse(postSendFocusLostProbe.stdout.trim()), {
+  verifiedFirstOk: true,
+  confirmedBeforeFocusLost: true,
+  neverVerifiedOk: false,
+  neverVerifiedStateReason: "moments_window_not_foreground",
+});
+
+const openMenuBoundsSource = actionSource.match(
+  /function Get-VisualOpenMenuBounds\([\s\S]*?\n\}/u,
+)?.[0] ?? "";
+assert.ok(openMenuSegmentResolverSource && openMenuBoundsSource, "open menu bounds resolver must exist");
+const openMenuLeftSpeckleProbeSource = `
+function Write-XiaoxiFailure { param($ruleId, $reason) return $ruleId }
+function Test-VisualBounds($bounds, [double]$minimumWidth, [double]$minimumHeight) {
+  return [double]$bounds.width -ge $minimumWidth -and [double]$bounds.height -ge $minimumHeight
+}
+function Test-VisualBoundsInside($inner, $outer) {
+  return [double]$inner.left -ge [double]$outer.left -and
+    [double]$inner.top -ge [double]$outer.top -and
+    ([double]$inner.left + [double]$inner.width) -le ([double]$outer.left + [double]$outer.width) -and
+    ([double]$inner.top + [double]$inner.height) -le ([double]$outer.top + [double]$outer.height)
+}
+function Test-MomentsDarkNeutralPixel($pixel) { return $pixel.r -lt 100 }
+$script:momentsVisualViewportBounds = @{ left = 308.0; top = 0.0; width = 804.0; height = 752.0 }
+function Get-MomentsPixel($frame, [int]$x, [int]$y) {
+  if ($x -eq 719 -and $y -eq 400) { return @{ r = 40 } }
+  if ($x -ge 738 -and $x -le 927 -and $y -ge 380 -and $y -le 420) { return @{ r = 40 } }
+  return @{ r = 245 }
+}
+${openMenuSegmentResolverSource}
+${openMenuBoundsSource}
+$boundsResult = Get-VisualOpenMenuBounds @{ width = 1120; height = 760 } @{ centerX = 947.5; centerY = 400.0 } "like" 1.0
+@{
+  ok = [bool]$boundsResult.ok
+  left = [double]$boundsResult.bounds.left
+  width = [double]$boundsResult.bounds.width
+  height = [double]$boundsResult.bounds.height
+} | ConvertTo-Json -Compress
+`;
+const openMenuLeftSpeckleProbe = await spawnSync(
+  "powershell.exe",
+  [
+    "-NoProfile",
+    "-NonInteractive",
+    "-EncodedCommand",
+    Buffer.from(openMenuLeftSpeckleProbeSource, "utf16le").toString("base64"),
+  ],
+  { encoding: "utf8", windowsHide: true },
+);
+assert.equal(
+  openMenuLeftSpeckleProbe.status,
+  0,
+  openMenuLeftSpeckleProbe.stderr || "open menu left speckle probe must run",
+);
+assert.deepEqual(JSON.parse(openMenuLeftSpeckleProbe.stdout.trim()), {
+  ok: true,
+  left: 738,
+  width: 190,
+  height: 41,
+});
 const readbackSeedWaitSource = actionSource.match(
   /function Wait-VisualCommentReadbackSeed\([\s\S]*?\n\}/u,
 )?.[0] ?? "";

@@ -2212,14 +2212,61 @@ function Get-VisualOpenMenuBounds($frame, $menu, [string]$requestedAction = "", 
   }
   $left = [int]$segmentResolution.segment.left
   $right = [int]$segmentResolution.segment.right + 1
-  $sampleX = [int][Math]::Min($right - 2, $left + [Math]::Max(6.0, ($right - $left) * 0.06))
-  $top = $scanY
-  while ($top -gt [int]$viewport.top -and (Test-MomentsDarkNeutralPixel (Get-MomentsPixel $frame $sampleX ($top - 1)))) { $top -= 1 }
-  $bottom = $scanY + 1
-  while ($bottom -lt [int]$viewportBottom -and (Test-MomentsDarkNeutralPixel (Get-MomentsPixel $frame $sampleX $bottom))) { $bottom += 1 }
-  $bounds = @{ left = [double]$left; top = [double]$top; width = [double]($right - $left); height = [double]($bottom - $top) }
+  $minSurfaceHeight = 31.0 * $effectiveScale
+  $maxSurfaceHeight = 82.0 * $effectiveScale
+  $candidateXs = @(
+    [int]($right - [Math]::Max(4.0, [Math]::Round(12.0 * $effectiveScale))),
+    [int]($left + [Math]::Round(($right - $left) * 0.78)),
+    [int]($left + [Math]::Round(($right - $left) * 0.50)),
+    [int]($left + [Math]::Max(6.0, ($right - $left) * 0.06))
+  )
+  $validSpans = New-Object System.Collections.Generic.List[object]
+  $seenXs = New-Object System.Collections.Generic.HashSet[int]
+  foreach ($rawX in $candidateXs) {
+    $sx = [int][Math]::Max($left, [Math]::Min($right - 2, $rawX))
+    if (-not $seenXs.Add($sx)) { continue }
+    if (-not (Test-MomentsDarkNeutralPixel (Get-MomentsPixel $frame $sx $scanY))) { continue }
+    $spanTop = $scanY
+    while ($spanTop -gt [int]$viewport.top -and (Test-MomentsDarkNeutralPixel (Get-MomentsPixel $frame $sx ($spanTop - 1)))) { $spanTop -= 1 }
+    $spanBottom = $scanY + 1
+    while ($spanBottom -lt [int]$viewportBottom -and (Test-MomentsDarkNeutralPixel (Get-MomentsPixel $frame $sx $spanBottom))) { $spanBottom += 1 }
+    $spanHeight = [double]($spanBottom - $spanTop)
+    if ($spanHeight -ge $minSurfaceHeight -and $spanHeight -le $maxSurfaceHeight -and
+      [double]$menu.centerY -ge [double]$spanTop -and [double]$menu.centerY -le [double]$spanBottom) {
+      [void]$validSpans.Add(@{ x = $sx; top = $spanTop; bottom = $spanBottom; height = $spanHeight })
+    }
+  }
   $minimumSurfaceWidth = $(if ($segmentResolution.geometryFallback) { 110.0 * $effectiveScale } else { 149.0 * $effectiveScale })
-  if (-not (Test-VisualBounds $bounds $minimumSurfaceWidth (31.0 * $effectiveScale)) -or -not (Test-VisualBoundsInside $bounds $viewport) -or [double]$bounds.height -gt (82.0 * $effectiveScale) -or
+  if ($validSpans.Count -ge 1) {
+    $bestSpan = $validSpans[0]
+    $top = [int]$bestSpan.top
+    $bottom = [int]$bestSpan.bottom
+    # Trim isolated left-edge dark speckles (e.g., 1px dark noise 18px left of the popup)
+    # while allowing small interior icon/glyph gaps inside the popup button row.
+    $interiorGapAllowance = [int][Math]::Ceiling(8.0 * $effectiveScale)
+    $refinedLeft = [int]$bestSpan.x
+    $whiteRun = 0
+    for ($lx = [int]$bestSpan.x - 1; $lx -ge $left; $lx--) {
+      if (Test-MomentsDarkNeutralPixel (Get-MomentsPixel $frame $lx $scanY)) {
+        $refinedLeft = $lx
+        $whiteRun = 0
+      } else {
+        $whiteRun += 1
+        if ($whiteRun -gt $interiorGapAllowance) { break }
+      }
+    }
+    if ([double]($right - $refinedLeft) -ge $minimumSurfaceWidth) {
+      $left = $refinedLeft
+    }
+  } else {
+    $sampleX = [int][Math]::Min($right - 2, $left + [Math]::Max(6.0, ($right - $left) * 0.06))
+    $top = $scanY
+    while ($top -gt [int]$viewport.top -and (Test-MomentsDarkNeutralPixel (Get-MomentsPixel $frame $sampleX ($top - 1)))) { $top -= 1 }
+    $bottom = $scanY + 1
+    while ($bottom -lt [int]$viewportBottom -and (Test-MomentsDarkNeutralPixel (Get-MomentsPixel $frame $sampleX $bottom))) { $bottom += 1 }
+  }
+  $bounds = @{ left = [double]$left; top = [double]$top; width = [double]($right - $left); height = [double]($bottom - $top) }
+  if (-not (Test-VisualBounds $bounds $minimumSurfaceWidth $minSurfaceHeight) -or -not (Test-VisualBoundsInside $bounds $viewport) -or [double]$bounds.height -gt $maxSurfaceHeight -or
     [double]$menu.centerY -lt [double]$bounds.top -or
     [double]$menu.centerY -gt ([double]$bounds.top + [double]$bounds.height)) {
     return @{ ok = $false; reason = "moments_menu_surface_ambiguous"; rule_id = (Write-XiaoxiFailure "wx5-r052" "moments_menu_surface_ambiguous"); bounds = $bounds; diagnostics = $diagnostics }
@@ -4420,12 +4467,13 @@ function Get-VisualPostSendCommentState(
 ) {
   $stateLock = Get-LockedVisualRoot $context
   if (-not $stateLock.ok -or [Win32WechatMomentsVisualAction]::GetForegroundWindow() -ne $stateLock.hWnd) {
-    return @{ ok = $false; reason = $(if (-not $stateLock.ok) { [string]$stateLock.reason } else { "moments_window_not_foreground" }) }
+    $lockReason = $(if (-not $stateLock.ok) { [string]$stateLock.reason } else { "moments_window_not_foreground" })
+    return @{ ok = $false; reason = $lockReason; diagnostics = @{ stateReason = $lockReason; foregroundLost = [bool]($stateLock.ok) } }
   }
   $frame = Get-MomentsVisualFrame $stateLock.hWnd $stateLock.windowRect $stateLock.pid $false
   if (-not $frame.ok) {
     Close-MomentsVisualFrame $frame
-    return @{ ok = $false; reason = [string]$frame.reason }
+    return @{ ok = $false; reason = [string]$frame.reason; diagnostics = @{ stateReason = [string]$frame.reason } }
   }
 
   try {
@@ -4496,6 +4544,8 @@ function Wait-VisualPostSendSurfaceSettled(
   [int64]$settleDeadlineMs
 ) {
   $consecutiveFrames = 0
+  $verifiedFrameState = $null
+  $focusLostAfterVerified = 0
   $lastState = $null
   for ($attempt = 0; $attempt -lt 20; $attempt++) {
     if (-not (Test-VisualPostSendBudget $context $settleDeadlineMs)) { break }
@@ -4513,12 +4563,29 @@ function Wait-VisualPostSendSurfaceSettled(
       return @{ ok = $false; reason = "moments_comment_readback_seed_timeout"; rule_id = (Write-XiaoxiFailure "wx5-r089" "moments_comment_readback_seed_timeout"); diagnostics = $lastState.diagnostics }
     }
     if ($lastState.ok) {
+      $verifiedFrameState = $lastState
+      $focusLostAfterVerified = 0
       $consecutiveFrames += 1
       if ($consecutiveFrames -ge 2) { return $lastState }
+    } elseif ($null -ne $verifiedFrameState -and [string]$lastState.reason -ceq "moments_window_not_foreground") {
+      $consecutiveFrames = 0
+      $focusLostAfterVerified += 1
+      if ($focusLostAfterVerified -ge 3) {
+        if ($verifiedFrameState.diagnostics -isnot [hashtable]) { $verifiedFrameState.diagnostics = @{} }
+        $verifiedFrameState.diagnostics.confirmedBeforeFocusLost = $true
+        return $verifiedFrameState
+      }
     } else {
+      $verifiedFrameState = $null
+      $focusLostAfterVerified = 0
       $consecutiveFrames = 0
     }
     Start-Sleep -Milliseconds 120
+  }
+  if ($null -ne $verifiedFrameState -and $null -ne $lastState -and [string]$lastState.reason -ceq "moments_window_not_foreground") {
+    if ($verifiedFrameState.diagnostics -isnot [hashtable]) { $verifiedFrameState.diagnostics = @{} }
+    $verifiedFrameState.diagnostics.confirmedBeforeFocusLost = $true
+    return $verifiedFrameState
   }
   return @{
     ok = $false
@@ -4534,10 +4601,14 @@ function Wait-VisualCommentReadbackSeed(
 ) {
   $surface = Wait-VisualPostSendSurfaceSettled $context $opened $settleDeadlineMs
   if (-not $surface.ok) {
+    $seedDiagnostics = $(if ($surface.diagnostics -is [hashtable]) { $surface.diagnostics.Clone() } else { @{} })
+    if (-not [string]::IsNullOrWhiteSpace([string]$surface.reason)) {
+      $seedDiagnostics.surfaceReason = [string]$surface.reason
+    }
     return @{
       ok = $false
       reason = "moments_comment_readback_seed_unavailable"
-      diagnostics = $surface.diagnostics
+      diagnostics = $seedDiagnostics
     }
   }
   return @{
