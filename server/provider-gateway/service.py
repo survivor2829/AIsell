@@ -74,6 +74,7 @@ APP_ADMIN_ACCOUNT_ROUTE = re.compile(re.escape(APP_ADMIN_PREFIX) + r"/accounts/(
 UNMETERED_POST = ("/apimart/uploads/images", "/apimart/seedance2/private-avatar/assets", "/services/audio/tts/customization")
 APP_IDS = {
     "test": "com.aihuoke.desktop.test",
+    "beta": "com.aihuoke.desktop.test",
     "delivery": "com.aihuoke.desktop",
     "mobile": "com.xiaoxi.mobile",
 }

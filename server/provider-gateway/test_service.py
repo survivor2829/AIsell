@@ -153,11 +153,11 @@ class GatewayTest(unittest.TestCase):
         )
         return urllib.request.urlopen(request)
 
-    def session(self):
+    def session(self, channel="test"):
         with self.post_json("/v1/provider-gateway/session", {
             "licenseCode": "signed-license-fixture",
             "appId": "com.aihuoke.desktop.test",
-            "channel": "test",
+            "channel": channel,
             "version": "1.1.19",
             "buildId": "build-test",
             "installId": "12345678-1234-1234-1234-123456789012",
@@ -166,6 +166,10 @@ class GatewayTest(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertNotIn("deepseek-server-secret", json.dumps(payload))
         return payload["token"]
+
+    def test_beta_channel_session_uses_test_app_id(self):
+        token = self.session(channel="beta")
+        self.assertTrue(token)
 
     def test_session_and_capabilities_are_authenticated_and_redacted(self):
         token = self.session()

@@ -22,4 +22,7 @@ function cloudConfig({ developmentEdition = false, channel } = {}) {
   if (!/^https:\/\//.test(profile.origin) || !profile.signingPublicKey || !profile.appId) throw Error("cloud_release_config_invalid");
   return { ...profile, channel: selected, caPem: profile.caFile ? fs.readFileSync(path.join(__dirname, profile.caFile), "utf8") : undefined };
 }
-module.exports = { cloudConfig, resolveReleaseChannel };
+function gatewayChannelFor(channel) {
+  return channel === "beta" ? "test" : channel;
+}
+module.exports = { cloudConfig, resolveReleaseChannel, gatewayChannelFor };

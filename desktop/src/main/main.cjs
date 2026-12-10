@@ -51,7 +51,7 @@ const { registerDeepSeekApiIpc } = require("./deepseek-api-ipc.cjs");
 const { configureDiagnostics, diagnostics } = require("./diagnostics.cjs");
 const { registerDiagnosticsIpc } = require("./diagnostics-ipc.cjs");
 const { createTaskPassportStore } = require("./task-passport.cjs");
-const { cloudConfig, resolveReleaseChannel } = require("./cloud-config.cjs");
+const { cloudConfig, resolveReleaseChannel, gatewayChannelFor } = require("./cloud-config.cjs");
 const { createCloudMaintenance } = require("./cloud-maintenance.cjs");
 const { registerCloudMaintenanceIpc } = require("./cloud-maintenance-ipc.cjs");
 const { createRolePreferences, registerRolePreferencesIpc } = require("./role-preferences.cjs");
@@ -629,6 +629,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       const id = String(accountStore.status().licenseId || licenseStore.status().licenseId || "");
       return id ? require("node:crypto").createHash("sha256").update(id).digest("hex").slice(0, 24) : "";
     };
+    const gatewayChannel = gatewayChannelFor(maintenanceConfig.channel);
     providerGatewayClient = createProviderGatewayClient({
       config: {
         blockPaidCalls: developmentEdition && process.env.XIAOXI_DISABLE_PAID_CALLS === '1',
@@ -639,7 +640,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       licenseStore,
       accountStore,
       appId: maintenanceConfig.appId,
-      channel: maintenanceConfig.channel,
+      channel: gatewayChannel,
       version: components.businessVersion(app),
       buildId: build.buildId || process.env.XIAOXI_BUILD_ID || "",
       billingOutboxDir: path.join(app.getPath("userData"), "billing-outbox"),
@@ -653,7 +654,10 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     let providerSession = providerGatewayClient.initialize().then(gatewayStatus => {
       startupTiming.mark('gateway_session_finished');
       logger.event('provider_gateway', 'session_initialized', {
-        state: gatewayStatus.ready ? 'ready' : 'unavailable', code: gatewayStatus.code || ''
+        state: gatewayStatus.ready ? 'ready' : 'unavailable',
+        code: gatewayStatus.code || '',
+        channel: gatewayChannel,
+        ...(gatewayStatus.errorReason ? { reason: gatewayStatus.errorReason } : {})
       }, gatewayStatus.ready ? { trace: true } : { level: 'error', code: gatewayStatus.code || 'provider_gateway_unavailable' });
       return gatewayStatus;
     });

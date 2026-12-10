@@ -178,6 +178,14 @@ async function main() {
     assert.equal(res2.report.feedbackCount, 1);
     assert.equal(res2.report.leads[0].latencyMs, 180_000, "task-2 attributes the post-t2 reply only");
 
+    // 1b. Overview scan (taskId: "") exercises scanReceiptsBatch(enriched) cleanly without TypeError
+    const overviewRes = await service.getReport({ taskId: "", refreshDb: true, runAi: false });
+    assert.equal(overviewRes.ok, true);
+    assert.equal(overviewRes.overview.sent, 5);
+    assert.equal(overviewRes.overview.feedback, 4);
+    assert.equal(overviewRes.tasks["task-1"].sentCount, 4);
+    assert.equal(overviewRes.tasks["task-2"].sentCount, 1);
+
     // 2. AI inquiry classification + cache reuse (second call invokes AI 0 times)
     const aiRes1 = await service.getReport({ taskId: "task-1", refreshDb: true, runAi: true });
     assert.equal(aiCalls, 1, "text replies sent to AI once");

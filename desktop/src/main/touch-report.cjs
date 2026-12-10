@@ -234,7 +234,10 @@ function createTouchReportService(options = {}) {
     let minSentSec = Infinity;
     for (const target of targets) {
       if (target.accountMismatch) continue;
-      for (const item of target.sentRows) {
+      const rows = Array.isArray(target.sentRows)
+        ? target.sentRows
+        : (Array.isArray(target.collected?.sentRows) ? target.collected.sentRows : []);
+      for (const item of rows) {
         if (!item.wxid || !Number.isFinite(item.sentAtMs)) continue;
         const sec = Math.floor(item.sentAtMs / 1000);
         if (sec < minSentSec) minSentSec = sec;

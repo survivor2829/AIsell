@@ -146,6 +146,7 @@ function createProviderGatewayClient(options = {}) {
   let expiresAt = "";
   let capabilities = {};
   let code = enabled && !origin ? "GATEWAY_ORIGIN_INVALID" : "";
+  let errorReason = "";
   let initialization = null;
   let closed = false;
 
@@ -157,7 +158,8 @@ function createProviderGatewayClient(options = {}) {
       ready: sessionReady(),
       expiresAt,
       capabilities: { ...capabilities },
-      code
+      code,
+      ...(errorReason ? { errorReason } : {})
     };
   }
 
@@ -218,6 +220,7 @@ function createProviderGatewayClient(options = {}) {
       expiresAt = "";
       capabilities = {};
       code = "GATEWAY_CONTRACT_MISMATCH";
+      errorReason = "";
       return status();
     }
     let health;
@@ -228,6 +231,7 @@ function createProviderGatewayClient(options = {}) {
       expiresAt = "";
       capabilities = {};
       code = "GATEWAY_CONTRACT_MISMATCH";
+      errorReason = "";
       return status();
     }
     if (!validGatewayHealth(health)) {
@@ -235,6 +239,7 @@ function createProviderGatewayClient(options = {}) {
       expiresAt = "";
       capabilities = {};
       code = "GATEWAY_CONTRACT_MISMATCH";
+      errorReason = "";
       return status();
     }
     const response = normalizeResponse(await requestImpl({
@@ -259,6 +264,7 @@ function createProviderGatewayClient(options = {}) {
       capabilities = {};
       let reason = "";
       try { reason = String((await response.json())?.error || ""); } catch { /* Only the status is known. */ }
+      errorReason = /^[a-z0-9_]{1,64}$/u.test(reason) ? reason : "";
       if (/^[a-z_]{1,64}$/u.test(reason) && reason.startsWith("account_") || reason === "device_invalid" || reason === "login_throttled") {
         options.accountStore?.reject?.(reason);
         code = `GATEWAY_${reason.toUpperCase()}`;
@@ -275,6 +281,7 @@ function createProviderGatewayClient(options = {}) {
       expiresAt = "";
       capabilities = {};
       code = "GATEWAY_RESPONSE_INVALID";
+      errorReason = "";
       return status();
     }
     if (!payload?.ok || typeof payload.token !== "string" || !TOKEN_PATTERN.test(payload.token)
@@ -283,12 +290,14 @@ function createProviderGatewayClient(options = {}) {
       expiresAt = "";
       capabilities = {};
       code = "GATEWAY_RESPONSE_INVALID";
+      errorReason = "";
       return status();
     }
     token = payload.token;
     expiresAt = payload.expiresAt;
     capabilities = sanitizeCapabilities(payload.capabilities);
     code = "";
+    errorReason = "";
     if (payload.account) {
       try { options.accountStore?.remember?.({ deviceToken: payload.deviceToken, account: payload.account }); }
       catch { /* The session works; only "remember me" failed. */ }
@@ -395,6 +404,7 @@ function createProviderGatewayClient(options = {}) {
       expiresAt = "";
       capabilities = {};
       code = "GATEWAY_UNAVAILABLE";
+      errorReason = "";
       return status();
     }).finally(() => {
       initialization = null;
