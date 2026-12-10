@@ -138,6 +138,11 @@ using System;
 using System.Runtime.InteropServices;
 public static class Win32WechatEnsureWindow {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct WINDOWPLACEMENT {
+    public int length; public int flags; public int showCmd;
+    public POINT ptMinPosition; public POINT ptMaxPosition; public RECT rcNormalPosition;
+  }
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr extraData);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -146,6 +151,8 @@ public static class Win32WechatEnsureWindow {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+  [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT placement);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 }
 "@
@@ -163,10 +170,30 @@ function Get-PersonalWechatWindows {
       $w = $rect.Right - $rect.Left
       $h = $rect.Bottom - $rect.Top
       $isIconic = [Win32WechatEnsureWindow]::IsIconic($hWnd)
-      $isLoginSize = (-not $isIconic -and $w -ge 240 -and $w -le 600 -and $h -ge 280 -and $h -le 760)
-      $isNormalMainWindow = ($w -ge 600 -and $h -ge 500)
+      $effectiveW = $w
+      $effectiveH = $h
+      if ($isIconic) {
+        $placement = New-Object Win32WechatEnsureWindow+WINDOWPLACEMENT
+        $placement.length = [Runtime.InteropServices.Marshal]::SizeOf([type][Win32WechatEnsureWindow+WINDOWPLACEMENT])
+        if ([Win32WechatEnsureWindow]::GetWindowPlacement($hWnd, [ref]$placement)) {
+          $normalW = $placement.rcNormalPosition.Right - $placement.rcNormalPosition.Left
+          $normalH = $placement.rcNormalPosition.Bottom - $placement.rcNormalPosition.Top
+          if ($normalW -gt 0) { $effectiveW = $normalW }
+          if ($normalH -gt 0) { $effectiveH = $normalH }
+        }
+      }
+      $dpi = 96.0
+      try {
+        $reportedDpi = [Win32WechatEnsureWindow]::GetDpiForWindow($hWnd)
+        if ($reportedDpi -ge 72 -and $reportedDpi -le 480) { $dpi = [double]$reportedDpi }
+      } catch {}
+      $scale = $dpi / 96.0
+      $logicalW = $effectiveW / $scale
+      $logicalH = $effectiveH / $scale
+      $isLoginSize = (-not $isIconic -and $logicalW -ge 240 -and $logicalW -le 600 -and $logicalH -ge 280 -and $logicalH -le 760)
+      $isNormalMainWindow = ($logicalW -ge 600 -and $logicalH -ge 500)
       if ($isNormalMainWindow -or $isLoginSize) {
-        [void]$items.Add(@{ hWnd = $hWnd; pid = [int]$windowProcessId; processName = $proc.ProcessName; visible = $true; minimized = $isIconic; isMain = $isNormalMainWindow; isLogin = ($isLoginSize -and -not $isNormalMainWindow); x = $rect.Left; y = $rect.Top; w = $w; h = $h; area = [int64]$w * [int64]$h })
+        [void]$items.Add(@{ hWnd = $hWnd; pid = [int]$windowProcessId; processName = $proc.ProcessName; visible = $true; minimized = $isIconic; isMain = $isNormalMainWindow; isLogin = ($isLoginSize -and -not $isNormalMainWindow); x = $rect.Left; y = $rect.Top; w = $effectiveW; h = $effectiveH; area = [int64]$effectiveW * [int64]$effectiveH })
       }
     }
     return $true
@@ -271,6 +298,7 @@ public static class Win32WechatSimpleWindow {
   [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT placement);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder text, int maxCount);
   [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] public static extern int GetWindowLong(IntPtr hWnd, int index);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 }
 "@
@@ -299,10 +327,17 @@ function Get-PersonalWechatWindowEvidence([IntPtr]$hWnd) {
   $hasMainStyle = (($style -band [uint32]0x00040000) -ne 0) -and (($exStyle -band [uint32]0x00000080) -eq 0)
   $effectiveWidth = if ($minimized -and $normalWidth -gt 0) { $normalWidth } else { $width }
   $effectiveHeight = if ($minimized -and $normalHeight -gt 0) { $normalHeight } else { $height }
+  $dpi = 96
+  try {
+    $reportedDpi = [Win32WechatSimpleWindow]::GetDpiForWindow($hWnd)
+    if ($reportedDpi -ge 72 -and $reportedDpi -le 480) { $dpi = [int]$reportedDpi }
+  } catch {}
+  $scale = [double]$dpi / 96.0
   return @{
     width = $width; height = $height; minimized = [bool]$minimized
     normalWidth = $normalWidth; normalHeight = $normalHeight
     effectiveWidth = $effectiveWidth; effectiveHeight = $effectiveHeight
+    dpi = $dpi; scale = $scale
     windowClass = $className; hasMainClass = [bool]$hasMainClass; hasMainStyle = [bool]$hasMainStyle
   }
 }
@@ -322,13 +357,16 @@ function Get-PersonalWechatTopLevelWindows {
     $width = $evidence.width
     $height = $evidence.height
     $minimized = $evidence.minimized
-    $hasMainLayout = $evidence.effectiveWidth -ge 600 -and $evidence.effectiveHeight -ge 500
+    $scale = if ($evidence.scale -gt 0) { [double]$evidence.scale } else { 1.0 }
+    $minMainWidth = [int][Math]::Round(600 * $scale)
+    $minMainHeight = [int][Math]::Round(500 * $scale)
+    $hasMainLayout = $evidence.effectiveWidth -ge $minMainWidth -and $evidence.effectiveHeight -ge $minMainHeight
     # Patch releases and GPU/window-manager combinations can expose different
     # classes and style bits for the same personal WeChat main window. Process
     # ownership + visibility + usable chat geometry discover the window;
     # class/style remain diagnostic evidence only.
     $isMain = $hasMainLayout
-    $isLogin = -not $minimized -and -not $isMain -and $width -ge 240 -and $width -le 600 -and $height -ge 280 -and $height -le 760
+    $isLogin = -not $minimized -and -not $isMain -and $width -ge ([int][Math]::Round(240 * $scale)) -and $width -le $minMainWidth -and $height -ge ([int][Math]::Round(280 * $scale)) -and $height -le ([int][Math]::Round(760 * $scale))
     if ($isMain -or $isLogin) {
       [void]$items.Add(@{
         hWnd = $hWnd

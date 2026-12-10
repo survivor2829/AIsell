@@ -72,7 +72,7 @@ Module._load = function load(request, parent, isMain) {
 
 const modulePath = path.join(__dirname, "contact-sync-ipc.cjs");
 delete require.cache[require.resolve(modulePath)];
-const { registerContactSyncIpc } = require(modulePath);
+const { registerContactSyncIpc, resolveContactSyncTimeoutMs } = require(modulePath);
 Module._load = originalLoad;
 
 registerContactSyncIpc({ dataDir, activeTouchDir });
@@ -125,6 +125,14 @@ registerContactSyncIpc({ dataDir, activeTouchDir });
   const settings = JSON.parse(fs.readFileSync(path.join(dataDir, "wechat-paths.json"), "utf8"));
   assert.equal(settings.wechatRoot, autoRoot);
   assert.equal(settings.wechatExePath, "E:\\Program Files\\Tencent\\Weixin\\Weixin.exe");
+
+  // Timeout resolution must respect CLI --timeout (e.g. 300s -> 330s parent timeout) and explicit overrides.
+  assert.equal(resolveContactSyncTimeoutMs(["status"]), 30_000);
+  assert.equal(resolveContactSyncTimeoutMs(["sync"]), 180_000);
+  assert.equal(resolveContactSyncTimeoutMs(["capture", "--restart-wechat", "--timeout", "300"]), 330_000);
+  assert.equal(resolveContactSyncTimeoutMs(["capture", "--timeout", "420"]), 450_000);
+  assert.equal(resolveContactSyncTimeoutMs(["capture"]), 330_000);
+  assert.equal(resolveContactSyncTimeoutMs(["sync"], { timeoutMs: 250_000 }), 250_000);
 
   console.log("contact-sync IPC self-check passed");
 })().catch((error) => {

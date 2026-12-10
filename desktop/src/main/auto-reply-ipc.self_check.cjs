@@ -5535,6 +5535,69 @@ async function main() {
     }
   }
 
+  // Large whitelist (>16KB) must spill to XIAOXI_ALLOWED_NAMES_FILE and clean up in finally (both drivers),
+  // and high-DPI / minimized window detection scripts must scale thresholds by DPI and inspect GetWindowPlacement.
+  {
+    const { AUTO_REPLY_SCAN_SCRIPT, createWechatAutoReplyDriver } = require("../../rpa/active_touch/wechat_auto_reply_driver.cjs");
+    const { AUTO_REPLY_VISUAL_SCRIPT, createWechatVisualAutoReplyDriver } = require("../../rpa/active_touch/wechat_auto_reply_visual_driver.dev.cjs");
+    const hugeNames = Array.from({ length: 2000 }, (_, i) => `微信昵称客户${i}`);
+    const observedFiles = [];
+
+    assert.match(AUTO_REPLY_SCAN_SCRIPT, /XIAOXI_ALLOWED_NAMES_FILE/, "UIA PowerShell script must support XIAOXI_ALLOWED_NAMES_FILE");
+    assert.match(AUTO_REPLY_SCAN_SCRIPT, /125 \* \$headerScale/, "UIA chat header Top tolerance must scale by window DPI");
+    assert.match(AUTO_REPLY_VISUAL_SCRIPT, /XIAOXI_ALLOWED_NAMES_FILE/, "visual PowerShell script must support XIAOXI_ALLOWED_NAMES_FILE");
+
+    const visualDriver = createWechatVisualAutoReplyDriver(async (_script, env) => {
+      assert.equal(env.XIAOXI_ALLOWED_NAMES, "", "visual driver must spill large whitelist out of env var");
+      assert.ok(env.XIAOXI_ALLOWED_NAMES_FILE && fs.existsSync(env.XIAOXI_ALLOWED_NAMES_FILE),
+        "temp allowed-names file must exist during PowerShell call");
+      const parsed = JSON.parse(fs.readFileSync(env.XIAOXI_ALLOWED_NAMES_FILE, "utf8"));
+      assert.equal(parsed.length, 2000);
+      assert.equal(parsed[0], "微信昵称客户0");
+      observedFiles.push(env.XIAOXI_ALLOWED_NAMES_FILE);
+      return { ok: true, pid: 1001, hWnd: 2002, baselines: [], messageBaselines: [] };
+    });
+    const visualPrimed = await visualDriver.primeWechatSession(hugeNames);
+    assert.equal(visualPrimed.ok, true);
+    assert.equal(observedFiles.length, 1);
+    assert.equal(fs.existsSync(observedFiles[0]), false, "visual temp allowed-names file must be cleaned up in finally");
+
+    const failingVisualDriver = createWechatVisualAutoReplyDriver(async (_script, env) => {
+      assert.equal(env.XIAOXI_ALLOWED_NAMES, "");
+      assert.ok(env.XIAOXI_ALLOWED_NAMES_FILE && fs.existsSync(env.XIAOXI_ALLOWED_NAMES_FILE));
+      observedFiles.push(env.XIAOXI_ALLOWED_NAMES_FILE);
+      throw new Error("simulated visual runner failure");
+    });
+    await assert.rejects(() => failingVisualDriver.primeWechatSession(hugeNames), /simulated visual runner failure/);
+    assert.equal(observedFiles.length, 2);
+    assert.equal(fs.existsSync(observedFiles[1]), false, "visual temp allowed-names file must be cleaned up even on error");
+
+    const { WECHAT_RPA_WINDOW_LAYOUT_MODE } = require("../../rpa/active_touch/wechat_window_driver.cjs");
+    const autoReplyDriver = createWechatAutoReplyDriver(
+      async (_script, env) => {
+        assert.equal(env.XIAOXI_ALLOWED_NAMES, "", "auto-reply driver must spill large whitelist out of env var");
+        assert.ok(env.XIAOXI_ALLOWED_NAMES_FILE && fs.existsSync(env.XIAOXI_ALLOWED_NAMES_FILE));
+        observedFiles.push(env.XIAOXI_ALLOWED_NAMES_FILE);
+        return { ok: true, pid: 1001, hWnd: 2002, baselines: [], messageBaselines: [] };
+      },
+      async () => ({
+        ok: true, normalized: true, layoutMode: WECHAT_RPA_WINDOW_LAYOUT_MODE,
+        focused: true, visible: true, windowState: "restored",
+        fitsWorkArea: true, insideWorkArea: true,
+        pid: 1001, hWnd: 2002, x: 0, y: 0, width: 1000, height: 700, dpi: 192
+      })
+    );
+    const driverPrimed = await autoReplyDriver.primeWechatSession(hugeNames);
+    assert.equal(driverPrimed.ok, true);
+    assert.equal(observedFiles.length, 3);
+    assert.equal(fs.existsSync(observedFiles[2]), false, "auto-reply temp allowed-names file must be cleaned up in finally");
+
+    const windowDriverSource = fs.readFileSync(path.join(__dirname, "../../rpa/active_touch/wechat_window_driver.cjs"), "utf8");
+    assert.match(windowDriverSource, /Win32WechatEnsureWindow\+WINDOWPLACEMENT/, "Get-PersonalWechatWindows must inspect GetWindowPlacement for minimized windows");
+    assert.match(windowDriverSource, /Win32WechatSimpleWindow\]::GetDpiForWindow/, "SIMPLE_ENSURE_WECHAT_WINDOW_SCRIPT must query GetDpiForWindow");
+    assert.match(windowDriverSource, /600 \* \$scale/, "SIMPLE_ENSURE_WECHAT_WINDOW_SCRIPT must scale main window width threshold by DPI");
+  }
+
   console.log("auto-reply v4 self-check passed");
 }
 

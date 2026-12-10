@@ -127,10 +127,27 @@ function writePathSettings(settings) {
   fs.writeFileSync(settingsPath(), `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 }
 
+function resolveContactSyncTimeoutMs(args = [], options = {}) {
+  const explicitTimeoutMs = Number(options.timeoutMs);
+  if (Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
+    return Math.max(1000, Math.round(explicitTimeoutMs));
+  }
+  const action = args[0] ?? "status";
+  if (action === "status") return 30_000;
+  const timeoutFlagIndex = args.indexOf("--timeout");
+  if (timeoutFlagIndex >= 0 && timeoutFlagIndex + 1 < args.length) {
+    const cliTimeoutSeconds = Number(args[timeoutFlagIndex + 1]);
+    if (Number.isFinite(cliTimeoutSeconds) && cliTimeoutSeconds > 0) {
+      return Math.max(180_000, Math.round(cliTimeoutSeconds * 1000) + 30_000);
+    }
+  }
+  return action === "capture" ? 330_000 : 180_000;
+}
+
 function executeContactSync(args, options = {}) {
   return new Promise((resolve) => {
     const action = args[0] ?? "status";
-    const timeoutMs = Math.max(1000, Number(options.timeoutMs) || (action === "status" ? 30_000 : 180_000));
+    const timeoutMs = resolveContactSyncTimeoutMs(args, options);
     const operation = diagnostics().begin("contact_sync", "executor", {
       action,
       argument_count: args.length
@@ -296,13 +313,13 @@ async function chooseWechatPath(kind) {
   return status;
 }
 
-async function runContactSync(args) {
+async function runContactSync(args, options = {}) {
   const command = args[0] ?? "status";
   if (command === "status") return readCachedContactStatus();
   const lock = runtimeCoordinator?.acquire({ state: "syncing_contacts", taskId: "", account: "unknown", phase: command });
   if (lock && !lock.ok) return { ok: false, action: command, blocked_reason: lock.error, error: "当前正在进行主动触达或其他微信操作，联系人同步已禁用", contacts: [] };
   try {
-    const execute = () => executeContactSync(args);
+    const execute = () => executeContactSync(args, options);
     const result = await (runWithProgress
       ? runWithProgress(execute, () => readJsonFile(path.join(runtimeDataDir, "state.json"), {}))
       : execute());
@@ -343,4 +360,4 @@ function registerContactSyncIpc({ dataDir, activeTouchDir, coordinator, withProg
   });
 }
 
-module.exports = { registerContactSyncIpc, currentWechatIdentity };
+module.exports = { registerContactSyncIpc, currentWechatIdentity, resolveContactSyncTimeoutMs };

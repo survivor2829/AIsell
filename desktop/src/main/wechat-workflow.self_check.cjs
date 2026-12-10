@@ -4101,6 +4101,79 @@ async function checkReleaseTrainTouchUpgrades() {
   assert.equal(sendAttempts["rt-4"], 1);
   await controller.dispose();
   assert.equal(require("../shared/wechat-failure-policy.cjs").classifyWechatFailureReason("touch_binding_signature_mismatch").known, true);
+
+  // (d) Pause & dispose must never stay stuck in "pausing" when inFlight rejects outside task try/catch.
+  {
+    const rejectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-workflow-pause-reject-"));
+    temporaryDirectories.push(rejectRoot);
+    const rejectGate = Promise.withResolvers();
+    let replyPausedCount = 0;
+    const rejectController = createWechatWorkflowController({
+      rootDir: rejectRoot,
+      activeTouchDir: touchDir,
+      autoReplyDir: replyDir,
+      momentsDir,
+      now: () => new Date(clock),
+      autoSchedule: false,
+      getAccount: () => "acct-rt",
+      executors: { touch: { ...touchWorkflow, prepareWorkflowTask: (_id, payload) => touchWorkflow.prepareWorkflowTask(payload) } },
+      reply: {
+        enroll: () => ({ enrolled: 1 }),
+        resumeWorkflow: () => {},
+        pauseWorkflow: async () => { replyPausedCount += 1; },
+        runWorkflowStep: async () => {
+          await rejectGate.promise;
+          throw new Error("simulated reply step crash during pause");
+        }
+      }
+    });
+    await rejectController.setReplyEnabled(true);
+    await rejectController.addTask({ type: "touch", payload: { contactIds: [contacts[0].id], script: "测试" } });
+    // Mark the touch task completed by clearing it so reply step runs directly in runCycle().
+    const [onlyTask] = rejectController.status().tasks;
+    await rejectController.cancelTask(onlyTask.id);
+    await rejectController.start();
+    const tickPromise = rejectController.tick().catch(() => {});
+    const pausePromise = rejectController.pause("double_space");
+    assert.equal(rejectController.status().phase, "pausing", "phase enters pausing while inFlight is active");
+    rejectGate.resolve();
+    const pauseResult = await pausePromise;
+    await tickPromise;
+    assert.equal(pauseResult.ok, true, "pause must resolve cleanly even when inFlight rejects");
+    assert.equal(rejectController.status().phase, "paused", "phase must transition to paused instead of staying stuck in pausing");
+    assert.equal(replyPausedCount, 1, "reply.pauseWorkflow must still run after inFlight rejects");
+    // Plan must be editable again (assertPlanEditable would throw if stuck in pausing).
+    await rejectController.setReplyEnabled(false);
+    await rejectController.setReplyEnabled(true);
+
+    // Same guarantee for dispose() when inFlight rejects during app quit.
+    const disposeGate = Promise.withResolvers();
+    const disposeController = createWechatWorkflowController({
+      rootDir: rejectRoot,
+      activeTouchDir: touchDir,
+      autoReplyDir: replyDir,
+      momentsDir,
+      now: () => new Date(clock),
+      autoSchedule: false,
+      getAccount: () => "acct-rt",
+      executors: { touch: { ...touchWorkflow, prepareWorkflowTask: (_id, payload) => touchWorkflow.prepareWorkflowTask(payload) } },
+      reply: {
+        resumeWorkflow: () => {},
+        pauseWorkflow: async () => { replyPausedCount += 1; },
+        runWorkflowStep: async () => {
+          await disposeGate.promise;
+          throw new Error("simulated reply step crash during dispose");
+        }
+      }
+    });
+    await disposeController.start();
+    const disposeTick = disposeController.tick().catch(() => {});
+    const disposePromise = disposeController.dispose();
+    disposeGate.resolve();
+    await disposePromise;
+    await disposeTick;
+    assert.equal(replyPausedCount, 2, "dispose must still call reply.pauseWorkflow after inFlight rejects");
+  }
 }
 
 main().catch((error) => { process.stderr.write(`${error.stack}\n`); process.exitCode = 1; }).finally(() => {

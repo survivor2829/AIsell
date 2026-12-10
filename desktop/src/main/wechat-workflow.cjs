@@ -1129,12 +1129,21 @@ function createWechatWorkflowController(options) {
       currentExecution = null;
       phase = inFlight ? "pausing" : "paused";
       emit();
-      await inFlight;
+      try {
+        await inFlight;
+      } catch (inFlightFailure) {
+        log("control.pause_in_flight_failed", {
+          trigger_code: trigger,
+          reason: workflowFailureReason(inFlightFailure),
+          error: inFlightFailure
+        }, { level: "warn", code: workflowFailureReason(inFlightFailure) });
+      }
       await options.reply?.pauseWorkflow?.();
       phase = "paused"; replyStatus = "已暂停"; emit();
       operation?.end?.({ stage: "paused" }, { ok: true });
       return { ok: true, state: status() };
     } catch (failure) {
+      phase = "paused"; replyStatus = "已暂停"; emit();
       operation?.fail?.(failure);
       throw failure;
     }
@@ -1425,7 +1434,15 @@ function createWechatWorkflowController(options) {
       const wasInFlight = Boolean(inFlight);
       enabled = false; disposed = true; clearTimeout(timer);
       log("control.disposed", { trigger_code: "app_quit", previous_phase: previousPhase, in_flight: wasInFlight });
-      await inFlight;
+      try {
+        await inFlight;
+      } catch (inFlightFailure) {
+        log("control.dispose_in_flight_failed", {
+          trigger_code: "app_quit",
+          reason: workflowFailureReason(inFlightFailure),
+          error: inFlightFailure
+        }, { level: "warn", code: workflowFailureReason(inFlightFailure) });
+      }
       await options.reply?.pauseWorkflow?.();
     }
   };

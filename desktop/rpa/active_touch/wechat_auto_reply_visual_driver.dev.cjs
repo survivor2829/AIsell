@@ -1,8 +1,33 @@
 const { WECHAT_SCREEN_PIXELS_POWERSHELL } = require("./wechat_screen_pixels.cjs");
 const { WECHAT_SESSION_LIST_EDGE_POWERSHELL } = require("./wechat_session_list_edge.cjs");
-const { createHash } = require("node:crypto");
+const { createHash, randomBytes } = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { MOMENTS_VISUAL_READONLY_POWERSHELL } = require("./moments_visual_probe.dev.cjs");
 const { runPowerShellAsync } = require("./wechat_window_driver.cjs");
+
+const ALLOWED_NAMES_ENV_MAX_BYTES = 16 * 1024;
+
+async function withAllowedNamesEnv(allowed, run) {
+  const serialized = JSON.stringify(allowed);
+  let tempFile = "";
+  let env;
+  if (Buffer.byteLength(serialized, "utf8") > ALLOWED_NAMES_ENV_MAX_BYTES) {
+    tempFile = path.join(os.tmpdir(), `xiaoxi-allowed-names-${process.pid}-${Date.now()}-${randomBytes(6).toString("hex")}.json`);
+    fs.writeFileSync(tempFile, serialized, "utf8");
+    env = { XIAOXI_ALLOWED_NAMES: "", XIAOXI_ALLOWED_NAMES_FILE: tempFile };
+  } else {
+    env = { XIAOXI_ALLOWED_NAMES: serialized, XIAOXI_ALLOWED_NAMES_FILE: "" };
+  }
+  try {
+    return await run(env);
+  } finally {
+    if (tempFile) {
+      try { fs.unlinkSync(tempFile); } catch {}
+    }
+  }
+}
 
 const AUTO_REPLY_VISUAL_SCRIPT = String.raw`
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -1711,7 +1736,15 @@ function Get-AutoReplyVisualCurrentTransitionSnapshot(
 
 $mode = [Environment]::GetEnvironmentVariable("XIAOXI_AUTO_REPLY_MODE")
 $script:AutoReplyVisualExactConversationMatch = [Environment]::GetEnvironmentVariable("XIAOXI_AUTO_REPLY_EXACT_CONVERSATION_MATCH") -eq "1"
-try { $allowed = @(([Environment]::GetEnvironmentVariable("XIAOXI_ALLOWED_NAMES") | ConvertFrom-Json)) } catch { Write-AutoReplyVisualResult @{ ok = $false; reason = "whitelist_invalid" } }
+try {
+  $allowedFile = [Environment]::GetEnvironmentVariable("XIAOXI_ALLOWED_NAMES_FILE")
+  $allowedJson = if (-not [string]::IsNullOrWhiteSpace($allowedFile)) {
+    [System.IO.File]::ReadAllText($allowedFile, [System.Text.Encoding]::UTF8)
+  } else {
+    [Environment]::GetEnvironmentVariable("XIAOXI_ALLOWED_NAMES")
+  }
+  $allowed = @(($allowedJson | ConvertFrom-Json))
+} catch { Write-AutoReplyVisualResult @{ ok = $false; reason = "whitelist_invalid" } }
 $allowedSet = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($name in $allowed) {
   $normalizedName = Normalize-AutoReplyVisualText ([string]$name)
@@ -3088,7 +3121,7 @@ function createWechatVisualAutoReplyDriver(powerShellRunner = runPowerShellAsync
     return decorated;
   }
 
-  function invoke(mode, allowed, extra = {}, matchOptions = {}) {
+  async function invoke(mode, allowed, extra = {}, matchOptions = {}) {
     const sharedWindow = typeof windowIdentityProvider === "function" ? windowIdentityProvider() : null;
     const startedAt = Date.now();
     const expectedPid = String(extra.XIAOXI_EXPECTED_PID || sharedWindow?.pid || "");
@@ -3098,9 +3131,9 @@ function createWechatVisualAutoReplyDriver(powerShellRunner = runPowerShellAsync
     if (mode !== "observe" && preferredScreenWindow && (windowKey !== preferredScreenWindow || sharedWindowKey !== windowKey)) preferredScreenWindow = "";
     const preferScreen = mode !== "observe" && windowKey && sharedWindowKey === windowKey && preferredScreenWindow === windowKey;
     const readOnlyMode = mode === "observe" || mode === "prime" || mode === "recover" || mode === "verify";
-    return Promise.resolve(powerShellRunner(AUTO_REPLY_VISUAL_SCRIPT, {
+    const result = await withAllowedNamesEnv(allowed, (allowedEnv) => Promise.resolve(powerShellRunner(AUTO_REPLY_VISUAL_SCRIPT, {
       XIAOXI_AUTO_REPLY_MODE: mode,
-      XIAOXI_ALLOWED_NAMES: JSON.stringify(allowed),
+      ...allowedEnv,
       XIAOXI_EXCLUDED_NAMES: JSON.stringify(["文件传输助手", "微信团队", "服务通知", "订阅号消息", "群聊"]),
       XIAOXI_VISUAL_BASELINES: JSON.stringify(Object.fromEntries(previewBaselines)),
       XIAOXI_VISUAL_MESSAGE_BASELINES: JSON.stringify(Object.fromEntries(messageBaselines)),
@@ -3113,22 +3146,21 @@ function createWechatVisualAutoReplyDriver(powerShellRunner = runPowerShellAsync
       XIAOXI_FORCE_SCREEN_CAPTURE: "",
       ...(preferScreen ? { XIAOXI_ALLOW_FOCUS_FALLBACK: "1", XIAOXI_FORCE_SCREEN_CAPTURE: "1" } : {}),
       ...extra
-    }, { ensure: false, sta: true, timeout: 45_000, diagnostics: true, ...(readOnlyMode ? { hosted: true } : {}) })).then((result) => {
-      if (mode !== "observe" && windowKey && sharedWindowKey === windowKey && result?.ok === true && result.captureMode === "foreground_screen"
-        && `${result.pid}:${result.hWnd}` === windowKey) preferredScreenWindow = windowKey;
-      return {
-        ...result,
-        diagnostics: {
-          ...(result?.diagnostics && typeof result.diagnostics === "object" ? result.diagnostics : {}),
-          screen_capture_requested: extra.XIAOXI_FORCE_SCREEN_CAPTURE === "1" || Boolean(preferScreen),
-          timings: {
-            ...(result?.diagnostics?.timings && typeof result.diagnostics.timings === "object" ? result.diagnostics.timings : {}),
-            scan_ms: Date.now() - startedAt,
-            capture_attempts: 1
-          }
+    }, { ensure: false, sta: true, timeout: 45_000, diagnostics: true, ...(readOnlyMode ? { hosted: true } : {}) })));
+    if (mode !== "observe" && windowKey && sharedWindowKey === windowKey && result?.ok === true && result.captureMode === "foreground_screen"
+      && `${result.pid}:${result.hWnd}` === windowKey) preferredScreenWindow = windowKey;
+    return {
+      ...result,
+      diagnostics: {
+        ...(result?.diagnostics && typeof result.diagnostics === "object" ? result.diagnostics : {}),
+        screen_capture_requested: extra.XIAOXI_FORCE_SCREEN_CAPTURE === "1" || Boolean(preferScreen),
+        timings: {
+          ...(result?.diagnostics?.timings && typeof result.diagnostics.timings === "object" ? result.diagnostics.timings : {}),
+          scan_ms: Date.now() - startedAt,
+          capture_attempts: 1
         }
-      };
-    });
+      }
+    };
   }
 
   function combineProbeDiagnostics(previous, current) {
