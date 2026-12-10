@@ -294,10 +294,11 @@ function createSocialAccounts({ dataDir, launch = launchBrowser, executable = fi
     return snapshot();
   }
   async function refresh() {
-    for (const account of state.accounts) {
-      if (leased.has(account.id)) continue;
+    for (const account of [...state.accounts]) {
+      if (leased.has(account.id) || removing.has(account.id) || !state.accounts.includes(account)) continue;
       try {
         const { cookies, signedOut } = await cookiesOf(account, { verify: true });
+        if (removing.has(account.id) || !state.accounts.includes(account)) continue;
         if (signedOut) account.platformSignedOutAt = stamp();
         const active = apply(account, cookies);
         report(account, "refresh", signedOut ? "platform_signed_out" : active ? "signed_in" : "no_login_cookie");

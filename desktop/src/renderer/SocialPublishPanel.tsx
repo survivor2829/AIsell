@@ -28,6 +28,7 @@ type Copy = { title: string; description: string; topics: string; titles?: strin
 const EMPTY_COPY: Copy = { title: "", description: "", topics: "" };
 const STYLE_HINT: Record<SocialPlatformKey, string> = { douyin: "口语、有钩子", kuaishou: "接地气、实在", xiaohongshu: "种草笔记风", channels: "稳重、可信" };
 const parseTopics = (value: string) => [...new Set(value.split(/[\s,，#]+/).map((topic) => topic.trim()).filter(Boolean))].slice(0, 8);
+const usable = (account: SocialAccount) => account.status === "active" && !account.loggingIn;
 
 // Five step pills for one job: done / current / failed / waiting, read from status and step only.
 function stepStates(job: SocialPublishJob): ("done" | "now" | "fail" | "wait" | "")[] {
@@ -98,15 +99,23 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
     void loadVideos();
     if (!publishApi || !accountsApi) { setError("一键分发服务尚未连接，请重新打开桌面应用。"); return; }
     let active = true;
+    const applyAccounts = (next: SocialAccountsState) => {
+      setAccounts(next);
+      const valid = new Set(next.accounts.filter(usable).map((account) => account.id));
+      setSelectedAccounts((current) => {
+        const pruned = current.filter((id) => valid.has(id));
+        return pruned.length === current.length ? current : pruned;
+      });
+    };
     const offPublish = publishApi.onUpdate((next) => { if (active) setState(next); });
-    const offAccounts = accountsApi.onUpdate((next) => { if (active) setAccounts(next); });
+    const offAccounts = accountsApi.onUpdate((next) => { if (active) applyAccounts(next); });
     void publishApi.status().then((result) => { if (active && result.state) setState(result.state); });
-    void accountsApi.status().then((result) => { if (active && result.state) setAccounts(result.state); });
+    void accountsApi.status().then((result) => { if (active && result.state) applyAccounts(result.state); });
     return () => { active = false; offPublish(); offAccounts(); };
   }, [publishApi, accountsApi]);
 
   const chosenVideos = useMemo(() => videos.filter((item) => selectedVideos.includes(item.finishedVideoId)), [videos, selectedVideos]);
-  const chosenAccounts = useMemo(() => (accounts?.accounts || []).filter((account) => selectedAccounts.includes(account.id)), [accounts, selectedAccounts]);
+  const chosenAccounts = useMemo(() => (accounts?.accounts || []).filter((account) => usable(account) && selectedAccounts.includes(account.id)), [accounts, selectedAccounts]);
   const coverOf = (item: FinishedItem) => generatedThumb(item) || covers[item.finishedVideoId] || "";
   const coverByName = useMemo(() => new Map(videos.map((item) => [videoName(item), coverOf(item)])), [videos, covers]); // eslint-disable-line react-hooks/exhaustive-deps
   // The platforms being published to decide which copies are needed; with no account chosen yet, all four.
@@ -175,7 +184,7 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
     if (!window.confirm(`确认发布 ${chosenVideos.length} 条视频，${scope}，发到这些账号？\n\n${targets}\n\n各平台标题：\n${titles}`)) return;
     const before = new Set(jobs.map((job) => job.id));
     const ok = await run("submit", async () => {
-      const result = await publishApi.submit({ videos: chosenVideos.map((item) => ({ finishedVideoId: item.finishedVideoId, name: videoName(item) })), accountIds: selectedAccounts, visibility,
+      const result = await publishApi.submit({ videos: chosenVideos.map((item) => ({ finishedVideoId: item.finishedVideoId, name: videoName(item) })), accountIds: chosenAccounts.map((account) => account.id), visibility,
         title: copyOf(copyPlatforms[0]).title, description: "",
         copies: Object.fromEntries(copyPlatforms.map((platform) => [platform, { title: copyOf(platform).title, description: [copyOf(platform).description.trim(), topicText(parseTopics(copyOf(platform).topics))].filter(Boolean).join(" ") }])) });
       if (result.ok && result.state) {
@@ -188,12 +197,11 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
     if (ok) { setSelectedVideos([]); autoWritten.current = ""; }
   };
 
-  const usable = (account: SocialAccount) => account.status === "active" && !account.loggingIn;
   const accountsByPlatform = PLATFORM_ORDER.flatMap((platform) => (accounts?.accounts || []).filter((account) => account.platform === platform));
   const sorted = [...jobs].sort((a, b) => Number(!ATTENTION.has(a.status)) - Number(!ATTENTION.has(b.status)));
   const open = sorted.filter((job) => ATTENTION.has(job.status));
   const done = sorted.filter((job) => !ATTENTION.has(job.status)).slice(0, 80);
-  const total = chosenVideos.length * selectedAccounts.length;
+  const total = chosenVideos.length * chosenAccounts.length;
   const progress = running.length || batch.some((job) => ACTIVE.has(job.status)) ? { sent: batch.filter((job) => job.status === "published").length, all: batch.length || running.length } : null;
   const canSubmit = Boolean(publishApi) && !pending && !writing && total > 0 && missingTitle.length === 0 && problems.length === 0;
 
@@ -259,7 +267,7 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
           </div>
           <ul className="dist-preview-facts">
             <li><b>{chosenVideos.length}</b><span>条视频</span></li>
-            <li><b>{selectedAccounts.length}</b><span>个账号</span></li>
+            <li><b>{chosenAccounts.length}</b><span>个账号</span></li>
             <li><b>{total}</b><span>条待发</span></li>
             <li><b>{visibility === "public" ? "公开" : "仅自己"}</b><span>可见范围</span></li>
           </ul>
@@ -268,12 +276,13 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
 
       <aside className="dist-side">
         <section className="dist-card" aria-labelledby="publish-accounts">
-          <div className="dist-sec"><h2 id="publish-accounts"><em>第 2 步</em>选账号</h2><span>已选 {selectedAccounts.length}</span>
+          <div className="dist-sec"><h2 id="publish-accounts"><em>第 2 步</em>选账号</h2><span>已选 {chosenAccounts.length}</span>
             <button type="button" className="social-text-button" onClick={onManageAccounts}>管理账号</button></div>
           {accountsByPlatform.length === 0 ? <p className="social-empty">还没有登录任何平台账号，先到「平台账号」扫码登录。</p> : <div className="dist-accounts">
             {accountsByPlatform.map((account) => {
               const selected = selectedAccounts.includes(account.id);
-              return <button type="button" key={account.id} className={`dist-account ${selected ? "is-on" : ""}`} aria-pressed={selected} disabled={!usable(account)} onClick={() => {
+              return <button type="button" key={account.id} className={`dist-account ${selected ? "is-on" : ""}`} aria-pressed={selected} disabled={!usable(account) && !selected} onClick={() => {
+                  if (!selected && !usable(account)) return;
                   setSelectedAccounts(toggle(selectedAccounts, account.id));
                   if (!selected && account.uploadTroubleAt) { setError(""); setNotice(`「${account.label}」上次上传异常（账号或网络问题），这次可能还会失败；发成功后会自动去掉这个提醒。`); }
                 }}>
@@ -337,7 +346,7 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
     <div className="ns-bar dist-bar">
       <div className="ns-bar-in">
         <div className="ns-sel">
-          {total ? <>已选 {chosenVideos.length} 条视频 × {selectedAccounts.length} 个账号 = <em className="dist-total">{total} 条</em></> : "选好视频和账号，就可以一键发布"}
+          {total ? <>已选 {chosenVideos.length} 条视频 × {chosenAccounts.length} 个账号 = <em className="dist-total">{total} 条</em></> : "选好视频和账号，就可以一键发布"}
           <small>
             <span className="dist-bar-icons">{[...new Set(chosenAccounts.map((account) => account.platform))].map((platform) => <PlatformIcon key={platform} platform={platform} size={20} />)}</span>
             {visibility === "public" ? "公开发布" : "仅自己可见"}{progress ? ` · 本轮已发出 ${progress.sent}/${progress.all}` : ""}

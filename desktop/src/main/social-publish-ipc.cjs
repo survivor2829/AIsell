@@ -16,6 +16,8 @@ function safePageKind(pageUrl) {
 
 const FINISHED_ID = /^finished_[a-f0-9]{32}$/;
 const PLATFORMS = ["douyin", "kuaishou", "xiaohongshu", "channels"];
+const MAX_VIDEOS = 20;
+const MAX_ACCOUNTS = 80;
 
 // The renderer names videos by their 成片中心 id; file paths are resolved here and never sent back.
 const STEP_CODES = { "封面放进视频": "cover_embed", "打开平台": "open", "上传视频": "upload", "设置封面": "cover", "填写内容": "fill", "点击发布": "click", "等你验证": "user_verification", "等待平台结果": "result", "核对作品": "verify" };
@@ -72,7 +74,10 @@ function registerSocialPublishIpc({ ipcMain, dataDir, accounts, resolveFinishedV
   // The renderer's submit and 养号's day-8 test video share this path, so both resolve files and covers the same way.
   async function submitFinished(payload) {
     if (initializationError) throw Object.assign(new Error(initializationError.error), { code: initializationError.code });
-    const items = Array.isArray(payload?.videos) ? payload.videos.slice(0, 20) : [];
+    const items = Array.isArray(payload?.videos) ? payload.videos : [];
+    if (items.length > MAX_VIDEOS) throw Object.assign(new Error(`一次最多选择 ${MAX_VIDEOS} 条视频，请分批发布。`), { code: "SOCIAL_SUBMIT_TOO_LARGE" });
+    const rawAccountIds = Array.isArray(payload?.accountIds) ? payload.accountIds : [];
+    if (rawAccountIds.length > MAX_ACCOUNTS) throw Object.assign(new Error(`一次最多选择 ${MAX_ACCOUNTS} 个账号，请分批发布。`), { code: "SOCIAL_SUBMIT_TOO_LARGE" });
     const videos = [];
     for (const item of items) {
       const id = String(item?.finishedVideoId || "");
@@ -80,7 +85,7 @@ function registerSocialPublishIpc({ ipcMain, dataDir, accounts, resolveFinishedV
       const file = await resolveFinishedVideo(id).catch(() => { throw Object.assign(new Error("找不到这条成片的文件，请在成片中心确认它还在。"), { code: "SOCIAL_VIDEO_MISSING" }); });
       videos.push({ path: file, name: text(item?.name, 80) || path.basename(file), cover: await resolveFinishedCover(id).catch(() => "") });
     }
-    const accountIds = Array.isArray(payload?.accountIds) ? payload.accountIds.slice(0, 40).map((id) => String(id || "")) : [];
+    const accountIds = rawAccountIds.map((id) => String(id || ""));
     const copies = {};
     for (const platform of PLATFORMS) {
       const copy = payload?.copies?.[platform];

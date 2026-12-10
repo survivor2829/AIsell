@@ -1,9 +1,10 @@
 const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { createSocialAccounts, loggedIn } = require("./social-accounts.cjs");
-const { findBrowser } = require("./social-browser.cjs");
+const { findBrowser, launchBrowser } = require("./social-browser.cjs");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // 登录识别只看「有没有该平台、未过期、有值的登录 Cookie」；别的平台、过期、相似域名都不算。
@@ -258,6 +259,84 @@ assert.equal(findBrowser(env, () => false), "");
     assert.notEqual((await store.refresh()).accounts[0].status, "active", "游客的空记录不算登录");
     await store.dispose();
     fs.rmSync(storageDir, { recursive: true, force: true });
+  }
+
+  // 浏览器启动触发 error（例如 EACCES / 杀毒拦截）时，browser.closed 也必须 settle，避免账号永久卡在 loggingIn / SOCIAL_ACCOUNT_BUSY。
+  {
+    const errDir = fs.mkdtempSync(path.join(os.tmpdir(), "social-spawn-err-"));
+    const spawnProcess = () => {
+      const child = new EventEmitter();
+      const writer = Object.assign(new EventEmitter(), { write() {} });
+      const reader = Object.assign(new EventEmitter(), { setEncoding() {} });
+      child.stdio = [null, null, null, writer, reader];
+      child.kill = () => {};
+      setTimeout(() => {
+        child.emit("error", Object.assign(new Error("spawn EACCES"), { code: "EACCES" }));
+        child.emit("exit", 1);
+      }, 10);
+      return child;
+    };
+    const browser = launchBrowser({ executable: "chrome.exe", profileDir: path.join(errDir, "p1"), spawnProcess });
+    const pendingSend = browser.send("Storage.getCookies");
+    await assert.rejects(pendingSend, { code: "SOCIAL_BROWSER_MISSING" }, "启动失败时挂起的请求应报错");
+    await browser.closed;
+    assert.equal(browser.isClosed(), true, "error 事件后浏览器状态为已关闭");
+
+    let sawLoggingIn = false, postCloseEmitted = false;
+    const spawnAccounts = createSocialAccounts({
+      dataDir: errDir,
+      executable: "chrome.exe",
+      pollMs: 50,
+      onChange: (snap) => {
+        if (snap.accounts[0]?.loggingIn) sawLoggingIn = true;
+        else if (sawLoggingIn) postCloseEmitted = true;
+      },
+      launch: (opts) => launchBrowser({ ...opts, spawnProcess })
+    });
+    const added = (await spawnAccounts.add({ platform: "douyin", label: "启动失败号" })).accounts[0];
+    for (let i = 0; i < 100 && !postCloseEmitted; i++) await sleep(10);
+    assert.equal(postCloseEmitted, true, "spawn error 后应触发状态更新");
+    assert.equal(spawnAccounts.snapshot().accounts[0].loggingIn, false, "spawn error 后 loggingIn 必须清除");
+    const release = spawnAccounts.lease(added.id);
+    release();
+    await spawnAccounts.dispose();
+    fs.rmSync(errDir, { recursive: true, force: true });
+  }
+
+  // 删除账号进行中（removing）时，refresh() 必须跳过该账号，不能对正在删除的资料目录启动无界面浏览器。
+  {
+    const rmDir = fs.mkdtempSync(path.join(os.tmpdir(), "social-refresh-removing-"));
+    const rmLaunches = [];
+    let releaseClose;
+    const rmLaunch = ({ profileDir, headless }) => {
+      let resolveClosed;
+      const closed = new Promise((resolve) => { resolveClosed = resolve; });
+      const b = {
+        profileDir, headless, closed, isClosedFlag: false,
+        send: async () => ({ cookies: [] }),
+        isClosed: () => b.isClosedFlag,
+        close: async () => {
+          if (!headless) await new Promise((resolve) => { releaseClose = resolve; });
+          b.isClosedFlag = true;
+          resolveClosed();
+        }
+      };
+      rmLaunches.push(b);
+      return b;
+    };
+    const rmAccounts = createSocialAccounts({ dataDir: rmDir, launch: rmLaunch, executable: "chrome.exe", pollMs: 1000, probe: async () => false });
+    const acc = (await rmAccounts.add({ platform: "douyin", label: "待删号" })).accounts[0];
+    assert.equal(rmLaunches.length, 1);
+    const removingPromise = rmAccounts.remove(acc.id);
+    for (let i = 0; i < 50 && !releaseClose; i++) await sleep(5);
+    assert.ok(releaseClose, "remove 正在等待浏览器关闭（removing 状态）");
+    await rmAccounts.refresh();
+    assert.equal(rmLaunches.length, 1, "removing 中的账号不能被 refresh 启动无界面浏览器");
+    releaseClose();
+    await removingPromise;
+    assert.equal(rmAccounts.snapshot().accounts.length, 0);
+    await rmAccounts.dispose();
+    fs.rmSync(rmDir, { recursive: true, force: true });
   }
 
   // 没装浏览器时界面能提示。

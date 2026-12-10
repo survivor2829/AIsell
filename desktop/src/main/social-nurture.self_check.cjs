@@ -81,7 +81,29 @@ const plan = { accountId: "a1", keywords: "洗地机", comments: "讲得很清�
     assert.throws(() => n.savePlan({ ...plan, testVideo: { finishedVideoId: "finished_x", title: " " } }), { code: "NURTURE_TEST_TITLE_REQUIRED" });
     n.savePlan(plan);
     assert.throws(() => n.savePlan(plan), { code: "NURTURE_ACCOUNT_TAKEN" }, "一个账号一个计划");
+    // 编辑已有计划：保留原账号允许修改；改到另一个已有活跃计划的账号必须拒绝，防止同一账号出现两个活跃养号计划。
+    const p1 = n.snapshot().plans[0];
+    n.savePlan({ ...plan, id: p1.id, keywords: "商用洗地机" });
+    assert.deepEqual(n.snapshot().plans[0].keywords, ["商用洗地机"]);
     await n.dispose();
+
+    const w2 = world();
+    const multiAccounts = {
+      snapshot: () => ({ accounts: [
+        { id: "a1", platform: "douyin", label: "抖音号1", status: "active" },
+        { id: "a3", platform: "douyin", label: "抖音号2", status: "active" }
+      ] }),
+      profileDir: (id) => path.join(w2.root, "profiles", id),
+      markSignedOut: () => {},
+      lease: () => { throw Object.assign(new Error("busy"), { code: "SOCIAL_ACCOUNT_BUSY" }); }
+    };
+    const n2 = w2.make({ accounts: multiAccounts });
+    n2.savePlan({ ...plan, accountId: "a1" });
+    n2.savePlan({ ...plan, accountId: "a3" });
+    const planA3 = n2.snapshot().plans.find((item) => item.accountId === "a3");
+    assert.throws(() => n2.savePlan({ ...plan, id: planA3.id, accountId: "a1" }), { code: "NURTURE_ACCOUNT_TAKEN" }, "编辑计划不能把账号改到已有活跃计划的账号上");
+    assert.equal(n2.snapshot().plans.find((item) => item.id === planA3.id).accountId, "a3");
+    await n2.dispose();
   }
   {
     // 8 天走完：每天都搜关键词（第 1 天起），第 1 天只看不互动；互动只落在数量区间内、同一种不连着做；

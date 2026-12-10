@@ -30,12 +30,17 @@ function launchBrowser({ executable, profileDir, url = "about:blank", headless =
   const writer = child.stdio[3], reader = child.stdio[4];
   const waiting = new Map(), listeners = new Set();
   let nextId = 0, buffer = "", exited = false;
-  const closed = new Promise((resolve) => child.once("exit", () => {
+  let resolveClosed;
+  const closed = new Promise((resolve) => { resolveClosed = resolve; });
+  function settleClosed(error) {
+    if (exited) return;
     exited = true;
-    for (const reject of waiting.values()) reject(fail("SOCIAL_BROWSER_CLOSED", "浏览器已关闭。"));
-    waiting.clear(); resolve();
-  }));
-  child.once("error", () => { exited = true; for (const reject of waiting.values()) reject(fail("SOCIAL_BROWSER_MISSING", "浏览器无法启动，请确认 Chrome 已正确安装。")); waiting.clear(); });
+    for (const settle of waiting.values()) settle(error);
+    waiting.clear();
+    resolveClosed();
+  }
+  child.once("exit", () => settleClosed(fail("SOCIAL_BROWSER_CLOSED", "浏览器已关闭。")));
+  child.once("error", () => settleClosed(fail("SOCIAL_BROWSER_MISSING", "浏览器无法启动，请确认 Chrome 已正确安装。")));
   // Decode as UTF-8 on the stream: a Chinese character split between two chunks must not turn into garbage (2026-11-19).
   reader.setEncoding?.("utf8");
   reader.on("data", (chunk) => {

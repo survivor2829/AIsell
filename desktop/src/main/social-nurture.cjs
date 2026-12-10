@@ -92,7 +92,7 @@ function createSocialNurture({ dataDir, accounts, launch = launchBrowser, execut
     if (testVideo && !testVideo.title) throw fail("NURTURE_TEST_TITLE_REQUIRED", "请填写第 8 天测试视频的标题。");
     const plan = input.id ? find(String(input.id)) : null;
     if (plan && active?.plan === plan) throw fail("NURTURE_PLAN_RUNNING", "这个计划正在运行，停下后再改。");
-    if (!plan && state.plans.some((item) => item.accountId === account.id && item.status !== "finished")) throw fail("NURTURE_ACCOUNT_TAKEN", "这个账号已经有一个养号计划了。");
+    if (state.plans.some((item) => item.id !== plan?.id && item.accountId === account.id && item.status !== "finished")) throw fail("NURTURE_ACCOUNT_TAKEN", "这个账号已经有一个养号计划了。");
     const fields = { platform, accountId: account.id, accountLabel: account.label, keywords, comments, testVideo, updatedAt: stamp() };
     if (plan) Object.assign(plan, fields);
     else state.plans.unshift({ id: crypto.randomUUID(), ...fields, enabled: true, status: "active", reason: "", mode: "search", day: 1, today: null, published: false, publishResult: "", seen: [], lastSegment: null, createdAt: stamp(), finishedAt: "" });
