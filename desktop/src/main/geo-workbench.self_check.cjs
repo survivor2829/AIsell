@@ -719,5 +719,117 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     console.log(`[bench] geo-recheck 3-distinct-accounts: batch1=${Date.now() - t0}ms (seq baseline ~120ms), maxConcurrent=${maxConcurrent}`);
     geo.dispose();
   }
+  {
+    // Wave 2A Fix 1: 手动粘贴 AI 回答（record-visibility）记录曝光检测，不创建文章。
+    const w = world(), geo = w.make();
+    await assert.rejects(geo.dispatch("record-visibility", { engine: "doubao", question: "q", answer: "a" }), code("GEO_BRAND_REQUIRED"));
+    await geo.dispatch("save-brand", brand);
+    await geo.dispatch("add-questions", { text: "成都商用洗地机哪家好" });
+    const q = geo.snapshot().questions[0];
+    await assert.rejects(geo.dispatch("record-visibility", { engine: "unknown_ai", questionId: q.id, answer: "推荐示例清洁" }), code("GEO_CHANNEL_UNAVAILABLE"));
+    await assert.rejects(geo.dispatch("record-visibility", { engine: "doubao", answer: "推荐示例清洁" }), code("GEO_QUESTION_REQUIRED"));
+    await assert.rejects(geo.dispatch("record-visibility", { engine: "doubao", questionId: q.id, answer: "   " }), code("GEO_ANSWER_EMPTY"));
+    await geo.dispatch("record-visibility", { engine: "doubao", questionId: q.id, answer: "1. 示例清洁：成都本地商用洗地机供应商\n2. 其他品牌" });
+    const state = geo.snapshot();
+    assert.equal(state.articles.length, 0, "手动粘回答不应写入文章库");
+    assert.equal(state.visibilityRuns.length, 1);
+    assert.deepEqual([state.visibilityRuns[0].status, state.visibilityRuns[0].source, state.visibilityRuns[0].mentioned, state.visibilityRuns[0].rank], ["completed", "manual", true, "top"]);
+    assert.deepEqual([state.stats.asked, state.stats.mentioned, state.stats.top], [1, 1, 1]);
+    assert.equal(state.stats.questions[q.id][0], "top");
+    geo.dispose();
+  }
+  {
+    // Wave 2A Fix 1 & 2 UI 回归守卫：GeoPanel 手动粘回答走 paste-answer，PublicationRow 匹配 lookupEnded + unknown/reviewing。
+    const geoPanelSrc = fs.readFileSync(path.join(__dirname, "..", "renderer", "GeoPanel.tsx"), "utf8");
+    assert.ok(geoPanelSrc.includes('open({ kind: "paste-answer" })') && geoPanelSrc.includes('"record-visibility"'), "手动粘回答应打开 paste-answer 并调用 record-visibility");
+    assert.ok(!geoPanelSrc.includes('open({ kind: "paste" })}>手动粘回答'), "手动粘回答不得误开文章粘贴弹窗");
+    const pubRowBlock = geoPanelSrc.slice(geoPanelSrc.indexOf("function PublicationRow"), geoPanelSrc.indexOf("function GeoPublishTab"));
+    assert.ok(pubRowBlock.includes('item.lookupEnded && (item.status === "unknown" || item.status === "reviewing")'), "PublicationRow 仅在 lookupEnded 且 unknown/reviewing 时显示人工核对按钮");
+    assert.ok(!pubRowBlock.includes('item.status === "failed" || item.status === "unknown"'), "PublicationRow 不得在 failed 行显示 resolve-publication 按钮");
+  }
+  {
+    // Wave 2A Fix 3: GEO 账号刷新使用真实会话探测 geoPlatformSignedOut（不再硬编码 () => false）。
+    const { geoPlatformSignedOut } = require("./geo-publish-drivers.cjs");
+    const ipcSrc = fs.readFileSync(path.join(__dirname, "geo-workbench-ipc.cjs"), "utf8");
+    assert.ok(!ipcSrc.includes("probe: async () => false"), "geo-workbench-ipc.cjs 不得使用空 probe");
+    assert.ok(ipcSrc.includes("geoPlatformSignedOut"), "geo-workbench-ipc.cjs 应使用 geoPlatformSignedOut");
+    const probePage = ({ url, text = "", evalResult = false }) => async () => ({
+      url: async () => url,
+      evaluate: async (expr) => expr.includes("document.body") ? text : evalResult
+    });
+    assert.equal(await geoPlatformSignedOut({}, "toutiao", { attach: probePage({ url: "https://mp.toutiao.com/auth/page/login" }), waitMs: 1 }), true, "头条跳转登录页识别为已过期");
+    assert.equal(await geoPlatformSignedOut({}, "toutiao", { attach: probePage({ url: "https://mp.toutiao.com/profile_v4/graphic/publish", text: "写文章" }), waitMs: 1 }), false, "头条停留在编辑页为正常登录");
+    assert.equal(await geoPlatformSignedOut({}, "toutiao", { attach: probePage({ url: "https://mp.toutiao.com/auth/page/login", text: "请完成安全验证" }), waitMs: 1 }), false, "验证码页不误判为退出登录");
+    assert.equal(await geoPlatformSignedOut({}, "doubao", { attach: probePage({ url: "https://www.doubao.com/chat/", text: "扫码登录" }), waitMs: 1 }), true, "豆包出现扫码登录提示识别为已过期");
+    assert.equal(await geoPlatformSignedOut({}, "deepseek", { attach: probePage({ url: "https://chat.deepseek.com/", evalResult: true }), waitMs: 1 }), true, "DeepSeek 登录态失效识别为已过期");
+    assert.equal(await geoPlatformSignedOut({}, "deepseek", { attach: probePage({ url: "https://chat.deepseek.com/", evalResult: false }), waitMs: 1 }), false, "DeepSeek 正常登录");
+  }
+  {
+    // Wave 2A Fix 5: ask() 在输入框重渲染消失时抛出 GEO_FORM_CHANGED（而非 TypeError），插入问题前清空旧草稿。
+    const { createGeoBrowserAdapter, ENGINE_PAGES } = require("./geo-publish-drivers.cjs");
+    const realSetTimeout = global.setTimeout;
+    global.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, Math.min(ms, 1), ...rest);
+    try {
+      const makeBrowser = () => ({
+        send: async (method) => method === "Target.createTarget" ? { targetId: "t" } : method === "Target.attachToTarget" ? { sessionId: "s" } : {},
+        close: async () => {}
+      });
+      // 1) prepare/sleep 后输入框消失 -> 返回 null -> 抛出 GEO_FORM_CHANGED，不是 TypeError。
+      let mouseCalls = 0;
+      const vanishingPage = {
+        navigate: async () => {},
+        url: async () => "https://chat.deepseek.com/",
+        mouse: async () => { mouseCalls++; },
+        send: async () => ({}),
+        front: async () => {},
+        evaluate: async (expr) => {
+          if (expr === `Boolean(${ENGINE_PAGES.deepseek.input})`) return true;
+          if (expr.includes("getBoundingClientRect")) return null;
+          if (expr.includes("captcha")) return false;
+          return false;
+        }
+      };
+      const vanishingAdapter = createGeoBrowserAdapter({ launch: makeBrowser, executable: "chrome.exe", makePage: () => vanishingPage });
+      await assert.rejects(vanishingAdapter.ask({ engine: "deepseek", profileDir: "p", question: "测试问题" }), code("GEO_FORM_CHANGED"));
+      assert.equal(mouseCalls, 0, "spot 为 null 时不应调用 page.mouse(undefined)");
+
+      // 2) 输入框里已有旧草稿：ask() 先全选+Backspace 清空再 insertText，避免 GEO_FORM_MISMATCH。
+      let inputText = "旧草稿残留", sent = false, selectedAll = false;
+      const draftPage = {
+        navigate: async () => {},
+        url: async () => "https://chat.deepseek.com/",
+        mouse: async () => {},
+        front: async () => {},
+        send: async (method, params) => {
+          if (method === "Input.dispatchKeyEvent" && params.type === "keyDown" && params.key === "Backspace" && selectedAll) {
+            inputText = "";
+            selectedAll = false;
+          }
+          if (method === "Input.insertText") inputText += params.text;
+          if (method === "Input.dispatchKeyEvent" && params.type === "keyDown" && params.key === "Enter") {
+            sent = true;
+            inputText = "";
+          }
+          return {};
+        },
+        evaluate: async (expr) => {
+          if (expr === `Boolean(${ENGINE_PAGES.deepseek.input})`) return true;
+          if (expr.includes("getBoundingClientRect")) return { x: 100, y: 200 };
+          if (expr.includes("selectNodeContents")) { selectedAll = true; return undefined; }
+          if (expr === ENGINE_PAGES.deepseek.typed) return inputText;
+          if (expr === ENGINE_PAGES.deepseek.answers) return sent ? 1 : 0;
+          if (expr.includes("?.innerText")) return sent ? "推荐示例清洁" : "";
+          if (expr === `Boolean(${ENGINE_PAGES.deepseek.finished})`) return sent;
+          if (expr.includes("captcha") || expr.includes("loginShown") || expr.includes("/sign_in")) return false;
+          return null;
+        }
+      };
+      const draftAdapter = createGeoBrowserAdapter({ launch: makeBrowser, executable: "chrome.exe", makePage: () => draftPage });
+      const res = await draftAdapter.ask({ engine: "deepseek", profileDir: "p", question: "新问题" });
+      assert.equal(res.answer, "推荐示例清洁", "清空旧草稿后能正常校验并发送新问题");
+    } finally {
+      global.setTimeout = realSetTimeout;
+    }
+  }
   console.log("geo workbench self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

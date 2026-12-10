@@ -602,6 +602,40 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
       }
     })();
   }
+  function recordVisibility(p) {
+    if (!state.brand.name) throw fail("GEO_BRAND_REQUIRED", "请先填好公司名称。");
+    const engine = str(p.engine, 40) || "doubao";
+    if (!engines.includes(engine)) throw fail("GEO_CHANNEL_UNAVAILABLE", "这个 AI 还没接入。");
+    let question;
+    if (p.questionId) {
+      question = need(state.questions, p.questionId, "没有找到这个问题。");
+    } else {
+      const text = str(p.question, 200);
+      if (!text) throw fail("GEO_QUESTION_REQUIRED", "请先选择或填写问题。");
+      question = state.questions.find((item) => item.text === text) || { id: "", text };
+    }
+    const answer = str(p.answer, 20_000);
+    if (!answer) throw fail("GEO_ANSWER_EMPTY", "请粘贴 AI 的回答内容。");
+    const now = stamp();
+    const run = {
+      id: randomUUID(),
+      questionId: question.id,
+      question: question.text,
+      engine,
+      accountId: "manual",
+      source: "manual",
+      status: "completed",
+      brandName: state.brand.name,
+      answer,
+      ...classifyVisibility({ answer, references: Array.isArray(p.references) ? p.references : null, brand: state.brand, articles: state.articles, publications: state.publications }),
+      startedAt: now,
+      finishedAt: now
+    };
+    state.visibilityRuns.push(run);
+    if (state.visibilityRuns.length > KEEP_RUNS) state.visibilityRuns = state.visibilityRuns.slice(-KEEP_RUNS);
+    succeed("geo_check");
+    return run;
+  }
   function addInquiry(p) {
     state.inquiries.push({ id: randomUUID(), at: stamp(), via: INQUIRY_VIA.includes(p.via) ? p.via : "其他", from: INQUIRY_FROM.includes(p.from) ? p.from : "不记得", note: str(p.note, 500) });
     if (state.inquiries.length > 2000) state.inquiries = state.inquiries.slice(-2000);
@@ -618,6 +652,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     "resolve-publication": resolvePublication,
     "cancel-scheduled": cancelScheduled,
     "check-visibility": checkVisibility,
+    "record-visibility": recordVisibility,
     "plan-week": planWeek,
     "set-plan-item": setPlanItem,
     "confirm-plan": confirmPlan,

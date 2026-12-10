@@ -3,7 +3,7 @@ const { createSocialAccounts } = require("./social-accounts.cjs");
 const { createGeoWorkbench } = require("./geo-workbench.cjs");
 const { reportSocialFailure } = require("./social-publish-ipc.cjs");
 const { reportFeatureOutcome } = require("./feature-outcome.cjs");
-const { createGeoBrowserAdapter, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS } = require("./geo-publish-drivers.cjs");
+const { createGeoBrowserAdapter, geoPlatformSignedOut, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS } = require("./geo-publish-drivers.cjs");
 
 const ACCOUNT_ACTIONS = new Set(["account-add", "account-login", "account-refresh", "account-remove"]);
 
@@ -11,7 +11,7 @@ const VALIDATION_ERROR_CODES = new Set([
   "GEO_BUSY", "GEO_BRAND_REQUIRED", "GEO_ACCOUNT_REQUIRED", "GEO_QUESTION_REQUIRED",
   "GEO_PLAN_NONE", "GEO_PLAN_OPEN", "GEO_STOPPED", "GEO_ACTION_INVALID",
   "GEO_LINK_INVALID", "GEO_PUBLICATION_SETTLED", "GEO_PUBLICATION_OUTCOME",
-  "GEO_TITLE_TOO_LONG", "GEO_PLAN_DAY_MISSING", "GEO_CHANNEL_UNAVAILABLE"
+  "GEO_TITLE_TOO_LONG", "GEO_PLAN_DAY_MISSING", "GEO_CHANNEL_UNAVAILABLE", "GEO_ANSWER_EMPTY"
 ]);
 
 // GEO keeps its media accounts apart from the short-video accounts of 一键分发: a separate list and
@@ -20,7 +20,7 @@ function registerGeoWorkbenchIpc({ ipcMain, shell, dataDir, deepSeekClient, getM
   let geo, accounts, initializationError;
   const send = (state) => { const window = getMainWindow(); if (window && !window.isDestroyed()) window.webContents.send("geo:update", state); };
   try {
-    accounts = options.accounts || createSocialAccounts({ dataDir: path.join(dataDir, "accounts"), platforms: GEO_ACCOUNT_PLATFORMS, probe: async () => false, onChange: () => geo?.emit() });
+    accounts = options.accounts || createSocialAccounts({ dataDir: path.join(dataDir, "accounts"), platforms: GEO_ACCOUNT_PLATFORMS, probe: options.probe || geoPlatformSignedOut, onChange: () => geo?.emit() });
     geo = createGeoWorkbench({ dataDir, accounts, channels: GEO_CHANNELS, engines: GEO_ENGINES, adapter: options.adapter || createGeoBrowserAdapter(), onChange: send,
       // Same log and screenshot folder as 一键分发, which failure capsules and the diagnostic package collect.
       onFailure: (failure) => reportSocialFailure({ logger, evidenceDir }, "geo_publish", failure),

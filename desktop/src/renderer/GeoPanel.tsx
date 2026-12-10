@@ -6,7 +6,7 @@ import "./GeoPanel.css";
 
 // GEO in the Apple-like layout the user chose (2026-11-26): one thing per screen on the first visit, then one home
 // page — four rings for the four assistants, three numbers, the one thing to do today, and the customers' questions.
-type Sheet = { kind: "plan" } | { kind: "article"; id: string } | { kind: "paste" } | { kind: "question"; id: string } | { kind: "inquiry" } | { kind: "accounts" } | { kind: "company" } | { kind: "records" };
+type Sheet = { kind: "plan" } | { kind: "article"; id: string } | { kind: "paste" } | { kind: "paste-answer"; questionId?: string } | { kind: "question"; id: string } | { kind: "inquiry" } | { kind: "accounts" } | { kind: "company" } | { kind: "records" };
 type GeoTab = "overview" | "accounts" | "check" | "articles" | "publish";
 type Look = { short: string; color: string };
 type Run = (key: string, action: string, payload?: Record<string, unknown>, success?: string) => Promise<GeoResult | undefined>;
@@ -365,6 +365,7 @@ function SheetView(props: { sheet: Sheet; state: GeoState; run: Run; busy: boole
   if (sheet.kind === "plan") return <PlanSheet {...props} />;
   if (sheet.kind === "article") return <ArticleSheet {...props} id={sheet.id} />;
   if (sheet.kind === "paste") return <PasteSheet {...props} />;
+  if (sheet.kind === "paste-answer") return <PasteAnswerSheet {...props} initialQuestionId={sheet.questionId} />;
   if (sheet.kind === "question") return <QuestionSheet {...props} id={sheet.id} />;
   if (sheet.kind === "inquiry") return <InquirySheet {...props} />;
   if (sheet.kind === "accounts") return <AccountsSheet {...props} />;
@@ -437,6 +438,44 @@ function PasteSheet({ run, busy, close }: { run: Run; busy: boolean; close: () =
   return <SheetFrame wide title="加一篇自己的文章" close={close} footer={<button type="button" className="ga-btn" disabled={busy || !title.trim() || !body.trim()} onClick={() => void run("paste", "add-article", { title, body }, "保存好了。").then((result) => { if (result?.ok) close(); })}>保存</button>}>
     <label className="ga-field"><span>标题</span><input value={title} onChange={(event) => setTitle(event.target.value)} /></label>
     <label className="ga-field"><span>正文<small>只发文字，图片不会带上</small></span><textarea rows={12} value={body} onChange={(event) => setBody(event.target.value)} /></label>
+  </SheetFrame>;
+}
+function PasteAnswerSheet({ state, run, busy, close, initialQuestionId }: { state: GeoState; run: Run; busy: boolean; close: () => void; initialQuestionId?: string }) {
+  const engines = state.engines.filter((item) => item.available);
+  const questions = sortedQuestions(state);
+  const [engine, setEngine] = useState(engines[0]?.id || "doubao");
+  const [questionId, setQuestionId] = useState(initialQuestionId || questions[0]?.id || "");
+  const [customQuestion, setCustomQuestion] = useState("");
+  const [answer, setAnswer] = useState("");
+  const hasQuestion = questions.length > 0 ? Boolean(questionId) : Boolean(customQuestion.trim());
+  const submit = () => {
+    const payload = questions.length > 0 ? { engine, questionId, answer } : { engine, question: customQuestion, answer };
+    void run("paste-answer", "record-visibility", payload, "已录入 AI 回答并完成检测。").then((result) => { if (result?.ok) close(); });
+  };
+  return <SheetFrame wide title="手动粘贴 AI 回答" close={close} footer={<button type="button" className="ga-btn" disabled={busy || !hasQuestion || !answer.trim()} onClick={submit}>保存并检测</button>}>
+    <div className="ga-field">
+      <span>哪家 AI 的回答</span>
+      <div className="ga-options" role="group" aria-label="哪家 AI 的回答">
+        {engines.map((item) => <button key={item.id} type="button" className="ga-option" aria-pressed={engine === item.id} onClick={() => setEngine(item.id)}>{item.name}</button>)}
+      </div>
+    </div>
+    {questions.length > 0 ? (
+      <label className="ga-field">
+        <span>对应的问题</span>
+        <select value={questionId} onChange={(event) => setQuestionId(event.target.value)}>
+          {questions.map((item) => <option key={item.id} value={item.id}>{item.text}</option>)}
+        </select>
+      </label>
+    ) : (
+      <label className="ga-field">
+        <span>问了什么问题</span>
+        <input value={customQuestion} placeholder="例如：成都商用洗地机哪家好" onChange={(event) => setCustomQuestion(event.target.value)} />
+      </label>
+    )}
+    <label className="ga-field">
+      <span>AI 回答全文<small>自动识别是否提到你的品牌与排名</small></span>
+      <textarea rows={12} value={answer} placeholder="把 AI 回答的全文粘贴到这里…" onChange={(event) => setAnswer(event.target.value)} />
+    </label>
   </SheetFrame>;
 }
 function QuestionSheet({ id, state, run, busy, open, close }: { id: string; state: GeoState; run: Run; busy: boolean; open: Open; close: () => void }) {
@@ -732,7 +771,7 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
       <div className="ga-actions">
         <button type="button" className="ga-btn sm" disabled={busy || !aiReady(state) || !questions.length} onClick={() => void run("check", "check-visibility", {}, "开始体检了，会弹出浏览器窗口去问 AI。")}>开始检测</button>
         <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("suggest", "suggest-questions", {}, "已补充一批客户常问问题。")}><Sparkles size={14} />AI 扩展问题</button>
-        <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => open({ kind: "paste" })}>手动粘回答</button>
+        <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => open({ kind: "paste-answer" })}>手动粘回答</button>
       </div>
     </header>
 
@@ -837,7 +876,7 @@ function PublicationRow({ item, state, busy, run }: { item: GeoPublication; stat
       <small>{channelName(state, item.platform)} · {item.accountLabel} · {item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.clickedAt || item.confirmedAt)}{item.reason ? ` · ${item.reason}` : ""}</small>
     </div>
     <span className={`ga-pill is-${item.status}`}>{STATUS_TEXT[item.status]}</span>
-    {item.status === "failed" || item.status === "unknown" || item.status === "reviewing" ? <span className="ga-resolve">
+    {item.lookupEnded && (item.status === "unknown" || item.status === "reviewing") ? <span className="ga-resolve">
       <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`ok-${item.id}`, "resolve-publication", { id: item.id, outcome: "public" }, "记下了。")}>已发出</button>
       <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "记下了。")}>没发出</button>
     </span> : item.status === "public" ? <span className="ga-muted">已发布</span> : <span />}

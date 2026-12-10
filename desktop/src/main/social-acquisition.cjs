@@ -263,9 +263,9 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
   }
   async function execute(control, body) {
     const { run } = control;
-    const release = accounts.lease(control.accountId);
-    let session;
+    let release, session;
     try {
+      release = accounts.lease(control.accountId);
       session = await openSession(control);
       await body(session, control);
       const stopped = control.stop || closed;
@@ -281,7 +281,7 @@ function createSocialAcquisition({ dataDir, accounts, launch = launchBrowser, ex
       }
     } finally {
       await control.browser?.close().catch(() => {});
-      release();
+      release?.();
     }
   }
   const gap = async (control, min, max) => { const until = now() + min + random() * (max - min); while (now() < until && !control.shouldStop()) await sleep(Math.min(1000, Math.max(1, until - now()))); };

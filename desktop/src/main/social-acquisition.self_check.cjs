@@ -500,6 +500,29 @@ function world({ captchaPolls = 0, loggedOut = false, hang = false, act = {}, si
     assert.equal(state.running, ""); assert.equal(state.actions[0].status, "failed"); assert.match(state.actions[0].reason, /已删除/);
     await acq.dispose();
   }
+  {
+    // Wave 2A Fix 4: begin() 预检租约通过后，execute() 正式租约并发失败时 run 必须转为 failed，不能永久卡在 running。
+    const w = world();
+    let leaseCalls = 0;
+    const flakyAccounts = {
+      snapshot: () => ({ accounts: [{ id: "ks1", platform: "kuaishou", label: "快手号", status: "active" }] }),
+      profileDir: () => path.join(w.root, "profile"),
+      lease: () => {
+        leaseCalls++;
+        if (leaseCalls === 1) return () => {};
+        throw Object.assign(new Error("这个账号正在被别的功能使用，等它用完再试。"), { code: "SOCIAL_ACCOUNT_BUSY" });
+      }
+    };
+    const acq = w.make({ accounts: flakyAccounts });
+    acq.saveTask({ platform: "kuaishou", accountId: "ks1", keywords: "洗地机", days: 30, maxVideos: 1 });
+    acq.start(acq.snapshot().tasks[0].id);
+    const state = await w.until(acq);
+    assert.equal(state.running, "", "active 必须清空");
+    assert.equal(state.runs[0].status, "failed", "并发租约失败时 run 必须标记为 failed 而非永久 running");
+    assert.ok(state.runs[0].finishedAt, "失败的 run 必须记录 finishedAt");
+    assert.match(state.runs[0].reason, /别的功能使用|正在使用/);
+    await acq.dispose();
+  }
   // 平台回应里没有结果：算「结果不明」，不当成被拒；只有说「频繁」才让账号休息。
   assert.deepEqual(ks.actions.outcome({ data: { visionAddComment: { commentId: "1" } } }), { ok: null, message: "" });
   assert.equal(ks.actions.outcome({ result: 1, followStatus: 1 }).ok, true);

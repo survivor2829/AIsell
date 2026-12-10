@@ -538,6 +538,23 @@ async function makeCover(page, title) {
   return { file, remove: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
+// Probes whether a GEO media platform or AI engine session has expired on the server side.
+// Called by createSocialAccounts during refresh() inside its headless browser; unclear pages return false.
+async function geoPlatformSignedOut(browser, platformKey, { attach = attachPage, waitMs = 3000 } = {}) {
+  const driver = DRIVERS[platformKey];
+  const site = ENGINE_PAGES[platformKey];
+  if (!driver && !site) return false;
+  const targetUrl = driver ? driver.editorUrl : site.url;
+  const page = await attach(browser, "", { open: targetUrl, hideHeadless: true, timeoutMs: 40_000 });
+  await sleep(waitMs);
+  const where = String(await page.url().catch(() => ""));
+  const text = await shownText(page);
+  if (VERIFY.test(text)) return false;
+  if (driver) return Boolean(driver.loginRequired(where, text));
+  if (platformKey === "doubao") return Boolean(DOUBAO.loginRequired(where, text));
+  return Boolean(await page.evaluate(site.loginShown).catch(() => false));
+}
+
 function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrowser(), makePage = pageFor, attach = attachPage } = {}) {
   const open = new Set();
   // Read later, in a window nobody sees: the account's own article list, for one article (2026-12-02: 头条 and 知乎
@@ -681,10 +698,18 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
       if (!box) throw fail("GEO_FORM_CHANGED", `没有找到${site.name}的输入框，平台页面可能改版了。`);
       await sleep(1500);
       if (site.prepare) { await page.evaluate(site.prepare); await sleep(500); }
-      const spot = await page.evaluate(`(() => { const r = (${site.input}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      const spot = await page.evaluate(`(() => { const el = ${site.input}; if (!el) return null; const r = el.getBoundingClientRect(); if (!r.width || !r.height) return null; return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      if (!spot) {
+        if (await signedOut(page)) throw needLogin();
+        throw fail("GEO_FORM_CHANGED", `没有找到${site.name}的输入框，平台页面可能改版了。`);
+      }
       await page.mouse(spot);
       await sleep(400);
-      if (site.focus) { await page.evaluate(`(${site.input}).focus()`); await sleep(300); }
+      if (site.focus) { await page.evaluate(`(${site.input})?.focus()`); await sleep(300); }
+      // Clear any leftover draft before inserting the prompt so read-back matches the question.
+      await page.evaluate(`(() => { const el = ${site.input}; if (!el) return; el.focus(); if (typeof el.select === "function") { el.select(); } else { const range = document.createRange(); range.selectNodeContents(el); const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(range); } })()`);
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
       await page.send("Input.insertText", { text: question });
       await sleep(1200);
       const typed = String(await page.evaluate(site.typed) || "");
@@ -724,4 +749,4 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
   return { publish, check, ask, stop, dispose: stop };
 }
 
-module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };
+module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, geoPlatformSignedOut, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };
