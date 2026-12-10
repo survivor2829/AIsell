@@ -510,11 +510,23 @@ async function exportBundle(options = {}) {
 }
 
 const RENDERER_ERROR_KINDS = new Set(["react_error_boundary", "window_error", "unhandled_rejection"]);
+const RENDERER_STACK_FRAME_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,63}:[0-9]{1,7}(?::[0-9]{1,7})?$/i;
 
 function sanitizeRendererToken(value, pattern, fallback) {
   const raw = typeof value === "string" ? value.trim() : "";
   if (!raw || !pattern.test(raw) || /(?:sk-|ak-|ltai)/i.test(raw)) return fallback;
   return raw;
+}
+
+function sanitizeRendererFrames(value, limit = 3) {
+  if (!Array.isArray(value)) return [];
+  const frames = [];
+  for (const item of value) {
+    if (frames.length >= limit) break;
+    const frame = sanitizeRendererToken(item, RENDERER_STACK_FRAME_PATTERN, "");
+    if (frame && !frames.includes(frame)) frames.push(frame);
+  }
+  return frames;
 }
 
 function createRendererErrorReporter({ logger, now = () => Date.now(), maxPerMinute = 10, cooldownMs = 60_000 } = {}) {
@@ -532,7 +544,9 @@ function createRendererErrorReporter({ logger, now = () => Date.now(), maxPerMin
     const kind = RENDERER_ERROR_KINDS.has(payload.kind) ? payload.kind : "window_error";
     const code = sanitizeRendererToken(payload.code, /^[a-z0-9_.:-]{1,64}$/i, "renderer_error");
     const component = sanitizeRendererToken(payload.component, /^[a-z0-9_.-]{1,48}$/i, "");
-    const signature = `${kind}:${code}:${component}`;
+    const route = sanitizeRendererToken(payload.route, /^[a-z0-9][a-z0-9_.:-]{0,63}$/i, "");
+    const frames = sanitizeRendererFrames(payload.frames, 3);
+    const signature = `${kind}:${code}:${component}:${route}:${frames[0] || ""}`;
     const prevAt = recent.get(signature) || 0;
     if (prevAt && current - prevAt < cooldownMs) return false;
     recent.set(signature, current);
@@ -542,7 +556,9 @@ function createRendererErrorReporter({ logger, now = () => Date.now(), maxPerMin
       logger.event("renderer", "ui_error", {
         failure_stage: kind,
         reason_code: code,
-        ...(component ? { stage: component } : {})
+        ...(component ? { stage: component } : {}),
+        ...(route ? { route_mode: route } : {}),
+        ...(frames.length ? { stack_frame_code: frames } : {})
       }, { level: "error", code });
       return true;
     } catch {

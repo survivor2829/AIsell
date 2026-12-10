@@ -175,8 +175,9 @@ async function main() {
   delete require.cache[modulePath];
   let exportBundle;
   let registerDiagnosticsIpc;
+  let createRendererErrorReporter;
   try {
-    ({ exportBundle, registerDiagnosticsIpc } = require(modulePath));
+    ({ createRendererErrorReporter, exportBundle, registerDiagnosticsIpc } = require(modulePath));
   } finally {
     Module._load = originalLoad;
     delete require.cache[modulePath];
@@ -384,6 +385,53 @@ async function main() {
       knownGood,
       "a failed replacement must preserve the previous diagnostic archive"
     );
+
+    const { createDiagnosticLogger } = require("./diagnostics.cjs");
+    const rendererUserDataDir = path.join(root, "renderer-error-userdata");
+    const realLogger = createDiagnosticLogger({ userDataDir: rendererUserDataDir, appInfo: { version: "1.1.54", edition: "pilot" } });
+    let clock = 1_700_000_000_000;
+    const reportRendererError = createRendererErrorReporter({ logger: realLogger, now: () => clock });
+    const accepted = reportRendererError({
+      kind: "react_error_boundary",
+      code: "type_error",
+      component: "narration_simple_page",
+      route: "narration_simple",
+      frames: [
+        "C:\\Users\\Scott\\Desktop\\secret\\NarrationSimplePage.tsx:120:4",
+        "file:///Users/scott/app/dist/index-a1b2.js:42:10",
+        "sk-secret-key-123456:1:1",
+        "index-a1b2.js:42:10",
+        "App-c3d4.js:18:5",
+        "vendor.js:9:1",
+        "fourth-frame.js:1:1"
+      ]
+    });
+    assert.equal(accepted, true, "valid renderer error payload must be logged");
+    const loggedLines = fs.readFileSync(realLogger.logFile, "utf8").trim().split(/\r?\n/u).map((line) => JSON.parse(line));
+    const uiError = loggedLines.find((row) => row.module === "renderer" && row.event === "ui_error");
+    assert.ok(uiError, "renderer ui_error must be written to diagnostics.jsonl");
+    assert.equal(uiError.details.failure_stage, "react_error_boundary");
+    assert.equal(uiError.details.reason_code, "type_error");
+    assert.equal(uiError.details.stage, "narration_simple_page");
+    assert.equal(uiError.details.route_mode, "narration_simple", "route_mode must survive diagnostics sanitizer unhashed");
+    assert.deepEqual(
+      uiError.details.stack_frame_code,
+      ["index-a1b2.js:42:10", "App-c3d4.js:18:5", "vendor.js:9:1"],
+      "top 3 scrubbed stack frames must survive diagnostics sanitizer while rejecting local paths and secrets"
+    );
+    assert.equal(
+      reportRendererError({
+        kind: "window_error",
+        code: "reference_error",
+        route: "C:/Users/Scott/private",
+        frames: ["file:///C:/Users/Scott/app.js:10:2"]
+      }),
+      true
+    );
+    const secondLines = fs.readFileSync(realLogger.logFile, "utf8").trim().split(/\r?\n/u).map((line) => JSON.parse(line));
+    const secondUiError = secondLines.filter((row) => row.module === "renderer" && row.event === "ui_error").pop();
+    assert.equal(secondUiError.details.route_mode, undefined, "local path route must be rejected");
+    assert.equal(secondUiError.details.stack_frame_code, undefined, "unscrubbed path frame must be rejected");
     if (process.env.XIAOXI_DIAGNOSTICS_BENCHMARK === "1") {
       const benchRoot = path.join(root, "bench");
       const benchLogs = path.join(benchRoot, "logs");

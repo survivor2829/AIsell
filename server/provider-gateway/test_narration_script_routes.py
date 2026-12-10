@@ -401,6 +401,29 @@ class NarrationScriptTest(unittest.TestCase):
         status, failed = self.call("script-5", body)
         self.assertEqual((status, failed["error"]), (502, "script_response_invalid"))
 
+    def test_polish_allows_digit_to_chinese_expansion_headroom_for_long_drafts(self):
+        # 400-500 字原稿含数字/百分比展开为汉字后落在 451-560 字之间，不应触发 502 script_response_invalid。
+        self.config.narration_script_daily_limit = 5
+        self.period["limit"] = 5
+        long_draft = ("今年夏天我们的洗地机卖了1280元每台，客户满意度30%提升，省电50%。" * 13)[:460]
+        body = {"topic": "清洁设备渠道商", "productFacts": "", "mode": "polish",
+                "reference": {"platform": "manual", "title": "", "body": long_draft}}
+        expanded = "今年夏天我们的洗地机卖了一千二百八十元每台，客户满意度百分之三十提升，省电百分之五十。" * 12  # 516 chars (<= 560)
+        self.assertTrue(500 < len(expanded) <= 560, len(expanded))
+        self.scripts = [expanded, expanded]
+        status, result = self.call("polish-long-1", body)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["script"], expanded)
+        self.assertTrue(any("太长" in p for p in result["problems"]), result["problems"])
+        # 第二次重写超 560 上限或失败时，保留第一次在 560 字以内的润色结果。
+        self.scripts = [expanded, "好" * 600]
+        status, kept = self.call("polish-long-2", body)
+        self.assertEqual((status, kept["script"]), (200, expanded))
+        # 超过 560 硬上限且两次都超仍返回 502。
+        self.scripts = ["好" * 561, "好" * 561]
+        status, over = self.call("polish-long-3", body)
+        self.assertEqual((status, over["error"]), (502, "script_response_invalid"))
+
     def test_polish_requests_carry_only_the_customers_draft(self):
         good = {"topic": "清洁设备渠道商", "productFacts": "", "mode": "polish", "reference": {"platform": "manual", "title": "", "body": "原稿"}}
         self.assertEqual(_narration_script_input(good)["mode"], "polish")

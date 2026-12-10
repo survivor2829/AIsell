@@ -214,7 +214,7 @@ function createDigitalHumanProvider({ gatewayClient, download = downloadMedia } 
     try {
       response = await gatewayClient.fetch(gatewayClient.url(route), { method, body: body instanceof Buffer ? body : body == null ? undefined : JSON.stringify(body),
         headers: { Accept: 'application/json', ...(body instanceof Buffer ? {} : { 'Content-Type': 'application/json' }), ...headers,
-          ...(operationId ? { 'X-Xiaoxi-Operation-Id': operationId } : {}) }, timeoutMs, maxBytes: 16 * 1024 * 1024 });
+          ...(operationId ? { 'X-Xiaoxi-Operation-Id': operationId } : {}) }, timeoutMs, maxBytes: 24 * 1024 * 1024 });
     } catch (error) {
       if (error.code === 'PAID_CALLS_DISABLED') throw error;
       throw fail('digital_human_request_unconfirmed', '服务连接中断，请刷新核对进度，当前请求不会自动重复提交。', { outcomeUnknown: method === 'POST' });

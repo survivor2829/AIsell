@@ -31,6 +31,25 @@ class BailianVideoRoutesTest(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_sse_voice_stream_receipt_accepts_up_to_24mb_and_rejects_above(self):
+        from service import ReceiptStore, SSE_RECEIPT_MAX_BYTES
+        self.assertEqual(SSE_RECEIPT_MAX_BYTES, 24 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as directory:
+            store = ReceiptStore(directory + '/receipt.sqlite3', b'fixture')
+            try:
+                audio_20mb = b'b' * (20 * 1024 * 1024)
+                store.begin('person', 'voice-stream-20mb', 'fp-20mb')
+                store.finish('person', 'voice-stream-20mb', 'fp-20mb', {'status': 200, 'headers': {'Content-Type': 'text/event-stream'}, 'raw': audio_20mb})
+                state, result, _ = store.lookup('person', 'voice-stream-20mb')
+                self.assertEqual(state, 'completed')
+                self.assertEqual(len(result['raw']), len(audio_20mb))
+                audio_over = b'c' * (SSE_RECEIPT_MAX_BYTES + 1)
+                store.begin('person', 'voice-stream-over', 'fp-over')
+                store.finish('person', 'voice-stream-over', 'fp-over', {'status': 200, 'headers': {'Content-Type': 'text/event-stream'}, 'raw': audio_over})
+                self.assertEqual(store.lookup('person', 'voice-stream-over')[0], 'unrecoverable')
+            finally:
+                store.close()
+
     def test_async_headers_and_upload_query_preserve_receipts(self):
         config = test_service.GatewayConfig.from_environment({
             "XIAOXI_GATEWAY_BAILIAN_API_KEY": "fixture-server-only-key",
