@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 from datetime import datetime, timezone
 import json
@@ -1890,31 +1891,9 @@ class ContentEngineService:
             """,
             (asset_id,),
         ).fetchall()
-        selected_path = None
-        unavailable_location_ids = []
-        unavailable_reason = "asset_file_unavailable"
-        for location in locations:
-            path = Path(location["absolute_path"])
-            try:
-                if (
-                    not path.is_absolute()
-                    or not path.is_file()
-                    or has_unsafe_component(path)
-                ):
-                    unavailable_location_ids.append(location["id"])
-                    continue
-                file_stat = path.stat()
-                if (
-                    file_stat.st_size != location["size_bytes"]
-                    or file_stat.st_mtime_ns != location["modified_ns"]
-                ):
-                    unavailable_location_ids.append(location["id"])
-                    unavailable_reason = "asset_file_changed"
-                    continue
-                selected_path = path.resolve(strict=True)
-                break
-            except (OSError, RuntimeError):
-                unavailable_location_ids.append(location["id"])
+        selected_path, unavailable_location_ids, unavailable_reason = (
+            _resolve_probe_location(locations)
+        )
 
         if unavailable_location_ids:
             with self.database.transaction() as connection:
@@ -1939,14 +1918,94 @@ class ContentEngineService:
         self._require_media_probe()
         rows = self.connection.execute(
             """
-            SELECT id FROM assets
+            SELECT id, media_kind FROM assets
             WHERE probe_status = 'pending' AND archived_at IS NULL
             ORDER BY created_at
             LIMIT ?
             """,
             (limit,),
         ).fetchall()
-        items = [self.probe_asset(row["id"]) for row in rows]
+        if not rows:
+            return {
+                "items": [],
+                "processed_count": 0,
+                "remaining_count": 0,
+            }
+
+        asset_ids = [row["id"] for row in rows]
+        placeholders = ",".join("?" for _ in asset_ids)
+        location_rows = self.connection.execute(
+            f"""
+            SELECT id, asset_id, absolute_path, size_bytes, modified_ns
+            FROM asset_locations
+            WHERE asset_id IN ({placeholders}) AND is_available = 1
+            ORDER BY last_seen_at DESC
+            """,
+            asset_ids,
+        ).fetchall()
+        locations_by_asset: dict[str, list[Any]] = {
+            asset_id: [] for asset_id in asset_ids
+        }
+        for location in location_rows:
+            locations_by_asset[location["asset_id"]].append(location)
+
+        all_unavailable_location_ids: list[str] = []
+        outcomes_by_asset_id: dict[str, ProbeOutcome] = {}
+        to_probe: list[tuple[str, Path, str]] = []
+        for row in rows:
+            asset_id = row["id"]
+            selected_path, unavailable_ids, unavailable_reason = (
+                _resolve_probe_location(locations_by_asset[asset_id])
+            )
+            all_unavailable_location_ids.extend(unavailable_ids)
+            if selected_path is None:
+                outcomes_by_asset_id[asset_id] = ProbeOutcome.unavailable(
+                    unavailable_reason
+                )
+            else:
+                to_probe.append((asset_id, selected_path, row["media_kind"]))
+
+        if len(to_probe) == 1:
+            asset_id, selected_path, media_kind = to_probe[0]
+            outcomes_by_asset_id[asset_id] = self.media_probe.probe(
+                selected_path, media_kind
+            )
+        elif len(to_probe) > 1:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(4, len(to_probe))
+            ) as executor:
+                future_to_asset = {
+                    executor.submit(
+                        self.media_probe.probe, selected_path, media_kind
+                    ): asset_id
+                    for asset_id, selected_path, media_kind in to_probe
+                }
+                for future in concurrent.futures.as_completed(future_to_asset):
+                    asset_id = future_to_asset[future]
+                    outcomes_by_asset_id[asset_id] = future.result()
+
+        for outcome in outcomes_by_asset_id.values():
+            if outcome.error_code == "ffprobe_unavailable":
+                raise ContentEngineError(
+                    "capability_unavailable",
+                    "The media probe capability is unavailable.",
+                )
+
+        with self.database.transaction() as batch_connection:
+            if all_unavailable_location_ids:
+                batch_connection.executemany(
+                    "UPDATE asset_locations SET is_available = 0 WHERE id = ?",
+                    ((location_id,) for location_id in all_unavailable_location_ids),
+                )
+            items = [
+                self._store_probe_outcome(
+                    row["id"],
+                    outcomes_by_asset_id[row["id"]],
+                    connection=batch_connection,
+                )
+                for row in rows
+            ]
+
         remaining_count = self.connection.execute(
             """
             SELECT COUNT(*) FROM assets
@@ -1967,7 +2026,7 @@ class ContentEngineService:
             )
 
     def _store_probe_outcome(
-        self, asset_id: str, outcome: ProbeOutcome
+        self, asset_id: str, outcome: ProbeOutcome, *, connection=None
     ) -> dict[str, Any]:
         if outcome.status not in {"ok", "unavailable", "failed"}:
             outcome = ProbeOutcome.failed("probe_failed")
@@ -1986,8 +2045,13 @@ class ContentEngineService:
         error_code = outcome.error_code if outcome.error_code in error_codes else None
         is_ok = outcome.status == "ok"
         now = utc_now()
-        with self.database.transaction() as connection:
-            cursor = connection.execute(
+        tx_context = (
+            contextlib.nullcontext(connection)
+            if connection is not None
+            else self.database.transaction()
+        )
+        with tx_context as active_connection:
+            cursor = active_connection.execute(
                 """
                 UPDATE assets
                 SET probe_status = ?, duration_ms = ?, width = ?, height = ?,
@@ -2014,7 +2078,7 @@ class ContentEngineService:
             )
         if cursor.rowcount == 0:
             raise ContentEngineError("asset_not_found", "The asset was not found.")
-        return self._get_public_asset(asset_id)
+        return self._get_public_asset(asset_id, connection=connection)
 
     def archive_asset(self, asset_id: str) -> dict[str, Any]:
         _validate_id(asset_id, "asset_id")
@@ -2644,6 +2708,38 @@ def _validate_limit(limit: int) -> int:
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 2_000:
         raise ContentEngineError("invalid_limit", "limit must be between 1 and 2000.")
     return limit
+
+
+def _resolve_probe_location(
+    locations: Iterable[Any],
+) -> tuple[Path | None, list[str], str]:
+    """Validate candidate asset locations in priority order for probing."""
+    selected_path = None
+    unavailable_location_ids: list[str] = []
+    unavailable_reason = "asset_file_unavailable"
+    for location in locations:
+        path = Path(location["absolute_path"])
+        try:
+            if (
+                not path.is_absolute()
+                or not path.is_file()
+                or has_unsafe_component(path)
+            ):
+                unavailable_location_ids.append(location["id"])
+                continue
+            file_stat = path.stat()
+            if (
+                file_stat.st_size != location["size_bytes"]
+                or file_stat.st_mtime_ns != location["modified_ns"]
+            ):
+                unavailable_location_ids.append(location["id"])
+                unavailable_reason = "asset_file_changed"
+                continue
+            selected_path = path.resolve(strict=True)
+            break
+        except (OSError, RuntimeError):
+            unavailable_location_ids.append(location["id"])
+    return selected_path, unavailable_location_ids, unavailable_reason
 
 
 def _validate_probe_limit(limit: int) -> int:
