@@ -24,8 +24,16 @@ async function main() {
   assert.equal(new Set(checks).size, checks.length);
   for (const check of ["scripts/update-helper.e2e.cjs", "scripts/component-update-selftest.cjs",
     "scripts/product-detail-download.electron.self_check.cjs", "scripts/artifact-retention.self_check.cjs",
-    "rpa/active_touch/moments_navigation.self_check.cjs"]) {
+    "rpa/active_touch/powershell_host.self_check.cjs"]) {
     assert.equal(isExclusive(check), true, check + " must run alone");
+  }
+  for (const check of [
+    "rpa/active_touch/moments_visual.self_check.cjs",
+    "rpa/active_touch/moments_navigation.self_check.cjs",
+    "rpa/active_touch/moments_publish_driver.self_check.cjs",
+    "rpa/active_touch/wechat_auto_reply_visual_send.self_check.cjs"
+  ]) {
+    assert.equal(isExclusive(check), false, check + " runs safely in the parallel pool");
   }
   assert.equal(isExclusive("src/main/failure-evidence.self_check.cjs"), true, "native PowerShell capture fixture must run alone like RPA checks");
   assert.equal(isExclusive("src/main/acquisition-account.self_check.cjs"), false);

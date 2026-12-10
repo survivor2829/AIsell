@@ -32,14 +32,24 @@ function verify(out = DEFAULT_OUT, { run = replay } = {}) {
       return { name, ok: !changed.length && result.results.length === expected.steps.length, changed: changed.map(item => item.step) };
     } catch (error) { return { name, ok: false, changed: [], error: error.message }; }
   });
-  return { total: rows.length, failed: rows.filter(row => !row.ok), rows };
+  return { ok: rows.every(row => row.ok), total: rows.length, failed: rows.filter(row => !row.ok), rows };
+}
+
+function assertVerified(out = DEFAULT_OUT, options) {
+  const result = verify(out, options);
+  if (result.failed.length > 0) {
+    const details = result.failed.map(row => `${row.name} (${row.error || row.changed.join("; ") || "step count mismatch"})`).join(", ");
+    throw new Error(`Field replay verification failed (${result.failed.length}/${result.total}): ${details}`);
+  }
+  return result;
 }
 
 if (require.main === module) {
   const index = process.argv.indexOf("--out");
   const result = verify(index > 0 ? process.argv[index + 1] : DEFAULT_OUT);
   for (const row of result.failed) console.log(`≠ ${row.name} ${row.error || row.changed.join("; ")}`);
-  console.log(result.total ? `现场回放用例 ${result.total} 个，${result.failed.length} 个结果变了${result.failed.length ? "：先确认是否改坏了曾经修好的客户现场（不拦截发版）" : ""}` : "还没有现场回放用例");
+  console.log(result.total ? `现场回放用例 ${result.total} 个，${result.failed.length} 个结果变了${result.failed.length ? "：先确认是否改坏了曾经修好的客户现场（已拦截发版，请先修复或更新现场回放预期）" : ""}` : "还没有现场回放用例");
+  if (result.failed.length > 0) process.exitCode = 1;
 }
 
-module.exports = { verify, keep, fixturesDir };
+module.exports = { verify, assertVerified, keep, fixturesDir };
