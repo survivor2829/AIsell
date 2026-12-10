@@ -94,6 +94,74 @@ function isMomentsAdPost(snapshot) {
   return false;
 }
 
+const SNS_TIMELINE_CACHE_TTL_MS = 15_000;
+
+function normalizeSnsMatchText(value) {
+  return String(value || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+function ngramContainment(leftText, rightText) {
+  if (!leftText || !rightText) return 0;
+  const toBigrams = (text) => {
+    const grams = new Set();
+    for (let index = 0; index + 1 < text.length; index += 1) {
+      grams.add(text.slice(index, index + 2));
+    }
+    return grams;
+  };
+  const leftGrams = toBigrams(leftText);
+  const rightGrams = toBigrams(rightText);
+  const minSize = Math.min(leftGrams.size, rightGrams.size);
+  if (minSize < 5) return 0;
+  let shared = 0;
+  for (const gram of leftGrams) {
+    if (rightGrams.has(gram)) shared += 1;
+  }
+  return shared / minSize;
+}
+
+function matchSnsTimelinePost(snapshot, timelinePosts) {
+  if (!snapshot || typeof snapshot !== "object" || !Array.isArray(timelinePosts) || timelinePosts.length === 0) {
+    return null;
+  }
+  const ocrCandidates = [snapshot.content_text, snapshot.identity_text, snapshot.stable_anchor_text]
+    .map(normalizeSnsMatchText)
+    .filter((value) => value.length >= 8);
+  if (ocrCandidates.length === 0) return null;
+  let best = null;
+  let bestScore = 0;
+  let secondScore = 0;
+  for (const post of timelinePosts) {
+    const normPost = normalizeSnsMatchText(post?.text);
+    if (normPost.length < 8) continue;
+    let postScore = 0;
+    for (const candidate of ocrCandidates) {
+      if (normPost.includes(candidate) || candidate.includes(normPost)) {
+        postScore = 1;
+        break;
+      }
+      const containment = ngramContainment(candidate, normPost);
+      if (containment >= 0.6 && containment > postScore) {
+        postScore = containment;
+      }
+    }
+    if (postScore < 0.6) continue;
+    if (postScore > bestScore) {
+      if (best && best.tid !== post.tid) secondScore = bestScore;
+      best = post;
+      bestScore = postScore;
+    } else if ((!best || best.tid !== post.tid) && postScore > secondScore) {
+      secondScore = postScore;
+    }
+  }
+  if (!best) return null;
+  if (secondScore >= 0.6 && bestScore - secondScore < 0.08) return null;
+  return best;
+}
+
 function sanitizeMomentsPositionDiagnostics(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const sanitized = {};
@@ -311,6 +379,17 @@ function createMomentsCampaignController(options = {}) {
   const runStep = options.runStep || ((args, runOptions) => runActiveTouchDev(args, runOptions));
   const openMoments = options.openMoments || openWechatMoments;
   const scrollMoments = options.scrollMoments || scrollWechatMomentsFeed;
+  const loadTimelinePosts = typeof options.loadTimelinePosts === "function"
+    ? options.loadTimelinePosts
+    : () => {
+      try {
+        return require("../../rpa/wechat_db/wechat-db.cjs")
+          .receiptsForDataRoot(path.join(baseDir, ".."))
+          ?.momentsTimelinePosts({ limit: 120 }) || null;
+      } catch {
+        return null;
+      }
+    };
   const generateComment = options.generateComment
     || (typeof options.deepSeekClient?.momentsComment === "function"
       ? (input) => options.deepSeekClient.momentsComment(input)
@@ -616,6 +695,21 @@ function createMomentsCampaignController(options = {}) {
       let pendingObservation = null;
       let successfulCountAtScreenStart = 0;
       let processedCountAtScreenStart = 0;
+      let cachedTimelinePosts = null;
+      let cachedTimelineLoadedAt = 0;
+      const getTimelinePosts = () => {
+        const currentMs = Date.now();
+        if (cachedTimelineLoadedAt > 0 && currentMs - cachedTimelineLoadedAt < SNS_TIMELINE_CACHE_TTL_MS) {
+          return cachedTimelinePosts;
+        }
+        try {
+          cachedTimelinePosts = loadTimelinePosts();
+        } catch {
+          cachedTimelinePosts = null;
+        }
+        cachedTimelineLoadedAt = currentMs;
+        return cachedTimelinePosts;
+      };
 
       while (successfulPostCount() < state.max_posts) {
         if (shouldStop()) return;
@@ -824,27 +918,46 @@ function createMomentsCampaignController(options = {}) {
           }
           if (!processedMatch.matched) {
             repeatedFingerprintScans = 0;
-            if (isMomentsAdPost(observed.post_snapshot)) {
+            const recordPreActionSkip = (reason, extraFields = {}) => {
               processedPostMarkers.push(campaignPostMarker(observed.post_snapshot));
               handledMenus = rememberHandledMenu(handledMenus, observed.post_snapshot);
               if (workflowContext) {
                 saveWorkflowProgress({
                   processed_posts: processedPostMarkers,
                   in_flight: null,
-                  last_reason: "moments_ad_post_skipped"
+                  last_reason: reason
                 });
               }
               writeState({
                 processed_count: state.processed_count + 1,
                 skipped_count: state.skipped_count + 1,
-                last_reason: "moments_ad_post_skipped"
+                last_reason: reason
               });
               record("campaign.post_skipped", {
                 skipped: true,
-                reason: "moments_ad_post_skipped",
-                ad_post: true,
+                reason,
+                ...extraFields,
                 post_fingerprint: fingerprint
               }, "info");
+            };
+            const isAdPost = isMomentsAdPost(observed.post_snapshot);
+            const snsMatch = isAdPost
+              ? null
+              : matchSnsTimelinePost(observed.post_snapshot, getTimelinePosts());
+            const snsAlreadyDone = Boolean(
+              snsMatch
+              && !snsMatch.isOwn
+              && (
+                (state.comment_enabled && snsMatch.myCommented && (!state.like_enabled || snsMatch.myLiked))
+                || (!state.comment_enabled && state.like_enabled && snsMatch.myLiked)
+              )
+            );
+            if (isAdPost) {
+              recordPreActionSkip("moments_ad_post_skipped", { ad_post: true });
+            } else if (snsMatch?.isOwn === true) {
+              recordPreActionSkip("moments_own_post_skipped", { own_post: true });
+            } else if (snsAlreadyDone) {
+              recordPreActionSkip("moments_already_interacted_db", { already_interacted_db: true });
             } else {
             const preparedObservationId = observationId;
             let commentText = "";
@@ -852,7 +965,10 @@ function createMomentsCampaignController(options = {}) {
             let lastReason = "post_processed";
 
             if (state.comment_enabled) {
-              const commentSource = commentSourceFromPostSnapshot(observed.post_snapshot);
+              const cleanSnsText = String(snsMatch?.text || "").trim().normalize("NFKC");
+              const commentSource = cleanSnsText.length >= 4
+                ? { ok: true, text: cleanSnsText, source: "sns_db" }
+                : commentSourceFromPostSnapshot(observed.post_snapshot);
               if (!commentSource.ok) {
                 commentSkipped = true;
                 lastReason = commentSource.reason;
@@ -1055,6 +1171,9 @@ function createMomentsCampaignController(options = {}) {
               }
             }
 
+            if (likedCount > 0 || commentedCount > 0) {
+              cachedTimelineLoadedAt = 0;
+            }
             processedPostMarkers.push(campaignPostMarker(observed.post_snapshot));
             handledMenus = rememberHandledMenu(handledMenus, observed.post_snapshot);
             const likeSucceededForPost = !state.like_enabled || likedCount + alreadyLikedCount > 0;
@@ -1125,7 +1244,12 @@ function createMomentsCampaignController(options = {}) {
         if (successfulPostCount() >= state.max_posts || shouldStop()) break;
         if (pendingSnapshots.length > 0) continue;
         pendingObservation = null;
-        const foundNextCommentCandidate = (state.comment_enabled || state.last_reason === "moments_ad_post_skipped")
+        const foundNextCommentCandidate = (
+          state.comment_enabled
+          || state.last_reason === "moments_ad_post_skipped"
+          || state.last_reason === "moments_own_post_skipped"
+          || state.last_reason === "moments_already_interacted_db"
+        )
           && state.processed_count > processedCountAtScreenStart;
         if (successfulPostCount() > successfulCountAtScreenStart || foundNextCommentCandidate) {
           noProgressScreens = 0;
@@ -1631,6 +1755,7 @@ module.exports = {
   MAX_POSTS_PER_RUN,
   createMomentsCampaignController,
   isMomentsAdPost,
+  matchSnsTimelinePost,
   momentsReadingSnapshotMatch,
   publicState,
   registerMomentsCampaignIpc

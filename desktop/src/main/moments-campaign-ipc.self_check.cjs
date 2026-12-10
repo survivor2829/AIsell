@@ -6,6 +6,7 @@ const path = require("node:path");
 const {
   createMomentsCampaignController,
   isMomentsAdPost,
+  matchSnsTimelinePost,
   momentsReadingSnapshotMatch
 } = require("./moments-campaign-ipc.cjs");
 const { createWechatWorkflowController } = require("./wechat-workflow.cjs");
@@ -471,6 +472,141 @@ async function main() {
   assert.equal(adSkipFinished.commented_count, 1);
   assert.equal(adSkipFinished.skipped_count, 1);
   assert.equal(adSkipEvents.some((item) => item.event === "campaign.post_skipped" && item.details?.reason === "moments_ad_post_skipped" && item.details?.ad_post === true), true);
+
+  assert.equal(
+    matchSnsTimelinePost(
+      { content_text: "机器人新门店开业大古\n欢迎现场体睑", identity_text: "客户甲 1小时前" },
+      [{ tid: "t1", authorUsername: "wxid_a", createTime: 100, text: "机器人新门店开业大吉，欢迎现场体验！", isOwn: false, myLiked: false, myCommented: false }]
+    )?.tid,
+    "t1"
+  );
+  assert.equal(
+    matchSnsTimelinePost(
+      { content_text: "机器人新门店开业大吉欢迎现场体验", identity_text: "客户甲 1小时前" },
+      [
+        { tid: "t1", authorUsername: "wxid_a", createTime: 100, text: "机器人新门店开业大吉，欢迎现场体验！", isOwn: false },
+        { tid: "t2", authorUsername: "wxid_b", createTime: 101, text: "机器人新门店开业大吉，欢迎现场体验！", isOwn: false }
+      ]
+    ),
+    null,
+    "ambiguous identical posts in sns.db must return null"
+  );
+  assert.equal(matchSnsTimelinePost({ content_text: "测试内容超过八个字符以上" }, null), null);
+
+  let snsBrainObsCalls = 0;
+  let snsBrainActionCalls = 0;
+  const snsBrainEvents = [];
+  const snsBrainComments = [];
+  const snsBrainRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-sns-brain-"));
+  const snsBrainTimeline = [
+    {
+      tid: "own-1",
+      authorUsername: "self_wxid",
+      createTime: 300,
+      text: "今天自己发的第1条测试动态欢迎交流",
+      isOwn: true,
+      myLiked: false,
+      myCommented: false,
+      myCommentTexts: []
+    },
+    {
+      tid: "done-2",
+      authorUsername: "friend_a",
+      createTime: 200,
+      text: "老张门店二期施工全部验收交付成功",
+      isOwn: false,
+      myLiked: true,
+      myCommented: true,
+      myCommentTexts: ["恭喜验收顺利！"]
+    },
+    {
+      tid: "fresh-3",
+      authorUsername: "friend_b",
+      createTime: 100,
+      text: "机器人新门店开业大吉，欢迎现场体验！",
+      isOwn: false,
+      myLiked: false,
+      myCommented: false,
+      myCommentTexts: []
+    }
+  ];
+  const snsBrainController = createMomentsCampaignController({
+    baseDir: snsBrainRoot,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "sns-brain-owner" } }), release() {} },
+    logger: { event: (module, event, details) => snsBrainEvents.push({ module, event, details }) },
+    loadTimelinePosts: () => snsBrainTimeline,
+    openMoments: async () => INTEGRATED_OPEN_RESULT,
+    scrollMoments: async () => ({ ok: true, delta: -240, observedDelta: -240 }),
+    generateComment: async ({ postText }) => {
+      snsBrainComments.push(postText);
+      return { comment: "开业大吉，有空过去参观体验！" };
+    },
+    runStep: async (args) => {
+      if (args[0] === "moments-dry-run") {
+        snsBrainObsCalls += 1;
+        if (snsBrainObsCalls === 1) {
+          return {
+            ok: true,
+            window: INTEGRATED_OBSERVED_WINDOW,
+            post_snapshot: {
+              ...firstReadingFrame,
+              observation_id: "own-post-obs",
+              post_fingerprint: "own-post-fp",
+              avatar_hash: "e".repeat(64),
+              stable_anchor_text: "今天自己发的第1条测试动态",
+              identity_text: "我自己 10分钟前",
+              content_text: "今天自己发的第1条测试动态欢迎交流"
+            }
+          };
+        }
+        if (snsBrainObsCalls === 2) {
+          return {
+            ok: true,
+            window: INTEGRATED_OBSERVED_WINDOW,
+            post_snapshot: {
+              ...firstReadingFrame,
+              observation_id: "done-post-obs",
+              post_fingerprint: "done-post-fp",
+              avatar_hash: "f".repeat(64),
+              stable_anchor_text: "老张门店二期施工全部验收",
+              identity_text: "老张 1小时前",
+              content_text: "老张门店二期施工全部验收交付成功"
+            }
+          };
+        }
+        return {
+          ok: true,
+          window: INTEGRATED_OBSERVED_WINDOW,
+          post_snapshot: {
+            ...firstReadingFrame,
+            observation_id: "fresh-post-obs",
+            post_fingerprint: "fresh-post-fp",
+            avatar_hash: "1".repeat(64),
+            stable_anchor_text: "机器人新门店开业大古",
+            identity_text: "机器人伙伴 2小时前",
+            content_text: "机器人新门店开业大古\n欢迎现场体睑"
+          }
+        };
+      }
+      snsBrainActionCalls += 1;
+      assert.equal(args.includes("fresh-post-obs"), true, "own and db-interacted posts must never trigger UI actions");
+      return { ok: true, status: "verified", real_action_attempted: true };
+    }
+  });
+  assert.equal(snsBrainController.start({ maxPosts: 1, commentEnabled: true }).ok, true);
+  const snsBrainFinished = await waitFor(
+    () => snsBrainController.status().state,
+    (state) => state.status !== "running"
+  );
+  assert.equal(snsBrainFinished.status, "completed");
+  assert.equal(snsBrainObsCalls, 3);
+  assert.equal(snsBrainActionCalls, 2);
+  assert.equal(snsBrainFinished.skipped_count, 2);
+  assert.equal(snsBrainFinished.liked_count, 1);
+  assert.equal(snsBrainFinished.commented_count, 1);
+  assert.deepEqual(snsBrainComments, ["机器人新门店开业大吉，欢迎现场体验！".normalize("NFKC")]);
+  assert.equal(snsBrainEvents.some((item) => item.event === "campaign.post_skipped" && item.details?.reason === "moments_own_post_skipped"), true);
+  assert.equal(snsBrainEvents.some((item) => item.event === "campaign.post_skipped" && item.details?.reason === "moments_already_interacted_db"), true);
 
   const surfaceRetryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-surface-retry-"));
   let surfaceRetryObservationCalls = 0;
