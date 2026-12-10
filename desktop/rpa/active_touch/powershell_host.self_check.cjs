@@ -1,6 +1,7 @@
 "use strict";
 // The long-lived PowerShell for read-only observations (powershell_host.cjs).
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const { createPowerShellHost } = require("./powershell_host.cjs");
 
 async function main() {
@@ -61,6 +62,50 @@ async function main() {
     for (let index = 0; index < 5; index += 1) await host.run('"x"', {}, 10_000);
     const perCall = (Date.now() - timed) / 5;
     assert.ok(perCall < 600, `a warm call is far below a new process (${perCall} ms)`);
+
+    // Add-Type elision across repeated calls & type-conflict fallback.
+    const addTypeScriptV1 = `Add-Type @"\npublic static class PsHostElisionProbe {\n  public static string Greet() { return "v1"; }\n}\n"@\n[PsHostElisionProbe]::Greet()`;
+    const addTypeScriptV2 = `Add-Type @"\npublic static class PsHostElisionProbe {\n  public static string Greet() { return "v2"; }\n}\n"@\n[PsHostElisionProbe]::Greet()`;
+    answer = await host.run(addTypeScriptV1, {}, 30_000);
+    assert.equal(answer.stdout.trim(), "v1", "first Add-Type call compiles and runs");
+    assert.equal(answer.stderr.trim(), "", "first Add-Type call has no stderr");
+
+    answer = await host.run(addTypeScriptV1, {}, 10_000);
+    assert.equal(answer.stdout.trim(), "v1", "repeated Add-Type call reuses compiled type");
+    assert.equal(answer.stderr.trim(), "", "elided Add-Type call does not recompile or error");
+
+    answer = await host.run(addTypeScriptV2, {}, 10_000);
+    assert.deepEqual(answer, { hostUnavailable: true, cause: "powershell_host_type_conflict" }, "changed type definition triggers transparent fallback");
+    assert.equal(host.running, true, "type conflict does not kill the warm host");
+
+    host.stop();
+    answer = await host.run(addTypeScriptV2, {}, 30_000);
+    assert.equal(answer.stdout.trim(), "v2", "stop() clears compiledTypeFingerprints so restarted host compiles v2");
+
+    // Benchmark cold powershell.exe + Add-Type vs warm powershell_host (elided Add-Type).
+    const encodedCold = Buffer.from(addTypeScriptV2, "utf16le").toString("base64");
+    const coldRuns = 3;
+    const coldStart = performance.now();
+    for (let index = 0; index < coldRuns; index += 1) {
+      const coldResult = spawnSync("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodedCold], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 30_000
+      });
+      assert.equal(coldResult.status, 0, "cold Add-Type run succeeds");
+      assert.equal(String(coldResult.stdout || "").trim(), "v2");
+    }
+    const coldMs = (performance.now() - coldStart) / coldRuns;
+
+    const warmRuns = 5;
+    const warmStart = performance.now();
+    for (let index = 0; index < warmRuns; index += 1) {
+      const warmResult = await host.run(addTypeScriptV2, {}, 10_000);
+      assert.equal(warmResult.stdout.trim(), "v2");
+    }
+    const warmMs = (performance.now() - warmStart) / warmRuns;
+    console.log(`benchmark: cold_ms=${coldMs.toFixed(1)} warm_ms=${warmMs.toFixed(1)} speedup=${(coldMs / Math.max(0.1, warmMs)).toFixed(1)}x`);
+    assert.ok(warmMs < coldMs, `warm host (${warmMs.toFixed(1)} ms) is faster than cold powershell.exe (${coldMs.toFixed(1)} ms)`);
   } finally {
     host.stop();
   }

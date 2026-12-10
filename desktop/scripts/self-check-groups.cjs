@@ -89,6 +89,7 @@ const checks = [
   "src/main/voice-clone.self_check.cjs",
   "src/main/keyword-acquisition.self_check.cjs",
   "src/main/social-accounts.self_check.cjs",
+  "src/main/social-page.self_check.cjs",
   "src/main/social-page-probe.self_check.cjs",
   "src/main/social-publisher.self_check.cjs",
   "src/main/social-cover-first.self_check.cjs",

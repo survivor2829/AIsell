@@ -7,6 +7,7 @@ import threading
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -20,6 +21,7 @@ import content_engine.service as service_module
 import worker as worker_module
 from content_engine.database import Database
 from content_engine.errors import ContentEngineError
+from content_engine.media_probe import ProbeOutcome
 from content_engine.service import ContentEngineService
 
 
@@ -775,6 +777,181 @@ class WorkerProtocolTests(unittest.TestCase):
             process.stdout.close()
             process.stderr.close()
             self.assertEqual(0, process.returncode, remaining_stderr)
+
+
+class ProbePendingBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        self.data_dir = self.root / "data"
+        self.media_dir = self.root / "media"
+        self.media_dir.mkdir()
+        self.service = ContentEngineService(self.data_dir)
+        self.addCleanup(self.service.close)
+
+    def _create_media_asset(self, index: int, content: bytes | None = None) -> tuple[Path, dict]:
+        source = self.media_dir / f"clip_{index:02d}.mp4"
+        payload = content if content is not None else f"video-bytes-{index}-".encode("utf-8") * 16
+        source.write_bytes(payload)
+        imported = self.service.import_files([str(source)])["items"][0]
+        return source, imported
+
+    def test_probe_pending_runs_concurrently_and_commits_in_one_transaction(self):
+        assets = [self._create_media_asset(i)[1] for i in range(8)]
+        for idx, asset in enumerate(assets):
+            self.service.connection.execute(
+                "UPDATE assets SET created_at = ? WHERE id = ?",
+                (f"2026-01-01T00:00:{idx:02d}Z", asset["asset_id"]),
+            )
+        self.service.connection.commit()
+
+        active_probes = 0
+        max_concurrent = 0
+        probe_lock = threading.Lock()
+
+        def fake_probe(path: Path, media_kind: str) -> ProbeOutcome:
+            nonlocal active_probes, max_concurrent
+            with probe_lock:
+                active_probes += 1
+                max_concurrent = max(max_concurrent, active_probes)
+            # Reverse sleep slightly so later-created assets finish earlier
+            time.sleep(0.08)
+            with probe_lock:
+                active_probes -= 1
+            return ProbeOutcome(
+                status="ok",
+                duration_ms=1_500,
+                width=1280,
+                height=720,
+                fps=30.0,
+                has_audio=True,
+            )
+
+        fake_adapter = mock.MagicMock()
+        fake_adapter.available = True
+        fake_adapter.probe.side_effect = fake_probe
+        self.service.media_probe = fake_adapter
+
+        tx_count = 0
+        original_transaction = self.service.database.transaction
+
+        def counting_transaction():
+            nonlocal tx_count
+            tx_count += 1
+            return original_transaction()
+
+        with mock.patch.object(
+            self.service.database, "transaction", side_effect=counting_transaction
+        ):
+            started = time.perf_counter()
+            result = self.service.probe_pending(limit=8)
+            elapsed = time.perf_counter() - started
+
+        self.assertEqual(8, result["processed_count"])
+        self.assertEqual(0, result["remaining_count"])
+        self.assertEqual(1, tx_count)
+        self.assertGreater(max_concurrent, 1)
+        self.assertLess(elapsed, 0.35)
+        self.assertEqual(
+            [a["asset_id"] for a in assets],
+            [item["asset_id"] for item in result["items"]],
+        )
+        for item in result["items"]:
+            self.assertEqual("ok", item["probe_status"])
+            self.assertEqual(1_500, item["duration_ms"])
+
+    def test_probe_pending_preserves_order_and_marks_missing_or_changed_locations(self):
+        missing_path, missing_asset = self._create_media_asset(1)
+        changed_path, changed_asset = self._create_media_asset(2)
+        valid_path, valid_asset = self._create_media_asset(3)
+
+        for idx, asset in enumerate((missing_asset, changed_asset, valid_asset)):
+            self.service.connection.execute(
+                "UPDATE assets SET created_at = ? WHERE id = ?",
+                (f"2026-01-01T00:01:{idx:02d}Z", asset["asset_id"]),
+            )
+        self.service.connection.commit()
+
+        missing_path.unlink()
+        changed_path.write_bytes(b"modified-content-different-size")
+
+        fake_adapter = mock.MagicMock()
+        fake_adapter.available = True
+        fake_adapter.probe.return_value = ProbeOutcome(
+            status="ok",
+            duration_ms=2_000,
+            width=1920,
+            height=1080,
+            fps=24.0,
+            has_audio=False,
+        )
+        self.service.media_probe = fake_adapter
+
+        result = self.service.probe_pending(limit=10)
+
+        self.assertEqual(3, result["processed_count"])
+        self.assertEqual(0, result["remaining_count"])
+        self.assertEqual(
+            [
+                missing_asset["asset_id"],
+                changed_asset["asset_id"],
+                valid_asset["asset_id"],
+            ],
+            [item["asset_id"] for item in result["items"]],
+        )
+        self.assertEqual("unavailable", result["items"][0]["probe_status"])
+        self.assertEqual(
+            "asset_file_unavailable", result["items"][0]["probe_error_code"]
+        )
+        self.assertEqual("unavailable", result["items"][1]["probe_status"])
+        self.assertEqual("asset_file_changed", result["items"][1]["probe_error_code"])
+        self.assertEqual("ok", result["items"][2]["probe_status"])
+        fake_adapter.probe.assert_called_once_with(
+            valid_path.resolve(strict=True), "video"
+        )
+
+        available_rows = self.service.connection.execute(
+            "SELECT asset_id, is_available FROM asset_locations"
+        ).fetchall()
+        availability_by_asset = {
+            row["asset_id"]: row["is_available"] for row in available_rows
+        }
+        self.assertEqual(0, availability_by_asset[missing_asset["asset_id"]])
+        self.assertEqual(0, availability_by_asset[changed_asset["asset_id"]])
+        self.assertEqual(1, availability_by_asset[valid_asset["asset_id"]])
+
+    def test_probe_pending_raises_capability_unavailable_without_committing(self):
+        _, asset_one = self._create_media_asset(1)
+        _, asset_two = self._create_media_asset(2)
+
+        def fake_probe(path: Path, media_kind: str) -> ProbeOutcome:
+            if "clip_01" in path.name:
+                return ProbeOutcome(
+                    status="ok",
+                    duration_ms=1_000,
+                    width=640,
+                    height=360,
+                    fps=30.0,
+                    has_audio=True,
+                )
+            return ProbeOutcome.failed("ffprobe_unavailable")
+
+        fake_adapter = mock.MagicMock()
+        fake_adapter.available = True
+        fake_adapter.probe.side_effect = fake_probe
+        self.service.media_probe = fake_adapter
+
+        with self.assertRaises(ContentEngineError) as context:
+            self.service.probe_pending(limit=10)
+
+        self.assertEqual("capability_unavailable", context.exception.code)
+        statuses = self.service.connection.execute(
+            "SELECT id, probe_status FROM assets WHERE id IN (?, ?)",
+            (asset_one["asset_id"], asset_two["asset_id"]),
+        ).fetchall()
+        for row in statuses:
+            self.assertEqual("pending", row["probe_status"])
 
 
 if __name__ == "__main__":

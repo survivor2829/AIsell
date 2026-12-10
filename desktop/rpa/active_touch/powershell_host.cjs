@@ -12,7 +12,48 @@
 // - Any host failure before the script ran answers { hostUnavailable: true } and the caller
 //   falls back to its own powershell.exe, so the host can never make a step fail.
 // - XIAOXI_POWERSHELL_HOST=0 turns it off.
+const { createHash } = require("node:crypto");
 const { spawn } = require("node:child_process");
+
+const ADD_TYPE_BLOCK_RE = /(?:^|[;\r\n])[ \t]*(Add-Type\b(?:[^\r\n'"@]|@(?!"))*?(?:@"\r?\n([\s\S]*?)\r?\n"@|'([^']*)'|"([^"]*)"))/gmu;
+const TYPE_DECL_RE = /\b(?:public|internal|private)?\s*(?:static\s+)?(?:class|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b/gu;
+
+function extractDeclaredTypeFingerprints(source) {
+  if (!/\bAdd-Type\b/iu.test(source)) return [];
+  const entries = [];
+  ADD_TYPE_BLOCK_RE.lastIndex = 0;
+  let blockMatch;
+  while ((blockMatch = ADD_TYPE_BLOCK_RE.exec(source)) !== null) {
+    const body = blockMatch[2] || blockMatch[3] || blockMatch[4] || "";
+    TYPE_DECL_RE.lastIndex = 0;
+    let typeMatch;
+    while ((typeMatch = TYPE_DECL_RE.exec(body)) !== null) {
+      const hash = createHash("sha256").update(body).digest("hex");
+      entries.push([typeMatch[1], hash]);
+    }
+  }
+  return entries;
+}
+
+function elideAlreadyCompiledAddTypes(source, compiledTypeFingerprints) {
+  if (!/\bAdd-Type\b/iu.test(source) || compiledTypeFingerprints.size === 0) return source;
+  ADD_TYPE_BLOCK_RE.lastIndex = 0;
+  return source.replace(ADD_TYPE_BLOCK_RE, (full, stmt, hereBody, singleBody, doubleBody) => {
+    const body = hereBody || singleBody || doubleBody || "";
+    if (!body) return full;
+    TYPE_DECL_RE.lastIndex = 0;
+    const names = [];
+    let typeMatch;
+    while ((typeMatch = TYPE_DECL_RE.exec(body)) !== null) {
+      names.push(typeMatch[1]);
+    }
+    if (!names.length) return full;
+    const hash = createHash("sha256").update(body).digest("hex");
+    const allCompiled = names.every((name) => compiledTypeFingerprints.get(name) === hash);
+    if (!allCompiled) return full;
+    return full.replace(stmt, "# warm-host: Add-Type already compiled");
+  });
+}
 
 const HOST_LOOP = String.raw`
 $ProgressPreference = "SilentlyContinue"
@@ -66,11 +107,13 @@ function createPowerShellHost(options = {}) {
   let pending = null;
   let queue = Promise.resolve();
   let sequence = 0;
+  let compiledTypeFingerprints = new Map();
 
   const stop = () => {
     const current = child;
     child = null;
     buffer = "";
+    compiledTypeFingerprints.clear();
     if (current) {
       try { current.stdin.end(); } catch {}
       try { current.kill(); } catch {}
@@ -115,7 +158,17 @@ function createPowerShellHost(options = {}) {
 
   // Runs one script; answers { stdout, stderr }, { timedOut: true } or { hostUnavailable: true }.
   const run = (script, env = {}, timeoutMs = 15000) => {
+    const rawScript = String(script);
     const job = queue.then(() => new Promise((resolve) => {
+      const declaredTypes = extractDeclaredTypeFingerprints(rawScript);
+      for (const [name, hash] of declaredTypes) {
+        const existing = compiledTypeFingerprints.get(name);
+        if (existing && existing !== hash) {
+          resolve({ hostUnavailable: true, cause: "powershell_host_type_conflict" });
+          return;
+        }
+      }
+      const effectiveScript = elideAlreadyCompiledAddTypes(rawScript, compiledTypeFingerprints);
       let process_;
       try { process_ = start(); } catch { resolve({ hostUnavailable: true, cause: "powershell_host_spawn_failed" }); return; }
       const id = `${Date.now()}-${++sequence}`;
@@ -125,8 +178,19 @@ function createPowerShellHost(options = {}) {
         stop();
         resolve({ timedOut: true });
       }, Math.max(1000, Number(timeoutMs) || 15000));
-      pending = { id, settle: (value) => { clearTimeout(timer); resolve(value); } };
-      const request = Buffer.from(JSON.stringify({ id, env, script: Buffer.from(String(script), "utf16le").toString("base64") }), "utf8").toString("base64");
+      pending = {
+        id,
+        settle: (value) => {
+          clearTimeout(timer);
+          if (value && !value.hostUnavailable && !value.timedOut && !/Unable to find type/iu.test(String(value.stderr || ""))) {
+            for (const [name, hash] of declaredTypes) {
+              if (!compiledTypeFingerprints.has(name)) compiledTypeFingerprints.set(name, hash);
+            }
+          }
+          resolve(value);
+        }
+      };
+      const request = Buffer.from(JSON.stringify({ id, env, script: Buffer.from(effectiveScript, "utf16le").toString("base64") }), "utf8").toString("base64");
       try { process_.stdin.write(`${request}\n`); } catch {
         clearTimeout(timer);
         pending = null;

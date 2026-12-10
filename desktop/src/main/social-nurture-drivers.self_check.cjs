@@ -142,6 +142,81 @@ const offScreen = element("333", { width: 600, height: 760, top: -900, left: 340
   assert.equal(await douyin.openFirstResult(results({ inList: false }).page, { waitMs: 6_000, ...clock() }), false, "a video link outside the list: not a result");
   assert.equal(await douyin.openFirstResult(results({ inList: false, tabAfter: 999 }).page, { waitMs: 6_000, ...clock() }), true, "no tab: a video link is a result");
 
+  // 2-video virtualized DOM test: offScreen (top: -900) vs onScreen (top: 20), both with data-e2e="feed-active-video".
+  // With page.findInJs, like() and comment() must match ONLY the on-screen video, never the off-screen one.
+  {
+    const clickedNodes = [];
+    let onScreenLiked = false;
+    let panelOpen = false;
+    let commentSent = false;
+    const mkChild = (videoTag, selectorAttr, selectorVal, rect) => ({
+      videoTag, selectorAttr, selectorVal,
+      getBoundingClientRect: () => rect
+    });
+    const offLike = mkChild("off", "data-e2e-state", "video-player-no-digged", { width: 40, height: 40, top: -600, left: 860, bottom: -560, right: 900 });
+    const offDigged = mkChild("off", "data-e2e-state", "video-player-digged", { width: 40, height: 40, top: -600, left: 860, bottom: -560, right: 900 });
+    const offComment = mkChild("off", "data-e2e", "feed-comment-icon", { width: 40, height: 40, top: -540, left: 860, bottom: -500, right: 900 });
+    const onNoDigged = mkChild("on", "data-e2e-state", "video-player-no-digged", { width: 40, height: 40, top: 320, left: 860, bottom: 360, right: 900 });
+    const onDigged = mkChild("on", "data-e2e-state", "video-player-digged", { width: 40, height: 40, top: 320, left: 860, bottom: 360, right: 900 });
+    const onComment = mkChild("on", "data-e2e", "feed-comment-icon", { width: 40, height: 40, top: 380, left: 860, bottom: 420, right: 900 });
+
+    const offVideo = {
+      getBoundingClientRect: () => ({ width: 600, height: 760, top: -900, left: 340, bottom: -140, right: 940 }),
+      querySelectorAll: (sel) => {
+        if (sel === '[data-e2e-state="video-player-no-digged"]') return [offLike];
+        if (sel === '[data-e2e-state="video-player-digged"]') return [offDigged];
+        if (sel === '[data-e2e="feed-comment-icon"]') return [offComment];
+        return [];
+      }
+    };
+    const onVideo = {
+      getBoundingClientRect: () => ({ width: 600, height: 760, top: 20, left: 340, bottom: 780, right: 940 }),
+      querySelectorAll: (sel) => {
+        if (sel === '[data-e2e-state="video-player-no-digged"]') return onScreenLiked ? [] : [onNoDigged];
+        if (sel === '[data-e2e-state="video-player-digged"]') return onScreenLiked ? [onDigged] : [];
+        if (sel === '[data-e2e="feed-comment-icon"]') return [onComment];
+        return [];
+      }
+    };
+    const vDoc = {
+      body: { innerText: "" },
+      elementFromPoint: () => null,
+      querySelectorAll: (sel) => {
+        if (/feed-active-video/.test(sel)) return [offVideo, onVideo];
+        if (/comment-list/.test(sel)) return panelOpen ? [{ getBoundingClientRect: () => ({ width: 320, left: 960, right: 1280 }) }] : [];
+        if (/comment-item/.test(sel)) return commentSent ? [{ innerText: "真不错" }] : [];
+        return [];
+      }
+    };
+    const vCtx = vm.createContext({ document: vDoc, innerWidth: 1280, innerHeight: 800 });
+    const editorNode = { nodeType: 1, localName: "div", attributes: ["contenteditable", "true"] };
+    const vPage = {
+      evaluate: async (expression) => vm.runInContext(expression, vCtx),
+      findInJs: async (expression) => {
+        const el = vm.runInContext(expression, vCtx);
+        return el ? { nodeType: 1, videoTag: el.videoTag, selectorVal: el.selectorVal } : null;
+      },
+      find: async (predicate) => (panelOpen && predicate(editorNode, { ancestors: () => [{ attributes: ["class", "comment-input-inner-container"] }] }) ? editorNode : null),
+      click: async (node) => {
+        clickedNodes.push(node);
+        if (node.selectorVal === "video-player-no-digged") onScreenLiked = true;
+        if (node.selectorVal === "feed-comment-icon") panelOpen = !panelOpen;
+        return true;
+      },
+      send: async (method, params = {}) => { if (method === "Input.dispatchKeyEvent" && params.key === "Enter") commentSent = true; }
+    };
+
+    assert.equal(await douyin.like(vPage), "done", "2-video virtualized DOM: like() confirms on-screen video");
+    assert.equal(clickedNodes.length, 1);
+    assert.equal(clickedNodes[0].videoTag, "on", "like() clicked ONLY the on-screen video button");
+
+    clickedNodes.length = 0;
+    assert.equal(await douyin.comment(vPage, "真不错", () => 0), "done", "2-video virtualized DOM: comment() posts on on-screen video");
+    const commentClicks = clickedNodes.filter((n) => n.selectorVal === "feed-comment-icon");
+    assert.equal(commentClicks.length, 2, "comment icon clicked to open and close");
+    assert.ok(commentClicks.every((n) => n.videoTag === "on"), "comment() clicked ONLY the on-screen video comment icon");
+  }
+
   const source = fs.readFileSync(path.join(__dirname, "social-nurture-drivers.cjs"), "utf8");
   assert.doesNotMatch(source, /key\(page, "Escape"/u, "Escape closes the whole player on a search result: never pressed");
   assert.match(source, /留下你的精彩评论/u, "the comment editor is opened from its placeholder");

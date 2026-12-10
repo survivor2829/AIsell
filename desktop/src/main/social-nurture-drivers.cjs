@@ -54,10 +54,14 @@ async function clickAt(page, x, y) {
     await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: type === "mouseMoved" ? 0 : 1 });
   }
 }
+const findInActiveOnScreen = (page, selector, fallbackPredicate) => typeof page.findInJs === "function"
+  ? page.findInJs(`(() => { const active = ${ON_SCREEN_ACTIVE}; if (!active) return null; return [...active.querySelectorAll(${JSON.stringify(selector)})].find((el) => { const r = el.getBoundingClientRect(); return r.width >= 2 && r.height >= 2 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth; }) || null; })()`)
+  : page.find(fallbackPredicate);
+
 // Where the comment panel was opened from: clicking the icon again closes it. Escape is never used here:
 // on a search result it closes the whole player (dev PC 2026-11-22), and every step after it found nothing
 // (field 2026-11-18..20: comments/follows "missing" over the results grid).
-const commentIcon = (page) => page.find((node, view) => attr(node, "data-e2e") === "feed-comment-icon" && inActive(view, node));
+const commentIcon = (page) => findInActiveOnScreen(page, '[data-e2e="feed-comment-icon"]', (node, view) => attr(node, "data-e2e") === "feed-comment-icon" && inActive(view, node));
 
 async function key(page, name, code, keyCode, text) {
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode: keyCode, ...(text ? { text } : {}) });
@@ -166,11 +170,11 @@ const DRIVERS = {
         return { id: id || (author + "|" + desc).slice(0, 120), desc: desc.slice(0, 300), author: author.slice(0, 60) }; })()`) || null;
     },
     async like(page) {
-      const button = await page.find((node, view) => attr(node, "data-e2e-state") === "video-player-no-digged" && inActive(view, node));
+      const button = await findInActiveOnScreen(page, '[data-e2e-state="video-player-no-digged"]', (node, view) => attr(node, "data-e2e-state") === "video-player-no-digged" && inActive(view, node));
       if (!button) return "missing";
       await page.click(button); await sleep(1500);
       // Read back the way the button was found: a liked button on screen, in the video on screen.
-      const liked = await page.find((node, view) => attr(node, "data-e2e-state") === "video-player-digged" && inActive(view, node));
+      const liked = await findInActiveOnScreen(page, '[data-e2e-state="video-player-digged"]', (node, view) => attr(node, "data-e2e-state") === "video-player-digged" && inActive(view, node));
       return liked ? "done" : "unconfirmed";
     },
     // The "+" over the author's avatar. No "+" beside an avatar: already followed, nothing to do.

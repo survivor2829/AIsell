@@ -55,20 +55,57 @@ function hostMatches(url, host) {
   try { const name = new URL(url).hostname; return name === host || name.endsWith(`.${host}`); } catch { return false; }
 }
 
+function fastQueryExpr(q) {
+  const pred = q.kind === "text"
+    ? `(el) => Array.from(el.childNodes || []).filter((c) => c.nodeType === 3).map((c) => c.nodeValue).join("").trim() === ${JSON.stringify(q.text)}`
+    : q.kind === "class"
+      ? `(el) => String(el.getAttribute("class") || "").split(/\\s+/).filter(Boolean).includes(${JSON.stringify(q.name)})`
+      : q.value instanceof RegExp
+        ? `(() => { const re = new RegExp(${JSON.stringify(q.value.source)}, ${JSON.stringify(q.value.flags)}); return (el) => re.test(el.getAttribute(${JSON.stringify(q.key)}) || ""); })()`
+        : q.value === undefined
+          ? `(el) => !el.hasAttribute(${JSON.stringify(q.key)})`
+          : `(el) => el.getAttribute(${JSON.stringify(q.key)}) === ${JSON.stringify(q.value)}`;
+  return `(() => {
+    const match = ${pred};
+    const visible = (el) => { const r = el.getBoundingClientRect(); return r.width >= 2 && r.height >= 2; };
+    const walk = (root) => {
+      if (!root) return null;
+      const els = root.querySelectorAll ? root.querySelectorAll("*") : [];
+      for (let i = 0; i < els.length; i++) {
+        const el = els[i];
+        if (match(el) && visible(el)) return el;
+        if (el.shadowRoot) { const found = walk(el.shadowRoot); if (found) return found; }
+        if (el.tagName === "IFRAME") { try { if (el.contentDocument) { const found = walk(el.contentDocument); if (found) return found; } } catch {} }
+      }
+      return null;
+    };
+    return walk(document);
+  })()`;
+}
+const tagQuery = (fn, fastQuery) => Object.defineProperty(fn, "_fastQuery", { value: fastQuery });
+
 function createPage(browser, sessionId) {
-  const send = (method, params = {}) => browser.send(method, params, sessionId);
+  let cachedTree = null, lastTreeAt = 0;
+  const invalidateTree = () => { cachedTree = null; lastTreeAt = 0; };
+  const send = (method, params = {}) => {
+    if (typeof method === "string" && method.startsWith("Input.")) invalidateTree();
+    return browser.send(method, params, sessionId);
+  };
   // alert/confirm/beforeunload dialogs block every other call on the page; accept them so checks and navigation continue.
   browser.onEvent?.((message) => {
     if (message.sessionId === sessionId && message.method === "Page.javascriptDialogOpening") void send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
   });
   void send("Page.enable").catch(() => {});
   async function tree() {
+    if (cachedTree && Date.now() - lastTreeAt < 80) return cachedTree;
     const { root } = await send("DOM.getDocument", { depth: -1, pierce: true });
     const nodes = [], parent = new Map();
     (function visit(node) { nodes.push(node); for (const child of kids(node)) { parent.set(child, node); visit(child); } })(root);
     const subtree = (node) => [node, ...kids(node).flatMap(subtree)];
     const ancestors = (node) => { const list = []; for (let current = parent.get(node); current; current = parent.get(current)) list.push(current); return list; };
-    return { nodes, parent, subtree, ancestors };
+    cachedTree = { nodes, parent, subtree, ancestors };
+    lastTreeAt = Date.now();
+    return cachedTree;
   }
   async function box(node) {
     try {
@@ -80,12 +117,14 @@ function createPage(browser, sessionId) {
   }
   async function visible(node) { return Boolean(await box(node)); }
   async function mouse(point, click = true) {
+    invalidateTree();
     const types = click ? ["mouseMoved", "mousePressed", "mouseReleased"] : ["mouseMoved"];
     for (const type of types) await send("Input.dispatchMouseEvent", { type, x: point.x, y: point.y, button: click ? "left" : "none", clickCount: type === "mouseMoved" ? 0 : 1 });
   }
   async function scrollTo(node) { await send("DOM.scrollIntoViewIfNeeded", { backendNodeId: node.backendNodeId }).catch(() => {}); }
   // A missing node is "not clicked", never an error: callers rely on that to know nothing was pressed.
   async function click(node) {
+    invalidateTree();
     if (!node) return false;
     await scrollTo(node);
     const point = await box(node);
@@ -93,16 +132,34 @@ function createPage(browser, sessionId) {
     await mouse(point);
     return true;
   }
-  async function hover(node) { if (!node) return false; await scrollTo(node); const point = await box(node); if (point) await mouse(point, false); return Boolean(point); }
+  async function hover(node) { invalidateTree(); if (!node) return false; await scrollTo(node); const point = await box(node); if (point) await mouse(point, false); return Boolean(point); }
+  async function findInJs(jsExpressionReturningElement) {
+    const evaluated = await send("Runtime.evaluate", { expression: jsExpressionReturningElement, returnByValue: false });
+    const objectId = evaluated?.result?.objectId;
+    if (!objectId || evaluated?.result?.subtype === "null") return null;
+    try {
+      const described = await send("DOM.describeNode", { objectId });
+      if (!described?.node) return null;
+      return { ...described.node, backendNodeId: described.node.backendNodeId };
+    } finally {
+      await send("Runtime.releaseObject", { objectId }).catch(() => {});
+    }
+  }
   // First visible element matching the predicate, or null.
   async function find(predicate) {
+    if (predicate?._fastQuery) {
+      try {
+        const hit = await findInJs(fastQueryExpr(predicate._fastQuery));
+        if (hit) return hit;
+      } catch {}
+    }
     const view = await tree();
     for (const node of view.nodes) if (node.nodeType === 1 && predicate(node, view) && await visible(node)) return node;
     return null;
   }
-  const byText = (text) => (node) => ownText(node) === text;
-  const byClass = (name) => (node) => classes(node).includes(name);
-  const byAttr = (key, value) => (node) => value instanceof RegExp ? value.test(attr(node, key) || "") : attr(node, key) === value;
+  const byText = (text) => tagQuery((node) => ownText(node) === text, { kind: "text", text });
+  const byClass = (name) => tagQuery((node) => classes(node).includes(name), { kind: "class", name });
+  const byAttr = (key, value) => tagQuery((node) => value instanceof RegExp ? value.test(attr(node, key) || "") : attr(node, key) === value, { kind: "attr", key, value });
   async function call(node, functionDeclaration) {
     const { object } = await send("DOM.resolveNode", { backendNodeId: node.backendNodeId });
     const { result } = await send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration, returnByValue: true });
@@ -110,6 +167,7 @@ function createPage(browser, sessionId) {
   }
   // Selects the field's whole content and types over it like a keyboard would, so leftover or restored text is replaced.
   async function type(node, text) {
+    invalidateTree();
     await scrollTo(node);
     await click(node);
     await call(node, `function () {
@@ -133,16 +191,17 @@ function createPage(browser, sessionId) {
       const walk = (root) => { for (const element of root.querySelectorAll("*")) if (element.shadowRoot) { for (const child of element.shadowRoot.children) out.push(child.innerText || ""); walk(element.shadowRoot); } };
       walk(document); return out.join("\\n"); })()`) || "");
   }
-  async function setFile(node, file) { await send("DOM.setFileInputFiles", { files: [file], backendNodeId: node.backendNodeId }); }
+  async function setFile(node, file) { invalidateTree(); await send("DOM.setFileInputFiles", { files: [file], backendNodeId: node.backendNodeId }); }
   async function navigate(target) {
+    invalidateTree();
     const result = await send("Page.navigate", { url: target });
     if (result?.errorText) throw Object.assign(new Error(result.errorText), { code: "SOCIAL_NAVIGATION_FAILED" });
   }
   async function front() { await send("Page.bringToFront").catch(() => {}); }
-  async function reload() { await send("Page.reload").catch(() => {}); }
+  async function reload() { invalidateTree(); await send("Page.reload").catch(() => {}); }
   // Protocol events of this tab only (e.g. network failures kept as evidence); returns the unsubscribe.
   const onEvent = (listener) => browser.onEvent?.((message) => { if (message.sessionId === sessionId) listener(message); }) || (() => {});
-  return { send, onEvent, tree, box, visible, mouse, click, hover, find, byText, byClass, byAttr, call, type, valueOf, evaluate, url, text, shownText, setFile, navigate, front, reload };
+  return { send, onEvent, tree, box, visible, mouse, click, hover, find, findInJs, byText, byClass, byAttr, call, type, valueOf, evaluate, url, text, shownText, setFile, navigate, front, reload };
 }
 
 // pageFor: a page on a tab the caller created and attached itself (e.g. to start network capture before navigating).
