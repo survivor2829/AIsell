@@ -230,6 +230,7 @@ try {
   const post = (user, time, text) => [1, user, `<TimelineObject><username>${user}</username><createTime>${time}</createTime><contentDesc>${text}</contentDesc></TimelineObject>`];
   const snsPages = buildPlainDb([{ name: "SnsTimeLine", sql: "CREATE TABLE SnsTimeLine(tid INTEGER, user_name TEXT, content TEXT)", rows: [
     post(self, 5000, "新到一批普渡 CC1 Pro &amp; 配件，扫洗吸一次完成"), post(friend, 6000, "别人的帖子 新品上市"), post(self, 100, "旧帖子 新品上市"),
+    [3, friend, `<TimelineObject><username>${friend}</username><createTime>6800</createTime><contentDesc></contentDesc><ContentObject><finderFeed><nickname>玺哥-梁洪玺</nickname><desc>56岁大姐现场实操清洁机器人培训记录</desc></finderFeed></ContentObject></TimelineObject>`],
     [2, friend, `<SnsDataItem><TimelineObject><username>${friend}</username><createTime>6500</createTime></TimelineObject><LocalExtraInfo>`
       + `<like_user_list><user_comment><username>${self}</username><type>1</type><create_time>7000</create_time><b_deleted>0</b_deleted></user_comment></like_user_list>`
       + `<comment_user_list><user_comment><username>${self}</username><content>说得好 &amp; 支持</content><type>2</type><create_time>7100</create_time><b_deleted>0</b_deleted></user_comment>`
@@ -262,14 +263,16 @@ try {
   assert.equal(snap.myInteractions[0].replyBacks.length, 1);
   assert.equal(snap.myInteractions[0].replyBacks[0].isAuthor, true);
   const timeline = snsDb.momentsTimelinePosts({ limit: 10 });
-  assert.equal(timeline.length, 4);
-  assert.deepEqual(timeline.map((item) => item.createTime), [6500, 6000, 5000, 100]);
-  assert.equal(timeline[0].myLiked, true);
-  assert.equal(timeline[0].myCommented, true);
-  assert.deepEqual(timeline[0].myCommentTexts, ["说得好 & 支持"]);
-  assert.equal(timeline[1].isOwn, false);
-  assert.equal(timeline[2].isOwn, true);
-  assert.equal(timeline[2].text, "新到一批普渡 CC1 Pro & 配件，扫洗吸一次完成");
+  assert.equal(timeline.length, 5);
+  assert.deepEqual(timeline.map((item) => item.createTime), [6800, 6500, 6000, 5000, 100]);
+  assert.equal(timeline[0].text, "56岁大姐现场实操清洁机器人培训记录");
+  assert.equal(timeline[0].finderNickname, "玺哥-梁洪玺");
+  assert.equal(timeline[1].myLiked, true);
+  assert.equal(timeline[1].myCommented, true);
+  assert.deepEqual(timeline[1].myCommentTexts, ["说得好 & 支持"]);
+  assert.equal(timeline[2].isOwn, false);
+  assert.equal(timeline[3].isOwn, true);
+  assert.equal(timeline[3].text, "新到一批普渡 CC1 Pro & 配件，扫洗吸一次完成");
 
   // Without a key every query reports "unknown" so callers fall back to the screen checks.
   const keyless = createWechatDb({ accountDir, contactSyncDir: root, loadKey: () => null });

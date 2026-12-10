@@ -5,9 +5,12 @@ const path = require("node:path");
 
 const {
   createMomentsCampaignController,
+  isGarbledMomentsOcrText,
   isMomentsAdPost,
+  isUnusableMetaMomentsComment,
   matchSnsTimelinePost,
-  momentsReadingSnapshotMatch
+  momentsReadingSnapshotMatch,
+  selectFallbackMomentsComment
 } = require("./moments-campaign-ipc.cjs");
 const { createWechatWorkflowController } = require("./wechat-workflow.cjs");
 
@@ -607,6 +610,134 @@ async function main() {
   assert.deepEqual(snsBrainComments, ["机器人新门店开业大吉，欢迎现场体验！".normalize("NFKC")]);
   assert.equal(snsBrainEvents.some((item) => item.event === "campaign.post_skipped" && item.details?.reason === "moments_own_post_skipped"), true);
   assert.equal(snsBrainEvents.some((item) => item.event === "campaign.post_skipped" && item.details?.reason === "moments_already_interacted_db"), true);
+
+  assert.equal(isGarbledMomentsOcrText("演蹴舞只0羿始? 3个点孬入彬胡器人"), true);
+  assert.equal(isGarbledMomentsOcrText("ill器 膚跷身只是开? 3个孬0彤机孬入 22小盯莉号呈哥一垡玺"), true);
+  assert.equal(isGarbledMomentsOcrText("今天完成了新门店的设备安装"), false);
+  assert.equal(isGarbledMomentsOcrText("机器人培训圆满收官，现场实操收获很多。"), false);
+  assert.equal(isGarbledMomentsOcrText("普渡CC1 Pro机器人实操培训"), false);
+  assert.equal(isGarbledMomentsOcrText("next author shared a complete cleaning robot field report"), false);
+  assert.equal(isUnusableMetaMomentsComment("这段文字有点没看懂，是打错字了吗？"), true);
+  assert.equal(isUnusableMetaMomentsComment("这段文字有点难辨认，是打字时手滑了吗？"), true);
+  assert.equal(isUnusableMetaMomentsComment("分享得很实在👍"), false);
+  assert.equal(typeof selectFallbackMomentsComment("abc", 1), "string");
+
+  let fallbackObsCalls = 0;
+  let fallbackAiCalls = 0;
+  const fallbackSentComments = [];
+  const fallbackEvents = [];
+  const fallbackRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-comment-fallback-"));
+  const fallbackController = createMomentsCampaignController({
+    baseDir: fallbackRoot,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "fallback-owner" } }), release() {} },
+    logger: { event: (module, event, details) => fallbackEvents.push({ module, event, details }) },
+    loadTimelinePosts: () => null,
+    openMoments: async () => INTEGRATED_OPEN_RESULT,
+    scrollMoments: async () => ({ ok: true, delta: -240, observedDelta: -240 }),
+    generateComment: async () => {
+      fallbackAiCalls += 1;
+      return { comment: "这段文字有点难辨认，是打字时手滑了吗？" };
+    },
+    runStep: async (args) => {
+      if (args[0] === "moments-dry-run") {
+        fallbackObsCalls += 1;
+        if (fallbackObsCalls === 1) {
+          return {
+            ok: true,
+            window: INTEGRATED_OBSERVED_WINDOW,
+            post_snapshot: {
+              ...firstReadingFrame,
+              observation_id: "garbled-post-1",
+              post_fingerprint: "garbled-post-1-fp",
+              avatar_hash: "1".repeat(64),
+              stable_anchor_text: "演蹴舞只0羿始",
+              identity_text: "演蹴舞只0羿始? 3个点孬入彬胡器人",
+              content_text: "演蹴舞只0羿始? 3个点孬入彬胡器人"
+            }
+          };
+        }
+        return {
+          ok: true,
+          window: INTEGRATED_OBSERVED_WINDOW,
+          post_snapshot: {
+            ...firstReadingFrame,
+            observation_id: "meta-comment-post-2",
+            post_fingerprint: "meta-comment-post-2-fp",
+            avatar_hash: "2".repeat(64),
+            stable_anchor_text: "今天工厂现场调试顺利",
+            identity_text: "客户乙 1小时前",
+            content_text: "今天工厂现场调试顺利完成，设备运行平稳。"
+          }
+        };
+      }
+      if (args[0] === "moments-comment") {
+        fallbackSentComments.push(
+          Buffer.from(args[args.indexOf("--comment-text-base64") + 1], "base64").toString("utf8")
+        );
+      }
+      return { ok: true, status: "verified", real_action_attempted: true };
+    }
+  });
+  assert.equal(fallbackController.start({ maxPosts: 2, commentEnabled: true }).ok, true);
+  const fallbackFinished = await waitFor(
+    () => fallbackController.status().state,
+    (state) => state.status !== "running"
+  );
+  assert.equal(fallbackFinished.status, "completed");
+  assert.equal(fallbackAiCalls, 1, "garbled OCR post must skip AI and degrade directly");
+  assert.equal(fallbackSentComments.length, 2);
+  assert.equal(fallbackSentComments.every((text) => !isUnusableMetaMomentsComment(text)), true);
+  assert.equal(fallbackEvents.some((e) => e.event === "campaign.comment_fallback_used" && e.details?.fallback_kind === "garbled_ocr_text"), true);
+  assert.equal(fallbackEvents.some((e) => e.event === "campaign.comment_fallback_used" && e.details?.fallback_kind === "unusable_meta_comment"), true);
+
+  let obscuredScrollCalls = 0;
+  let obscuredOpenCalls = 0;
+  let obscuredObsCalls = 0;
+  const obscuredRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-scroll-obscured-"));
+  const obscuredController = createMomentsCampaignController({
+    baseDir: obscuredRoot,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "obscured-scroll-owner" } }), release() {} },
+    logger: { event() {} },
+    loadTimelinePosts: () => null,
+    openMoments: async () => {
+      obscuredOpenCalls += 1;
+      return INTEGRATED_OPEN_RESULT;
+    },
+    scrollMoments: async () => {
+      obscuredScrollCalls += 1;
+      if (obscuredScrollCalls === 1) {
+        return { ok: false, reason: "moments_window_obscured" };
+      }
+      return { ok: true, delta: -480, observedDelta: -480 };
+    },
+    runStep: async (args) => {
+      if (args[0] === "moments-dry-run") {
+        obscuredObsCalls += 1;
+        return {
+          ok: true,
+          window: INTEGRATED_OBSERVED_WINDOW,
+          post_snapshot: {
+            ...firstReadingFrame,
+            observation_id: `obscured-obs-${obscuredObsCalls}`,
+            post_fingerprint: `obscured-fp-${obscuredObsCalls}`,
+            avatar_hash: `${obscuredObsCalls}`.repeat(64).slice(0, 64),
+            stable_anchor_text: `客户动态分享序号 ${obscuredObsCalls}`,
+            identity_text: `客户分享 ${obscuredObsCalls} 小时前`,
+            content_text: `客户动态分享序号 ${obscuredObsCalls}，设备现场运行不错。`
+          }
+        };
+      }
+      return { ok: true, status: "verified", real_action_attempted: true };
+    }
+  });
+  assert.equal(obscuredController.start({ maxPosts: 2, commentEnabled: false }).ok, true);
+  const obscuredFinished = await waitFor(
+    () => obscuredController.status().state,
+    (state) => state.status !== "running"
+  );
+  assert.equal(obscuredFinished.status, "completed");
+  assert.equal(obscuredFinished.completed_post_count, 2);
+  assert.equal(obscuredOpenCalls, 2, "obscured scroll must trigger one foreground recovery and finish remaining posts");
 
   const surfaceRetryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-surface-retry-"));
   let surfaceRetryObservationCalls = 0;

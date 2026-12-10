@@ -136,6 +136,7 @@ async function main() {
     guidance: "自然一点"
   });
   assert.match(momentsMessages[0].content, /可能只是可见片段，不要求全文/);
+  assert.match(momentsMessages[0].content, /严禁提及文字难辨认/);
   assert.match(momentsMessages[0].content, /额外要求：自然一点/);
   assert.equal(momentsMessages[1].content, "帖子内容：今天完成了新门店的设备安装");
   assert.equal(parseMomentsCommentPayload({

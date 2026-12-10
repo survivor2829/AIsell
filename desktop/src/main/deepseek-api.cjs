@@ -198,7 +198,7 @@ function momentsCommentPrompt({ postText, guidance = "" }) {
   return [
     {
       role: "system",
-      content: `${promptRef("wechat.moments.comment.p1")}${extra ? `\n8. 额外要求：${extra}` : ""}`
+      content: `${promptRef("wechat.moments.comment.p1")}${extra ? `\n8. 额外要求：${extra}` : ""}\n9. 若帖子片段包含识别错字、乱码或信息较少，请直接给出一句简短自然的点赞或鼓励式回应，严禁提及文字难辨认、看不懂、打错字、手滑或乱码。`
     },
     { role: "user", content: `帖子内容：${source}` }
   ];
