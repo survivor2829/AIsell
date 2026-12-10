@@ -448,6 +448,12 @@ try {
   assert.equal(validParentReport.details.side_effect, "none");
   assert.equal(validParentReport.details.retryability, "safe_retry");
   assert.equal(validParentReport.details.failure_stage, "before_send_snapshot");
+
+  traceLogger.event("app", "main_thread_lag", { lag_ms: 1542, extra_ignored: "canary" }, { level: "warn", code: "main_thread_lag", trace: true });
+  const lagEntry = traceLogger.readRecent(1)[0];
+  const lagReport = require("../shared/cloud-report.cjs").reportEntry(lagEntry, { installId: "12345678-1234-1234-1234-123456789012" });
+  assert.equal(lagReport.details.lag_ms, 1542, "main_thread_lag cloud reports must preserve lag_ms");
+  assert.equal(lagReport.details.extra_ignored, undefined);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }

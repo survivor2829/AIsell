@@ -385,5 +385,86 @@ const finished = (state) => state.jobs.length && state.jobs.every((job) => !["qu
     assert.throws(() => w.make(), { code: "SOCIAL_PUBLISH_STATE_INVALID" });
     fs.rmSync(w.root, { recursive: true, force: true });
   }
+  {
+    // 500 条已发出记录满额后再次提交：自动归档最旧的已发出记录，保留最新 499 条与新提交，且不破坏近期去重。
+    const w = world(), dataDir = path.join(w.root, "data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    const baseTime = Date.parse("2026-10-01T00:00:00Z");
+    const publishedJobs = Array.from({ length: 500 }, (_, i) => {
+      const ts = new Date(baseTime + i * 60_000).toISOString();
+      return {
+        id: `pub-${i}`, accountId: "a-douyin", accountLabel: "抖音号", platform: "douyin",
+        videoPath: w.video, videoName: "成片", title: `已发标题-${i}`, description: "", visibility: "public",
+        status: "published", step: "", reason: "", createdAt: ts, updatedAt: ts, clickedAt: ts, finishedAt: ts
+      };
+    });
+    // 故意把顺序打乱（最新的放后面），验证归档按时间而不是按数组位置删最旧。
+    publishedJobs.reverse();
+    fs.writeFileSync(path.join(dataDir, "state.json"), JSON.stringify({ version: 1, jobs: publishedJobs }));
+    const p = w.make();
+    const res = p.submit({ videos: [{ path: w.video, name: "成片" }], accountIds: ["a-douyin"], title: "新提交-501" });
+    assert.equal(res.created, 1);
+    const afterSubmit = p.snapshot().jobs;
+    assert.equal(afterSubmit.length, 500);
+    assert.equal(afterSubmit.some((j) => j.id === "pub-0"), false, "最旧的 published 记录应被归档");
+    assert.equal(afterSubmit.some((j) => j.id === "pub-1"), true, "次旧的 published 记录应保留");
+    assert.equal(afterSubmit.some((j) => j.id === "pub-499"), true, "最新的 published 记录应保留");
+    assert.equal(afterSubmit.filter((j) => j.status === "published").length, 499);
+    // 近期已发去重仍生效
+    const dup = p.submit({ videos: [{ path: w.video, name: "成片" }], accountIds: ["a-douyin"], title: "已发标题-499" });
+    assert.equal(dup.created, 0);
+    assert.equal(dup.skipped.length, 1);
+    await w.until(p, finished);
+    await p.dispose();
+    fs.rmSync(w.root, { recursive: true, force: true });
+  }
+  {
+    // unknown 和进行中的记录永不自动归档；混有 published 时只归档 published。
+    const w = world(), dataDir = path.join(w.root, "data");
+    fs.mkdirSync(dataDir, { recursive: true });
+    const baseTime = Date.parse("2026-10-01T00:00:00Z");
+    const lockedJobs = Array.from({ length: 500 }, (_, i) => {
+      const ts = new Date(baseTime + i * 60_000).toISOString();
+      return {
+        id: `unk-${i}`, accountId: "a-douyin", accountLabel: "抖音号", platform: "douyin",
+        videoPath: w.video, videoName: "成片", title: `未知-${i}`, description: "", visibility: "public",
+        status: i === 0 ? "queued" : "unknown", step: "", reason: "", createdAt: ts, updatedAt: ts, clickedAt: i === 0 ? "" : ts, finishedAt: ""
+      };
+    });
+    fs.writeFileSync(path.join(dataDir, "state.json"), JSON.stringify({ version: 1, jobs: lockedJobs }));
+    const pLocked = w.make();
+    assert.throws(() => pLocked.submit({ videos: [{ path: w.video }], accountIds: ["a-douyin"], title: "挤不进去" }), { code: "SOCIAL_SUBMIT_TOO_LARGE" });
+    assert.equal(pLocked.snapshot().jobs.length, 500);
+    assert.equal(pLocked.snapshot().jobs.filter((j) => j.status === "unknown").length, 499);
+    await pLocked.dispose();
+
+    const w2 = world(), dataDir2 = path.join(w2.root, "data");
+    fs.mkdirSync(dataDir2, { recursive: true });
+    const mixedJobs = [
+      { id: "keep-unknown", accountId: "a-douyin", accountLabel: "抖音号", platform: "douyin", videoPath: w2.video, videoName: "成片", title: "待核对", description: "", visibility: "public", status: "unknown", step: "", reason: "", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z", clickedAt: "2026-09-01T00:00:00Z", finishedAt: "" },
+      { id: "keep-queued", accountId: "a-channels", accountLabel: "视频号", platform: "channels", videoPath: w2.video, videoName: "成片", title: "排队中", description: "", visibility: "public", status: "queued", step: "", reason: "", createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z", clickedAt: "", finishedAt: "" },
+      ...Array.from({ length: 498 }, (_, i) => {
+        const ts = new Date(baseTime + i * 60_000).toISOString();
+        return {
+          id: `mix-pub-${i}`, accountId: "a-douyin", accountLabel: "抖音号", platform: "douyin",
+          videoPath: w2.video, videoName: "成片", title: `混排-${i}`, description: "", visibility: "public",
+          status: "published", step: "", reason: "", createdAt: ts, updatedAt: ts, clickedAt: ts, finishedAt: ts
+        };
+      })
+    ];
+    fs.writeFileSync(path.join(dataDir2, "state.json"), JSON.stringify({ version: 1, jobs: mixedJobs }));
+    const pMixed = w2.make();
+    const mixedRes = pMixed.submit({ videos: [{ path: w2.video, name: "成片" }], accountIds: ["a-douyin"], title: "混排新提交" });
+    assert.equal(mixedRes.created, 1);
+    const mixedAfter = pMixed.snapshot().jobs;
+    assert.equal(mixedAfter.length, 500);
+    assert.equal(mixedAfter.some((j) => j.id === "keep-unknown"), true, "unknown 即使更早也不得被归档");
+    assert.equal(mixedAfter.some((j) => j.id === "keep-queued"), true, "进行中/排队中不得被归档");
+    assert.equal(mixedAfter.some((j) => j.id === "mix-pub-0"), false, "应归档最旧的 published");
+    await w2.until(pMixed, finished);
+    await pMixed.dispose();
+    fs.rmSync(w.root, { recursive: true, force: true });
+    fs.rmSync(w2.root, { recursive: true, force: true });
+  }
   console.log("social publisher self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

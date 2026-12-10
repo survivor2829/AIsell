@@ -38,7 +38,7 @@ function reportEntry(entry, context) {
     if (typeof entry.details?.[key] === "boolean") result.details[key] = entry.details[key];
   }
   if (entry.details?.send_attempted === null) result.details.send_attempted = null;
-  for (const key of ["elapsed_ms", "duration_ms", "scan_ms", "capture_attempts", "verification_attempts", "verification_elapsed_ms", "current_index", "done", "total", "pending_count", "process_count", "dpi", "window_width", "window_height", "candidate_count", "outgoing_exact_count", "previous_exact_count", "new_outgoing_exact_count", "receipt_verification_attempts"]) {
+  for (const key of ["elapsed_ms", "duration_ms", "lag_ms", "scan_ms", "capture_attempts", "verification_attempts", "verification_elapsed_ms", "current_index", "done", "total", "pending_count", "process_count", "dpi", "window_width", "window_height", "candidate_count", "outgoing_exact_count", "previous_exact_count", "new_outgoing_exact_count", "receipt_verification_attempts"]) {
     const value = entry.details?.[key];
     if (Number.isFinite(value) && value >= 0 && value <= 86400000) result.details[key] = Math.round(value);
   }

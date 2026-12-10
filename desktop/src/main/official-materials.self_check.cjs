@@ -59,6 +59,80 @@ const { createOfficialMaterialsController, publicUrl } = require('./official-mat
     finishSearch({ ok: true, json: async () => ({ status: 'completed', items: [{ id: 'late', title: 'late', url: 'https://example.com/late' }] }) });
     assert.equal((await searching).data.status, 'cancelled');
     assert.equal(cancelUpdates.some(update => update.items.some(item => item.id === 'late')), false);
+
+    // Stat cache: second list() skips fs.readFile for verified media and thumbnails, and invalidates on mtime/size change.
+    const cacheSeedDir = path.join(root, 'cache-seed');
+    await fs.mkdir(cacheSeedDir, { recursive: true });
+    const bigBytes = Buffer.alloc(1024 * 64, 0x61);
+    const bigSha = crypto.createHash('sha256').update(bigBytes).digest('hex');
+    const cacheItems = Array.from({ length: 12 }, (_, idx) => ({
+      id: `item-${idx}`,
+      title: `素材-${idx}`,
+      category: 'factory',
+      kind: 'image',
+      description: '测试缓存',
+      sourceUrl: 'https://example.com/source',
+      author: 'Fixture',
+      license: 'CC0',
+      sha256: bigSha,
+      sizeBytes: bigBytes.length,
+      file: `item-${idx}.png`
+    }));
+    await fs.writeFile(path.join(cacheSeedDir, 'catalog.json'), JSON.stringify({
+      schema: 1,
+      revision: 1,
+      categories: [{ id: 'factory', label: '工厂' }],
+      items: cacheItems
+    }));
+    for (const item of cacheItems) {
+      await fs.writeFile(path.join(cacheSeedDir, item.file), bigBytes);
+    }
+    const cacheCtrl = createOfficialMaterialsController({
+      seedDir: cacheSeedDir,
+      cacheDir: path.join(root, 'cache-out'),
+      baseUrl: '',
+      toPreviewUrl: file => 'app-media://official/' + path.basename(file),
+      importFiles: async () => ({ assetIds: [] }),
+      openExternal: async () => {},
+      getGatewayClient: () => ({ url: s => s, fetch: async () => ({ ok: true, json: async () => ({}) }) })
+    });
+    const origReadFile = fs.readFile;
+    let mediaReadCalls = 0;
+    fs.readFile = async function trackedReadFile(filePath, ...rest) {
+      if (String(filePath).endsWith('.png')) mediaReadCalls += 1;
+      return origReadFile.call(this, filePath, ...rest);
+    };
+    try {
+      const firstList = await cacheCtrl.list();
+      assert.equal(firstList.ok, true);
+      assert.equal(firstList.data.items.every(item => item.downloaded === true), true);
+      assert.equal(mediaReadCalls, 12, 'cold list() hashes each media file once');
+
+      mediaReadCalls = 0;
+      const secondList = await cacheCtrl.list();
+      assert.equal(secondList.ok, true);
+      assert.equal(secondList.data.items.every(item => item.downloaded === true), true);
+      assert.equal(mediaReadCalls, 0, 'warm list() must hit stat cache without calling readFile');
+
+      // Touch mtime without changing size -> cache invalidates and re-reads once.
+      const touchedPath = path.join(cacheSeedDir, 'item-0.png');
+      const prevStat = await fs.stat(touchedPath);
+      await fs.utimes(touchedPath, new Date(prevStat.atimeMs + 2000), new Date(prevStat.mtimeMs + 2000));
+      mediaReadCalls = 0;
+      const afterMtime = await cacheCtrl.list();
+      assert.equal(afterMtime.data.items[0].downloaded, true);
+      assert.equal(mediaReadCalls, 1, 'mtime change must invalidate only that file cache entry');
+
+      // Change size -> fast-rejected by stat.size !== row.sizeBytes without calling readFile.
+      await fs.writeFile(touchedPath, Buffer.from('corrupt-small'));
+      mediaReadCalls = 0;
+      const afterSize = await cacheCtrl.list();
+      assert.equal(afterSize.data.items[0].downloaded, false);
+      assert.equal(mediaReadCalls, 0, 'size mismatch must fast-reject via stat without readFile');
+    } finally {
+      fs.readFile = origReadFile;
+    }
+
     console.log('official materials self-check passed');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
