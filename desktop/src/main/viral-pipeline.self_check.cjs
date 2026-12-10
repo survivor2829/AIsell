@@ -89,13 +89,13 @@ const start = (pipeline, extra = {}) => pipeline.start({ item: item('74000000000
   // 2. 报价超过每条上限：不配音、不生成数字人
   {
     const reports = [];
-    const w = world({ quoteCny: 12.5 }), pipeline = createViralPipeline({ root: newRoot(), ...w.deps, report: (details) => reports.push(details) });
+    const w = world({ quoteCny: 18.5 }), pipeline = createViralPipeline({ root: newRoot(), ...w.deps, report: (details) => reports.push(details) });
     const failed = await until(pipeline, start(pipeline).id, ['done', 'failed']);
     // 停下要上报（用户 2026-12-03）：原因代码、停在哪一步、报价和上限
     assert.equal(reports.length, 1);
-    assert.deepEqual([reports[0].code, reports[0].max_cny, reports[0].quote_cny, reports[0].final], ['viral_budget', 12, 12.5, true]);
+    assert.deepEqual([reports[0].code, reports[0].max_cny, reports[0].quote_cny, reports[0].final], ['viral_budget', 18, 18.5, true]);
     assert.equal(reports[0].job_id, failed.id);
-    assert.match(failed.error, /超过每条 12 元的上限/, '默认上限 12 元（用户 2026-12-03）');
+    assert.match(failed.error, /超过每条 18 元的上限/, '默认上限 18 元（用户 2026-12-03）');
     assert.equal(failed.retryable, false);
     assert.equal(w.calls.prepare, 0);
     // 从爆款链接出片：停下前已经花了识别费和写稿额度，再点一次不能重新花一遍。
@@ -293,7 +293,7 @@ const start = (pipeline, extra = {}) => pipeline.start({ item: item('74000000000
   }
   // 14. 文案库出片超预算：什么都没买，可以删掉，也可以再出一条（2026-11-02 实测卡住）
   {
-    const w = world({ quoteCny: 12.5 }), pipeline = createViralPipeline({ root: newRoot(), ...w.deps });
+    const w = world({ quoteCny: 18.5 }), pipeline = createViralPipeline({ root: newRoot(), ...w.deps });
     const libraryItem = { id: '7400000000000000003', platform: 'douyin', title: '买还是租', script: '一篇很长的稿子。', emphasisPhrases: [], source: {} };
     const stopped = await until(pipeline, pipeline.startFromScript({ libraryItem, assetId: 'rha_1' }).id, ['done', 'failed']);
     assert.equal(stopped.holdsItem, false);
