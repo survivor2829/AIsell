@@ -1714,6 +1714,33 @@ async function executeMomentsCommentOnScreen(options = {}) {
     return persistBlocked(baseDir, context.state, action, context.observationId, "moments_comment_driver_unavailable", { attempt_key: attemptKey });
   }
   if (fuzzyPreviousComments.length > 0) {
+    const receipts = options.receipts !== undefined ? options.receipts : defaultMomentsReceipts(baseDir);
+    const remainingFuzzyComments = [];
+    for (const previous of fuzzyPreviousComments) {
+      if (typeof receipts?.momentInteraction === "function" && previous.attempt?.comment_text) {
+        let dbCommentPresent = null;
+        try {
+          dbCommentPresent = receipts.momentInteraction("comment", 0, { text: previous.attempt.comment_text });
+        } catch {
+          dbCommentPresent = null;
+        }
+        if (dbCommentPresent === true) {
+          return duplicateCommentPostResult(
+            baseDir,
+            context,
+            action,
+            attemptKey,
+            previous,
+            {
+              stage: "comment_occurrence_verified",
+              verification_mode: DATABASE_VERIFICATION_MODE,
+              fuzzy_candidate_count: fuzzyPreviousComments.length
+            }
+          );
+        }
+      }
+      remainingFuzzyComments.push(previous);
+    }
     if (typeof driver.commentOccurrenceCheck !== "function") {
       return persistBlocked(
         baseDir,
@@ -1724,11 +1751,11 @@ async function executeMomentsCommentOnScreen(options = {}) {
         {
           attempt_key: attemptKey,
           stage: "comment_occurrence_check",
-          fuzzy_candidate_count: fuzzyPreviousComments.length
+          fuzzy_candidate_count: remainingFuzzyComments.length
         }
       );
     }
-    for (const previous of fuzzyPreviousComments) {
+    for (const previous of remainingFuzzyComments) {
       let occurrenceResult;
       try {
         occurrenceResult = await Promise.resolve(driver.commentOccurrenceCheck(driverContext(

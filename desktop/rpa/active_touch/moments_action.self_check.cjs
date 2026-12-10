@@ -3177,6 +3177,34 @@ async function main() {
     assert.equal(fuzzyUnresolvedResult.real_action_attempted, false);
     assert.equal(fuzzyUnresolvedDriverCalls, 0);
 
+    let fuzzyDbOccurrenceCalls = 0;
+    const fuzzyDbResolvedResult = await executeMomentsComment({
+      ...fuzzyUnresolvedCurrent,
+      commentText: fuzzyUnresolvedNewComment,
+      receipts: {
+        momentInteraction: (kind, sinceSeconds, opts) => {
+          assert.equal(kind, "comment");
+          assert.equal(sinceSeconds, 0);
+          assert.equal(opts.text, COMMENT_TEXT);
+          return true;
+        }
+      },
+      driver: {
+        commentOccurrenceCheck: () => {
+          fuzzyDbOccurrenceCalls += 1;
+          return { ok: false, status: "blocked", reason: "moments_comment_occurrence_unresolved" };
+        },
+        comment: () => {
+          throw new Error("db-verified duplicate must skip before send");
+        }
+      }
+    });
+    assert.equal(fuzzyDbResolvedResult.status, "blocked");
+    assert.equal(fuzzyDbResolvedResult.blocked_reason, "moments_comment_post_already_attempted");
+    assert.equal(fuzzyDbResolvedResult.previous_status, "verified");
+    assert.equal(fuzzyDbResolvedResult.verification_mode, "wechat_database");
+    assert.equal(fuzzyDbOccurrenceCalls, 0, "sns.db match must skip fragile visual occurrence check");
+
     const differentAvatarSeed = visualPreparedDirectory(root, "comment-marker-different-avatar");
     const differentAvatarFixture = updateVisualFixtureIdentity(differentAvatarSeed, {
       identityText: "author stable post content 2234567890",

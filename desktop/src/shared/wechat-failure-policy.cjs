@@ -61,6 +61,8 @@ const workflowPolicies = Object.freeze({
   touch_task_payload_incomplete: { classification: "blocker", attentionScope: "task" },
   moments_no_new_posts: { classification: "recoverable", attentionScope: "task" },
   moments_ad_post_skipped: { classification: "recoverable", attentionScope: "task" },
+  moments_own_post_skipped: { classification: "recoverable", attentionScope: "task" },
+  moments_already_interacted_db: { classification: "recoverable", attentionScope: "task" },
   // WeChat 4.2 menu read by UI Automation names (2026-12-02): these only say why the screen reading was used
   // instead; they are logged as uia_reason and never end a like or comment by themselves.
   moments_uia_menu_missing: { classification: "recoverable", attentionScope: "task" },

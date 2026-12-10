@@ -458,6 +458,46 @@ function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(
         }
       }
       return { selfUsername, ownPosts, myInteractions };
+    })),
+    // Bounded read-only index of recent SnsTimeLine posts with self-authorship,
+    // clean post text, and whether we already liked or commented.
+    momentsTimelinePosts: guarded(({ limit = 100 } = {}) => withOpen(path.join("sns", "sns.db"), (db) => {
+      const maxRows = Math.max(1, Math.min(500, Number(limit) || 100));
+      const field = (entry, tag) => new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "u").exec(entry)?.[1] ?? "";
+      const posts = [];
+      for (const row of db.rows("SnsTimeLine")) {
+        const xml = String(row.content || "");
+        const tid = String(row.tid || "");
+        const authorUsername = String(row.user_name || "");
+        const createTime = Number(/<createTime>(\d+)<\/createTime>/u.exec(xml)?.[1] || 0);
+        const text = unescapeXml(/<contentDesc>([\s\S]*?)<\/contentDesc>/u.exec(xml)?.[1]);
+        const myLikes = [];
+        const myCommentTexts = [];
+        if (selfUsername) {
+          for (const [, entry] of xml.matchAll(/<user_comment>([\s\S]*?)<\/user_comment>/gu)) {
+            if (field(entry, "b_deleted") === "1") continue;
+            if (String(field(entry, "username") || "").trim() !== selfUsername) continue;
+            const type = String(field(entry, "type") || "").trim();
+            if (type === "1") myLikes.push(true);
+            else if (type === "2") {
+              const content = unescapeXml(field(entry, "content"));
+              if (content) myCommentTexts.push(content);
+            }
+          }
+        }
+        posts.push({
+          tid,
+          authorUsername,
+          createTime,
+          text,
+          isOwn: Boolean(selfUsername && authorUsername === selfUsername),
+          myLiked: myLikes.length > 0,
+          myCommented: myCommentTexts.length > 0,
+          myCommentTexts
+        });
+      }
+      posts.sort((left, right) => right.createTime - left.createTime);
+      return posts.slice(0, maxRows);
     }))
   };
 }

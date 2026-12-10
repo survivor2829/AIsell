@@ -261,6 +261,15 @@ try {
   assert.equal(snap.myInteractions[0].myCommentsCount, 1);
   assert.equal(snap.myInteractions[0].replyBacks.length, 1);
   assert.equal(snap.myInteractions[0].replyBacks[0].isAuthor, true);
+  const timeline = snsDb.momentsTimelinePosts({ limit: 10 });
+  assert.equal(timeline.length, 4);
+  assert.deepEqual(timeline.map((item) => item.createTime), [6500, 6000, 5000, 100]);
+  assert.equal(timeline[0].myLiked, true);
+  assert.equal(timeline[0].myCommented, true);
+  assert.deepEqual(timeline[0].myCommentTexts, ["说得好 & 支持"]);
+  assert.equal(timeline[1].isOwn, false);
+  assert.equal(timeline[2].isOwn, true);
+  assert.equal(timeline[2].text, "新到一批普渡 CC1 Pro & 配件，扫洗吸一次完成");
 
   // Without a key every query reports "unknown" so callers fall back to the screen checks.
   const keyless = createWechatDb({ accountDir, contactSyncDir: root, loadKey: () => null });
@@ -269,6 +278,7 @@ try {
   assert.equal(keyless.messagesWith(friend), null, "no key means unknown, never \"nothing was sent\"");
   assert.equal(keyless.sentTo(friend, 0), null);
   assert.equal(keyless.confirmSent(friend, 0, { text: "今天的新消息" }), null);
+  assert.equal(keyless.momentsTimelinePosts(), null);
   assert.equal(loadMasterKey(path.join(root, "missing")), null);
 
   // The synced account decides which folder is read; no synced account means no receipts.
