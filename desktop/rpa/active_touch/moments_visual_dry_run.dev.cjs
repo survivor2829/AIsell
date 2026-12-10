@@ -587,9 +587,17 @@ function visualProbeEnv(expectedWindow, options = {}) {
 }
 
 function probeVisualWechatMomentsWindow(expectedWindow, options = {}) {
+  const expectedSurface = normalizeExpectedMomentsSurface(expectedWindow);
   return runPowerShell(
     MOMENTS_VISUAL_WINDOW_PROBE_SCRIPT,
-    visualProbeEnv(expectedWindow, options),
+    {
+      XIAOXI_MOMENTS_EXPECTED_SURFACE_BASE64: expectedSurface
+        ? Buffer.from(JSON.stringify(expectedSurface), "utf8").toString("base64")
+        : "",
+      XIAOXI_MOMENTS_ALLOW_BODY_ONLY: options.allowBodyOnly === true ? "1" : "",
+      XIAOXI_MOMENTS_TARGET_POST_REQUIRED: options.targetPostRequired === true ? "1" : "",
+      XIAOXI_MOMENTS_INTERACTION_ONLY: options.interactionOnly === true ? "1" : ""
+    },
     { ensure: false, sta: true, timeout: 30000, diagnostics: true }
   );
 }
