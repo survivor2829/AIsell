@@ -650,18 +650,33 @@ function createMomentsCampaignController(options = {}) {
         }
         // Reading-only observations are not executable. Keep this post while
         // bringing its footer into view; never count it as an attempted action.
+        const menuRoomMetrics = (result) => {
+          const menu = result?.post_snapshot?.menu_bounds;
+          const viewport = result?.window?.renderPaneBounds || result?.window;
+          const height = Number(viewport?.height);
+          const scale = Number(result?.window?.dpi || 96) / 96;
+          const viewportTop = Number(viewport?.top || 0);
+          const bottomRoom = menu && height > 0
+            ? (viewportTop + height) - (Number(menu.top) + Number(menu.height))
+            : NaN;
+          const avatarTop = Number(result?.post_snapshot?.avatar_bounds?.top);
+          const boundsTop = Number(result?.post_snapshot?.bounds?.top);
+          const headerTop = Number.isFinite(avatarTop) ? avatarTop : boundsTop;
+          const topHeadroom = Number.isFinite(headerTop) ? headerTop - viewportTop : Infinity;
+          return { menu, height, scale, bottomRoom, topHeadroom };
+        };
         const needsMenuRoom = (result) => {
           if (!result?.ok) return false;
           if (result.post_snapshot?.body_only === true) return true;
           if (!state.comment_enabled) return false;
-          const menu = result.post_snapshot?.menu_bounds;
-          const viewport = result.window?.renderPaneBounds || result.window;
-          const height = Number(viewport?.height);
-          const scale = Number(result.window?.dpi || 96) / 96;
-          return !!menu && height > 0
-            && Number(menu.top) + Number(menu.height) + 120 * scale > Number(viewport?.top || 0) + height;
+          const { menu, height, scale, bottomRoom, topHeadroom } = menuRoomMetrics(result);
+          if (!menu || !(height > 0) || !Number.isFinite(bottomRoom)) return false;
+          if (bottomRoom >= 120 * scale) return false;
+          if (bottomRoom >= 60 * scale && topHeadroom < 220 * scale) return false;
+          return true;
         };
         let menuScrolls = 0;
+        let targetFallbackUsed = false;
         while (needsMenuRoom(observed) && menuScrolls < 3) {
           const reading = observed.post_snapshot;
           persist({ last_reason: "locating_interaction_menu" });
@@ -691,7 +706,21 @@ function createMomentsCampaignController(options = {}) {
             visual: observed?.diagnostics?.visual
           }, observed?.ok && observed.post_snapshot?.body_only !== true ? "info" : "warn");
           if (!observed?.ok) {
-            finish("paused", observed?.reason || observed?.blocked_reason || "moments_menu_not_found");
+            const resolveReason = String(observed?.reason || observed?.blocked_reason || "moments_menu_not_found");
+            if (!targetFallbackUsed && (
+              resolveReason === "moments_post_not_found"
+              || resolveReason === "moments_menu_not_found"
+              || resolveReason === "moments_post_position_unsafe"
+            )) {
+              targetFallbackUsed = true;
+              record("campaign.reading_menu_fallback", {
+                reason: resolveReason,
+                menu_scrolls: menuScrolls
+              }, "warn");
+              observed = await runObservation();
+              continue;
+            }
+            finish("paused", resolveReason);
             return;
           }
           // The targeted observation has already matched this post, so use the
@@ -701,8 +730,24 @@ function createMomentsCampaignController(options = {}) {
           }
         }
         if (needsMenuRoom(observed)) {
-          finish("paused", "moments_menu_not_found");
-          return;
+          const { scale, bottomRoom } = menuRoomMetrics(observed);
+          const hasActionableRoom = observed?.ok
+            && observed.post_snapshot?.body_only !== true
+            && Number.isFinite(bottomRoom)
+            && bottomRoom >= 60 * scale;
+          if (!hasActionableRoom) {
+            record("campaign.reading_menu_skipped", {
+              reason: "moments_menu_not_found",
+              menu_scrolls: menuScrolls,
+              body_only: observed?.post_snapshot?.body_only === true
+            }, "warn");
+            observed = {
+              ok: false,
+              window: observed?.window,
+              blocked_reason: "moments_post_not_found",
+              reason: "moments_menu_not_found"
+            };
+          }
         }
         const directPositionDiagnostics = sanitizeMomentsPositionDiagnostics(observed?.diagnostics);
         const positionDiagnostics = Object.keys(directPositionDiagnostics).length > 0

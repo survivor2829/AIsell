@@ -281,6 +281,120 @@ async function main() {
   assert.equal(readingFinished.comment_skipped_count, 0);
   assert.equal(readingFinished.commented_count, 1);
 
+  let tallPostObservationCalls = 0;
+  let tallPostScrolls = 0;
+  const tallPostRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-tall-post-headroom-"));
+  const tallPostController = createMomentsCampaignController({
+    baseDir: tallPostRoot,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "tall-post-headroom" } }), release() {} },
+    logger: { event() {} },
+    openMoments: async () => INTEGRATED_OPEN_RESULT,
+    scrollMoments: async () => {
+      tallPostScrolls += 1;
+      return { ok: true, delta: -240, observedDelta: -240 };
+    },
+    generateComment: async ({ postText }) => {
+      assert.equal(postText, "长图动态测试，底部已留出足够评论位置。".normalize("NFKC"));
+      return { comment: "实景很棒！" };
+    },
+    runStep: async (args) => {
+      if (args[0] === "moments-dry-run") {
+        tallPostObservationCalls += 1;
+        return {
+          ok: true,
+          window: {
+            ...INTEGRATED_OBSERVED_WINDOW,
+            dpi: 96,
+            renderPaneBounds: { left: 8, top: 0, width: 1104, height: 752 }
+          },
+          post_snapshot: {
+            ...firstReadingFrame,
+            observation_id: "tall-post-ready",
+            post_fingerprint: "tall-post-fp",
+            body_only: false,
+            bounds: { left: 260, top: 126, width: 580, height: 536 },
+            avatar_bounds: { left: 268, top: 132, width: 52, height: 52 },
+            menu_bounds: { left: 780, top: 633.5, width: 32, height: 24 },
+            content_text: "长图动态测试，底部已留出足够评论位置。"
+          }
+        };
+      }
+      return { ok: true, status: "verified", real_action_attempted: true };
+    }
+  });
+  assert.equal(tallPostController.start({ maxPosts: 1, commentEnabled: true }).ok, true);
+  const tallPostFinished = await waitFor(
+    () => tallPostController.status().state,
+    (state) => state.status !== "running"
+  );
+  assert.equal(tallPostFinished.status, "completed");
+  assert.equal(tallPostObservationCalls, 1, "tall post with >=60px bottom room and <220px top headroom must not re-scroll");
+  assert.equal(tallPostScrolls, 0);
+  assert.equal(tallPostFinished.liked_count, 1);
+  assert.equal(tallPostFinished.commented_count, 1);
+
+  let recoveryObservationCalls = 0;
+  const recoveryEvents = [];
+  const recoveryCommentInputs = [];
+  const recoveryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-lost-target-recovery-"));
+  const recoveryController = createMomentsCampaignController({
+    baseDir: recoveryRoot,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "lost-target-recovery" } }), release() {} },
+    logger: { event: (module, event, details) => recoveryEvents.push({ module, event, details }) },
+    openMoments: async () => INTEGRATED_OPEN_RESULT,
+    scrollMoments: async () => ({ ok: true, delta: -240, observedDelta: -240 }),
+    generateComment: async ({ postText }) => {
+      recoveryCommentInputs.push(postText);
+      return { comment: "欢迎到店体验！" };
+    },
+    runStep: async (args) => {
+      if (args[0] === "moments-dry-run") {
+        recoveryObservationCalls += 1;
+        if (recoveryObservationCalls === 1) {
+          return {
+            ok: true,
+            window: INTEGRATED_OBSERVED_WINDOW,
+            post_snapshot: {
+              ...firstReadingFrame,
+              observation_id: "oversized-post-1",
+              post_fingerprint: "oversized-post-1-fp",
+              body_only: true,
+              content_text: "很长很长的第一条动态正文内容……"
+            }
+          };
+        }
+        if (recoveryObservationCalls === 2) {
+          assert.equal(args.includes("--target-post-base64"), true);
+          return { ok: false, reason: "moments_post_not_found" };
+        }
+        assert.equal(args.includes("--target-post-base64"), false, "fallback recovery must run an unlocked observation");
+        return {
+          ok: true,
+          window: INTEGRATED_OBSERVED_WINDOW,
+          post_snapshot: {
+            ...firstReadingFrame,
+            observation_id: "post-2-ready",
+            post_fingerprint: "post-2-fp",
+            body_only: false,
+            content_text: "第二条正常动态，新品到货欢迎体验。"
+          }
+        };
+      }
+      return { ok: true, status: "verified", real_action_attempted: true };
+    }
+  });
+  assert.equal(recoveryController.start({ maxPosts: 1, commentEnabled: true }).ok, true);
+  const recoveryFinished = await waitFor(
+    () => recoveryController.status().state,
+    (state) => state.status !== "running"
+  );
+  assert.equal(recoveryFinished.status, "completed");
+  assert.equal(recoveryObservationCalls, 3);
+  assert.deepEqual(recoveryCommentInputs, ["第二条正常动态，新品到货欢迎体验。".normalize("NFKC")]);
+  assert.equal(recoveryFinished.liked_count, 1);
+  assert.equal(recoveryFinished.commented_count, 1);
+  assert.equal(recoveryEvents.some((item) => item.event === "campaign.reading_menu_fallback"), true);
+
   const surfaceRetryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-surface-retry-"));
   let surfaceRetryObservationCalls = 0;
   const surfaceRetryController = createMomentsCampaignController({
