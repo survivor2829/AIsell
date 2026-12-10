@@ -516,6 +516,10 @@ def _decode_data_url(value: str) -> tuple[bytes, str, str]:
     return raw, mime, f"reference.{extension}"
 
 
+_UPLOAD_TRANSIENT_HTTP_STATUSES = frozenset({429, 502, 503, 504})
+_UPLOAD_RETRY_WAITS = (1.0, 2.5, None)
+
+
 def _upload_data_url_for_route(
     value: str, api_key: str, *, direct: bool = False, force_refresh: bool = False,
 ) -> tuple[str, bool]:
@@ -523,26 +527,28 @@ def _upload_data_url_for_route(
     raw, mime, filename = _decode_data_url(value)
     digest = hashlib.sha256(raw).hexdigest()
     now = time.time()
-    with _UPLOAD_CACHE_LOCK:
-        cached = _UPLOAD_CACHE.get(digest)
-        if not force_refresh and cached and cached[0] > now:
-            return cached[1], direct or cached[2]
-        for attempt in range(2):
-            code, body, selected_direct = _upload_reference_with_transport_fallback(
-                f"{_apimart_base()}/uploads/images", raw, mime, filename, api_key,
-                direct=direct,
-            )
-            if code == 200 and isinstance(body, dict) and body.get("url"):
-                url = str(body["url"])
-                _UPLOAD_CACHE[digest] = (now + _UPLOAD_CACHE_TTL_S, url, selected_direct)
-                return url, selected_direct
-            if code == 503 and attempt == 0:
-                time.sleep(1)
-                continue
-            raise APIMartNotSubmitted(
-                f"APIMart 参考图上传失败 HTTP {code}，未提交生图任务。",
-                stage="reference_upload", http_status=code,
-            )
+    if not force_refresh:
+        with _UPLOAD_CACHE_LOCK:
+            cached = _UPLOAD_CACHE.get(digest)
+            if cached and cached[0] > now:
+                return cached[1], direct or cached[2]
+    for wait in _UPLOAD_RETRY_WAITS:
+        code, body, selected_direct = _upload_reference_with_transport_fallback(
+            f"{_apimart_base()}/uploads/images", raw, mime, filename, api_key,
+            direct=direct,
+        )
+        if code == 200 and isinstance(body, dict) and body.get("url"):
+            url = str(body["url"])
+            with _UPLOAD_CACHE_LOCK:
+                _UPLOAD_CACHE[digest] = (time.time() + _UPLOAD_CACHE_TTL_S, url, selected_direct)
+            return url, selected_direct
+        if code in _UPLOAD_TRANSIENT_HTTP_STATUSES and wait is not None:
+            time.sleep(wait)
+            continue
+        raise APIMartNotSubmitted(
+            f"APIMart 参考图上传失败 HTTP {code}，未提交生图任务。",
+            stage="reference_upload", http_status=code,
+        )
     raise APIMartNotSubmitted("APIMart 参考图上传失败，未提交生图任务。", stage="reference_upload")
 
 

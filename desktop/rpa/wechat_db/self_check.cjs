@@ -254,6 +254,22 @@ try {
   assert.equal(snsDb.momentInteraction("comment", 7000, { text: "已撤回的评论" }), false, "a deleted comment is not a receipt");
   assert.equal(snsDb.momentInteraction("comment", 7000, { text: "别人的评论" }), false, "someone else's comment is not ours");
   assert.equal(snsDb.momentInteraction("comment", 0, { text: "" }), null);
+
+  // Own-post likes and self-replies settle too when row.user_name === selfUsername.
+  const ownPostSnsDir = path.join(root, `${self}_abcd`, "db_storage", "sns");
+  fs.mkdirSync(ownPostSnsDir, { recursive: true });
+  const ownPostPages = buildPlainDb([{ name: "SnsTimeLine", sql: "CREATE TABLE SnsTimeLine(tid INTEGER, user_name TEXT, content TEXT)", rows: [
+    [10, self, `<SnsDataItem><TimelineObject><username>${self}</username><createTime>7500</createTime><contentDesc>自己的动态</contentDesc></TimelineObject><LocalExtraInfo>`
+      + `<like_user_list><user_comment><username>${self}</username><type>1</type><create_time>8000</create_time><b_deleted>0</b_deleted></user_comment></like_user_list>`
+      + `<comment_user_list><user_comment><username>${self}</username><content>慢慢来，别着急~</content><type>2</type><create_time>8100</create_time><b_deleted>0</b_deleted></user_comment>`
+      + `</comment_user_list></LocalExtraInfo></SnsDataItem>`]
+  ] }]);
+  fs.writeFileSync(path.join(ownPostSnsDir, "sns.db"), encryptPages(ownPostPages, masterHex, crypto.randomBytes(16)).file);
+  const ownSnsDb = createWechatDb({ accountDir: path.join(root, `${self}_abcd`), contactSyncDir: root, loadKey: () => ({ key: masterHex, account: self }) });
+  assert.equal(ownSnsDb.momentInteraction("like", 7900), true, "our like on our own post settles");
+  assert.equal(ownSnsDb.momentInteraction("like", 8001), false, "our like on our own post before attempt does not settle");
+  assert.equal(ownSnsDb.momentInteraction("comment", 8000, { text: "慢慢来，别着急~" }), true, "our comment on our own post settles");
+  assert.equal(ownSnsDb.momentInteraction("comment", 8101, { text: "慢慢来，别着急~" }), false, "our comment on our own post before attempt does not settle");
   const snap = snsDb.momentsSnapshot(1000);
   assert.equal(snap.ownPosts.length, 1);
   assert.equal(snap.myInteractions.length, 1);

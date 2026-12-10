@@ -39,19 +39,19 @@ export function OfficialMaterialsPage({ onUseMaterial, onOpenFinished, preferenc
   const taskId = useRef("");
   const disposed = useRef(false);
   const busySearch = search?.status === "searching";
-  const refresh = async (remote = false) => {
-    setLoading(true); setNotice("");
+  const refresh = async (remote = false, silent = false) => {
+    if (!silent) { setLoading(true); setNotice(""); }
     try {
       const result = await window.xiaoxiOfficialMaterials?.list({ refresh: remote });
       if (disposed.current) return;
       if (!result?.ok || !result.data) throw new Error(result?.error || "素材仓库暂不可用，请重试。");
       setCatalog(result.data);
-    } catch (error) { if (!disposed.current) setNotice(error instanceof Error ? error.message : "读取素材失败，请重试。"); }
-    finally { if (!disposed.current) setLoading(false); }
+    } catch (error) { if (!disposed.current && !silent) setNotice(error instanceof Error ? error.message : "读取素材失败，请重试。"); }
+    finally { if (!disposed.current && !silent) setLoading(false); }
   };
   useEffect(() => {
     disposed.current = false;
-    void refresh().then(() => { if (!disposed.current) void refresh(true); });
+    void refresh(false, false).then(() => { if (!disposed.current) void refresh(true, true); });
     void window.xiaoxiContent?.library.list({ limit: 500 }).then((res) => {
       if (disposed.current || !res?.ok || !res.data) return;
       const count = res.data.items.length;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -63,11 +64,14 @@ def playwright_available(*, verify_launch: bool = False) -> bool:
     """Check the selected browser, with an optional actual headless-launch probe."""
 
     try:
-        from playwright.sync_api import sync_playwright
-
         executable = chromium_executable()
         if getattr(sys, "frozen", False) and executable is None:
             return False
+        if not verify_launch and executable is not None:
+            return importlib.util.find_spec("playwright") is not None and executable.is_file()
+
+        from playwright.sync_api import sync_playwright
+
         with sync_playwright() as playwright:
             if executable is None:
                 return Path(playwright.chromium.executable_path).is_file()

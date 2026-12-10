@@ -91,6 +91,7 @@ function createSocialPublisher({ dataDir, accounts, launch = launchBrowser, exec
     if (job.clickedAt) Object.assign(job, { status: "unknown", reason: "软件在点击发布之后中断，请到平台核对是否已发出；不会自动重发。" });
     else Object.assign(job, { status: "failed", reason: "软件中断，还没有点击发布，可以重新发起。" });
   }
+  prune();
   writeJsonAtomic(stateFile, state);
   let pumping = null, closed = false, active = null, activeBrowser = null, wakeTimer = null;
   const save = () => writeJsonAtomic(stateFile, state);
@@ -100,10 +101,20 @@ function createSocialPublisher({ dataDir, accounts, launch = launchBrowser, exec
   const find = (id) => { const job = state.jobs.find((item) => item.id === id); if (!job) throw fail("SOCIAL_JOB_NOT_FOUND", "没有找到这条发布记录。"); return job; };
   const marker = (job) => job.title.slice(0, 15);
   const usedToday = (accountId) => state.jobs.filter((job) => job.accountId === accountId && job.clickedAt && localDay(job.clickedAt) === localDay(now())).length;
-  // Drop the oldest finished records only; active, unknown and published records always stay.
-  function prune() {
-    let extra = state.jobs.length - MAX_RECORDS;
-    for (let index = state.jobs.length - 1; index >= 0 && extra > 0; index--) if (!KEEP.has(state.jobs[index].status)) { state.jobs.splice(index, 1); extra--; }
+  const jobTimestamp = (job) => Date.parse(job.updatedAt || job.createdAt || "") || 0;
+  // Drop oldest failed/cancelled records first, then archive oldest published records; active and unknown records always stay.
+  function prune(targetMax = MAX_RECORDS) {
+    for (let index = state.jobs.length - 1; index >= 0 && state.jobs.length > targetMax; index--) {
+      if (!KEEP.has(state.jobs[index].status)) state.jobs.splice(index, 1);
+    }
+    if (state.jobs.length > targetMax) {
+      const oldestPublished = state.jobs
+        .map((job, index) => ({ job, index }))
+        .filter(({ job }) => job.status === "published")
+        .sort((a, b) => (jobTimestamp(a.job) - jobTimestamp(b.job)) || (b.index - a.index));
+      const toRemove = new Set(oldestPublished.slice(0, state.jobs.length - targetMax).map(({ job }) => job));
+      if (toRemove.size) state.jobs = state.jobs.filter((job) => !toRemove.has(job));
+    }
   }
 
   // `copies` gives each platform its own title and text; platforms without one use `title`/`description`.
@@ -125,13 +136,20 @@ function createSocialPublisher({ dataDir, accounts, launch = launchBrowser, exec
       if (visibility === "private" && !driver.supportsPrivate) throw fail("SOCIAL_PRIVATE_UNSUPPORTED", `${driver.name}发表时不能设为仅自己可见，请取消勾选${driver.name}或改为公开。`);
     }
     for (const video of videos) if (!VIDEO.test(String(video.path || "")) || !fs.existsSync(video.path)) throw fail("SOCIAL_VIDEO_MISSING", `找不到视频文件：${video.name || "所选视频"}`);
-    const kept = state.jobs.filter((job) => KEEP.has(job.status)).length;
-    if (kept + videos.length * targets.length > MAX_RECORDS) throw fail("SOCIAL_SUBMIT_TOO_LARGE", "进行中和待核对的发布太多了，请先处理完再继续。");
-    const created = [], skipped = [];
+    const created = [], skipped = [], pending = [], seenPending = new Set();
     for (const video of videos) for (const account of targets) {
       const { title, description } = copyFor(account.platform);
+      const dedupeKey = `${account.id}\0${video.path}\0${title}`;
       // The same video with the same title on the same account is never queued twice.
-      if (state.jobs.some((job) => job.accountId === account.id && job.videoPath === video.path && job.title === title && KEEP.has(job.status))) { skipped.push(`${video.name} → ${account.label}`); continue; }
+      if (seenPending.has(dedupeKey) || state.jobs.some((job) => job.accountId === account.id && job.videoPath === video.path && job.title === title && KEEP.has(job.status))) { skipped.push(`${video.name} → ${account.label}`); continue; }
+      seenPending.add(dedupeKey);
+      pending.push({ video, account, title, description });
+    }
+    const nonArchivable = state.jobs.filter((job) => ACTIVE.has(job.status) || job.status === "unknown").length;
+    if (nonArchivable + pending.length > MAX_RECORDS) throw fail("SOCIAL_SUBMIT_TOO_LARGE", "进行中和待核对的发布太多了，请先处理完再继续。");
+    prune(Math.max(0, MAX_RECORDS - pending.length));
+    if (state.jobs.length + pending.length > MAX_RECORDS) throw fail("SOCIAL_SUBMIT_TOO_LARGE", "进行中和待核对的发布太多了，请先处理完再继续。");
+    for (const { video, account, title, description } of pending) {
       // The finished video's own cover goes with it where the platform takes one.
       const coverPath = COVER.test(String(video.cover || "")) && fs.existsSync(video.cover) ? video.cover : "";
       const job = { id: crypto.randomUUID(), accountId: account.id, accountLabel: account.label, platform: account.platform, videoPath: video.path, coverPath, videoName: String(video.name || path.basename(video.path)).slice(0, 80),

@@ -40,7 +40,31 @@ function createOfficialMaterialsController(options) {
   const transport = options.download || ((url, maxBytes) => download(url, maxBytes, options.caPem));
   const catalogPath = path.join(cacheDir, 'catalog.json');
   const tasks = new Map(); const pendingImports = new Map();
+  const fileHashCache = new Map();
   let catalog; let seedCatalog; let loaded; let searchEnabled = false;
+  async function fileSha256(filePath, expectedSize = null) {
+    const resolved = path.resolve(filePath);
+    const stat = await fs.stat(resolved);
+    if (!stat.isFile()) return null;
+    if (Number.isSafeInteger(expectedSize) && stat.size !== expectedSize) {
+      fileHashCache.delete(resolved);
+      return null;
+    }
+    const cached = fileHashCache.get(resolved);
+    if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+      return cached.sha256;
+    }
+    const bytes = await fs.readFile(resolved);
+    if (Number.isSafeInteger(expectedSize) && bytes.length !== expectedSize) {
+      fileHashCache.delete(resolved);
+      return null;
+    }
+    const sha256 = hash(bytes);
+    if (bytes.length === stat.size) {
+      fileHashCache.set(resolved, { size: stat.size, mtimeMs: stat.mtimeMs, sha256 });
+    }
+    return sha256;
+  }
   const errorResult = () => ({ ok: false, error: '暂时无法完成，请检查网络后重试。' });
   function pinned(value) {
     const base = new URL(baseUrl); const url = new URL(value, base);
@@ -88,7 +112,10 @@ function createOfficialMaterialsController(options) {
     if (!['.png', '.jpg', '.jpeg', '.mp4'].includes(extension)) throw new Error('素材格式无效');
     return path.join(cacheDir, row.sha256 + extension);
   }
-  async function verified(row) { try { const bytes = await fs.readFile(target(row)); return bytes.length === row.sizeBytes && hash(bytes) === row.sha256; } catch { return false; } }
+  async function verified(row) {
+    try { return (await fileSha256(target(row), row.sizeBytes)) === row.sha256; }
+    catch { return false; }
+  }
   async function view(row) {
     const local = await verified(row);
     let thumbnailUrl = ''; let previewUrl = '';
@@ -99,7 +126,7 @@ function createOfficialMaterialsController(options) {
       const filename = path.basename(thumbnail.pathname);
       if (/^[a-f0-9]{64}\.(png|jpg|jpeg)$/.test(filename)) {
         const cached = path.join(cacheDir, 'thumb-' + filename);
-        try { const bytes = await fs.readFile(cached); if (hash(bytes) === filename.split('.')[0]) thumbnailUrl = toPreviewUrl(cached); } catch { /* Not cached yet. */ }
+        try { if ((await fileSha256(cached)) === filename.split('.')[0]) thumbnailUrl = toPreviewUrl(cached); } catch { /* Not cached yet. */ }
       }
     }
     const { id, title, category, kind, description, sourceUrl, author, license, sha256, sizeBytes } = row;
@@ -122,10 +149,11 @@ function createOfficialMaterialsController(options) {
                   const url = pinned(row.thumbnailUrl), filename = path.basename(new URL(url).pathname);
                   if (!/^[a-f0-9]{64}\.(png|jpg|jpeg)$/.test(filename)) continue;
                   const cached = path.join(cacheDir, 'thumb-' + filename);
-                  try { if (hash(await fs.readFile(cached)) === filename.split('.')[0]) continue; } catch { /* Fetch below. */ }
+                  try { if ((await fileSha256(cached)) === filename.split('.')[0]) continue; } catch { /* Fetch below. */ }
                   const bytes = await transport(url, 512 * 1024);
                   if (hash(bytes) !== filename.split('.')[0]) continue;
                   await fs.writeFile(cached, bytes);
+                  fileHashCache.delete(path.resolve(cached));
                 } catch { /* Keep cached media usable if individual thumbnails fail. */ }
               }
             }));
@@ -156,6 +184,7 @@ function createOfficialMaterialsController(options) {
         const bytes = await transport(pinned(row.downloadUrl), Math.min(MAX_FILE, row.sizeBytes));
         if (bytes.length !== row.sizeBytes || hash(bytes) !== row.sha256) throw new Error('素材校验失败');
         await fs.writeFile(target(row) + '.tmp', bytes); await fs.rename(target(row) + '.tmp', target(row));
+        fileHashCache.delete(path.resolve(target(row)));
       })();
       pendingDownloads.set(row.sha256, operation);
     }

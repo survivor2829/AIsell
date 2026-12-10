@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { replay, replayAll, replayable } = require("./issues-replay.cjs");
-const { keep, verify } = require("./issues-verify.cjs");
+const { keep, verify, assertVerified } = require("./issues-verify.cjs");
 const { show } = require("./issues-show.cjs");
 const { openWechatSearchResult } = require("../rpa/active_touch/wechat_window_driver.cjs");
 const { collectFlight, collectReports } = require("../src/main/flight-recorder.cjs");
@@ -439,8 +439,10 @@ try {
 
   // 9. Verify all kept fixtures pass issues:verify without regressions.
   const verified = verify(outDir);
+  assert.equal(verified.ok, true);
   assert.equal(verified.total, 12);
   assert.equal(verified.failed.length, 0, JSON.stringify(verified.failed));
+  assert.equal(assertVerified(outDir).total, 12);
   console.log("issues-replay self-check passed: WeChat, browser DOM probe, and engine rule replay + verify passed");
 } finally {
   if (savedFlightEnv === undefined) delete process.env.XIAOXI_FLIGHT_DIR;

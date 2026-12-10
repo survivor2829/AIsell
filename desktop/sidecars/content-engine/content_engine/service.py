@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime, timezone
 import json
 import os
@@ -1408,42 +1409,61 @@ class ContentEngineService:
         state.setdefault("skipped_count", 0)
         state.setdefault("processed_entries", 0)
 
-        for token, candidate, skip_reason in self._iter_folder_entries(
-            root, recursive=bool(payload.get("recursive", True))
-        ):
-            if token <= checkpoint_token:
-                continue
-            if processed_in_batch >= batch_size:
-                has_more = True
-                break
-            processed_in_batch += 1
-            if skip_reason:
-                state = self._advance_import_state(
-                    task_id, state, token, skipped_count=1
-                )
-                continue
+        with self.database.transaction() as batch_connection:
+            for token, candidate, skip_reason in self._iter_folder_entries(
+                root, recursive=bool(payload.get("recursive", True))
+            ):
+                if token <= checkpoint_token:
+                    continue
+                if processed_in_batch >= batch_size:
+                    has_more = True
+                    break
+                processed_in_batch += 1
+                if skip_reason:
+                    state = self._advance_import_state(
+                        task_id,
+                        state,
+                        token,
+                        skipped_count=1,
+                        connection=batch_connection,
+                    )
+                    continue
 
-            def write_progress(connection, asset_created, location_created):
-                return self._advance_import_state(
-                    task_id,
-                    state,
-                    token,
-                    created_assets=int(asset_created),
-                    created_locations=int(location_created),
-                    connection=connection,
-                )
+                def write_progress(connection, asset_created, location_created):
+                    return self._advance_import_state(
+                        task_id,
+                        state,
+                        token,
+                        created_assets=int(asset_created),
+                        created_locations=int(location_created),
+                        connection=connection,
+                    )
 
-            try:
-                item, _asset_created, _location_created, next_state = self._import_file(
-                    candidate, progress_writer=write_progress
-                )
-            except (ContentEngineError, OSError):
-                state = self._advance_import_state(
-                    task_id, state, token, skipped_count=1
-                )
-                continue
-            state = next_state
-            imported.append(item)
+                batch_connection.execute("SAVEPOINT import_entry")
+                try:
+                    item, _asset_created, _location_created, next_state = self._import_file(
+                        candidate,
+                        progress_writer=write_progress,
+                        connection=batch_connection,
+                    )
+                except (ContentEngineError, OSError):
+                    batch_connection.execute("ROLLBACK TO SAVEPOINT import_entry")
+                    batch_connection.execute("RELEASE SAVEPOINT import_entry")
+                    state = self._advance_import_state(
+                        task_id,
+                        state,
+                        token,
+                        skipped_count=1,
+                        connection=batch_connection,
+                    )
+                    continue
+                except Exception:
+                    batch_connection.execute("ROLLBACK TO SAVEPOINT import_entry")
+                    batch_connection.execute("RELEASE SAVEPOINT import_entry")
+                    raise
+                batch_connection.execute("RELEASE SAVEPOINT import_entry")
+                state = next_state
+                imported.append(item)
 
         next_status = "analyzing" if has_more else "completed"
         self.update_task(
@@ -1536,10 +1556,11 @@ class ContentEngineService:
             "processed_entries": int(state.get("processed_entries", 0)),
         }
 
-    def _import_file(self, path: Path, *, progress_writer=None):
+    def _import_file(self, path: Path, *, progress_writer=None, connection=None):
         file_stat = path.stat()
         normalized_path = os.path.normcase(str(path))
-        existing_location = self.connection.execute(
+        read_connection = connection or self.connection
+        existing_location = read_connection.execute(
             """
             SELECT l.id, l.asset_id, l.size_bytes, l.modified_ns
             FROM asset_locations l
@@ -1552,21 +1573,26 @@ class ContentEngineService:
             and existing_location["size_bytes"] == file_stat.st_size
             and existing_location["modified_ns"] == file_stat.st_mtime_ns
         ):
-            with self.database.transaction() as connection:
-                connection.execute(
+            tx = (
+                contextlib.nullcontext(connection)
+                if connection is not None
+                else self.database.transaction()
+            )
+            with tx as active_connection:
+                active_connection.execute(
                     "UPDATE assets SET archived_at = NULL, updated_at = ? WHERE id = ?",
                     (utc_now(), existing_location["asset_id"]),
                 )
-                connection.execute(
+                active_connection.execute(
                     "UPDATE asset_locations SET is_available = 1, last_seen_at = ? WHERE id = ?",
                     (utc_now(), existing_location["id"]),
                 )
                 progress_state = (
-                    progress_writer(connection, False, False)
+                    progress_writer(active_connection, False, False)
                     if progress_writer
                     else None
                 )
-            item = self._get_public_asset(existing_location["asset_id"])
+            item = self._get_public_asset(existing_location["asset_id"], connection=connection)
             if progress_writer:
                 return item, False, False, progress_state
             return item, False, False
@@ -1582,14 +1608,24 @@ class ContentEngineService:
         asset_created = False
         location_created = False
         asset_row, full_fingerprint = self._find_matching_asset(
-            path, normalized_path, fingerprint, file_stat.st_size, media_kind
+            path,
+            normalized_path,
+            fingerprint,
+            file_stat.st_size,
+            media_kind,
+            connection=connection,
         )
 
         progress_state = None
-        with self.database.transaction() as connection:
+        tx = (
+            contextlib.nullcontext(connection)
+            if connection is not None
+            else self.database.transaction()
+        )
+        with tx as active_connection:
             if asset_row is None:
                 asset_id = _new_id("asset")
-                connection.execute(
+                active_connection.execute(
                     """
                     INSERT INTO assets(
                         id, fingerprint, full_fingerprint, media_kind, extension,
@@ -1611,17 +1647,17 @@ class ContentEngineService:
                 asset_created = True
             else:
                 asset_id = asset_row["id"]
-                connection.execute(
+                active_connection.execute(
                     "UPDATE assets SET archived_at = NULL, updated_at = ? WHERE id = ?",
                     (now, asset_id),
                 )
 
-            location_row = connection.execute(
+            location_row = active_connection.execute(
                 "SELECT id FROM asset_locations WHERE absolute_path = ?",
                 (normalized_path,),
             ).fetchone()
             if location_row is None:
-                connection.execute(
+                active_connection.execute(
                     """
                     INSERT INTO asset_locations(
                         id, asset_id, absolute_path, size_bytes, modified_ns,
@@ -1640,7 +1676,7 @@ class ContentEngineService:
                 )
                 location_created = True
             else:
-                connection.execute(
+                active_connection.execute(
                     """
                     UPDATE asset_locations
                     SET asset_id = ?, size_bytes = ?, modified_ns = ?,
@@ -1657,9 +1693,9 @@ class ContentEngineService:
                 )
             if progress_writer:
                 progress_state = progress_writer(
-                    connection, asset_created, location_created
+                    active_connection, asset_created, location_created
                 )
-        item = self._get_public_asset(asset_id)
+        item = self._get_public_asset(asset_id, connection=connection)
         if progress_writer:
             return item, asset_created, location_created, progress_state
         return item, asset_created, location_created
@@ -1671,8 +1707,11 @@ class ContentEngineService:
         fingerprint: str,
         size_bytes: int,
         media_kind: str,
+        *,
+        connection=None,
     ):
-        candidates = self.connection.execute(
+        read_connection = connection or self.connection
+        candidates = read_connection.execute(
             """
             SELECT * FROM assets
             WHERE fingerprint = ? AND size_bytes = ? AND media_kind = ?
@@ -1687,7 +1726,7 @@ class ContentEngineService:
         for candidate in candidates:
             candidate_full = candidate["full_fingerprint"]
             if candidate_full is None:
-                locations = self.connection.execute(
+                locations = read_connection.execute(
                     """
                     SELECT id, absolute_path FROM asset_locations
                     WHERE asset_id = ? AND absolute_path <> ? AND is_available = 1
@@ -1703,8 +1742,13 @@ class ContentEngineService:
                         candidate_full = stable_full_sha256(candidate_path)
                     except (ContentEngineError, OSError):
                         continue
-                    with self.database.transaction() as connection:
-                        connection.execute(
+                    tx = (
+                        contextlib.nullcontext(connection)
+                        if connection is not None
+                        else self.database.transaction()
+                    )
+                    with tx as active_connection:
+                        active_connection.execute(
                             "UPDATE assets SET full_fingerprint = ? WHERE id = ?",
                             (candidate_full, candidate["id"]),
                         )
@@ -1713,8 +1757,9 @@ class ContentEngineService:
                 return candidate, incoming_full
         return None, incoming_full
 
-    def _get_public_asset(self, asset_id: str) -> dict[str, Any]:
-        row = self.connection.execute(
+    def _get_public_asset(self, asset_id: str, *, connection=None) -> dict[str, Any]:
+        read_connection = connection or self.connection
+        row = read_connection.execute(
             """
             SELECT a.*,
                    COUNT(l.id) AS location_count,
@@ -2131,6 +2176,7 @@ class ContentEngineService:
             if result is not None
             else None
         )
+        already_terminal_cancel = False
         with self.database.transaction() as connection:
             row = connection.execute(
                 """
@@ -2143,91 +2189,96 @@ class ContentEngineService:
             if row is None:
                 raise ContentEngineError("task_not_found", "The task was not found.")
             requested_status = status
-            payload = json.loads(row["payload_json"])
-            if (
-                requested_status == "cancelled"
-                and row["task_type"] in CREATIVE_TASK_TYPES
-                and self._task_has_submitted_cover(
-                    connection, task_id, row["task_type"], payload
-                )
-            ):
-                status = "paused"
-                error_code = error_code or "cover_submission_inflight"
-                error_message = error_message or (
-                    "补图已提交到 APIMart；任务已暂停并保留原任务编号，继续时只会查询原任务。"
-                    if row["task_type"] == "guided_auto_mix_supplemental_image"
-                    else "封面已提交到 APIMart；任务已暂停并保留原任务编号，继续时不会重复提交。"
-                )
-            if status != row["status"] and status not in TASK_TRANSITIONS[row["status"]]:
-                raise ContentEngineError(
-                    "invalid_transition",
-                    f"The transition from {row['status']} to {status} is not allowed.",
-                )
-            if status == "paused":
-                resume_from_status = (
-                    row["resume_from_status"]
-                    if row["status"] == "paused"
-                    else row["status"]
-                )
-                next_error_code = (
-                    redact_text(error_code) if error_code else row["error_code"]
-                )
-                next_error_message = (
-                    redact_text(error_message)
-                    if error_message is not None
-                    else row["error_message"]
-                )
-            elif status == "failed":
-                resume_from_status = None
-                next_error_code = redact_text(error_code) if error_code else None
-                next_error_message = (
-                    redact_text(error_message) if error_message is not None else None
-                )
+            if requested_status == "cancelled" and row["status"] in {"completed", "cancelled"}:
+                already_terminal_cancel = True
             else:
-                resume_from_status = None
-                next_error_code = None
-                next_error_message = None
-            updated_at = utc_now()
-            assignments = [
-                "status = ?",
-                "resume_from_status = ?",
-                "error_code = ?",
-                "error_message = ?",
-                "updated_at = ?",
-            ]
-            parameters: list[Any] = [
-                status,
-                resume_from_status,
-                next_error_code,
-                next_error_message,
-                updated_at,
-            ]
-            if progress is not None:
-                assignments.append("progress = ?")
-                parameters.append(progress)
-            if result_json is not None:
-                assignments.append("result_json = ?")
-                parameters.append(result_json)
-            parameters.append(task_id)
-            connection.execute(
-                f"UPDATE content_tasks SET {', '.join(assignments)} WHERE id = ?",
-                parameters,
-            )
-            if status in {"paused", "cancelled"}:
-                self._sync_guided_task_interruption(
-                    connection, row, status, updated_at
-                )
-            if row["task_type"] in CREATIVE_TASK_TYPES and status in {
-                "queued",
-                "paused",
-                "cancelled",
-            }:
-                project_id = payload.get("project_id") if isinstance(payload, dict) else None
-                if project_id:
-                    connection.execute(
-                        "UPDATE creative_projects SET status = ?, updated_at = ? WHERE id = ?",
-                        (status, utc_now(), project_id),
+                payload = json.loads(row["payload_json"])
+                if (
+                    requested_status == "cancelled"
+                    and row["task_type"] in CREATIVE_TASK_TYPES
+                    and self._task_has_submitted_cover(
+                        connection, task_id, row["task_type"], payload
                     )
+                ):
+                    status = "paused"
+                    error_code = error_code or "cover_submission_inflight"
+                    error_message = error_message or (
+                        "补图已提交到 APIMart；任务已暂停并保留原任务编号，继续时只会查询原任务。"
+                        if row["task_type"] == "guided_auto_mix_supplemental_image"
+                        else "封面已提交到 APIMart；任务已暂停并保留原任务编号，继续时不会重复提交。"
+                    )
+                if status != row["status"] and status not in TASK_TRANSITIONS[row["status"]]:
+                    raise ContentEngineError(
+                        "invalid_transition",
+                        f"The transition from {row['status']} to {status} is not allowed.",
+                    )
+                if status == "paused":
+                    resume_from_status = (
+                        row["resume_from_status"]
+                        if row["status"] == "paused"
+                        else row["status"]
+                    )
+                    next_error_code = (
+                        redact_text(error_code) if error_code else row["error_code"]
+                    )
+                    next_error_message = (
+                        redact_text(error_message)
+                        if error_message is not None
+                        else row["error_message"]
+                    )
+                elif status == "failed":
+                    resume_from_status = None
+                    next_error_code = redact_text(error_code) if error_code else None
+                    next_error_message = (
+                        redact_text(error_message) if error_message is not None else None
+                    )
+                else:
+                    resume_from_status = None
+                    next_error_code = None
+                    next_error_message = None
+                updated_at = utc_now()
+                assignments = [
+                    "status = ?",
+                    "resume_from_status = ?",
+                    "error_code = ?",
+                    "error_message = ?",
+                    "updated_at = ?",
+                ]
+                parameters: list[Any] = [
+                    status,
+                    resume_from_status,
+                    next_error_code,
+                    next_error_message,
+                    updated_at,
+                ]
+                if progress is not None:
+                    assignments.append("progress = ?")
+                    parameters.append(progress)
+                if result_json is not None:
+                    assignments.append("result_json = ?")
+                    parameters.append(result_json)
+                parameters.append(task_id)
+                connection.execute(
+                    f"UPDATE content_tasks SET {', '.join(assignments)} WHERE id = ?",
+                    parameters,
+                )
+                if status in {"paused", "cancelled"}:
+                    self._sync_guided_task_interruption(
+                        connection, row, status, updated_at
+                    )
+                if row["task_type"] in CREATIVE_TASK_TYPES and status in {
+                    "queued",
+                    "paused",
+                    "cancelled",
+                }:
+                    project_id = payload.get("project_id") if isinstance(payload, dict) else None
+                    if project_id:
+                        connection.execute(
+                            "UPDATE creative_projects SET status = ?, updated_at = ? WHERE id = ?",
+                            (status, utc_now(), project_id),
+                        )
+        if already_terminal_cancel:
+            return self.get_task(task_id)
         if row["task_type"] in CREATIVE_TASK_TYPES and status in {
             "paused",
             "cancelled",

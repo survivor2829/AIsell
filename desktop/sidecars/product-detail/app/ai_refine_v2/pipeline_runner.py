@@ -1721,8 +1721,15 @@ def _preflight_before_paid_planner(task_dir: Path, product_image_url: str, image
             try:
                 ai_image_apimart.upload_data_url(reference, image_key, force_refresh=True)
                 break
-            except ai_image_apimart.APIMartReferenceUploadTransportError:
-                if wait is None:
+            except (
+                ai_image_apimart.APIMartReferenceUploadTransportError,
+                ai_image_apimart.APIMartNotSubmitted,
+            ) as exc:
+                is_transient = (
+                    isinstance(exc, ai_image_apimart.APIMartReferenceUploadTransportError)
+                    or getattr(exc, "http_status", None) in {429, 502, 503, 504}
+                )
+                if not is_transient or wait is None:
                     raise
                 _set(task_dir.name, progress_msg="网络不稳，正在重试上传产品参考图...")
                 time.sleep(wait)

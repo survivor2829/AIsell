@@ -568,3 +568,97 @@ def test_busy_or_rate_limited_submit_waits_and_resends_the_same_request(monkeypa
         assert len(posts) == 4, "three waits, then the screen is reported as not sent"
     assert len(set(posts)) == 1, "every send is the same operation and the same bytes"
     assert waits[:3] == [5, 15, 45][:len(waits)]
+
+
+@pytest.mark.parametrize("status_code", [429, 502, 503, 504])
+def test_upload_retries_transient_http_statuses_and_recovers(monkeypatch, status_code):
+    attempts = []
+    waits = []
+    monkeypatch.setattr(adapter.time, "sleep", waits.append)
+
+    def fake_upload(url, image_bytes, mime, filename, api_key, timeout=60, *, direct=False):
+        attempts.append(len(attempts) + 1)
+        if len(attempts) < 3:
+            return status_code, {"error": f"transient-{status_code}"}
+        return 200, {"url": "https://cdn.invalid/recovered.png"}
+
+    monkeypatch.setattr(adapter, "_http_post_image_upload", fake_upload)
+    assert adapter.upload_data_url(_png_data_url(), "secret") == "https://cdn.invalid/recovered.png"
+    assert len(attempts) == 3
+    assert waits == [1.0, 2.5]
+
+
+@pytest.mark.parametrize("status_code", [429, 502, 503, 504])
+def test_upload_exhausts_transient_retries_across_bounded_waits(monkeypatch, status_code):
+    attempts = []
+    waits = []
+    monkeypatch.setattr(adapter.time, "sleep", waits.append)
+
+    def fake_upload(url, image_bytes, mime, filename, api_key, timeout=60, *, direct=False):
+        attempts.append(len(attempts) + 1)
+        return status_code, {"error": f"transient-{status_code}"}
+
+    monkeypatch.setattr(adapter, "_http_post_image_upload", fake_upload)
+    with pytest.raises(adapter.APIMartNotSubmitted) as caught:
+        adapter.upload_data_url(_png_data_url(), "secret")
+    assert caught.value.http_status == status_code
+    assert len(attempts) == 3
+    assert waits == [1.0, 2.5]
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 413])
+def test_upload_fast_fails_on_non_transient_http_statuses(monkeypatch, status_code):
+    attempts = []
+    waits = []
+    monkeypatch.setattr(adapter.time, "sleep", waits.append)
+
+    def fake_upload(url, image_bytes, mime, filename, api_key, timeout=60, *, direct=False):
+        attempts.append(len(attempts) + 1)
+        return status_code, {"error": f"rejected-{status_code}"}
+
+    monkeypatch.setattr(adapter, "_http_post_image_upload", fake_upload)
+    with pytest.raises(adapter.APIMartNotSubmitted) as caught:
+        adapter.upload_data_url(_png_data_url(), "secret")
+    assert caught.value.http_status == status_code
+    assert len(attempts) == 1
+    assert waits == []
+
+
+def test_concurrent_upload_does_not_block_cache_hits_while_retrying(monkeypatch):
+    import threading
+
+    cached_url_input = _png_data_url()
+    other_url_input = "data:image/png;base64," + base64.b64encode(b"other-png-bytes").decode("ascii")
+    upload_started = threading.Event()
+    allow_finish = threading.Event()
+    errors = []
+
+    def fake_upload(url, image_bytes, mime, filename, api_key, timeout=60, *, direct=False):
+        if image_bytes == b"fake-png-bytes":
+            return 200, {"url": "https://cdn.invalid/cached.png"}
+        upload_started.set()
+        assert allow_finish.wait(timeout=5)
+        return 200, {"url": "https://cdn.invalid/other.png"}
+
+    monkeypatch.setattr(adapter, "_http_post_image_upload", fake_upload)
+    assert adapter.upload_data_url(cached_url_input, "secret") == "https://cdn.invalid/cached.png"
+
+    worker_result = []
+
+    def upload_other():
+        try:
+            worker_result.append(adapter.upload_data_url(other_url_input, "secret"))
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=upload_other, daemon=True)
+    thread.start()
+    try:
+        assert upload_started.wait(timeout=5)
+        assert adapter.upload_data_url(cached_url_input, "secret") == "https://cdn.invalid/cached.png"
+    finally:
+        allow_finish.set()
+        thread.join(timeout=5)
+
+    assert errors == []
+    assert worker_result == ["https://cdn.invalid/other.png"]

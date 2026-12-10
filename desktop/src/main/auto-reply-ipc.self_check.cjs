@@ -5517,6 +5517,16 @@ async function main() {
       unexpectedController.pause("paused_by_user");
       assert.equal(observedEvents.some((entry) => entry.event === "paused" && entry.level === "error"), false,
         "user-initiated pause must not emit an error/capsule event");
+      unexpectedController.pause("workflow_takeover");
+      assert.equal(observedEvents.some((entry) => entry.event === "paused" && entry.level === "error"), false,
+        "workflow_takeover pause must not emit an error/capsule event");
+      unexpectedController.resumeWorkflow();
+      assert.equal(observedEvents.some((entry) => entry.event === "paused" && entry.level === "error"), false,
+        "resumeWorkflow takeover pause must not emit an error/capsule event");
+      const takeoverDiagRows = fs.readFileSync(path.join(unexpectedRoot, "auto-reply-diagnostics.jsonl"), "utf8")
+        .trim().split(/\r?\n/u).map((line) => JSON.parse(line));
+      assert.ok(takeoverDiagRows.some((entry) => entry.event === "paused" && entry.code === "workflow_takeover"),
+        "workflow_takeover pause must still be recorded in auto-reply diagnostics");
       unexpectedController.pause("system_error_paused");
       assert.ok(observedEvents.some((entry) => entry.event === "paused" && entry.code === "system_error_paused" && entry.level === "error"),
         "unexpected auto-reply pause must emit error level for automatic capsule capture");

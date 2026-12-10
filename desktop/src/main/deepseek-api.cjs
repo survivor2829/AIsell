@@ -491,7 +491,7 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
         http_status: Number.isFinite(Number(err?.httpStatus)) ? Number(err.httpStatus) : 0,
         provider_mode: useGateway ? "gateway" : "direct",
         billing_kind: String(billingFeature || "wechat"),
-        error_cause_code: String(error?.cause?.code || err?.code || error?.name || "").toLowerCase().replace(/[^a-z0-9_.:-]/g, "").slice(0, 64),
+        error_cause_code: String(error?.cause?.code || (error !== err ? error?.code : "") || err?.code || error?.name || "").toLowerCase().replace(/[^a-z0-9_.:-]/g, "").slice(0, 64),
         outcome_unknown: Boolean(err?.outcomeUnknown)
       });
       if (error instanceof DeepSeekApiError) {

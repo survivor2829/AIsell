@@ -220,6 +220,21 @@ function createContentEngineApi(ipcRenderer) {
         const paths = Array.from(files || []).slice(0, 501).map((file) => {
           try { return webUtils.getPathForFile(file) || ""; } catch { return ""; }
         }).filter(Boolean);
+        if (paths.length === 0) {
+          return Promise.resolve({
+            ok: true,
+            data: {
+              cancelled: false,
+              items: [],
+              createdAssets: 0,
+              createdLocations: 0,
+              skippedCount: 0,
+              unreadableFolders: 0,
+              skipped: [],
+              hasMore: false
+            }
+          });
+        }
         return ipcRenderer.invoke("content-engine:import-paths", { paths });
       },
       probe: (payload) => ipcRenderer.invoke("content-engine:probe-asset", {

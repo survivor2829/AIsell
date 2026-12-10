@@ -604,6 +604,29 @@ async function main() {
   assert.equal(parseReplyDecision(JSON.stringify({ action: "answer", reply: "您好，丫子，有什么可以帮您的吗？", reasonCode: "general_guidance" })).reply, "您好，有什么可以帮您的吗？");
   assert.equal(parseReplyDecision(JSON.stringify({ action: "answer", reply: "张总，您好，请问想了解哪类设备？", reasonCode: "general_guidance" })).reply, "您好，请问想了解哪类设备？");
   await assert.rejects(() => stalledClient.reply(retryInput), (error) => error.code === "AI_REQUEST_TIMEOUT");
+
+  const gatewayTimeoutRoot = path.join(root, "gateway-timeout-diagnostics");
+  configureDiagnostics({ rootDir: gatewayTimeoutRoot });
+  const gatewayTimeoutClient = createDeepSeekClient({
+    gatewayClient: {
+      isReady: () => true,
+      status: () => ({ ready: true, capabilities: { deepseek: true } }),
+      url: (pathname) => `https://gateway.test${pathname}`,
+      requestHeaders: () => ({ authorization: "Bearer managed-session" }),
+      fetch: async () => {
+        throw Object.assign(new Error("gateway request timed out"), { name: "AbortError", code: "GATEWAY_TIMEOUT" });
+      }
+    }
+  });
+  await assert.rejects(() => gatewayTimeoutClient.reply(retryInput), (error) => error.code === "AI_REQUEST_TIMEOUT");
+  const gatewayTimeoutEntries = fs.readFileSync(path.join(gatewayTimeoutRoot, "logs", "diagnostics.jsonl"), "utf8")
+    .trim()
+    .split(/\r?\n/u)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.event === "chat_completion.failed" && entry.details?.ok === false);
+  assert.equal(gatewayTimeoutEntries.length, 1);
+  assert.equal(gatewayTimeoutEntries[0].details.error_cause_code, "gateway_timeout");
   const invalidPayloadClient = createDeepSeekClient({
     keyStore: store,
     fetchImpl: async () => ({ ok: true, json: async () => { throw new SyntaxError("invalid json"); } })

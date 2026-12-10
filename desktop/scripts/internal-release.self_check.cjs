@@ -365,6 +365,38 @@ async function main() {
     recordAcceptedBaseRoot(textRoot, buildRoot);
     assert.equal(resolveAcceptedBaseRoot(null, "test", buildRoot, path.join(root, "stale-default")), textRoot,
       "A previously accepted full base remains the default for later incremental builds");
+
+    const buildEntryPath = require.resolve("./build-internal-release.cjs");
+    const Module = require("node:module");
+    const originalLoad = Module._load;
+    const savedCwd = process.cwd();
+    const emptyConfig = path.join(root, "empty-build-config.json");
+    fs.writeFileSync(emptyConfig, "{}\n");
+    let runReleaseCalled = false;
+    Module._load = function (request, parent, isMain) {
+      if (path.resolve(parent?.filename || "") === buildEntryPath) {
+        if (request === "node:child_process") {
+          return { spawnSync: () => ({ status: 0, stdout: "" }) };
+        }
+        if (request === "./run-release.cjs") {
+          return { runRelease: () => { runReleaseCalled = true; throw Error("runRelease should not execute when gate fails"); } };
+        }
+        if (request === "./pre-beta-empirical-gate.cjs") {
+          return { assertPreBetaEmpiricalGate: () => { throw Error("Pre-beta empirical gate blocked (fixture)"); } };
+        }
+      }
+      return originalLoad.call(this, request, parent, isMain);
+    };
+    delete require.cache[buildEntryPath];
+    try {
+      const gatedBuild = require(buildEntryPath);
+      assert.throws(() => gatedBuild.main([emptyConfig, "test"]), /Pre-beta empirical gate blocked \(fixture\)/);
+      assert.equal(runReleaseCalled, false, "pre-beta empirical gate must abort build-internal-release before runRelease");
+    } finally {
+      Module._load = originalLoad;
+      delete require.cache[buildEntryPath];
+      process.chdir(savedCwd);
+    }
   } finally {
     require("./artifact-retention.cjs").removeOwned(path.dirname(root), root);
   }

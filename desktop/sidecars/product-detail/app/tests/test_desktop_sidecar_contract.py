@@ -724,3 +724,206 @@ def test_workspace_square_cards_adapt_without_clipping_buttons():
     assert ".air-actions .btn {" in source
     assert "white-space:normal" in source
     assert "max-width:100%" in source
+
+
+def test_fast_startup_browser_check_skips_playwright_spawn_and_self_check_verifies(
+    tmp_path, monkeypatch
+):
+    import time
+    import browser_runtime
+
+    fake_chrome = tmp_path / "chrome.exe"
+    fake_chrome.write_bytes(b"fake-browser")
+    monkeypatch.setenv("XIAOXI_PRODUCT_DETAIL_BROWSER_PATH", str(fake_chrome))
+
+    sync_calls = []
+
+    class ForbiddenPlaywright:
+        def __enter__(self):
+            sync_calls.append(True)
+            raise AssertionError("sync_playwright must not run when verify_launch=False")
+
+        def __exit__(self, *_args):
+            return False
+
+    import playwright.sync_api as pw_sync
+
+    monkeypatch.setattr(pw_sync, "sync_playwright", lambda: ForbiddenPlaywright())
+
+    started = time.perf_counter()
+    assert browser_runtime.playwright_available(verify_launch=False) is True
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    assert elapsed_ms < 50, f"expected <50ms fast browser check, got {elapsed_ms:.2f}ms"
+    assert sync_calls == []
+
+    fast_code = r"""
+import json, os, time
+from pathlib import Path
+import desktop_entry
+import playwright.sync_api as pw_sync
+
+def fail_playwright():
+    raise AssertionError("sync_playwright must not run on fast startup")
+
+pw_sync.sync_playwright = fail_playwright
+stages = []
+orig_stage = desktop_entry._startup_stage
+def cap_stage(stage):
+    stages.append(stage)
+    orig_stage(stage)
+desktop_entry._startup_stage = cap_stage
+
+config = desktop_entry.DesktopConfig(
+    host="127.0.0.1",
+    port=0,
+    data_dir=Path(os.environ["TEST_DATA_DIR"]),
+    bootstrap_token="bootstrap-" + ("e" * 48),
+    control_token="control-" + ("f" * 48),
+)
+t0 = time.perf_counter()
+_app, contract = desktop_entry.create_desktop_application(config, shutdown_callback=lambda: None)
+elapsed_ms = (time.perf_counter() - t0) * 1000
+print(json.dumps({"stages": stages, "playwright": contract.capabilities["playwright"], "elapsed_ms": elapsed_ms}))
+"""
+    env = _clean_env()
+    env["XIAOXI_PRODUCT_DETAIL_BROWSER_PATH"] = str(fake_chrome)
+    env["TEST_DATA_DIR"] = str(tmp_path / "fast-data")
+    fast_done = subprocess.run(
+        [sys.executable, "-c", fast_code],
+        cwd=APP_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert fast_done.returncode == 0, fast_done.stderr
+    fast_payload = json.loads(fast_done.stdout.strip().splitlines()[-1])
+    assert "browser_check" in fast_payload["stages"]
+    assert fast_payload["playwright"] is True
+
+    self_check_code = r"""
+import json, os
+from pathlib import Path
+import desktop_entry
+
+seen = []
+orig_detect = desktop_entry.detect_capabilities
+def spy_detect(environ=None, *, verify_browser=False):
+    seen.append(verify_browser)
+    return {**orig_detect(environ, verify_browser=False), "playwright": False}
+desktop_entry.detect_capabilities = spy_detect
+report = desktop_entry.self_check(Path(os.environ["TEST_DATA_DIR"]))
+print(json.dumps({"ok": report["ok"], "seen": seen}))
+"""
+    env_sc = _clean_env()
+    env_sc["XIAOXI_PRODUCT_DETAIL_BROWSER_PATH"] = str(fake_chrome)
+    env_sc["TEST_DATA_DIR"] = str(tmp_path / "self-check-data")
+    sc_done = subprocess.run(
+        [sys.executable, "-c", self_check_code],
+        cwd=APP_ROOT,
+        env=env_sc,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert sc_done.returncode == 0, sc_done.stderr
+    sc_payload = json.loads(sc_done.stdout.strip().splitlines()[-1])
+    assert sc_payload == {"ok": True, "seen": [True]}
+
+
+def test_run_server_verifies_browser_in_background_and_updates_capability_on_failure(
+    tmp_path,
+):
+    code = r"""
+import io, json, os, threading, time
+from pathlib import Path
+import desktop_entry
+
+probe_started = threading.Event()
+allow_probe_finish = threading.Event()
+server_stop = threading.Event()
+probe_flags = []
+
+def fake_playwright_available(*, verify_launch=False):
+    probe_flags.append(verify_launch)
+    if not verify_launch:
+        return True
+    probe_started.set()
+    assert allow_probe_finish.wait(timeout=5)
+    return False
+
+desktop_entry.playwright_available = fake_playwright_available
+
+holder = {}
+orig_create = desktop_entry.create_desktop_application
+def capturing_create(config, *, shutdown_callback, verify_browser=False):
+    flask_app, contract = orig_create(config, shutdown_callback=shutdown_callback, verify_browser=verify_browser)
+    holder["app"] = flask_app
+    holder["contract"] = contract
+    return flask_app, contract
+desktop_entry.create_desktop_application = capturing_create
+
+class FakeServer:
+    port = 51234
+    def serve_forever(self):
+        assert server_stop.wait(timeout=5)
+    def shutdown(self):
+        server_stop.set()
+    def server_close(self):
+        return None
+
+desktop_entry._make_browser_server = lambda *a, **kw: FakeServer()
+
+stdout_buf = io.StringIO()
+config = desktop_entry.DesktopConfig(
+    host="127.0.0.1",
+    port=0,
+    data_dir=Path(os.environ["TEST_DATA_DIR"]),
+    bootstrap_token="bootstrap-" + ("g" * 48),
+    control_token="control-" + ("h" * 48),
+)
+t = threading.Thread(target=lambda: desktop_entry._run_server(config, stdout_buf), daemon=True)
+t.start()
+assert probe_started.wait(timeout=5)
+ready = json.loads(stdout_buf.getvalue().strip().splitlines()[-1])
+allow_probe_finish.set()
+deadline = time.monotonic() + 5
+while time.monotonic() < deadline:
+    with holder["contract"].lock:
+        if holder["contract"].capabilities["playwright"] is False:
+            break
+    time.sleep(0.01)
+health = holder["app"].test_client().get("/internal/health", environ_overrides={"REMOTE_ADDR": "127.0.0.1"})
+server_stop.set()
+t.join(timeout=5)
+print(json.dumps({
+    "ready_playwright": ready["capabilities"]["playwright"],
+    "health_status": health.status_code,
+    "health_playwright": health.get_json()["capabilities"]["playwright"],
+    "probe_flags": probe_flags,
+}))
+"""
+    env = _clean_env()
+    env["TEST_DATA_DIR"] = str(tmp_path / "run-server-data")
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=APP_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    result = json.loads(completed.stdout.strip().splitlines()[-1])
+    assert result == {
+        "ready_playwright": True,
+        "health_status": 200,
+        "health_playwright": False,
+        "probe_flags": [False, True],
+    }

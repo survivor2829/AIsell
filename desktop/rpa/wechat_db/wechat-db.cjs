@@ -382,7 +382,7 @@ function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(
         const field = (entry, tag) => new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "u").exec(entry)?.[1] ?? "";
         for (const row of db.rows("SnsTimeLine")) {
           const xml = String(row.content || "");
-          if (row.user_name === selfUsername || !xml.includes(own)) continue;
+          if (!xml.includes(own)) continue;
           for (const [, entry] of xml.matchAll(/<user_comment>([\s\S]*?)<\/user_comment>/gu)) {
             if (!entry.includes(own) || field(entry, "type") !== type || field(entry, "b_deleted") === "1") continue;
             if (Number(field(entry, "create_time")) < sinceSeconds) continue;

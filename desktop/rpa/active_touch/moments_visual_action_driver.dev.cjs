@@ -4567,7 +4567,7 @@ function Wait-VisualPostSendSurfaceSettled(
       $focusLostAfterVerified = 0
       $consecutiveFrames += 1
       if ($consecutiveFrames -ge 2) { return $lastState }
-    } elseif ($null -ne $verifiedFrameState -and [string]$lastState.reason -ceq "moments_window_not_foreground") {
+    } elseif ($null -ne $verifiedFrameState -and ([string]$lastState.reason -ceq "moments_window_not_foreground" -or [string]$lastState.reason -ceq "moments_window_obscured")) {
       $consecutiveFrames = 0
       $focusLostAfterVerified += 1
       if ($focusLostAfterVerified -ge 3) {
@@ -4582,7 +4582,7 @@ function Wait-VisualPostSendSurfaceSettled(
     }
     Start-Sleep -Milliseconds 120
   }
-  if ($null -ne $verifiedFrameState -and $null -ne $lastState -and [string]$lastState.reason -ceq "moments_window_not_foreground") {
+  if ($null -ne $verifiedFrameState -and $null -ne $lastState -and ([string]$lastState.reason -ceq "moments_window_not_foreground" -or [string]$lastState.reason -ceq "moments_window_obscured")) {
     if ($verifiedFrameState.diagnostics -isnot [hashtable]) { $verifiedFrameState.diagnostics = @{} }
     $verifiedFrameState.diagnostics.confirmedBeforeFocusLost = $true
     return $verifiedFrameState
