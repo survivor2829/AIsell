@@ -26,7 +26,7 @@ function makePassingFixture(outDir) {
 function copyTempDesktop(tmpRoot) {
   const tempDesktop = path.join(tmpRoot, "desktop");
   const filterNonSelfCheck = (src) => !src.endsWith(".self_check.cjs");
-  for (const dir of ["rpa", "src/shared"]) {
+  for (const dir of ["rpa", "src/main", "src/shared"]) {
     fs.cpSync(path.join(desktopDir, dir), path.join(tempDesktop, dir), { recursive: true, filter: filterNonSelfCheck });
   }
   for (const rel of [
@@ -35,11 +35,18 @@ function copyTempDesktop(tmpRoot) {
     "src/main/moments-campaign-ipc.cjs",
     "src/main/bootstrap.cjs",
     "src/main/cloud-release-config.json",
+    "src/main/social-page-probe.cjs",
+    "src/main/auto-reply-telemetry.cjs",
+    "src/main/geo-workbench.cjs",
+    "src/main/atomic-file.cjs",
     "scripts/wechat-failure-policy-review.cjs",
     "scripts/pre-beta-empirical-gate.cjs",
     "scripts/issues-verify.cjs",
     "scripts/issues-pull.cjs",
     "scripts/issues-replay.cjs",
+    "scripts/issues-show.cjs",
+    "scripts/issues-wechat-search-photo.cjs",
+    "scripts/issues-wechat-history.cjs",
     "src/shared/wechat-rule-catalog.json",
     "src/shared/wechat-failure-policy.cjs"
   ]) {
@@ -78,6 +85,9 @@ function main() {
     assert.ok(gatePass.checks.dpiMatrix.cases >= 120);
     assert.equal(gatePass.checks.launcherIntegrity.componentBaseVersion, "1.2.48");
     assert.equal(gatePass.checks.wechatFailurePolicy.unclassifiedCount, 0);
+    assert.equal(gatePass.checks.goldenReplays.ok, true);
+    assert.ok(gatePass.checks.goldenReplays.total >= 12);
+    assert.equal(gatePass.checks.goldenReplays.failed, 0);
     assert.equal(gatePass.checks.fieldReplays.total, 1);
     assert.equal(gatePass.checks.fieldReplays.failed, 0);
 
@@ -162,6 +172,16 @@ function main() {
       /dpiMatrix:/
     );
     fs.writeFileSync(navFile, origNav);
+
+    // 6b. Golden replay invariant tampering fails closed in isolated temp desktopDir
+    const telemetryFile = path.join(tempDesktop, "src/main/auto-reply-telemetry.cjs");
+    const origTelemetry = fs.readFileSync(telemetryFile, "utf8");
+    fs.writeFileSync(telemetryFile, origTelemetry.replace('"workflow_takeover",', ""));
+    assert.throws(
+      () => assertPreBetaEmpiricalGate({ desktopDir: tempDesktop, issuesOut, verifyIssues: passReplay, policyReview: () => [] }),
+      /goldenReplays:/
+    );
+    fs.writeFileSync(telemetryFile, origTelemetry);
 
     // 7. Shallow 1-commit git repo (fetch-depth: 1 without main/origin/main/HEAD^) passes when clean, fails when dirty with unclassified reason
     const shallowGit = (args) => {
