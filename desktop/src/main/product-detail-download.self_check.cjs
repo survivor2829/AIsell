@@ -246,6 +246,107 @@ assert.equal(session.listenerCount("will-download"), 0);
   failFolder = true;
   assert.equal(emit("DW100_主图.png").savePath, path.join(root, "Desktop", "DW100_主图.png"));
   assert.equal(exportSent.at(-1).location, undefined);
+
+  // Wave 3B P1 regressions: filename length cap (<= 80 chars preserving extension & _主图.zip),
+  // Windows reserved device names, and Desktop-fallback _主图.zip extraction + library ingest.
+  const longName = `${"超长商品标题Model2026".repeat(12)}_详情图.png`;
+  const sanitizedLong = sanitizeDownloadFilename(longName);
+  assert.ok(sanitizedLong.length <= 80 && sanitizedLong.endsWith(".png"), `long filename must be <= 80 chars: ${sanitizedLong.length}`);
+  const longZip = sanitizeDownloadFilename(`${"超长商品标题Model2026".repeat(12)}_主图.zip`);
+  assert.ok(longZip.length <= 80 && longZip.endsWith("_主图.zip"), `long main-image zip must preserve _主图.zip suffix: ${longZip}`);
+  for (const reserved of ["CON.png", "prn.jpg", "AUX.webp", "nul.zip", "COM1.png", "LPT9.backup.jpg"]) {
+    const safe = sanitizeDownloadFilename(reserved);
+    assert.ok(safe.startsWith("_"), `reserved filename ${reserved} must be guarded, got ${safe}`);
+    assert.ok(safe.length <= 80);
+  }
+  assert.equal(productFolderName("CON_主图.png"), "_CON");
+  assert.equal(productFolderName("aux.jpg"), "_aux");
+  assert.equal(productFolderName("LPT9_详情图.png"), "_LPT9");
+
+  // Desktop-fallback (location === "") _主图.zip still extracts and triggers onCompletedImages safely.
+  const fallbackIngested = [];
+  const fallbackDesktop = path.join(root, "FallbackDesktop");
+  fs.mkdirSync(fallbackDesktop, { recursive: true });
+  const fallbackSession = new EventEmitter();
+  const fallbackSent = [];
+  const fallbackWindow = { isDestroyed: () => false, webContents: { send: (_channel, payload) => fallbackSent.push(payload) } };
+  const fallbackReg = registerProductDetailDownloads({
+    session: fallbackSession,
+    getMainWindow: () => fallbackWindow,
+    getProductDetailOrigin: () => "http://localhost:43123",
+    getDesktopPath: () => fallbackDesktop,
+    getExportRoot: () => exportRoot,
+    mkdirSync: () => { throw new Error("denied"); },
+    onCompletedImages: async (payload) => { fallbackIngested.push(payload); }
+  });
+  const fbZip = new JSZip();
+  fbZip.file("fb_main_1.png", Buffer.from("fb1"));
+  fbZip.file("fb_main_2.jpg", Buffer.from("fb2"));
+  const fbZipItem = createItem({ url: "blob:http://localhost:43123/fb", filename: "DW200_主图.zip" });
+  fallbackSession.emit("will-download", createDownloadEvent(), fbZipItem, fallbackWindow.webContents);
+  assert.equal(fbZipItem.savePath, path.join(fallbackDesktop, "DW200_主图.zip"));
+  fs.writeFileSync(fbZipItem.savePath, await fbZip.generateAsync({ type: "nodebuffer" }));
+  fbZipItem.emit("done", {}, "completed");
+  for (let wait = 0; wait < 50 && fallbackIngested.length === 0; wait++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(fallbackIngested.length, 1, "desktop-fallback _主图.zip must still ingest extracted images");
+  assert.equal(fallbackIngested[0].productTitle, "DW200");
+  assert.equal(fallbackIngested[0].filePaths.length, 2);
+  assert.equal(fallbackSent.at(-1).extracted, 2);
+  assert.equal(fs.existsSync(fbZipItem.savePath), false, "extracted desktop-fallback zip should be removed");
+  fallbackReg.dispose();
+
+  // Wave 3B P1 regression: sidecar Windows process-tree shutdown fallback + retry after STOP_TIMEOUT.
+  const { createProductDetailSidecar } = require("./product-detail-sidecar.cjs");
+  const sidecarRuntime = path.join(root, "fake-sidecar.exe");
+  const sidecarData = path.join(root, "sidecar-data");
+  fs.writeFileSync(sidecarRuntime, "");
+  {
+    const killedPids = [];
+    let allowTreeKillToClose = false;
+    let fakeChild;
+    const controller = createProductDetailSidecar({
+      runtimePath: sidecarRuntime,
+      dataDir: sidecarData,
+      platform: "win32",
+      startupTimeoutMs: 100,
+      stopTimeoutMs: 15,
+      spawnProcess: () => {
+        const child = new EventEmitter();
+        child.pid = 42424;
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.killedSignals = [];
+        child.kill = (signal) => { child.killedSignals.push(signal); return true; };
+        fakeChild = child;
+        return child;
+      },
+      requestShutdown: async () => { throw new Error("http shutdown unavailable"); },
+      killProcessTree: async (pid) => {
+        killedPids.push(pid);
+        if (allowTreeKillToClose) {
+          setImmediate(() => fakeChild.emit("close", 1, null));
+          return true;
+        }
+        return false;
+      }
+    });
+    const started = controller.start();
+    for (let wait = 0; wait < 50 && !fakeChild; wait++) await new Promise((r) => setTimeout(r, 5));
+    fakeChild.stdout.emit("data", Buffer.from(JSON.stringify({ event: "ready", host: "127.0.0.1", port: 43129, version: "1.0.0" }) + "\n", "utf8"));
+    await started;
+    const firstStop = await controller.stop();
+    assert.equal(firstStop.code, "PRODUCT_DETAIL_STOP_TIMEOUT");
+    assert.deepEqual(fakeChild.killedSignals, ["SIGTERM"]);
+    assert.deepEqual(killedPids, [42424]);
+    // Second stop must retry SIGTERM + taskkill instead of getting stuck on killRequested=true.
+    allowTreeKillToClose = true;
+    const secondStop = await controller.stop();
+    assert.equal(secondStop.state, "stopped");
+    assert.deepEqual(fakeChild.killedSignals, ["SIGTERM", "SIGTERM"]);
+    assert.deepEqual(killedPids, [42424, 42424]);
+    await controller.dispose();
+  }
+
   exportRegistration.dispose();
   fs.rmSync(root, { recursive: true, force: true });
   console.log("product-detail download self-check passed");

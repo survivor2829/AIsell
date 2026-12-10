@@ -15,12 +15,25 @@ function normalizeCollectionName(productTitle) {
   return cleaned && !/^\.+$/.test(cleaned) ? cleaned : "产品详情图";
 }
 
+let ingestQueue = Promise.resolve();
+
 /**
  * Import exported product-detail images into the content-engine library and
  * upsert a collection named by the product title so they are immediately
  * organized for video/material reuse. Never throws.
+ *
+ * Calls are serialized through an in-process promise queue so rapid concurrent
+ * downloads for the same product never overlap listAssetCollections() ->
+ * saveAssetCollection(), preventing duplicate collections or lost asset_ids.
  */
-async function ingestProductDetailImagesToLibrary({
+function ingestProductDetailImagesToLibrary(options = {}) {
+  const runTask = () => runIngestProductDetailImagesToLibrary(options);
+  const queued = ingestQueue.then(runTask, runTask);
+  ingestQueue = queued.then(() => {}, () => {});
+  return queued;
+}
+
+async function runIngestProductDetailImagesToLibrary({
   controller,
   productTitle,
   filePaths,

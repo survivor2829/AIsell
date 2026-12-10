@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { normalizeAndAssemble, assemblePreparedVideo, extractAudio, buildCaptions, buildPlannedCaptions, renderCaptioned, videoEncoderArgs } = require('./product-video-media.cjs');
+const { normalizeAndAssemble, assemblePreparedVideo, extractAudio, buildCaptions, buildPlannedCaptions, renderCaptioned, videoEncoderArgs, encodeWithH264Fallback, LINE_WIDTH } = require('./product-video-media.cjs');
 
 async function main() {
   assert.throws(() => buildCaptions({ utterances: [{ text: '计划台词不是字幕' }] }), { code: 'product_video_caption_timing_missing' });
@@ -29,6 +29,79 @@ async function main() {
   const escaped = buildCaptions({ utterances: [{ text: '{\\pos(1,2)}字', start_time: 0, end_time: 1000 }] });
   assert(!escaped.ass.includes('{\\pos'));
   assert(!escaped.ass.includes('BorderStyle=3'));
+
+  // Wave 3B P1 regression: long alphanumeric/model tokens (>20 chars) must split cleanly instead of throwing product_video_caption_too_long.
+  const longModelText = '这台 CleanMasterProMax2026Ultra 清洁力拉满！';
+  const longModelCaptions = buildCaptions({ utterances: [{ text: longModelText, start_time: 0, end_time: 4000 }] });
+  assert.ok(longModelCaptions.cues.length >= 2);
+  const visualWidth = (s) => Array.from(s).reduce((sum, ch) => sum + (ch.codePointAt(0) <= 0x7f ? 0.5 : 1), 0);
+  assert.ok(longModelCaptions.cues.every((cue) => cue.lines.length === 1 && visualWidth(cue.lines[0]) <= LINE_WIDTH), 'every split cue must fit within LINE_WIDTH');
+  assert.equal(longModelCaptions.cues.map((cue) => cue.text).join('').replace(/\s+/gu, ''), longModelText.replace(/\s+/gu, ''));
+  const pureLongToken = buildCaptions({
+    utterances: [{
+      text: 'CleanMasterProMax2026Ultra',
+      start_time: 0,
+      end_time: 2000,
+      words: [{ text: 'CleanMasterProMax2026Ultra', start_time: 0, end_time: 2000 }]
+    }]
+  });
+  assert.ok(pureLongToken.cues.length === 2 && pureLongToken.cues.every((cue) => visualWidth(cue.text) <= LINE_WIDTH));
+  assert.equal(pureLongToken.cues.map((cue) => cue.text).join(''), 'CleanMasterProMax2026Ultra');
+
+  // Wave 3B P1 regression: encodeWithH264Fallback falls back when h264_mf fails at runtime.
+  const triedEncoders = [];
+  const fallbackResult = await encodeWithH264Fallback('fake-ffmpeg', async (args, name) => {
+    triedEncoders.push(name);
+    if (name === 'h264_mf') throw Object.assign(new Error('mf init failed'), { code: 'product_video_media_failed' });
+    return args;
+  }, { list: async () => ' V..... h264_mf\n V..... libopenh264\n' });
+  assert.deepEqual(triedEncoders, ['h264_mf', 'libopenh264']);
+  assert.ok(fallbackResult.includes('libopenh264'));
+
+  // Wave 3B P1 regression: content-engine-sidecar 768KB-1MB WAV upload dead zone (base64 ~1.27MB <= 2MB limit).
+  {
+    const { EventEmitter } = require('node:events');
+    const { createContentEngineSidecar } = require('./content-engine-sidecar.cjs');
+    const audioDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xiaoxi-audio-limit-'));
+    try {
+      const fakeExe = path.join(audioDir, 'worker.exe');
+      const wavFile = path.join(audioDir, 'sample-900kb.wav');
+      await fs.writeFile(fakeExe, '');
+      await fs.writeFile(wavFile, Buffer.alloc(900 * 1024, 0x55));
+      const fakeChild = new EventEmitter();
+      fakeChild.stdout = new EventEmitter();
+      fakeChild.stderr = new EventEmitter();
+      fakeChild.stdin = new EventEmitter();
+      fakeChild.stdin.write = (line, _enc, cb) => {
+        cb?.();
+        const req = JSON.parse(line);
+        if (req.method === 'digital_human_upload_audio') {
+          setImmediate(() => fakeChild.stdout.emit('data', Buffer.from(`${JSON.stringify({ id: req.id, ok: true, result: { url: 'https://example.invalid/a.wav' } })}\n`, 'utf8')));
+        } else if (req.method === 'shutdown') {
+          setImmediate(() => {
+            fakeChild.stdout.emit('data', Buffer.from(`${JSON.stringify({ id: req.id, ok: true, result: {} })}\n`, 'utf8'));
+            fakeChild.emit('close', 0, null);
+          });
+        }
+        return true;
+      };
+      fakeChild.kill = () => { setImmediate(() => fakeChild.emit('close', 0, null)); return true; };
+      const sidecar = createContentEngineSidecar({
+        runtimePath: fakeExe,
+        dataDir: path.join(audioDir, 'data'),
+        spawnProcess: () => {
+          setImmediate(() => fakeChild.stdout.emit('data', Buffer.from(`${JSON.stringify({ type: 'ready', service: 'content-engine', version: '0.1.0', protocol_version: 1, capabilities: {} })}\n`, 'utf8')));
+          return fakeChild;
+        }
+      });
+      await sidecar.start();
+      const uploaded = await sidecar.uploadDigitalHumanAudio({ source: wavFile, sha256: 'a'.repeat(64) });
+      assert.equal(uploaded.url, 'https://example.invalid/a.wav');
+      await sidecar.dispose();
+    } finally {
+      await fs.rm(audioDir, { recursive: true, force: true });
+    }
+  }
 
   const ffmpegPath = process.env.XIAOXI_FFMPEG_PATH || 'ffmpeg';
   try { execFileSync(ffmpegPath, ['-version'], { windowsHide: true, stdio: 'ignore' }); }

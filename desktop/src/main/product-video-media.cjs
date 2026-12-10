@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { h264Encoders, withH264Encoder } = require('./h264-encoder.cjs');
 
 function mediaError(code, message, details = {}) { return Object.assign(new Error(message), { code, ...details }); }
 async function run(binary, args, cwd) {
@@ -27,11 +28,17 @@ async function probe(source, ffmpegPath) {
   return { video, audio, seconds: Number(video?.duration || data.format?.duration) };
 }
 async function videoEncoderArgs(ffmpegPath = 'ffmpeg') {
-  const encoders = await run(ffmpegPath, ['-hide_banner', '-encoders']);
-  // The distributed LGPL runtime uses Media Foundation, matching the content engine.
-  if (/\bh264_mf\b/u.test(encoders)) return ['-c:v', 'h264_mf', '-rate_control', 'quality', '-quality', '80', '-scenario', 'archive'];
-  if (/\blibx264\b/u.test(encoders)) return ['-c:v', 'libx264', '-preset', 'medium', '-crf', '18'];
+  const encoders = await h264Encoders(ffmpegPath, { profile: 'final' });
+  if (encoders.length) return encoders[0].args;
   throw mediaError('product_video_encoder_unavailable', '本地视频编码组件未就绪，请检查运行组件；已有素材已保留。');
+}
+async function encodeWithH264Fallback(ffmpegPath, attempt, options = {}) {
+  try {
+    return await withH264Encoder(ffmpegPath, attempt, { profile: 'final', ...options });
+  } catch (error) {
+    if (error?.code) throw error;
+    throw mediaError('product_video_encoder_unavailable', '本地视频编码组件未就绪，请检查运行组件；已有素材已保留。');
+  }
 }
 async function temporaryWork(destination, work) {
   const parent = path.dirname(path.resolve(destination));
@@ -59,8 +66,8 @@ async function normalizeAndAssemble({ shots, destination, ffmpegPath = 'ffmpeg' 
   }
   shots.forEach((shot) => separateOutput(shot.path, destination));
   const seconds = shots.reduce((sum, shot) => sum + shot.seconds, 0);
-  const encoder = await videoEncoderArgs(ffmpegPath);
   return temporaryWork(destination, async (directory) => {
+    let chosenEncoder = null;
     for (const [index, shot] of shots.entries()) {
       const info = await probe(shot.path, ffmpegPath);
       if (!info.video || !info.audio) throw mediaError('product_video_native_audio_missing', `第 ${index + 1} 段缺少画面或模型原生声音，请单独重做该镜头。`, { shotIndex: index });
@@ -68,12 +75,17 @@ async function normalizeAndAssemble({ shots, destination, ffmpegPath = 'ffmpeg' 
         throw mediaError('product_video_shot_too_short', `第 ${index + 1} 段原片不足 ${shot.seconds} 秒，不能以静帧补足。`, { shotIndex: index });
       }
       const output = path.join(directory, `shot-${index}.mp4`);
-      await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-i', path.resolve(shot.path),
-        '-map', '0:v:0', '-map', '0:a:0', '-t', String(shot.seconds),
-        '-vf', `setpts=PTS-STARTPTS,fps=24,scale=480:852:force_original_aspect_ratio=decrease:flags=lanczos,pad=480:852:(ow-iw)/2:(oh-ih)/2,setsar=1`,
-        '-af', `asetpts=PTS-STARTPTS,aresample=48000,apad,atrim=duration=${shot.seconds},afade=t=in:st=0:d=0.025,afade=t=out:st=${Math.max(0, shot.seconds - 0.025)}:d=0.025`,
-        ...encoder, '-pix_fmt', 'yuv420p',
-        '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-movflags', '+faststart', output]);
+      const encodeShot = async (encoder) => {
+        await fs.rm(output, { force: true });
+        await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-i', path.resolve(shot.path),
+          '-map', '0:v:0', '-map', '0:a:0', '-t', String(shot.seconds),
+          '-vf', `setpts=PTS-STARTPTS,fps=24,scale=480:852:force_original_aspect_ratio=decrease:flags=lanczos,pad=480:852:(ow-iw)/2:(oh-ih)/2,setsar=1`,
+          '-af', `asetpts=PTS-STARTPTS,aresample=48000,apad,atrim=duration=${shot.seconds},afade=t=in:st=0:d=0.025,afade=t=out:st=${Math.max(0, shot.seconds - 0.025)}:d=0.025`,
+          ...encoder, '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-movflags', '+faststart', output]);
+      };
+      if (chosenEncoder) await encodeShot(chosenEncoder);
+      else await encodeWithH264Fallback(ffmpegPath, async (encoder) => { await encodeShot(encoder); chosenEncoder = encoder; });
     }
     // Relative generated names avoid ffconcat quoting of user-selected filenames.
     await fs.writeFile(path.join(directory, 'clips.txt'), shots.map((_, i) => `file 'shot-${i}.mp4'`).join('\n') + '\n', 'utf8');
@@ -128,21 +140,42 @@ function spokenCharacters(text) {
   }
   return result;
 }
+function splitOversizedToken(token) {
+  if (width(token.trim()) <= LINE_WIDTH) return [token];
+  const chars = Array.from(token);
+  const totalWidth = width(token.trim());
+  const partsCount = Math.ceil(totalWidth / LINE_WIDTH);
+  const targetWidth = totalWidth / partsCount;
+  const pieces = [];
+  let current = '';
+  for (const char of chars) {
+    const next = current + char;
+    if (current && (width(next.trim()) > LINE_WIDTH || (pieces.length < partsCount - 1 && width(current.trim()) >= targetWidth))) {
+      pieces.push(current);
+      current = char;
+    } else {
+      current = next;
+    }
+  }
+  if (current) pieces.push(current);
+  return pieces;
+}
 // Fewest one-line pieces of about equal length, cut after punctuation where possible; each piece gets
 // the utterance's own time in proportion to its spoken characters. Used when word timings are missing
 // or do not match the text, so one-line subtitles never fail where two lines used to fit.
 function proportionalParts(text, span) {
-  const tokens = [];
+  const rawTokens = [];
   for (const char of text) {
-    const last = tokens.at(-1) || '';
-    // Punctuation stays with what it closes; a model name or number is never cut in the middle.
-    if (last && (/[\p{P}\s]/u.test(char) || (/[A-Za-z0-9.%]/u.test(char) && /[A-Za-z0-9.%]$/u.test(last)))) tokens[tokens.length - 1] += char; else tokens.push(char);
+    const last = rawTokens.at(-1) || '';
+    // Punctuation stays with what it closes; a model name or number stays intact unless it exceeds one line.
+    if (last && (/[\p{P}\s]/u.test(char) || (/[A-Za-z0-9.%]/u.test(char) && /[A-Za-z0-9.%]$/u.test(last)))) rawTokens[rawTokens.length - 1] += char; else rawTokens.push(char);
   }
+  const tokens = rawTokens.flatMap(splitOversizedToken);
   const best = [{ pages: 0, largest: 0, sizes: [] }];
   for (let j = 1; j <= tokens.length; j += 1) {
-    let choice = null, used = 0;
+    let choice = null;
     for (let i = j - 1; i >= 0; i -= 1) {
-      used += width(tokens[i].trim());
+      const used = width(tokens.slice(i, j).join('').trim());
       if (j - i > 1 && used > LINE_WIDTH) break;
       // A cut right after punctuation reads better: count it as slightly shorter.
       const prior = best[i], score = Math.max(prior.largest, used - (/[\p{P}]\s*$/u.test(tokens[j - 1]) ? 0.5 : 0));
@@ -260,14 +293,16 @@ async function renderCaptioned({ source, destination, captions, ffmpegPath = 'ff
   separateOutput(source, destination);
   const ass = typeof captions === 'string' ? captions : captions?.ass;
   if (!ass || !ass.includes('[Events]')) throw mediaError('product_video_caption_missing', '缺少已经核对时间的字幕文件。');
-  const encoder = await videoEncoderArgs(ffmpegPath);
   return temporaryWork(destination, async (directory) => {
     await fs.writeFile(path.join(directory, 'captions.ass'), ass, 'utf8');
     const output = path.join(directory, 'captioned.mp4');
     // A relative, fixed filter filename avoids drive-colon and quote escaping in FFmpeg filters.
-    await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-i', path.resolve(source), '-map', '0:v:0', '-map', '0:a:0',
-      '-vf', 'scale=1080:1920:flags=lanczos,setsar=1,ass=captions.ass', ...encoder,
-      '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', output], directory);
+    await encodeWithH264Fallback(ffmpegPath, async (encoder) => {
+      await fs.rm(output, { force: true });
+      await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-i', path.resolve(source), '-map', '0:v:0', '-map', '0:a:0',
+        '-vf', 'scale=1080:1920:flags=lanczos,setsar=1,ass=captions.ass', ...encoder,
+        '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', output], directory);
+    });
     const info = await probe(output, ffmpegPath);
     if (info.video?.width !== 1080 || info.video?.height !== 1920 || !info.audio) throw mediaError('product_video_render_invalid', '字幕成片的尺寸或原声音轨检查未通过。');
     await fs.rename(output, path.resolve(destination));
@@ -290,17 +325,23 @@ async function assemblePreparedVideo({ task, shots, audioPath, destination, ffmp
     throw mediaError('product_video_audio_incomplete', '完整音轨不足成片时长，请先完成声音准备。');
   }
   [...shots.map(s => s.path), audioPath].forEach(source => separateOutput(source, destination));
-  const encoder = await videoEncoderArgs(ffmpegPath);
   return temporaryWork(destination, async directory => {
+    let chosenEncoder = null;
     for (const [index, shot] of shots.entries()) {
       const info = await probe(shot.path, ffmpegPath);
       if (!info.video || !Number.isFinite(info.seconds) || info.seconds + 1 / 30 < shot.seconds) {
         throw mediaError('product_video_shot_too_short', `第 ${index + 1} 段原片不足 ${shot.seconds} 秒，不能以静帧补足。`, { shotIndex: index });
       }
-      await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-i', path.resolve(shot.path),
-        '-map', '0:v:0', '-an', '-t', String(shot.seconds),
-        '-vf', `setpts=PTS-STARTPTS,fps=30,scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
-        ...encoder, '-pix_fmt', 'yuv420p', path.join(directory, `shot-${index}.mp4`)]);
+      const output = path.join(directory, `shot-${index}.mp4`);
+      const encodeShot = async (encoder) => {
+        await fs.rm(output, { force: true });
+        await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-i', path.resolve(shot.path),
+          '-map', '0:v:0', '-an', '-t', String(shot.seconds),
+          '-vf', `setpts=PTS-STARTPTS,fps=30,scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`,
+          ...encoder, '-pix_fmt', 'yuv420p', output]);
+      };
+      if (chosenEncoder) await encodeShot(chosenEncoder);
+      else await encodeWithH264Fallback(ffmpegPath, async (encoder) => { await encodeShot(encoder); chosenEncoder = encoder; });
     }
     await fs.writeFile(path.join(directory, 'clips.txt'), shots.map((_, i) => `file 'shot-${i}.mp4'`).join('\n') + '\n', 'utf8');
     const output = path.join(directory, 'assembled.mp4');
@@ -352,4 +393,4 @@ async function composeStoryboard({ frames, destination, ffmpegPath = 'ffmpeg' })
     return destination;
   });
 }
-module.exports = { referenceJpeg, shotContactSheet, composeStoryboard, normalizeAndAssemble, assemblePreparedVideo, extractAudio, buildCaptions, buildPlannedCaptions, renderCaptioned, run, probe, videoEncoderArgs, LINE_WIDTH };
+module.exports = { referenceJpeg, shotContactSheet, composeStoryboard, normalizeAndAssemble, assemblePreparedVideo, extractAudio, buildCaptions, buildPlannedCaptions, renderCaptioned, run, probe, videoEncoderArgs, encodeWithH264Fallback, LINE_WIDTH };

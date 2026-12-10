@@ -130,8 +130,38 @@ function defaultShutdownRequest({ url, controlToken, timeoutMs }) {
   });
 }
 
+function defaultKillProcessTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    try {
+      const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        windowsHide: true,
+        shell: false,
+        stdio: "ignore"
+      });
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => {
+        try { killer.kill(); } catch {}
+        finish(false);
+      }, 5_000);
+      timer.unref?.();
+      killer.once("error", () => finish(false));
+      killer.once("close", (code) => finish(code === 0));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
 function createProductDetailSidecar(options = {}) {
   const environment = options.env || process.env;
+  const platform = options.platform || process.platform;
   const runtimePath = String(
     options.runtimePath
       ?? environment.XIAOXI_PRODUCT_DETAIL_SIDECAR
@@ -141,6 +171,7 @@ function createProductDetailSidecar(options = {}) {
   const existsSync = options.existsSync || fs.existsSync;
   const mkdirSync = options.mkdirSync || fs.mkdirSync;
   const spawnProcess = options.spawnProcess || spawn;
+  const killProcessTree = options.killProcessTree || defaultKillProcessTree;
   const randomBytes = options.randomBytes || crypto.randomBytes;
   const requestShutdown = options.requestShutdown || defaultShutdownRequest;
   const logger = options.logger || diagnostics();
@@ -274,6 +305,20 @@ function createProductDetailSidecar(options = {}) {
     }
   }
 
+  function scheduleTreeKillFallback(run) {
+    if (!run || run.closed || platform !== "win32") return;
+    const pid = run.child?.pid;
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    clearTimeout(run.treeKillTimer);
+    run.treeKillTimer = setTimeout(() => {
+      run.treeKillTimer = null;
+      if (!run.closed) {
+        void Promise.resolve(killProcessTree(pid)).catch(() => {});
+      }
+    }, Math.min(stopTimeoutMs, 1_000));
+    run.treeKillTimer.unref?.();
+  }
+
   async function beginStart() {
     if (disposed) return Promise.resolve(setTerminalState("stopped"));
     if (!runtimeIsAvailable()) {
@@ -397,6 +442,7 @@ function createProductDetailSidecar(options = {}) {
         ready: false,
         settled: false,
         startupTimer: null,
+        treeKillTimer: null,
         stderrBytes: 0,
         stderrTail: "",
         stderrLine: "",
@@ -419,6 +465,7 @@ function createProductDetailSidecar(options = {}) {
         const result = setTerminalState("failed", code);
         record("failed", run);
         killRun(run);
+        scheduleTreeKillFallback(run);
         settleStart(result);
       }
 
@@ -497,6 +544,8 @@ function createProductDetailSidecar(options = {}) {
           exitCode: Number.isInteger(exitCode) ? exitCode : null,
           signal: typeof signal === "string" && /^[A-Z0-9]{1,16}$/.test(signal) ? signal : "" };
         clearTimeout(run.startupTimer);
+        clearTimeout(run.treeKillTimer);
+        run.treeKillTimer = null;
         settleCloseWaiters(run);
         if (currentRun !== run) {
           settleStart(status());
@@ -590,7 +639,20 @@ function createProductDetailSidecar(options = {}) {
       closed = await waitForClose(run, stopTimeoutMs);
     }
 
+    if (!closed && !run.closed && platform === "win32" && Number.isInteger(run.child?.pid) && run.child.pid > 0) {
+      clearTimeout(run.treeKillTimer);
+      run.treeKillTimer = null;
+      try {
+        await killProcessTree(run.child.pid);
+      } catch {
+        // Handled by the bounded stop timeout below.
+      }
+      closed = await waitForClose(run, stopTimeoutMs);
+    }
+
     if (!closed) {
+      // Allow subsequent stop/restart retries to re-attempt termination instead of sticking permanently.
+      run.killRequested = false;
       const result = setTerminalState("failed", "PRODUCT_DETAIL_STOP_TIMEOUT");
       record("failed", run);
       if (typeof run.settleStart === "function") run.settleStart(result);

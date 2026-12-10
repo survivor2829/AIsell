@@ -111,6 +111,64 @@ async function testIngestFlow(tmpDir) {
   assert.equal(errRes.error, "boom");
 }
 
+async function testConcurrentIngestSerialized(tmpDir) {
+  const files = [1, 2, 3].map((i) => {
+    const p = path.join(tmpDir, `concurrent_${i}.png`);
+    fs.writeFileSync(p, Buffer.from(`img-${i}`));
+    return p;
+  });
+
+  const collections = [];
+  let inFlightListOrSave = 0;
+  let maxOverlap = 0;
+  let seq = 0;
+  const controller = {
+    status: () => ({ state: "ready" }),
+    importFiles: async (paths) => ({
+      items: paths.map((p) => {
+        seq += 1;
+        return { asset_id: `race_asset_${seq}_${path.basename(p)}` };
+      }),
+    }),
+    listAssetCollections: async () => {
+      inFlightListOrSave += 1;
+      maxOverlap = Math.max(maxOverlap, inFlightListOrSave);
+      await new Promise((r) => setTimeout(r, 25));
+      inFlightListOrSave -= 1;
+      return { collections: collections.map((c) => ({ ...c, asset_ids: [...c.asset_ids] })) };
+    },
+    saveAssetCollection: async (payload) => {
+      inFlightListOrSave += 1;
+      maxOverlap = Math.max(maxOverlap, inFlightListOrSave);
+      await new Promise((r) => setTimeout(r, 25));
+      const existingIdx = payload.collection_id
+        ? collections.findIndex((c) => c.collection_id === payload.collection_id)
+        : -1;
+      const saved = {
+        collection_id: payload.collection_id || `col_${collections.length + 1}`,
+        name: payload.name,
+        description: payload.description,
+        asset_ids: [...payload.asset_ids],
+      };
+      if (existingIdx >= 0) collections[existingIdx] = saved;
+      else collections.push(saved);
+      inFlightListOrSave -= 1;
+      return saved;
+    },
+  };
+
+  const results = await Promise.all(files.map((file) => ingestProductDetailImagesToLibrary({
+    controller,
+    productTitle: "并发测试洗地机",
+    filePaths: [file],
+  })));
+
+  assert.ok(results.every((r) => r.ok === true), "all concurrent ingests must succeed");
+  assert.equal(maxOverlap, 1, "listAssetCollections/saveAssetCollection must never overlap");
+  assert.equal(collections.length, 1, "concurrent ingests for same product must not create duplicate collections");
+  assert.equal(collections[0].asset_ids.length, 3, "concurrent ingests must preserve all asset_ids without lost updates");
+}
+
 function createFakeDownload({ origin, filename, bytes }) {
   const item = new EventEmitter();
   let savePath = "";
@@ -219,6 +277,7 @@ async function main() {
   try {
     await testNormalizeCollectionName();
     await testIngestFlow(tmpDir);
+    await testConcurrentIngestSerialized(tmpDir);
     await testDownloadHookFiresForImageAndZip(tmpDir);
     testRendererAndMainWiring();
     console.log("wave3-materials-library.self_check.cjs passed");

@@ -7,7 +7,8 @@ const { saveStderrTail, programIntegrityNote } = require("./sidecar-stderr-log.c
 const { prepareRuntimeLaunch } = require("./runtime-link.cjs");
 
 const MAX_READY_LINE_BYTES = 64 * 1024;
-const MAX_REQUEST_LINE_BYTES = 1024 * 1024;
+// Match Python protocol.py MAX_REQUEST_BYTES (2 MiB) so 768KB-1MB WAV uploads (base64 ~1.05MB-1.37MB) succeed.
+const MAX_REQUEST_LINE_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_LINE_BYTES = 8 * 1024 * 1024;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const STDERR_TAIL_CHARS = 16 * 1024;

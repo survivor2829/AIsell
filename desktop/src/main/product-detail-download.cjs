@@ -11,6 +11,8 @@ const IMAGE_EXTENSIONS = new Set([".jpeg", ".jpg", ".png", ".webp"]);
 const EXPORT_ROOT_NAME = "小玺产品详情图";
 const MAX_ZIP_ENTRIES = 200;
 const MAX_ZIP_ENTRY_BYTES = 80 * 1024 * 1024;
+const MAX_DOWNLOAD_FILENAME_LENGTH = 80;
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu;
 
 // The product folder of a download: the part of the file name before the first "_" (the detail
 // page writes "<product>_<part>"), else the whole name; never empty, never a path.
@@ -18,21 +20,41 @@ function productFolderName(filename) {
   const stem = path.basename(String(filename || ""), path.extname(String(filename || "")));
   const head = stem.includes("_") ? stem.slice(0, stem.indexOf("_")) : stem;
   const cleaned = head.replace(/[<>:"/\\|?*\u0000-\u001f]/g, " ").replace(/\s+/g, " ").replace(/[. ]+$/g, "").trim().slice(0, 60).trim();
-  return cleaned && !/^\.+$/.test(cleaned) ? cleaned : "未命名产品";
+  if (!cleaned || /^\.+$/.test(cleaned)) return "未命名产品";
+  if (WINDOWS_RESERVED_NAME.test(cleaned)) return `_${cleaned}`;
+  return cleaned;
 }
 
 function sanitizeDownloadFilename(rawFilename) {
   const original = String(rawFilename || "").trim();
   if (!original) return "";
 
-  const extension = path.extname(original).toLowerCase();
+  const rawExtension = path.extname(original);
+  const extension = rawExtension.toLowerCase();
   if (!ALLOWED_EXTENSIONS.has(extension)) return "";
 
-  const basename = path.basename(original)
+  const rawStem = path.basename(original, rawExtension)
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
     .replace(/[. ]+$/g, "")
     .trim();
-  return basename && basename !== extension ? basename : "";
+  if (!rawStem || /^\.+$/.test(rawStem)) return "";
+
+  const guardedStem = WINDOWS_RESERVED_NAME.test(rawStem) ? `_${rawStem}` : rawStem;
+  const maxStemLen = Math.max(1, MAX_DOWNLOAD_FILENAME_LENGTH - extension.length);
+  let cappedStem = guardedStem;
+  if (cappedStem.length > maxStemLen) {
+    const mainZipSuffix = extension === ".zip" && cappedStem.endsWith("_主图") ? "_主图" : "";
+    if (mainZipSuffix && maxStemLen > mainZipSuffix.length) {
+      cappedStem = cappedStem.slice(0, maxStemLen - mainZipSuffix.length).replace(/[. _]+$/g, "") + mainZipSuffix;
+    } else {
+      cappedStem = cappedStem.slice(0, maxStemLen).replace(/[. ]+$/g, "").trim();
+    }
+  }
+  if (!cappedStem || /^\.+$/.test(cappedStem)) return "";
+  if (WINDOWS_RESERVED_NAME.test(cappedStem)) {
+    cappedStem = `_${cappedStem}`.slice(0, maxStemLen).replace(/[. ]+$/g, "").trim();
+  }
+  return `${cappedStem}${extension}`;
 }
 
 function isAllowedProductDetailUrl(rawUrl, expectedOrigin) {
@@ -193,6 +215,7 @@ function registerProductDetailDownloads({
   const savedFolders = new Map();
   let lastSavedFolder = "";
   const autoOpenedAt = new Map();
+  let ingestChain = Promise.resolve();
 
   const notify = (payload) => {
     const window = getMainWindow();
@@ -265,8 +288,9 @@ function registerProductDetailDownloads({
       if (state === "completed") {
         let extracted = [];
         // Only the detail page's own main-image zip ("<product>_主图.zip") is unpacked; a batch zip
-        // keeps its per-product folders inside it.
-        if (location && /_主图(?: \(\d+\))?\.zip$/u.test(target.candidateName)) {
+        // keeps its per-product folders inside it. Unpack even on Desktop fallback (location === "")
+        // so images are still extracted and ingested into the material library.
+        if (/_主图(?: \(\d+\))?\.zip$/u.test(target.candidateName)) {
           try { extracted = await extractZip(target.candidate, directory, { existsSync, reservedPaths }); }
           catch { record("unzip_failed", { code: "PRODUCT_DETAIL_UNZIP_FAILED" }, { level: "warn", code: "PRODUCT_DETAIL_UNZIP_FAILED" }); }
         }
@@ -276,9 +300,10 @@ function registerProductDetailDownloads({
           ? extracted.map((name) => path.join(directory, name))
           : (IMAGE_EXTENSIONS.has(path.extname(target.candidate).toLowerCase()) ? [target.candidate] : []);
         if (savedImagePaths.length && typeof onCompletedImages === "function") {
-          try {
-            void Promise.resolve(onCompletedImages({ productTitle: folder, directory, filePaths: savedImagePaths })).catch(() => {});
-          } catch { /* Non-blocking library ingest hook. */ }
+          const payload = { productTitle: folder, directory, filePaths: savedImagePaths };
+          ingestChain = ingestChain
+            .then(() => onCompletedImages(payload))
+            .catch(() => { /* Non-blocking library ingest hook. */ });
         }
         notify({ state: "completed", filename: target.candidateName, ...where, ...(extracted.length ? { extracted: extracted.length } : {}) });
         record("completed", { ...diagnosticPayload, ...(extracted.length ? { extracted: extracted.length } : {}) });
