@@ -2,9 +2,9 @@
    左上大标题和唯一的主按钮；深色格放示例成片；右边「今天」「这 7 天」；下面 6 位 AI 员工，大数字是她们自己的成绩。
    动只在有意义时动一次：数字进场跳到位、指到谁谁打招呼、打开时一位员工问好；不循环，省电规则下整页静止。 */
 @property --spin { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
-@property --glow { syntax: "<color>"; inherits: false; initial-value: #e60000; }
+@property --glow { syntax: "<color>"; inherits: false; initial-value: #c91429; }
 
-.home { --gap: clamp(12px, min(1.1vw, 1.6vh), 22px); --radius: clamp(22px, 1.6vw, 32px); --ink: #0f172a; --ink2: #334155; --mute: #64748b;
+.home { --gap: clamp(12px, min(1.1vw, 1.6vh), 22px); --radius: clamp(22px, 1.6vw, 32px); --ink: #0f172a; --ink2: #334155; --mute: #525b6b;
   box-sizing: border-box; min-height: 100%; height: 100%; padding: clamp(14px, min(1.4vw, 2vh), 30px) clamp(18px, 1.6vw, 36px);
   display: grid; gap: var(--gap); grid-template-columns: repeat(12, minmax(0, 1fr));
   grid-template-rows: minmax(150px, 1fr) minmax(150px, 1fr) minmax(250px, 1.32fr);
@@ -37,19 +37,19 @@ html[data-beat="1"] .home-online { box-shadow: 0 0 0 .32em #22c55e33; }
 .home-hello { display: flex; flex-wrap: wrap; align-items: center; gap: .55em; margin: 0; color: var(--ink2); font-size: var(--t-main, 18px); font-weight: 800; }
 .home-hello b { margin-left: .4em; padding: .2em .8em; border-radius: 999px; background: #0f172a; color: #fff; font-size: .82em; font-weight: 800; }
 .home-hero h1 { margin: 0; font-size: clamp(44px, min(4.9vw, 8.4vh), 124px); font-weight: 900; line-height: 1.04; letter-spacing: -.02em; color: var(--ink); }
-.home-hero h1 em { font-style: normal; background: linear-gradient(100deg, #e60000 10%, #ff6a3d 55%, #e60000 90%); background-size: 200% 100%;
+.home-hero h1 em { font-style: normal; background: linear-gradient(100deg, var(--brand-red, #c91429) 10%, #e84e3c 55%, var(--brand-red, #c91429) 90%); background-size: 200% 100%;
   -webkit-background-clip: text; background-clip: text; color: transparent; }
 .home.is-entered .home-hero h1 em { animation: home-sheen 1.6s .5s ease-out both; }
 @keyframes home-sheen { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
 /* The one main button: when it is pointed at, a light runs once round its edge and fades. */
-.home-start { position: relative; align-self: flex-start; padding: 3px; border: 0; border-radius: 22px; background: #e60000; cursor: pointer; font: inherit;
-  box-shadow: 0 14px 30px -8px #e6000080; transition: transform .18s ease, box-shadow .18s ease; }
+.home-start { position: relative; align-self: flex-start; padding: 3px; border: 0; border-radius: 22px; background: var(--brand-red, #c91429); cursor: pointer; font: inherit;
+  box-shadow: 0 14px 30px -8px color-mix(in srgb, var(--brand-red, #c91429) 48%, transparent); transition: transform .18s ease, box-shadow .18s ease; }
 .home-start > span { display: inline-flex; align-items: center; gap: .45em; height: clamp(54px, min(4.4vw, 7.2vh), 84px); padding: 0 1.4em; border-radius: 19px;
-  background: linear-gradient(180deg, #ff2a1f, #e60000); color: #fff; font-size: clamp(20px, min(1.7vw, 2.9vh), 32px); font-weight: 900; letter-spacing: .02em; }
-.home-start:hover { transform: translateY(-2px); box-shadow: 0 20px 38px -10px #e60000a0; }
-.home.is-live .home-start:hover { background: conic-gradient(from var(--spin), #e60000 0%, var(--glow) 12%, #e60000 24%, #e60000 100%); animation: home-spin 1.2s ease-out both; }
-@keyframes home-spin { 0% { --spin: 0deg; --glow: #ffd2c2; } 80% { --glow: #ffd2c2; } 100% { --spin: 360deg; --glow: #e60000; } }
+  background: linear-gradient(180deg, var(--brand-red-bright, #df1b2e), var(--brand-red, #c91429)); color: #fff; font-size: clamp(20px, min(1.7vw, 2.9vh), 32px); font-weight: 900; letter-spacing: .02em; }
+.home-start:hover { transform: translateY(-2px); box-shadow: 0 20px 38px -10px color-mix(in srgb, var(--brand-red, #c91429) 42%, transparent); }
+.home.is-live .home-start:hover { background: conic-gradient(from var(--spin), var(--brand-red, #c91429) 0%, var(--glow) 12%, var(--brand-red, #c91429) 24%, var(--brand-red, #c91429) 100%); animation: home-spin 1.2s ease-out both; }
+@keyframes home-spin { 0% { --spin: 0deg; --glow: #ffd2c2; } 80% { --glow: #ffd2c2; } 100% { --spin: 360deg; --glow: #c91429; } }
 .home-start:focus-visible { outline: 3px solid #fecaca; outline-offset: 4px; }
 
 /* ---------- the sample videos: a dark cell, so the colour of the videos carries it ---------- */
@@ -76,8 +76,8 @@ button.home-phone:focus-visible { outline: 3px solid #ff6a3d; outline-offset: 3p
   border: 0; border-radius: 12px; background: transparent; cursor: pointer; font-family: inherit; font-size: var(--t-main, 18px); font-weight: 800; color: var(--ink2); text-align: left;
   transition: background-color .16s ease; }
 .home-today-row:hover { background: #f8fafc; }
-.home-today-row:focus-visible { outline: 2px solid #e60000; outline-offset: 2px; }
-.home-today-row i { display: grid; place-items: center; width: 2em; height: 2em; border-radius: 12px; background: #fff1f0; color: #e60000; }
+.home-today-row:focus-visible { outline: 2px solid var(--brand-red, #c91429); outline-offset: 2px; }
+.home-today-row i { display: grid; place-items: center; width: 2em; height: 2em; border-radius: 12px; background: var(--brand-soft, #fdf4f4); color: var(--brand-red, #c91429); }
 .home-today-row b { color: var(--ink); font-size: clamp(24px, min(2.1vw, 3.6vh), 40px); font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; }
 .home-today-row small { color: var(--ink2); font-size: var(--t-small, 14px); font-weight: 800; }
 
@@ -87,19 +87,19 @@ button.home-phone:focus-visible { outline: 3px solid #ff6a3d; outline-offset: 3p
 .home-empty-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .home-quick-btn { padding: 7px 14px; border: 1px solid #cbd5e1; border-radius: 999px; background: #fff; color: var(--ink); font: inherit; font-size: var(--t-note, 14px); font-weight: 700; cursor: pointer; transition: background-color .15s ease, border-color .15s ease; }
 .home-quick-btn:hover { background: #f8fafc; border-color: #94a3b8; }
-.home-quick-btn.is-primary { background: #e60000; border-color: #e60000; color: #fff; }
-.home-quick-btn.is-primary:hover { background: #cc0000; border-color: #cc0000; }
-.home-quick-btn:focus-visible { outline: 2px solid #e60000; outline-offset: 2px; }
+.home-quick-btn.is-primary { background: var(--brand-red, #c91429); border-color: var(--brand-red, #c91429); color: #fff; }
+.home-quick-btn.is-primary:hover { background: var(--brand-red-dark, #9e0f22); border-color: var(--brand-red-dark, #9e0f22); }
+.home-quick-btn:focus-visible { outline: 2px solid var(--brand-red, #c91429); outline-offset: 2px; }
 
 .home-week { grid-column: 10 / span 3; grid-row: 2; display: flex; flex-direction: column; gap: clamp(8px, 1vh, 14px); }
 .home-week-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(6px, .65vw, 10px); align-content: stretch; }
 .home-week-grid[data-count="1"] { grid-template-columns: minmax(0, 1fr); }
 .home-week-item { display: flex; flex-direction: column; justify-content: space-between; gap: 6px; padding: clamp(9px, .85vw, 13px) clamp(10px, .95vw, 14px); border: 0; border-radius: 14px;
   background: #f8fafc; color: var(--ink); font: inherit; text-align: left; cursor: pointer; min-width: 0; transition: background-color .16s ease, transform .16s ease; }
-.home-week-item:hover { background: #fff1f0; transform: translateY(-1px); }
-.home-week-item:focus-visible { outline: 2px solid #e60000; outline-offset: 2px; }
+.home-week-item:hover { background: var(--brand-soft, #fdf4f4); transform: translateY(-1px); }
+.home-week-item:focus-visible { outline: 2px solid var(--brand-red, #c91429); outline-offset: 2px; }
 .home-week-top { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--ink2); font-size: var(--t-small, 14px); font-weight: 700; }
-.home-week-top i { display: inline-flex; color: #e60000; flex: none; }
+.home-week-top i { display: inline-flex; color: var(--brand-red, #c91429); flex: none; }
 .home-week-top span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .home-week-gain { margin-left: auto; padding: 1px 6px; border-radius: 999px; background: #fff3e0; color: #c2410c; font-style: normal; font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums; flex: none; }
 .home-week-val { display: flex; align-items: baseline; gap: 3px; }
