@@ -305,11 +305,28 @@ function createWechatWorkflowController(options) {
     const ids = new Set(store.tasks.map((task) => task.id));
     for (const id of taskViews.keys()) if (!ids.has(id)) taskViews.delete(id);
   }
+  const PAYLOAD_CACHE_MAX = 32;
+  const skippedPayloadCache = new Map();
+  function readPayloadCached(task) {
+    const key = `${task.id}|${fileStamp(taskPath(task))}`;
+    if (skippedPayloadCache.has(key)) {
+      const cached = skippedPayloadCache.get(key);
+      skippedPayloadCache.delete(key);
+      skippedPayloadCache.set(key, cached);
+      return cached;
+    }
+    const payload = readPayload(task);
+    if (skippedPayloadCache.size >= PAYLOAD_CACHE_MAX) {
+      skippedPayloadCache.delete(skippedPayloadCache.keys().next().value);
+    }
+    skippedPayloadCache.set(key, payload);
+    return payload;
+  }
   function skippedTouchState(task) {
     if (task.type !== "touch" || !executors.touch?.describeSkippedWorkflowTask) return null;
     // The payload names who was skipped from the start as blocked or deleted earlier.
     let payload;
-    try { payload = readPayload(task); } catch { payload = undefined; }
+    try { payload = readPayloadCached(task); } catch { payload = undefined; }
     try { return executors.touch.describeSkippedWorkflowTask({ ...task, ...(payload ? { payload } : {}) }); }
     catch { return null; }
   }

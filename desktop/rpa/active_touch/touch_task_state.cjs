@@ -619,23 +619,70 @@ function reconcileRealSendAttempt(task, executionState) {
   return task;
 }
 
+const TASK_READ_CACHE_MAX = 8;
+const TASK_READ_CACHE_MIN_BYTES = 65536;
+const taskReadCache = new Map();
+const pendingBackupWrites = new Map();
+
+function scheduleAsyncBackupWrite(backupFile, content) {
+  const key = path.resolve(backupFile);
+  let entry = pendingBackupWrites.get(key);
+  if (!entry) {
+    entry = { inFlight: null, pendingContent: null };
+    pendingBackupWrites.set(key, entry);
+  }
+  entry.pendingContent = content;
+  if (entry.inFlight) return;
+  const pump = async () => {
+    while (entry.pendingContent !== null) {
+      const nextContent = entry.pendingContent;
+      entry.pendingContent = null;
+      const tmp = `${backupFile}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+      try {
+        await fs.promises.writeFile(tmp, nextContent, "utf8");
+        await fs.promises.rename(tmp, backupFile);
+      } catch {
+        try { await fs.promises.unlink(tmp); } catch {}
+      }
+    }
+    entry.inFlight = null;
+    if (entry.pendingContent === null) pendingBackupWrites.delete(key);
+  };
+  entry.inFlight = pump();
+}
+
 function readTaskFile(file) {
-  const task = normalizeTask(JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")));
+  const resolvedFile = path.resolve(file);
+  const stat = fs.statSync(resolvedFile);
+  if (stat.size > TASK_READ_CACHE_MIN_BYTES) {
+    const cached = taskReadCache.get(resolvedFile);
+    if (cached && cached.ino === stat.ino && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      taskReadCache.delete(resolvedFile);
+      taskReadCache.set(resolvedFile, cached);
+      return structuredClone(cached.task);
+    }
+  }
+  const task = normalizeTask(JSON.parse(fs.readFileSync(resolvedFile, "utf8").replace(/^\uFEFF/, "")));
   if (!task.integrity_error && task.version >= 3 && task.execution_mode === "real_send" && task.snapshot_hash && taskSnapshotHash(task) !== task.snapshot_hash) {
     task.status = "blocked";
     task.phase = "paused";
     task.pause_reason = "任务联系人冻结快照校验失败，已阻断执行";
     task.integrity_error = "task_snapshot_changed";
   }
+  if (stat.size > TASK_READ_CACHE_MIN_BYTES) {
+    if (taskReadCache.has(resolvedFile)) taskReadCache.delete(resolvedFile);
+    else if (taskReadCache.size >= TASK_READ_CACHE_MAX) taskReadCache.delete(taskReadCache.keys().next().value);
+    taskReadCache.set(resolvedFile, { ino: stat.ino, mtimeMs: stat.mtimeMs, size: stat.size, task: structuredClone(task) });
+  }
   return task;
 }
 
-function writeFileAtomically(file, content) {
+function writeFileAtomically(file, content, { sync = true } = {}) {
   const temporary = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
   const handle = fs.openSync(temporary, "w");
   try {
     fs.writeFileSync(handle, content, "utf8");
-    fs.fsyncSync(handle);
+    if (sync !== false) fs.fsyncSync(handle);
   } finally {
     fs.closeSync(handle);
   }
@@ -687,10 +734,23 @@ function readTaskState(baseDir = __dirname) {
 function saveTaskState(baseDir = __dirname, task) {
   const nextTask = normalizeTask({ ...task, updated_at: nowIso() });
   fs.mkdirSync(baseDir, { recursive: true });
-  const content = JSON.stringify(nextTask, null, 2);
+  const content = JSON.stringify(nextTask);
   const file = taskPath(baseDir);
-  writeFileAtomically(file, content);
-  writeFileAtomically(taskBackupPath(baseDir), content);
+  const backupFile = taskBackupPath(baseDir);
+  taskReadCache.delete(path.resolve(file));
+  taskReadCache.delete(path.resolve(backupFile));
+  const isLargeRunningStep = Array.isArray(nextTask.results)
+    && nextTask.results.length > 200
+    && nextTask.status === "running"
+    && !["prepared", "clicked", "outcome_unknown"].includes(nextTask.results[nextTask.current_index]?.status);
+  writeFileAtomically(file, content, { sync: !isLargeRunningStep });
+  if (!isLargeRunningStep || !fs.existsSync(backupFile)) {
+    const entry = pendingBackupWrites.get(path.resolve(backupFile));
+    if (entry) entry.pendingContent = null;
+    writeFileAtomically(backupFile, content, { sync: false });
+  } else {
+    scheduleAsyncBackupWrite(backupFile, content);
+  }
   return nextTask;
 }
 

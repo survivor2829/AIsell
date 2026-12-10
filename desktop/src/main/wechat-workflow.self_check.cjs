@@ -3933,6 +3933,42 @@ async function main() {
   assert.equal(traceLogger.readRecent(100).some(entry => entry.event === "task_step.finished" && entry.details.status === "completed"), true,
     "Changed results must be retained even when their repeated begin was quiet");
   await waitingControl.dispose();
+
+  // Regression: controlSnapshot() O(1) read without invoking describeSkippedWorkflowTask
+  {
+    const snapRoot = trackedMkdtemp(path.join(os.tmpdir(), "xiaoxi-workflow-snapshot-"));
+    let describeSkippedCalls = 0;
+    const snapControl = createWechatWorkflowController({
+      rootDir: snapRoot,
+      autoReplyDir: path.join(snapRoot, "reply"),
+      activeTouchDir: path.join(snapRoot, "touch"),
+      momentsDir: path.join(snapRoot, "moments"),
+      now: () => clock,
+      getAccount: () => "test-account",
+      autoSchedule: false,
+      executors: {
+        touch: {
+          prepareWorkflowTask: () => ({ script: "您好", contacts: [{ id: "c1", name: "客户1" }] }),
+          describeSkippedWorkflowTask: () => {
+            describeSkippedCalls += 1;
+            return { count: 0, items: [] };
+          }
+        }
+      }
+    });
+    await snapControl.setReplyEnabled(false);
+    await snapControl.addTask({ type: "touch", payload: { script: "您好", contactIds: ["c1"] } });
+    describeSkippedCalls = 0;
+    const snap = snapControl.controlSnapshot();
+    assert.deepEqual(snap, { enabled: false, phase: "paused", in_flight: false });
+    assert.equal(describeSkippedCalls, 0, "controlSnapshot() must be O(1) and must not invoke describeSkippedWorkflowTask");
+    snapControl.status();
+    assert.equal(describeSkippedCalls, 1, "full status() computes task view once");
+    snapControl.controlSnapshot();
+    assert.equal(describeSkippedCalls, 1, "subsequent controlSnapshot() still does not invoke describeSkippedWorkflowTask");
+    await snapControl.dispose();
+  }
+
   process.stdout.write("Workflow checks passed: priority, continuation, daily reset, restart, audience, unknown result, pause, expert drafts.\n");
   process.exitCode = 0;
 }

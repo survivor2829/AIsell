@@ -122,7 +122,7 @@ function registerWechatWorkflowIpc(options) {
   };
   const controller = createWechatWorkflowController({ ...options, onUpdate: broadcast });
 
-  const active = (state = controller.status()) => Boolean(state.enabled || state.phase === "pausing" || pausePending || cleanupRunning || contactSync?.running);
+  const active = (state = (typeof controller.controlSnapshot === "function" ? controller.controlSnapshot() : controller.status())) => Boolean(state.enabled || state.phase === "pausing" || pausePending || cleanupRunning || contactSync?.running);
   function pauseRun(trigger) {
     if (pausePending) return pausePending;
     pausePending = Promise.resolve().then(() => controller.pause(trigger)).finally(() => {
@@ -838,7 +838,8 @@ function registerWechatWorkflowIpc(options) {
       if (spriteStrip || spriteYieldsToWechat()) { floatingWindow.setIgnoreMouseEvents?.(true, { forward: true }); spriteYieldForced = true; }
       else if (spriteYieldForced) { floatingWindow.setIgnoreMouseEvents?.(!spriteWantsInteractive, { forward: true }); spriteYieldForced = false; }
       const before = `${spriteSuppressed}:${spriteCompact}:${spriteStrip}`;
-      parkSpriteForWechat(controller.status());
+      const snap = typeof controller.controlSnapshot === "function" ? controller.controlSnapshot() : controller.status();
+      parkSpriteForWechat(snap);
       if (before !== `${spriteSuppressed}:${spriteCompact}:${spriteStrip}`) broadcast(controller.status());
     }, 200);
     spriteYieldTimer.unref?.();

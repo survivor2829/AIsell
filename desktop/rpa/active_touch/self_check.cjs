@@ -4032,6 +4032,49 @@ $plain = Get-SendButtonPoint
   fs.writeFileSync(path.join(dir, "state.json"), "{", "utf8");
   assert.throws(() => loadState(dir));
 
+  // Regression: large (>64 KiB) saveTaskState + loadTaskState cache hit, mutation isolation, and backup recovery
+  const largeDir = path.join(dir, "large-task-cache");
+  const largeContacts = Array.from({ length: 400 }, (_, index) => ({
+    id: `wxid_large_${index}`,
+    name: `大任务客户_${index}`,
+    remark: `大任务备注_${index}_padding_${"x".repeat(40)}`,
+    nickname: `大任务昵称_${index}`,
+    wxid: `wxid_large_${index}`,
+    wechatId: `large_${index}`,
+    wechatAccountId: "account-large",
+    syncedAt: "2026-07-11T00:00:00.000Z",
+    allowed: true
+  }));
+  const largeTask = createTask("您好，{称呼}", largeContacts, "2026-07-11T00:00:00.000Z");
+  saveTaskState(largeDir, largeTask);
+  assert.equal(fs.statSync(path.join(largeDir, "touch_task.json")).size > 65536, true, "large task must exceed 64 KiB threshold");
+  const firstLargeLoad = loadTaskState(largeDir);
+  firstLargeLoad.results[0].status = "mutated_in_caller";
+  const originalReadFileSync = fs.readFileSync;
+  let largeDiskReads = 0;
+  fs.readFileSync = (targetPath, ...args) => {
+    if (path.resolve(String(targetPath)) === path.resolve(path.join(largeDir, "touch_task.json"))) largeDiskReads += 1;
+    return originalReadFileSync(targetPath, ...args);
+  };
+  let secondLargeLoad;
+  try {
+    secondLargeLoad = loadTaskState(largeDir);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+  }
+  assert.equal(largeDiskReads, 0, "second loadTaskState on unchanged >64 KiB file must hit in-memory cache");
+  assert.equal(secondLargeLoad.results[0].status, "pending", "cached task must be isolated from caller mutations via structuredClone");
+  largeTask.status = "running";
+  largeTask.current_index = 1;
+  largeTask.results[0].status = "sent";
+  saveTaskState(largeDir, largeTask);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  fs.writeFileSync(path.join(largeDir, "touch_task.json"), "{corrupt_large", "utf8");
+  const recoveredLarge = loadTaskState(largeDir);
+  assert.equal(recoveredLarge.status, "paused");
+  assert.equal(recoveredLarge.recovery_notice, "restored_from_backup");
+  assert.equal(recoveredLarge.total, 400);
+
   console.log("active-touch self-check passed");
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
