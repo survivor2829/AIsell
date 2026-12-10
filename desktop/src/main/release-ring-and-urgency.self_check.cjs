@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { cloudConfig, resolveReleaseChannel } = require("./cloud-config.cjs");
+const { cloudConfig, resolveReleaseChannel, gatewayChannelFor } = require("./cloud-config.cjs");
 const { verifyManifest } = require("../shared/cloud-contract.cjs");
 const { COMPONENTS, verifyComponentManifest } = require("../shared/component-contract.cjs");
 const { buildPromotedManifest, parsePromoteArgs } = require("../../scripts/promote-release-channel.cjs");
@@ -76,6 +76,9 @@ function main() {
   assert.equal(realBetaCfg.enabled, true);
   assert.equal(realBetaCfg.channel, "beta");
   assert.equal(realBetaCfg.appId, "com.aihuoke.desktop.test");
+  assert.equal(gatewayChannelFor("beta"), "test");
+  assert.equal(gatewayChannelFor("test"), "test");
+  assert.equal(gatewayChannelFor("production"), "production");
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-ring-"));
   try {

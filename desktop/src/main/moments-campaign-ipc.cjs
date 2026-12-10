@@ -799,7 +799,7 @@ function createMomentsCampaignController(options = {}) {
                   record("campaign.comment_generation_failed", {
                     reason: lastReason,
                     post_fingerprint: fingerprint
-                  }, "warn");
+                  }, "error");
                 }
               }
 
