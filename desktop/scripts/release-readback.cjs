@@ -8,7 +8,8 @@ async function verifyPublishedRelease({ config, envelope, schema, request }) {
   const verify = schema === 1 ? verifyManifest : schema === 2 ? verifyComponentManifest : null;
   if (!verify) throw Error("Unsupported release manifest schema.");
   const expected = verify(envelope, config);
-  const route = `/v${schema}/releases/${encodeURIComponent(expected.channel)}/latest`;
+  const routeChannel = config.channel || expected.channel;
+  const route = `/v${schema}/releases/${encodeURIComponent(routeChannel)}/latest`;
   const manifestSha256 = crypto.createHash("sha256").update(envelope.payload).digest("hex");
   let transport;
   try {
@@ -24,7 +25,7 @@ async function verifyPublishedRelease({ config, envelope, schema, request }) {
       throw Object.assign(new Error("Published manifest differs from the submitted manifest."), { code: "release_readback_mismatch" });
     }
     return {
-      verified: true, version: actual.version, channel: actual.channel, sequence: actual.sequence,
+      verified: true, version: actual.version, channel: routeChannel, sequence: actual.sequence,
       manifestSha256,
       ...(expected.componentBase ? { componentBase: expected.componentBase } : {}),
       ...(envelope.componentBaseEnvelope ? { componentBaseManifestSha256: crypto.createHash("sha256").update(envelope.componentBaseEnvelope.payload).digest("hex") } : {}),

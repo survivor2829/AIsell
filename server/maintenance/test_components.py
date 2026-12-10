@@ -195,25 +195,27 @@ class ComponentsTest(unittest.TestCase):
             full_env = {**wrap(full), "componentBaseEnvelope": wrap({**full, "componentBase": {**base, "dataSchema": 2, "updateProtocol": 5}})}
             (test_releases / "latest.json").write_text(json.dumps(full_env), encoding="utf-8")
             beta_manifest = {
-                "schema": 2, "appId": APP_IDS["beta"], "channel": "beta", "platform": "win32", "arch": "x64",
-                "version": "1.4.16", "sequence": 2, "updateProtocol": 5, "base": base, "dataSchema": 2, "urgency": "normal",
+                "schema": 2, "appId": APP_IDS["beta"], "channel": "test", "platform": "win32", "arch": "x64",
+                "version": "1.4.18", "sequence": 2, "updateProtocol": 5, "base": base, "dataSchema": 2, "urgency": "normal",
                 "components": {name: {"name": name, "sha256": digest, "size": len(data), "file": f"/components/{digest}.zip"}
                                for name in ("application", "content-engine", "product-detail", "video", "updater", "assets")}
             }
             candidate = incoming / "manifest.json"
             candidate.write_text(json.dumps(wrap(beta_manifest)), encoding="utf-8")
-            self.assertEqual(promote(candidate, incoming, root), {"published": True, "version": "1.4.16", "channel": "beta"})
+            with self.assertRaisesRegex(ValueError, "release_identity"):
+                promote(candidate, incoming, root, target_channel="delivery")
+            self.assertEqual(promote(candidate, incoming, root, target_channel="beta"), {"published": True, "version": "1.4.18", "channel": "beta"})
             self.assertTrue((beta_releases / "latest-components.json").exists())
             self.assertFalse((test_releases / "latest-components.json").exists(), "publishing to beta must never touch test channel")
             server = Server(("127.0.0.1", 0), Handler, SimpleNamespace(root=root))
             threading.Thread(target=server.serve_forever, daemon=True).start()
             origin = f"http://127.0.0.1:{server.server_port}"
             try:
-                modern = {"X-Xiaoxi-Update-Protocol": "5", "X-Xiaoxi-Version": "1.4.15",
+                modern = {"X-Xiaoxi-Update-Protocol": "5", "X-Xiaoxi-Version": "1.4.17",
                           "X-Xiaoxi-Base-Version": base["version"], "X-Xiaoxi-Base-Fingerprint": base["fingerprint"]}
                 req = urllib.request.Request(origin + "/v2/releases/beta/latest", headers=modern)
                 with urllib.request.urlopen(req) as response:
-                    self.assertEqual(json.loads(json.load(response)["payload"])["channel"], "beta")
+                    self.assertEqual(json.loads(json.load(response)["payload"])["channel"], "test")
                 with urllib.request.urlopen(origin + "/v1/releases/beta/latest") as response:
                     self.assertEqual(json.load(response), {"empty": True})
             finally:

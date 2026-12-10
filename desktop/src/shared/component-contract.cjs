@@ -7,8 +7,11 @@ async function hashFile(file) {
   for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
   return hash.digest("hex");
 }
+function manifestTrustConfig(config) {
+  return config?.channel === "beta" ? { ...config, channel: "test" } : config;
+}
 function validateManifest(manifest, config) {
-  launcher.validateManifest(manifest, config);
+  launcher.validateManifest(manifest, manifestTrustConfig(config));
   if (manifest.urgency !== undefined && !["normal", "critical"].includes(manifest.urgency)) {
     throw Error("component_manifest_invalid");
   }
@@ -16,7 +19,7 @@ function validateManifest(manifest, config) {
   return manifest;
 }
 function verifyComponentManifest(envelope, config) {
-  return validateManifest(launcher.verifyComponentManifest(envelope, config), config);
+  return validateManifest(launcher.verifyComponentManifest(envelope, manifestTrustConfig(config)), config);
 }
 function supportsComponentBridge(full, target) {
   const base = full?.componentBase;
@@ -25,4 +28,4 @@ function supportsComponentBridge(full, target) {
     && full.appId === target.appId && full.channel === target.channel
     && compareVersions(full.version, target.version) <= 0);
 }
-module.exports = { ...launcher, hashFile, validateManifest, verifyComponentManifest, supportsComponentBridge };
+module.exports = { ...launcher, hashFile, manifestTrustConfig, validateManifest, verifyComponentManifest, supportsComponentBridge };
