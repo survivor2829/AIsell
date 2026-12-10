@@ -955,7 +955,7 @@ function verifyLoggedInWechatAccountAsync(expectedAccountId, wechatRoot = "", ti
   return runPowerShellAsync(`${FIND_WECHAT_PROCESS_SCRIPT}\n${DETECT_ACTIVE_ACCOUNT_SCRIPT}`, {
     XIAOXI_EXPECTED_ACCOUNT_ID: String(expectedAccountId).trim(),
     XIAOXI_WECHAT_ROOT: String(wechatRoot ?? "")
-  }, { ensure: false, timeout });
+  }, { ensure: false, hosted: true, timeout });
 }
 
 function verifyWechatCurrentConversation(expectedTitle, context = {}) {

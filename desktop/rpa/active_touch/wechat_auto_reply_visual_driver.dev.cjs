@@ -3097,6 +3097,7 @@ function createWechatVisualAutoReplyDriver(powerShellRunner = runPowerShellAsync
     const sharedWindowKey = sharedWindow?.pid && sharedWindow?.hWnd ? `${sharedWindow.pid}:${sharedWindow.hWnd}` : "";
     if (mode !== "observe" && preferredScreenWindow && (windowKey !== preferredScreenWindow || sharedWindowKey !== windowKey)) preferredScreenWindow = "";
     const preferScreen = mode !== "observe" && windowKey && sharedWindowKey === windowKey && preferredScreenWindow === windowKey;
+    const readOnlyMode = mode === "observe" || mode === "prime" || mode === "recover" || mode === "verify";
     return Promise.resolve(powerShellRunner(AUTO_REPLY_VISUAL_SCRIPT, {
       XIAOXI_AUTO_REPLY_MODE: mode,
       XIAOXI_ALLOWED_NAMES: JSON.stringify(allowed),
@@ -3112,7 +3113,7 @@ function createWechatVisualAutoReplyDriver(powerShellRunner = runPowerShellAsync
       XIAOXI_FORCE_SCREEN_CAPTURE: "",
       ...(preferScreen ? { XIAOXI_ALLOW_FOCUS_FALLBACK: "1", XIAOXI_FORCE_SCREEN_CAPTURE: "1" } : {}),
       ...extra
-    }, { ensure: false, sta: true, timeout: 45_000, diagnostics: true })).then((result) => {
+    }, { ensure: false, sta: true, timeout: 45_000, diagnostics: true, ...(readOnlyMode ? { hosted: true } : {}) })).then((result) => {
       if (mode !== "observe" && windowKey && sharedWindowKey === windowKey && result?.ok === true && result.captureMode === "foreground_screen"
         && `${result.pid}:${result.hWnd}` === windowKey) preferredScreenWindow = windowKey;
       return {

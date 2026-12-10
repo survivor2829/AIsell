@@ -423,6 +423,18 @@ function ensureWechatWindowVisible() {
   }
 }
 
+function ensureWechatWindowVisibleAsync(options = {}) {
+  return runPowerShellAsync(SIMPLE_ENSURE_WECHAT_WINDOW_SCRIPT, {
+    XIAOXI_WECHAT_EXE: wechatExecutableForLaunch()
+  }, {
+    ensure: false,
+    hosted: !options.spawnProcess,
+    spawnProcess: options.spawnProcess,
+    timeout: 10000
+  }).then((result) => (result && typeof result === "object" ? result : { ok: false }))
+    .catch(() => ({ ok: false }));
+}
+
 // Defender (AMSI) refuses the whole script while PowerShell is still loading
 // it, so none of its code ran: nothing was typed, clicked or sent. Report that
 // plainly instead of a generic failure the send path must treat as "maybe sent".
@@ -2775,12 +2787,17 @@ function runPowerShellAsync(script, env = {}, options = {}) {
       actionAttempted: true
     });
   }
-  const ensureResult = options.ensure === false ? {} : ensureWechatWindowVisible();
+  if (options.ensure !== false) {
+    return ensureWechatWindowVisibleAsync({ spawnProcess: options.spawnProcess })
+      .then((ensureResult) => runPowerShellAsync(script, env, { ...options, ensure: false, _ensureResult: ensureResult }));
+  }
+  const ensureResult = options._ensureResult || {};
   // Read-only observations may run in the long-lived host (powershell_host.cjs): about 0.9 s
   // less per call. Whatever goes wrong there before the script ran falls back to a new process.
-  if (options.hosted === true && options.diagnostics !== true && options.sta !== true && !options.spawnProcess) {
+  if (options.hosted === true && !options.spawnProcess && !options.signal) {
     const host = require("./powershell_host.cjs").powerShellHost();
     if (host) {
+      const hostedStart = performance.now();
       const hostedEnv = {
         ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("XIAOXI_"))),
         ...evidenceEnvironment(),
@@ -2790,16 +2807,30 @@ function runPowerShellAsync(script, env = {}, options = {}) {
       };
       const hostedTimeout = options.timeout === false ? 15000 : (Number(options.timeout) > 0 ? Number(options.timeout) : 15000);
       return host.run(`${DPI_AWARE_POWERSHELL}\n${FAILURE_EVIDENCE_SCRIPT}\n${script}`, hostedEnv, hostedTimeout).then((answer) => {
-        if (answer?.hostUnavailable) return runPowerShellAsync(script, env, { ...options, hosted: false, ensure: false });
+        if (answer?.hostUnavailable) return runPowerShellAsync(script, env, { ...options, hosted: false, ensure: false, _ensureResult: ensureResult });
         if (answer?.timedOut) return { ok: false, reason: "powershell_timeout" };
+        const stderr = String(answer?.stderr || "");
+        const withEvidence = (value) => workerEvidence(value, {
+          evidence: hostedEnv,
+          script,
+          stdout: answer?.stdout,
+          stderr,
+          elapsedMs: performance.now() - hostedStart,
+          exitCode: 0
+        });
+        if (powershellBlockedByAntivirus(stderr)) {
+          return withEvidence({ ...ANTIVIRUS_BLOCKED_RESULT });
+        }
         const output = String(answer?.stdout || "").trim();
-        if (!output) return { ok: false, reason: ensureResult?.reason || "powershell_output_invalid" };
+        if (!output) return withEvidence({ ok: false, reason: ensureResult?.reason || "powershell_output_invalid" });
         try {
           const parsed = JSON.parse(output);
-          if (!parsed.ok && !parsed.reason) return { ...parsed, reason: ensureResult?.reason || "powershell_output_invalid" };
-          return parsed;
+          const resolved = !parsed.ok && !parsed.reason
+            ? { ...parsed, reason: ensureResult?.reason || "powershell_output_invalid" }
+            : parsed;
+          return withEvidence(resolved);
         } catch {
-          return ensureResult?.reason ? { ok: false, reason: ensureResult.reason } : { ok: false, reason: "powershell_output_invalid" };
+          return withEvidence(ensureResult?.reason ? { ok: false, reason: ensureResult.reason } : { ok: false, reason: "powershell_output_invalid" });
         }
       });
     }
@@ -3415,7 +3446,7 @@ function verifyWechatCurrentConversationAsync(expectedTitle, context = {}) {
     XIAOXI_EXPECTED_HWND: String(context.expectedHWnd ?? context.hWnd ?? ""),
     XIAOXI_TITLE_STRICT: context.strictTitle === true ? "1" : "",
     XIAOXI_TITLE_NEAR_NAMES: titleNearNamesEnvironment(context.titleNearNames)
-  }, { ensure: false, timeout: 30000 });
+  }, { ensure: false, hosted: true, timeout: 30000 });
 }
 
 const MESSAGE_DRAFT_SCRIPT = `
