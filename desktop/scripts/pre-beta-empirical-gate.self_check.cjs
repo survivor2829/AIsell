@@ -34,7 +34,14 @@ function copyTempDesktop(tmpRoot) {
     "component-layout.json",
     "src/main/moments-campaign-ipc.cjs",
     "src/main/bootstrap.cjs",
-    "src/main/cloud-release-config.json"
+    "src/main/cloud-release-config.json",
+    "scripts/wechat-failure-policy-review.cjs",
+    "scripts/pre-beta-empirical-gate.cjs",
+    "scripts/issues-verify.cjs",
+    "scripts/issues-pull.cjs",
+    "scripts/issues-replay.cjs",
+    "src/shared/wechat-rule-catalog.json",
+    "src/shared/wechat-failure-policy.cjs"
   ]) {
     const src = path.join(desktopDir, rel);
     const dst = path.join(tempDesktop, rel);
@@ -156,7 +163,46 @@ function main() {
     );
     fs.writeFileSync(navFile, origNav);
 
-    // 7. Real CLI execution of pre-beta-empirical-gate.cjs against empty isolated issuesOut passes < 5000 ms
+    // 7. Shallow 1-commit git repo (fetch-depth: 1 without main/origin/main/HEAD^) passes when clean, fails when dirty with unclassified reason
+    const shallowGit = (args) => {
+      const res = spawnSync("git", args, {
+        cwd: tmp,
+        encoding: "utf8",
+        windowsHide: true,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+      });
+      assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
+    };
+    shallowGit(["init", "-b", "shallow-branch"]);
+    shallowGit(["config", "user.email", "test@example.com"]);
+    shallowGit(["config", "user.name", "Shallow Test"]);
+    shallowGit(["add", "desktop"]);
+    shallowGit(["commit", "-m", "shallow initial"]);
+
+    const savedBaseEnv = process.env.XIAOXI_FAILURE_POLICY_BASE;
+    delete process.env.XIAOXI_FAILURE_POLICY_BASE;
+    try {
+      const shallowClean = assertPreBetaEmpiricalGate({
+        desktopDir: tempDesktop,
+        issuesOut,
+        verifyIssues: passReplay
+      });
+      assert.equal(shallowClean.ok, true);
+      assert.equal(shallowClean.checks.wechatFailurePolicy.shallowHistory, true);
+
+      const ipcFile = path.join(tempDesktop, "src/main/moments-campaign-ipc.cjs");
+      const origIpc = fs.readFileSync(ipcFile, "utf8");
+      fs.writeFileSync(ipcFile, origIpc + '\nconst shallowProbe = { reason: "unclassified_shallow_test_reason" };\n');
+      assert.throws(
+        () => assertPreBetaEmpiricalGate({ desktopDir: tempDesktop, issuesOut, verifyIssues: passReplay }),
+        /unclassified_shallow_test_reason/
+      );
+      fs.writeFileSync(ipcFile, origIpc);
+    } finally {
+      if (savedBaseEnv !== undefined) process.env.XIAOXI_FAILURE_POLICY_BASE = savedBaseEnv;
+    }
+
+    // 8. Real CLI execution of pre-beta-empirical-gate.cjs against empty isolated issuesOut passes < 5000 ms
     const emptyOut = path.join(tmp, "empty-reports");
     const cliGateOut = execFileSync(
       process.execPath,

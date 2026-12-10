@@ -1,4 +1,5 @@
 "use strict";
+const { spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -323,11 +324,57 @@ function checkWechatFailurePolicy(desktopDir, options = {}) {
   }
   const { gitDiff, unclassifiedAddedReasons } = loadFresh(reviewPath);
   const repoRoot = path.resolve(desktopDir, "..");
-  const missing = unclassifiedAddedReasons(gitDiff("", { cwd: repoRoot }));
+  const runGit = (args) => spawnSync("git", args, {
+    cwd: repoRoot,
+    encoding: "utf8",
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024
+  });
+  const gitOk = (args) => runGit(args).status === 0;
+
+  const eventBase = String(process.env.XIAOXI_FAILURE_POLICY_BASE || "").trim();
+  const hasEventBase = /^[a-f0-9]{40}$/iu.test(eventBase)
+    && !/^0{40}$/u.test(eventBase)
+    && gitOk(["cat-file", "-e", `${eventBase}^{commit}`]);
+  const hasMainBase = ["origin/main", "main"].some(ref => gitOk(["merge-base", "HEAD", ref]));
+  const hasParentCommit = gitOk(["rev-parse", "--verify", "HEAD^"]);
+
+  let diff = "";
+  let shallowHistory = false;
+  if (hasEventBase) {
+    diff = gitDiff(eventBase, { cwd: repoRoot });
+  } else if (hasMainBase || hasParentCommit) {
+    diff = gitDiff("", { cwd: repoRoot });
+  } else {
+    // Shallow 1-commit CI checkouts (e.g. fetch-depth: 1) have no parent commit;
+    // inspect staged/working/untracked changes only while source-core (depth=0) runs full history.
+    shallowHistory = true;
+    const paths = ["desktop/rpa/active_touch", "desktop/src/main", "desktop/src/shared", ":(exclude)**/*.self_check.cjs"];
+    const staged = runGit(["diff", "--cached", "--", ...paths]);
+    const working = runGit(["diff", "HEAD", "--", ...paths]);
+    const untracked = runGit(["ls-files", "--others", "--exclude-standard", "--", ...paths]);
+    const untrackedFiles = untracked.status === 0
+      ? untracked.stdout.split(/\r?\n/u).filter(Boolean)
+      : [];
+    const untrackedDiffs = untrackedFiles.map(file => {
+      try {
+        return fs.readFileSync(path.join(repoRoot, file), "utf8").split(/\r?\n/u).map(line => `+${line}`).join("\n");
+      } catch {
+        return "";
+      }
+    });
+    diff = [
+      staged.status === 0 ? staged.stdout : "",
+      working.status === 0 ? working.stdout : "",
+      ...untrackedDiffs
+    ].join("\n");
+  }
+
+  const missing = unclassifiedAddedReasons(diff);
   if (missing.length > 0) {
     throw new Error(`Unclassified added WeChat failure reasons: ${missing.join(", ")}`);
   }
-  return { ok: true, unclassifiedCount: 0, unclassified: [] };
+  return { ok: true, unclassifiedCount: 0, unclassified: [], ...(shallowHistory ? { shallowHistory: true } : {}) };
 }
 
 function runCheck(name, fn) {
