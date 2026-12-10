@@ -47,7 +47,7 @@ function main() {
   const baseComp = {
     schema: 2,
     appId: betaConfig.appId,
-    channel: "beta",
+    channel: "test",
     platform: "win32",
     arch: "x64",
     version: "1.4.16",
@@ -67,7 +67,18 @@ function main() {
       fileCount: 3
     }]))
   };
-  assert.equal(verifyComponentManifest(sign({ ...baseComp, urgency: "normal" }, keys.privateKey), betaConfig).urgency, "normal");
+  const signedBetaComp = sign({ ...baseComp, urgency: "normal" }, keys.privateKey);
+  assert.equal(verifyComponentManifest(signedBetaComp, betaConfig).urgency, "normal");
+  assert.equal(
+    require("../shared/launcher-contract.cjs").verifyComponentManifest(signedBetaComp, testConfig).version,
+    "1.4.16",
+    "beta OTA manifest must remain bootable by frozen 1.2.48 bootstrap launcher-trust.json (channel=test)"
+  );
+  assert.throws(
+    () => verifyComponentManifest(sign({ ...baseComp, channel: "beta" }, keys.privateKey), betaConfig),
+    /component_manifest_invalid/,
+    "reject channel=beta in component manifest so frozen 1.2.48 bootstrap never rolls back"
+  );
   assert.equal(verifyComponentManifest(sign({ ...baseComp, urgency: "critical" }, keys.privateKey), betaConfig).urgency, "critical");
   assert.throws(() => verifyComponentManifest(sign({ ...baseComp, urgency: "soon" }, keys.privateKey), betaConfig), /component_manifest_invalid/);
 
@@ -105,6 +116,7 @@ function main() {
   assert.equal(promoted.urgency, "critical");
   assert.deepEqual(promoted.components, baseComp.components, "promotion reuses identical component archives without re-upload");
   assert.equal(verifyComponentManifest(sign(promoted, keys.privateKey), testConfig).version, "1.4.16");
+  assert.equal(buildPromotedManifest(baseComp, { targetChannel: "beta", targetAppId: betaConfig.appId, sequence: 201 }).channel, "test");
 
   // 4. beta target validates cleanly against test channel full installer bridge
   const testFullBridge = {

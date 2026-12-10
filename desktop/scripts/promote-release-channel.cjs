@@ -30,7 +30,7 @@ function buildPromotedManifest(sourceManifest, {
   }
   return {
     ...sourceManifest,
-    channel: targetChannel,
+    channel: targetChannel === "beta" ? "test" : targetChannel,
     appId: targetAppId || sourceManifest.appId,
     sequence,
     publishedAt,
@@ -139,7 +139,7 @@ async function promoteChannel({ fromChannel = "beta", toChannel = "test", urgenc
     run("ssh.exe", [
       ...flags,
       host,
-      `sudo -n install -d -o ai-maintenance -g ai-maintenance -m 700 ${incoming} && sudo -n install -o ai-maintenance -g ai-maintenance -m 600 ${remote}/latest-components.json ${incoming}/ && sudo -n -u ai-maintenance python3 /opt/ai-maintenance/promote_components.py ${incoming}/latest-components.json ${incoming}`
+      `sudo -n install -d -o ai-maintenance -g ai-maintenance -m 700 ${incoming} && sudo -n install -o ai-maintenance -g ai-maintenance -m 600 ${remote}/latest-components.json ${incoming}/ && sudo -n -u ai-maintenance python3 /opt/ai-maintenance/promote_components.py ${incoming}/latest-components.json ${incoming} ${toChannel}`
     ]);
     const readback = await verifyPublishedRelease({ config: targetConfig, envelope, schema: 2 });
     try { run("ssh.exe", [...flags, host, `sudo -n rm -rf -- ${incoming} ${remote}`]); }

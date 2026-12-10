@@ -24,9 +24,10 @@ async function publishComponentRelease({ metadataFile, notesFile, channel, urgen
   const targetChannel = channel || metadata.manifest?.channel || "test";
   if (!["test", "beta"].includes(targetChannel)) throw Error(`Unsupported internal component channel: ${targetChannel}`);
   const targetUrgency = urgency === "critical" ? "critical" : "normal";
+  const manifestChannel = targetChannel === "beta" ? "test" : targetChannel;
   const config = cloudConfig({ developmentEdition: true, channel: targetChannel });
   const fallbackConfig = targetChannel === "beta" ? cloudConfig({ developmentEdition: true, channel: "test" }) : null;
-  const manifest = { ...metadata.manifest, channel: targetChannel, appId: config.appId, urgency: targetUrgency };
+  const manifest = { ...metadata.manifest, channel: manifestChannel, appId: config.appId, urgency: targetUrgency };
   manifest.notes = matchingReleaseNotes(manifest.version, notesFile ? fs.readFileSync(notesFile, "utf8") : manifest.notes);
   validateManifest(manifest, config);
   const git = args => spawnSync("git", args, { cwd: path.resolve(__dirname, "../.."), encoding: "utf8", windowsHide: true });
@@ -36,7 +37,7 @@ async function publishComponentRelease({ metadataFile, notesFile, channel, urgen
       || metadata.sourceManifest?.version !== manifest.version) throw Error("Publish requires a clean checkout at the matching component build commit.");
   if (metadata.validation?.gate !== "packaged-application" || metadata.validation.commit !== metadata.buildCommit
       || metadata.validation.version !== manifest.version || !Number.isFinite(Date.parse(metadata.validation.completedAt))) throw Error("Component publish requires the completed packaged application release gate.");
-  require("./handoff-scope.cjs").checkPublication(manifest.channel, manifest.version, metadata.buildCommit);
+  require("./handoff-scope.cjs").checkPublication(targetChannel, manifest.version, metadata.buildCommit);
   const archives = [];
   for (const name of componentsFor(manifest)) {
     const component = manifest.components[name];
@@ -73,11 +74,11 @@ async function publishComponentRelease({ metadataFile, notesFile, channel, urgen
     const uploads = ["latest-components.json", ...missing.map(c => `${c.sha256}.zip`)].map(name => `${remote}/${name}`).join(" ");
     await verifyUpgradePaths({ config, fallbackConfig, target: manifest, expectedPayload: upgradePaths.payload,
       expectedComponentBasePayload: upgradePaths.componentBasePayload, verifyArtifact: false });
-    run("ssh.exe", [...flags, host, `sudo -n install -d -o ai-maintenance -g ai-maintenance -m 700 ${incoming} && sudo -n install -o ai-maintenance -g ai-maintenance -m 600 ${uploads} ${incoming}/ && sudo -n -u ai-maintenance python3 /opt/ai-maintenance/promote_components.py ${incoming}/latest-components.json ${incoming}`]);
+    run("ssh.exe", [...flags, host, `sudo -n install -d -o ai-maintenance -g ai-maintenance -m 700 ${incoming} && sudo -n install -o ai-maintenance -g ai-maintenance -m 600 ${uploads} ${incoming}/ && sudo -n -u ai-maintenance python3 /opt/ai-maintenance/promote_components.py ${incoming}/latest-components.json ${incoming} ${targetChannel}`]);
     const readback = await verifyPublishedRelease({ config, envelope, schema: 2 });
     try { run("ssh.exe", [...flags, host, `sudo -n rm -rf -- ${incoming} ${remote}`]); }
     catch { console.warn("Release verified; upload staging cleanup deferred."); }
-    return { published: true, version: manifest.version, channel: manifest.channel, uploadedArchives: missing.length,
+    return { published: true, version: manifest.version, channel: targetChannel, uploadedArchives: missing.length,
       downloadedFileBytes: upgradePaths.downloadedBytes,
       uploadedFileBytes: missing.reduce((sum, item) => sum + item.size, 0) + fs.statSync(document).size, uploadedFiles: missing.length + 1, readback };
   } finally {

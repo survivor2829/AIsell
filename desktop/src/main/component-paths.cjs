@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { HEX, verificationIdentity, verifyGenerationMetadata } = require("../shared/launcher-contract.cjs");
+const { manifestTrustConfig } = require("../shared/component-contract.cjs");
 
 function readJson(file, fallback = null) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; } }
 function updatePaths(userData) {
@@ -64,7 +65,7 @@ async function verifySelected(root, installedRoot, config, { structure = true, r
   const baseline = readJson(path.join(installedRoot, "component-base.json"));
   const envelope = readJson(path.join(root, "component-complete.json"));
   const composed = readJson(path.join(root, "component-base.json"));
-  const manifest = verifyGenerationMetadata({ root, installedBaseline: baseline, envelope, composed, config });
+  const manifest = verifyGenerationMetadata({ root, installedBaseline: baseline, envelope, composed, config: manifestTrustConfig(config) });
   if (manifest.verification) require("../shared/component-verification.cjs").validatePolicy(manifest.verification, composed.files);
   if (requireReceipt && !bootVerificationReceipt(updatePathsFromRoot(root), root).hit) throw Error("component_preparation_receipt_required");
   if (structure) await require("./component-store.cjs").verifyStructure(root, composed.files);

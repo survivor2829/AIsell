@@ -31,13 +31,16 @@ def publication_lock(file):
                 lock.seek(0)
                 msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
-def promote(envelope_path, incoming_dir, root="/var/lib/ai-maintenance"):
+def promote(envelope_path, incoming_dir, root="/var/lib/ai-maintenance", target_channel=None):
     envelope = json.loads(Path(envelope_path).read_text(encoding="utf-8"))
     manifest = json.loads(envelope["payload"])
-    channel = manifest.get("channel")
+    manifest_channel = manifest.get("channel")
+    channel = target_channel or manifest_channel
     update_protocol = manifest.get("updateProtocol", 4)
     names = COMPONENTS | {"updater", "assets"} if update_protocol == 5 else COMPONENTS
-    if (manifest.get("schema") != 2 or channel not in APP_IDS or manifest.get("appId") != APP_IDS[channel]
+    channel_ok = manifest_channel == channel or (channel == "beta" and manifest_channel == "test")
+    if (manifest.get("schema") != 2 or channel not in APP_IDS or not channel_ok
+            or manifest.get("appId") != APP_IDS[channel]
             or not VERSION.fullmatch(str(manifest.get("version", "")))
             or manifest.get("platform") != "win32" or manifest.get("arch") != "x64"
             or type(manifest.get("sequence")) is not int or manifest["sequence"] < 1
@@ -121,4 +124,5 @@ def promote(envelope_path, incoming_dir, root="/var/lib/ai-maintenance"):
     return {"published": True, "version": manifest["version"], "channel": channel}
 
 if __name__ == "__main__":
-    print(json.dumps(promote(sys.argv[1], sys.argv[2])))
+    target = sys.argv[3] if len(sys.argv) > 3 else None
+    print(json.dumps(promote(sys.argv[1], sys.argv[2], target_channel=target)))
