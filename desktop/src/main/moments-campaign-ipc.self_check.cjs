@@ -2003,7 +2003,7 @@ async function main() {
   assert.equal(workflowYieldFirstState.completed_post_count, 2);
   assert.equal(workflowYieldFirstState.comment_skipped_count, 1);
   assert.equal(workflowYieldFirstState.commented_count, 2);
-  assert.equal(workflowYieldFirstState.liked_count, 3);
+  assert.equal(workflowYieldFirstState.liked_count, 2, "total likes must never exceed max_posts");
 
   const workflowYieldSecond = await workflowYieldController.runWorkflowStep(
     workflowTask,
@@ -2018,10 +2018,10 @@ async function main() {
   assert.equal(workflowYieldSecondState.completed_post_count, 2);
   assert.equal(workflowYieldSecond.progress.skipped, 1);
   assert.equal(workflowYieldSecond.progress.commented, 2);
-  assert.equal(workflowYieldSecond.progress.liked, 3);
-  assert.equal(workflowYieldController.workflowProgress(workflowTask).liked, 3, "persist cumulative results during one continuous batch");
+  assert.equal(workflowYieldSecond.progress.liked, 2);
+  assert.equal(workflowYieldController.workflowProgress(workflowTask).liked, 2, "persist cumulative results during one continuous batch");
   assert.equal(workflowYieldDryRuns, 4);
-  assert.equal(workflowYieldLikeCalls, 3);
+  assert.equal(workflowYieldLikeCalls, 2);
   assert.equal(workflowYieldCommentCalls, 3, "a larger OCR crop of the completed post must not cause another comment");
   assert.equal(workflowOpenCalls, 1, "one batch must open Moments only once");
   assert.equal(workflowScrollCalls, 3, "skip the old post and keep scrolling without yielding to chat");
@@ -2403,10 +2403,10 @@ async function main() {
     (state) => state.status === "completed"
   );
   assert.equal(visibleTextMissingDone.processed_count, 3);
-  assert.equal(visibleTextMissingDone.liked_count, 3, "missing comment text must not block the current like");
+  assert.equal(visibleTextMissingDone.liked_count, 1, "missing comment text must not block the current like, while total likes stay capped at max_posts");
   assert.equal(visibleTextMissingDone.comment_skipped_count, 2);
   assert.equal(visibleTextMissingDone.commented_count, 1);
-  assert.equal(visibleTextMissingLikes, 3);
+  assert.equal(visibleTextMissingLikes, 1);
   assert.equal(visibleTextMissingComments, 1);
   assert.equal(visibleTextMissingScans, 3);
   assert.equal(visibleTextMissingScrolls, 2);
@@ -2517,6 +2517,246 @@ async function main() {
   const abnormalFinish = capsuleEvents.find((entry) => entry.event === "campaign.paused" && entry.reason === "moments_window_not_found");
   assert.ok(abnormalFinish && abnormalFinish.level === "error" && abnormalFinish.code === "moments_window_not_found",
     "abnormal moments stop must emit error level with code for capsule upload");
+
+  // Regression (a1): like_enabled + comment_enabled + max_posts: 5 while generateComment throws every time
+  // must never exceed max_posts likes and must pause cleanly on consecutive AI comment failures.
+  const aiCircuitRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-ai-circuit-"));
+  const aiCircuitEvents = [];
+  let aiCircuitPostIndex = 0;
+  let aiCircuitLikes = 0;
+  let aiCircuitComments = 0;
+  let aiCircuitGenerateCalls = 0;
+  const aiCircuitController = createMomentsCampaignController({
+    baseDir: aiCircuitRoot,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "ai-circuit-owner" } }), release: () => undefined },
+    logger: { event: (_module, event, details, options) => aiCircuitEvents.push({ event, details, level: options?.level, code: options?.code }) },
+    openMoments: async () => STANDALONE_OPEN_RESULT,
+    scrollMoments: async () => ({ ok: true, delta: -480 }),
+    generateComment: async () => {
+      aiCircuitGenerateCalls += 1;
+      const error = new Error("provider 503");
+      error.code = "AI_PROVIDER_503";
+      throw error;
+    },
+    runStep: async (args) => {
+      if (args[0] === "moments-like") {
+        aiCircuitLikes += 1;
+        return { ok: true, status: "verified", no_op: false, real_action_attempted: true };
+      }
+      if (args[0] === "moments-comment") {
+        aiCircuitComments += 1;
+        return { ok: true, status: "verified", real_action_attempted: true };
+      }
+      assert.equal(args[0], "moments-dry-run");
+      aiCircuitPostIndex += 1;
+      const fp = aiCircuitPostIndex.toString(16).padStart(64, "a");
+      return {
+        ok: true,
+        window: STANDALONE_OPEN_RESULT,
+        post_snapshot: {
+          observation_id: fp,
+          post_fingerprint: fp,
+          identity_text: `distinct post number ${aiCircuitPostIndex} with enough content for ai comment`
+        },
+        plan: { visible_post_count: 1 }
+      };
+    }
+  });
+  assert.equal(aiCircuitController.start({ maxPosts: 5, likeEnabled: true, commentEnabled: true }).ok, true);
+  const aiCircuitDone = await waitFor(
+    () => aiCircuitController.status().state,
+    (state) => state.status === "paused"
+  );
+  assert.equal(aiCircuitDone.last_reason, "moments_comment_ai_consecutive_failures");
+  assert.equal(aiCircuitDone.outcome_unknown, false);
+  assert.ok(aiCircuitDone.liked_count <= 5, `likes (${aiCircuitDone.liked_count}) must never exceed max_posts (5)`);
+  assert.equal(aiCircuitDone.liked_count, 2, "circuit breaker must trip on 3rd consecutive AI failure before liking 3rd post");
+  assert.equal(aiCircuitLikes, 2);
+  assert.equal(aiCircuitComments, 0);
+  assert.equal(aiCircuitGenerateCalls, 3);
+  const circuitBrokenEvent = aiCircuitEvents.find((entry) => entry.event === "campaign.comment_ai_circuit_broken");
+  assert.ok(circuitBrokenEvent && circuitBrokenEvent.level === "error" && circuitBrokenEvent.code === "moments_comment_ai_consecutive_failures");
+
+  // Regression (a2): max_posts: 1 with empty AI comment responses caps likes at 1 and still trips circuit breaker.
+  const emptyAiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-empty-ai-"));
+  let emptyAiPostIndex = 0;
+  let emptyAiLikes = 0;
+  const emptyAiController = createMomentsCampaignController({
+    baseDir: emptyAiRoot,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "empty-ai-owner" } }), release: () => undefined },
+    logger: { event: () => undefined },
+    openMoments: async () => STANDALONE_OPEN_RESULT,
+    scrollMoments: async () => ({ ok: true, delta: -480 }),
+    generateComment: async () => ({ comment: "   " }),
+    runStep: async (args) => {
+      if (args[0] === "moments-like") {
+        emptyAiLikes += 1;
+        return { ok: true, status: "verified", no_op: false, real_action_attempted: true };
+      }
+      assert.equal(args[0], "moments-dry-run");
+      emptyAiPostIndex += 1;
+      const fp = emptyAiPostIndex.toString(16).padStart(64, "b");
+      return {
+        ok: true,
+        window: STANDALONE_OPEN_RESULT,
+        post_snapshot: {
+          observation_id: fp,
+          post_fingerprint: fp,
+          identity_text: `empty ai response post ${emptyAiPostIndex} with full text`
+        },
+        plan: { visible_post_count: 1 }
+      };
+    }
+  });
+  assert.equal(emptyAiController.start({ maxPosts: 1, likeEnabled: true, commentEnabled: true }).ok, true);
+  const emptyAiDone = await waitFor(
+    () => emptyAiController.status().state,
+    (state) => state.status === "paused"
+  );
+  assert.equal(emptyAiDone.last_reason, "moments_comment_ai_consecutive_failures");
+  assert.equal(emptyAiDone.liked_count, 1, "total likes must be hard-capped at max_posts even before circuit breaker trips");
+  assert.equal(emptyAiLikes, 1);
+
+  // Regression (a3): workflowContext bounded maxProcessedPosts cap terminates an infinite skipped feed cleanly.
+  const workflowCapRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-wf-cap-"));
+  let workflowCapPostIndex = 0;
+  const workflowCapController = createMomentsCampaignController({
+    baseDir: workflowCapRoot,
+    workflowManaged: true,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "wf-cap-owner" } }), release: () => undefined },
+    logger: { event: () => undefined },
+    openMoments: async () => STANDALONE_OPEN_RESULT,
+    scrollMoments: async () => ({ ok: true, delta: -480 }),
+    generateComment: async () => ({ comment: "should not be called on ads" }),
+    runStep: async (args) => {
+      assert.equal(args[0], "moments-dry-run");
+      workflowCapPostIndex += 1;
+      const fp = workflowCapPostIndex.toString(16).padStart(64, "c");
+      return {
+        ok: true,
+        window: STANDALONE_OPEN_RESULT,
+        post_snapshot: {
+          observation_id: fp,
+          post_fingerprint: fp,
+          is_ad: true,
+          identity_text: `sponsored ad post ${workflowCapPostIndex}`
+        },
+        plan: { visible_post_count: 1 }
+      };
+    }
+  });
+  const workflowCapResult = await workflowCapController.runWorkflowStep(
+    { id: "workflow-cap-task", payload: { maxPosts: 2, likeEnabled: true, commentEnabled: true }, occurrenceDate: "2026-09-04" },
+    { isEnabled: () => true }
+  );
+  assert.equal(workflowCapResult.status, "needs_attention");
+  assert.equal(workflowCapResult.diagnosticReason, "moments_max_processed_reached");
+  assert.equal(workflowCapController.status().state.liked_count, 0);
+  assert.equal(workflowCapController.status().state.processed_count, 20);
+
+  // Regression (b1): workflow pause (double-space) interrupts scrollMoments via shouldContinue.
+  const workflowPauseScrollRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-wf-pause-scroll-"));
+  let workflowPauseScrollEnabled = true;
+  let scrollShouldContinueBeforePause = null;
+  let scrollShouldContinueAfterPause = null;
+  let pauseScrollPostIndex = 0;
+  const workflowPauseScrollController = createMomentsCampaignController({
+    baseDir: workflowPauseScrollRoot,
+    workflowManaged: true,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "wf-pause-scroll-owner" } }), release: () => undefined },
+    logger: { event: () => undefined },
+    openMoments: async () => STANDALONE_OPEN_RESULT,
+    scrollMoments: async (options) => {
+      scrollShouldContinueBeforePause = options.shouldContinue();
+      workflowPauseScrollEnabled = false;
+      scrollShouldContinueAfterPause = options.shouldContinue();
+      return { ok: false, reason: "scroll_cancelled" };
+    },
+    generateComment: async () => ({ comment: "workflow pause scroll comment" }),
+    runStep: async (args) => {
+      if (args[0] === "moments-like") {
+        return { ok: true, status: "verified", no_op: false, real_action_attempted: true };
+      }
+      if (args[0] === "moments-comment") {
+        return { ok: true, status: "verified", real_action_attempted: true };
+      }
+      assert.equal(args[0], "moments-dry-run");
+      pauseScrollPostIndex += 1;
+      const fp = pauseScrollPostIndex.toString(16).padStart(64, "d");
+      return {
+        ok: true,
+        window: STANDALONE_OPEN_RESULT,
+        post_snapshot: {
+          observation_id: fp,
+          post_fingerprint: fp,
+          identity_text: `pause scroll test post ${pauseScrollPostIndex}`
+        },
+        plan: { visible_post_count: 1 }
+      };
+    }
+  });
+  const workflowPauseScrollResult = await workflowPauseScrollController.runWorkflowStep(
+    { id: "workflow-pause-scroll-task", payload: { maxPosts: 2, likeEnabled: true, commentEnabled: true }, occurrenceDate: "2026-09-04" },
+    { isEnabled: () => workflowPauseScrollEnabled }
+  );
+  assert.equal(scrollShouldContinueBeforePause, true, "scroll shouldContinue must be true while workflow is enabled");
+  assert.equal(scrollShouldContinueAfterPause, false, "scroll shouldContinue must immediately return false when workflow pauses");
+  assert.equal(workflowPauseScrollResult.status, "pending");
+  assert.equal(workflowPauseScrollController.status().state.last_reason, "workflow_yielded");
+
+  // Regression (b2): workflow pause during Like prevents opening the comment composer and yields cleanly.
+  const workflowPauseBetweenRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-wf-pause-between-"));
+  let workflowPauseBetweenEnabled = true;
+  let pauseBetweenLikes = 0;
+  let pauseBetweenComments = 0;
+  const workflowPauseBetweenController = createMomentsCampaignController({
+    baseDir: workflowPauseBetweenRoot,
+    workflowManaged: true,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "wf-pause-between-owner" } }), release: () => undefined },
+    logger: { event: () => undefined },
+    openMoments: async () => STANDALONE_OPEN_RESULT,
+    scrollMoments: async () => ({ ok: true, delta: -480 }),
+    generateComment: async () => ({ comment: "comment that must not be sent after pause" }),
+    runStep: async (args) => {
+      if (args[0] === "moments-like") {
+        pauseBetweenLikes += 1;
+        workflowPauseBetweenEnabled = false;
+        return { ok: true, status: "verified", no_op: false, real_action_attempted: true };
+      }
+      if (args[0] === "moments-comment") {
+        pauseBetweenComments += 1;
+        return { ok: true, status: "verified", real_action_attempted: true };
+      }
+      assert.equal(args[0], "moments-dry-run");
+      return {
+        ok: true,
+        window: STANDALONE_OPEN_RESULT,
+        post_snapshot: {
+          observation_id: "5".repeat(64),
+          post_fingerprint: "5".repeat(64),
+          identity_text: "post liked right as user pressed double space to pause"
+        },
+        plan: { visible_post_count: 1 }
+      };
+    }
+  });
+  const workflowPauseBetweenResult = await workflowPauseBetweenController.runWorkflowStep(
+    { id: "workflow-pause-between-task", payload: { maxPosts: 2, likeEnabled: true, commentEnabled: true }, occurrenceDate: "2026-09-04" },
+    { isEnabled: () => workflowPauseBetweenEnabled }
+  );
+  assert.equal(pauseBetweenLikes, 1);
+  assert.equal(pauseBetweenComments, 0, "pausing during Like must prevent Comment from running");
+  assert.equal(workflowPauseBetweenResult.status, "pending", "yielding between Like and Comment must not leave in_flight / outcome_unknown");
+  assert.equal(workflowPauseBetweenController.status().state.last_reason, "workflow_yielded");
+  assert.equal(workflowPauseBetweenController.status().state.outcome_unknown, false);
+  assert.equal(workflowPauseBetweenController.status().state.liked_count, 1);
+  assert.equal(workflowPauseBetweenController.status().state.commented_count, 0);
+
+  fs.rmSync(aiCircuitRoot, { recursive: true, force: true });
+  fs.rmSync(emptyAiRoot, { recursive: true, force: true });
+  fs.rmSync(workflowCapRoot, { recursive: true, force: true });
+  fs.rmSync(workflowPauseScrollRoot, { recursive: true, force: true });
+  fs.rmSync(workflowPauseBetweenRoot, { recursive: true, force: true });
 
   fs.rmSync(root, { recursive: true, force: true });
   fs.rmSync(readingRoot, { recursive: true, force: true });

@@ -35,6 +35,11 @@ const DAILY_FAILURE_RETRY_MS = 30 * 60_000;
 const AUTOMATED_WINDOW_IDLE_MS = 15_000;
 const MOMENTS_PRE_ACTION_SURFACE_RETRY_MS = 350;
 const MOMENTS_EMPTY_SCAN_RETRY_MS = 30 * 60_000;
+const CONSECUTIVE_COMMENT_AI_FAILURE_LIMIT = 3;
+const MAX_PROCESSED_POSTS_MULTIPLIER = 5;
+const MIN_MAX_PROCESSED_POSTS = 20;
+const MAX_SCROLL_SCREENS_MULTIPLIER = 6;
+const MIN_MAX_SCROLL_SCREENS = 30;
 const CONTROLLED_WORKFLOW_START_REASONS = new Set([
   "moments_action_missing",
   "moments_comment_ai_unavailable",
@@ -642,6 +647,10 @@ function createMomentsCampaignController(options = {}) {
     if (automatedRun) dailyAutomation.planAfterCampaign(status, reason);
   }
 
+  function canContinueExecution() {
+    return !stopRequested && !pendingPauseReason && (!workflowContext || workflowContext.isEnabled());
+  }
+
   function shouldStop() {
     if (workflowContext && !workflowContext.isEnabled()) {
       finish("partial", "workflow_yielded");
@@ -759,8 +768,28 @@ function createMomentsCampaignController(options = {}) {
         return cachedTimelinePosts;
       };
 
+      const maxProcessedPosts = Math.max(MIN_MAX_PROCESSED_POSTS, state.max_posts * MAX_PROCESSED_POSTS_MULTIPLIER);
+      const maxScrollScreens = Math.max(MIN_MAX_SCROLL_SCREENS, state.max_posts * MAX_SCROLL_SCREENS_MULTIPLIER);
+      const likeBudgetExhausted = () => {
+        if (state.liked_count >= state.max_posts) return true;
+        if (workflowContext && Number(workflowContext.totalTarget) > 0) {
+          return Number(workflowContext.progress?.metrics?.liked_count || 0) >= Number(workflowContext.totalTarget);
+        }
+        return false;
+      };
+      let scrollScreens = 0;
+      let consecutiveCommentAiFailures = 0;
+
       while (successfulPostCount() < state.max_posts) {
         if (shouldStop()) return;
+        if (state.processed_count >= maxProcessedPosts) {
+          finish("partial", "moments_max_processed_reached");
+          return;
+        }
+        if (scrollScreens >= maxScrollScreens) {
+          finish("partial", "moments_max_scrolls_reached");
+          return;
+        }
         const usingPendingSnapshot = pendingSnapshots.length > 0;
         if (!usingPendingSnapshot) {
           successfulCountAtScreenStart = successfulPostCount();
@@ -836,6 +865,7 @@ function createMomentsCampaignController(options = {}) {
         let menuScrolls = 0;
         let targetFallbackUsed = false;
         while (needsMenuRoom(observed) && menuScrolls < 3) {
+          if (shouldStop()) return;
           const reading = observed.post_snapshot;
           persist({ last_reason: "locating_interaction_menu" });
           const scrolled = await scrollMoments({
@@ -843,7 +873,7 @@ function createMomentsCampaignController(options = {}) {
             feedContentBounds: reading.bounds,
             scrollMode: "seek_post_menu_down",
             minIdleMs: state.automated_run ? AUTOMATED_WINDOW_IDLE_MS : 0,
-            shouldContinue: () => !stopRequested && !pendingPauseReason
+            shouldContinue: canContinueExecution
           });
           if (shouldStop()) return;
           if (!scrolled?.ok) {
@@ -1052,18 +1082,29 @@ function createMomentsCampaignController(options = {}) {
                   if (!commentText) {
                     commentSkipped = true;
                     lastReason = "moments_comment_ai_empty";
-                  } else if (isUnusableMetaMomentsComment(commentText)) {
-                    commentText = selectFallbackMomentsComment(fingerprint, state.processed_count);
-                    record("campaign.comment_fallback_used", {
-                      fallback_kind: "unusable_meta_comment",
+                    consecutiveCommentAiFailures += 1;
+                    record("campaign.comment_generation_failed", {
+                      reason: lastReason,
+                      consecutive_failures: consecutiveCommentAiFailures,
                       post_fingerprint: fingerprint
-                    }, "warn");
+                    }, "error");
+                  } else {
+                    consecutiveCommentAiFailures = 0;
+                    if (isUnusableMetaMomentsComment(commentText)) {
+                      commentText = selectFallbackMomentsComment(fingerprint, state.processed_count);
+                      record("campaign.comment_fallback_used", {
+                        fallback_kind: "unusable_meta_comment",
+                        post_fingerprint: fingerprint
+                      }, "warn");
+                    }
                   }
                 } catch (error) {
                   commentSkipped = true;
                   lastReason = String(error?.code || "moments_comment_ai_failed");
+                  consecutiveCommentAiFailures += 1;
                   record("campaign.comment_generation_failed", {
                     reason: lastReason,
+                    consecutive_failures: consecutiveCommentAiFailures,
                     post_fingerprint: fingerprint
                   }, "error");
                 }
@@ -1071,12 +1112,24 @@ function createMomentsCampaignController(options = {}) {
 
             }
 
+            if (consecutiveCommentAiFailures >= CONSECUTIVE_COMMENT_AI_FAILURE_LIMIT) {
+              persist({ last_comment_skip_reason: lastReason });
+              record("campaign.comment_ai_circuit_broken", {
+                consecutive_failures: consecutiveCommentAiFailures,
+                limit: CONSECUTIVE_COMMENT_AI_FAILURE_LIMIT,
+                last_error: lastReason,
+                post_fingerprint: fingerprint
+              }, "error", "moments_comment_ai_consecutive_failures");
+              finish("paused", "moments_comment_ai_consecutive_failures");
+              return;
+            }
+
             let likedCount = 0;
             let alreadyLikedCount = 0;
             let itemSkipped = 0;
             const menuOnlyTarget = observed.post_snapshot?.menu_only === true;
+            if (shouldStop()) return;
             if (workflowContext) {
-              if (shouldStop()) return;
               // Write before the first possible external action. On restart an
               // unfinished post requires attention instead of repeating it.
               saveWorkflowProgress({
@@ -1084,7 +1137,7 @@ function createMomentsCampaignController(options = {}) {
                 last_reason: "post_started"
               });
             }
-            if (state.like_enabled && preparedObservationId) {
+            if (state.like_enabled && preparedObservationId && !likeBudgetExhausted()) {
               persist({ last_reason: "executing_like" });
               const likeStartedAt = Date.now();
               const liked = await runStep(
@@ -1155,7 +1208,7 @@ function createMomentsCampaignController(options = {}) {
                   lastReason = liked.no_op ? "already_liked" : "liked_verified";
                 }
               }
-            } else if (state.like_enabled) {
+            } else if (state.like_enabled && !preparedObservationId) {
               itemSkipped = 1;
             }
 
@@ -1165,7 +1218,8 @@ function createMomentsCampaignController(options = {}) {
             // comment fails. Publish and persist it before opening the editor.
             persist({ liked_count: state.liked_count + likedCount,
               already_liked_count: state.already_liked_count + alreadyLikedCount });
-            if (state.comment_enabled && commentText) {
+            const stoppedBeforeComment = !canContinueExecution();
+            if (!stoppedBeforeComment && state.comment_enabled && commentText) {
               persist({
                 last_reason: "opening_comment_composer",
                 last_comment_skip_reason: ""
@@ -1290,6 +1344,7 @@ function createMomentsCampaignController(options = {}) {
                 target: dailyState.target
               });
             }
+            if (stoppedBeforeComment && shouldStop()) return;
             }
           } else {
             repeatedFingerprintScans = lastRepeatedPostMarker
@@ -1339,6 +1394,7 @@ function createMomentsCampaignController(options = {}) {
         const viewport = observed?.window?.renderPaneBounds || observed?.window;
         const scale = Number(observed?.window?.dpi || 96) / 96;
         let scrollForegroundRecovered = false;
+        scrollScreens += 1;
         for (let advanceScrolls = 0; advanceScrolls < 6 && !shouldStop(); advanceScrolls += 1) {
           const overhang = handledMenuOverhang(handledMenus, viewport, scale);
           const measured = overhang > 0;
@@ -1346,7 +1402,7 @@ function createMomentsCampaignController(options = {}) {
             expectedWindow: observed?.window,
             ...(measured ? { scrollMode: "seek_post_menu_down", targetPixels: Math.round(overhang) } : {}),
             minIdleMs: state.automated_run ? AUTOMATED_WINDOW_IDLE_MS : 0,
-            shouldContinue: () => !stopRequested && !pendingPauseReason
+            shouldContinue: canContinueExecution
           });
           record("campaign.scroll_finished", { result: scrolled, handled_menu_overhang: Math.round(overhang) }, scrolled?.ok ? "info" : "warn");
           if (
@@ -1619,6 +1675,7 @@ function createMomentsCampaignController(options = {}) {
         taskId: String(taskRecord.id),
         file,
         isEnabled,
+        totalTarget: config.payload.maxPosts,
         progress: { ...stored, done: progress.done, processed_posts: Array.isArray(stored.processed_posts) ? stored.processed_posts : [] }
       };
       const started = start({ ...config.payload, maxPosts: progress.total - progress.done }, { workflow: true });
