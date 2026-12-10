@@ -388,7 +388,7 @@ async function main() {
 
     const { createDiagnosticLogger } = require("./diagnostics.cjs");
     const rendererUserDataDir = path.join(root, "renderer-error-userdata");
-    const realLogger = createDiagnosticLogger({ userDataDir: rendererUserDataDir, appInfo: { version: "1.1.54", edition: "pilot" } });
+    const realLogger = createDiagnosticLogger({ rootDir: rendererUserDataDir, appInfo: { version: "1.1.54", edition: "pilot" } });
     let clock = 1_700_000_000_000;
     const reportRendererError = createRendererErrorReporter({ logger: realLogger, now: () => clock });
     const accepted = reportRendererError({
