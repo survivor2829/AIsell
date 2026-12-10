@@ -249,6 +249,54 @@ function sanitizeMomentsMenuDiagnostics(value) {
   return Object.keys(sanitized).length > 0 ? sanitized : undefined;
 }
 
+const MOMENTS_FALLBACK_COMMENTS = Object.freeze([
+  "挺不错的，支持一下👍",
+  "分享得很实在👍",
+  "很赞，持续关注！",
+  "不错不错，加油👍",
+  "看着很不错，赞一个！"
+]);
+const MOMENTS_KNOWN_ASCII_WORDS = new Set([
+  "ai", "pro", "max", "plus", "vip", "geo", "rpa", "app", "pdf", "ppt",
+  "ceo", "boss", "ok", "cc", "v1", "v2", "3d", "4g", "5g", "k1", "s1", "m1", "t1", "g1"
+]);
+
+function selectFallbackMomentsComment(fingerprint = "", salt = 0) {
+  let hash = Math.abs(Math.trunc(Number(salt) || 0));
+  const text = String(fingerprint || "");
+  for (let index = 0; index < text.length; index += 1) {
+    hash = (hash + text.charCodeAt(index)) >>> 0;
+  }
+  return MOMENTS_FALLBACK_COMMENTS[hash % MOMENTS_FALLBACK_COMMENTS.length];
+}
+
+function isUnusableMetaMomentsComment(comment) {
+  const normalized = String(comment || "").normalize("NFKC");
+  return /难辨认|看不懂|没看懂|看不太懂|看不清|认不出|识别不出|无法识别|乱码|打错字|错别字|手滑|拼写错误|文字有问题|字太模糊|看不出来/u.test(normalized);
+}
+
+function isGarbledMomentsOcrText(text) {
+  const cleaned = String(text || "")
+    .normalize("NFKC")
+    .replace(/\d+\s*(?:分钟|小时|小盯|天)前/gu, " ")
+    .replace(/视频号|朋友圈/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!cleaned) return false;
+  const rareNoiseChars = (cleaned.match(/[苤孬蹴跷诜懌憷彐廴垡睑膚彬羿\uFFFD]/gu) || []).length;
+  const embeddedZeroOrQuestion = (cleaned.match(/[\u4e00-\u9fff][0?？][\u4e00-\u9fff]/gu) || []).length;
+  let mixedLatinCjk = 0;
+  for (const match of cleaned.matchAll(/([a-z]{2,})[\u4e00-\u9fff]/giu)) {
+    if (!MOMENTS_KNOWN_ASCII_WORDS.has(match[1].toLowerCase())) {
+      mixedLatinCjk += 1;
+    }
+  }
+  if (rareNoiseChars >= 2) return true;
+  if (rareNoiseChars >= 1 && (embeddedZeroOrQuestion >= 1 || mixedLatinCjk >= 1)) return true;
+  if (embeddedZeroOrQuestion >= 2) return true;
+  return false;
+}
+
 function commentSourceFromPostSnapshot(snapshot) {
   if (
     snapshot?.interaction_only === true
@@ -965,11 +1013,13 @@ function createMomentsCampaignController(options = {}) {
             let lastReason = "post_processed";
 
             if (state.comment_enabled) {
+              const isInteractionAnchorOnly = observed.post_snapshot?.interaction_only === true
+                || String(observed.post_snapshot?.source || "") === "visual:interaction_anchor";
               const cleanSnsText = String(snsMatch?.text || "").trim().normalize("NFKC");
               const commentSource = cleanSnsText.length >= 4
                 ? { ok: true, text: cleanSnsText, source: "sns_db" }
                 : commentSourceFromPostSnapshot(observed.post_snapshot);
-              if (!commentSource.ok) {
+              if (!commentSource.ok && isInteractionAnchorOnly) {
                 commentSkipped = true;
                 lastReason = commentSource.reason;
                 record("campaign.comment_content_rejected", {
@@ -979,6 +1029,18 @@ function createMomentsCampaignController(options = {}) {
                   identity_length: String(observed.post_snapshot?.identity_text || "").length,
                   stable_anchor_length: String(observed.post_snapshot?.stable_anchor_text || "").length
                 }, "warn");
+              } else if (!commentSource.ok) {
+                commentText = selectFallbackMomentsComment(fingerprint, state.processed_count);
+                record("campaign.comment_fallback_used", {
+                  fallback_kind: "missing_ocr_text",
+                  post_fingerprint: fingerprint
+                }, "info");
+              } else if (commentSource.source !== "sns_db" && isGarbledMomentsOcrText(commentSource.text)) {
+                commentText = selectFallbackMomentsComment(fingerprint, state.processed_count);
+                record("campaign.comment_fallback_used", {
+                  fallback_kind: "garbled_ocr_text",
+                  post_fingerprint: fingerprint
+                }, "info");
               } else {
                 persist({ last_reason: "generating_comment" });
                 try {
@@ -990,6 +1052,12 @@ function createMomentsCampaignController(options = {}) {
                   if (!commentText) {
                     commentSkipped = true;
                     lastReason = "moments_comment_ai_empty";
+                  } else if (isUnusableMetaMomentsComment(commentText)) {
+                    commentText = selectFallbackMomentsComment(fingerprint, state.processed_count);
+                    record("campaign.comment_fallback_used", {
+                      fallback_kind: "unusable_meta_comment",
+                      post_fingerprint: fingerprint
+                    }, "warn");
                   }
                 } catch (error) {
                   commentSkipped = true;
@@ -1270,6 +1338,7 @@ function createMomentsCampaignController(options = {}) {
         // displacement cannot be measured falls back to one plain advance instead of pausing the run.
         const viewport = observed?.window?.renderPaneBounds || observed?.window;
         const scale = Number(observed?.window?.dpi || 96) / 96;
+        let scrollForegroundRecovered = false;
         for (let advanceScrolls = 0; advanceScrolls < 6 && !shouldStop(); advanceScrolls += 1) {
           const overhang = handledMenuOverhang(handledMenus, viewport, scale);
           const measured = overhang > 0;
@@ -1280,6 +1349,21 @@ function createMomentsCampaignController(options = {}) {
             shouldContinue: () => !stopRequested && !pendingPauseReason
           });
           record("campaign.scroll_finished", { result: scrolled, handled_menu_overhang: Math.round(overhang) }, scrolled?.ok ? "info" : "warn");
+          if (
+            !scrolled?.ok
+            && !scrollForegroundRecovered
+            && (scrolled?.reason === "moments_window_obscured" || scrolled?.reason === "moments_window_not_foreground")
+            && !shouldStop()
+          ) {
+            scrollForegroundRecovered = true;
+            const recovered = await recoverLockedSurfaceForeground(scrolled.reason);
+            if (recovered.ok) {
+              advanceScrolls -= 1;
+              continue;
+            }
+            finish("paused", recovered.reason || scrolled.reason);
+            return;
+          }
           if (!scrolled?.ok && measured && scrolled?.reason === "moments_post_changed" && !shouldStop()) {
             handledMenus = [];
             continue;
@@ -1754,9 +1838,12 @@ module.exports = {
   DEFAULT_MAX_POSTS,
   MAX_POSTS_PER_RUN,
   createMomentsCampaignController,
+  isGarbledMomentsOcrText,
   isMomentsAdPost,
+  isUnusableMetaMomentsComment,
   matchSnsTimelinePost,
   momentsReadingSnapshotMatch,
   publicState,
-  registerMomentsCampaignIpc
+  registerMomentsCampaignIpc,
+  selectFallbackMomentsComment
 };

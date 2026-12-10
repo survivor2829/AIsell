@@ -470,7 +470,17 @@ function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(
         const tid = String(row.tid || "");
         const authorUsername = String(row.user_name || "");
         const createTime = Number(/<createTime>(\d+)<\/createTime>/u.exec(xml)?.[1] || 0);
-        const text = unescapeXml(/<contentDesc>([\s\S]*?)<\/contentDesc>/u.exec(xml)?.[1]);
+        const contentDesc = unescapeXml(/<contentDesc>([\s\S]*?)<\/contentDesc>/u.exec(xml)?.[1]).trim();
+        const finderDesc = unescapeXml(/<finderFeed>[\s\S]*?<desc>([\s\S]*?)<\/desc>/u.exec(xml)?.[1]).trim();
+        const cardTitle = unescapeXml(/<ContentObject>[\s\S]*?<title>([\s\S]*?)<\/title>/u.exec(xml)?.[1]).trim();
+        const finderNickname = unescapeXml(/<finderFeed>[\s\S]*?<nickname>([\s\S]*?)<\/nickname>/u.exec(xml)?.[1]).trim();
+        const textSegments = [];
+        for (const segment of [contentDesc, finderDesc, cardTitle]) {
+          if (!segment) continue;
+          if (textSegments.some((existing) => existing.includes(segment))) continue;
+          textSegments.push(segment);
+        }
+        const text = textSegments.join("\n");
         const myLikes = [];
         const myCommentTexts = [];
         if (selfUsername) {
@@ -490,6 +500,7 @@ function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(
           authorUsername,
           createTime,
           text,
+          ...(finderNickname ? { finderNickname } : {}),
           isOwn: Boolean(selfUsername && authorUsername === selfUsername),
           myLiked: myLikes.length > 0,
           myCommented: myCommentTexts.length > 0,
