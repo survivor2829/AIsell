@@ -744,7 +744,6 @@ function createMomentsCampaignController(options = {}) {
             observed = {
               ok: false,
               window: observed?.window,
-              blocked_reason: "moments_post_not_found",
               reason: "moments_menu_not_found"
             };
           }
@@ -783,7 +782,7 @@ function createMomentsCampaignController(options = {}) {
           if (reason === "moments_post_position_unsafe") {
             emptyScans = 0;
             persist({ last_reason: reason });
-          } else if (reason === "moments_post_not_found" && emptyScans < 2) {
+          } else if ((reason === "moments_post_not_found" || reason === "moments_menu_not_found") && emptyScans < 2) {
             emptyScans += 1;
           } else {
             finish("paused", reason);
