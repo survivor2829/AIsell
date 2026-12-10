@@ -1291,7 +1291,7 @@ def _validate_uploaded_image(file_storage) -> None:
     from PIL import Image, UnidentifiedImageError
     try:
         with Image.open(io.BytesIO(raw)) as img:
-            img.verify()
+            img.load()
     except Image.DecompressionBombError as exc:
         raise _UploadValidationError("图片分辨率过高，超出安全限制，请压缩后重新上传") from exc
     except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Exception) as exc:
