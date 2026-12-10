@@ -3588,7 +3588,9 @@ ${sendMessageSource.slice(sendAddTypeStart, sendAddTypeEnd)}
   assert.match(simpleEnsureSource, /Get-PersonalWechatTopLevelWindows \|[\s\S]*Where-Object \{ \$_\.isMain \}/);
   assert.match(simpleEnsureSource, /struct WINDOWPLACEMENT[\s\S]*GetWindowPlacement/);
   assert.match(simpleEnsureSource, /\$normalWidth = \$placement\.rcNormalPosition\.Right - \$placement\.rcNormalPosition\.Left/);
-  assert.match(simpleEnsureSource, /\$hasMainLayout = \$evidence\.effectiveWidth -ge 600 -and \$evidence\.effectiveHeight -ge 500/);
+  assert.match(simpleEnsureSource, /\$minMainWidth = \[int\]\[Math\]::Round\(600 \* \$scale\)/);
+  assert.match(simpleEnsureSource, /\$minMainHeight = \[int\]\[Math\]::Round\(500 \* \$scale\)/);
+  assert.match(simpleEnsureSource, /\$hasMainLayout = \$evidence\.effectiveWidth -ge \$minMainWidth -and \$evidence\.effectiveHeight -ge \$minMainHeight/);
   assert.match(simpleEnsureSource, /\$isMain = \$hasMainLayout/);
   assert.doesNotMatch(simpleEnsureSource, /\$isMain = \$hasMainLayout -and/);
   assert.ok(
