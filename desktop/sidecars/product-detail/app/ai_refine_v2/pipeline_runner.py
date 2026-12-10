@@ -1622,10 +1622,22 @@ def _run_assembler_v2(task_dir: Path, blocks: list[dict]) -> str:
     if any(not b.get("success") for b in blocks):
         raise PaidResultRecoveryRequired("无可用 block 图或详情图尚未生成完整，已保存的图片保留，请继续原方案。")
 
+    def _flatten_to_rgb(im: Image.Image) -> Image.Image:
+        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+            rgba = im.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.getchannel("A"))
+            return bg
+        return im.convert("RGB") if im.mode != "RGB" else im.copy()
+
     images = []
     for b in blocks:
         path = task_dir / b["file"]
-        images.append(Image.open(path))
+        try:
+            with Image.open(path) as opened:
+                images.append(_flatten_to_rgb(opened))
+        except Image.DecompressionBombError as exc:
+            raise RuntimeError(f"v2 assembler: 图片分辨率过高，超出安全限制 ({b['file']})") from exc
 
     if not images:
         # 0 张能拼 → 直接 raise (反向 E 刀: 没图也算 fail)

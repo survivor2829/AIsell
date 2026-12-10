@@ -436,9 +436,28 @@ def _first_nonempty(*values):
     return ""
 
 
-def _safe_download_name(name: str, default: str = "product") -> str:
-    """剥离文件系统非法字符 (\\ / : * ? " < > |) + 首尾空格/点,保留中文与字母数字"""
-    cleaned = re.sub(r'[\\/:*?"<>|]', '', (name or '').strip()).strip('. ')
+_WIN_RESERVED_DEVICE_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
+
+
+def _safe_download_name(name: str, default: str = "product", max_len: int = 80) -> str:
+    """剥离控制字符并替换文件系统非法字符 (\\ / : * ? " < > |)，保护 Windows 保留名并限制长度。"""
+    raw = str(name or "")
+    cleaned = re.sub(r'[\x00-\x1f\x7f]+', '', raw)
+    cleaned = re.sub(r'[\\/:*?"<>|]+', '_', cleaned)
+    cleaned = cleaned.strip('. _')
+    if max_len > 0 and len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip('. _')
+    if not cleaned:
+        cleaned = default
+    stem_upper = cleaned.split('.', 1)[0].upper()
+    if stem_upper in _WIN_RESERVED_DEVICE_NAMES:
+        cleaned = f"_{cleaned}"
+        if max_len > 0 and len(cleaned) > max_len:
+            cleaned = cleaned[:max_len].rstrip('. _')
     return cleaned or default
 
 
@@ -1240,12 +1259,53 @@ def _remove_bg_if_needed(save_path: Path, user_dir: Path, uid: str) -> str | Non
         return None
 
 
+class _UploadValidationError(ValueError):
+    """上传图片校验失败（格式不支持、空文件、损坏或超限），映射为 HTTP 400。"""
+
+
+@app.errorhandler(_UploadValidationError)
+def _handle_upload_validation_error(exc: _UploadValidationError):
+    return jsonify({"error": str(exc)}), 400
+
+
+def _validate_uploaded_image(file_storage) -> None:
+    """校验上传图片的扩展名、非空性与 PIL 完整性，不通过抛出 _UploadValidationError。"""
+    if not file_storage or not getattr(file_storage, "filename", ""):
+        raise _UploadValidationError("文件名为空")
+    if not allowed_img(file_storage.filename):
+        raise _UploadValidationError(
+            f"不支持的格式，请上传 {', '.join(sorted(ALLOWED_IMG))} 图片"
+        )
+    stream = file_storage.stream
+    pos = stream.tell() if hasattr(stream, "tell") else 0
+    try:
+        if hasattr(stream, "seek"):
+            stream.seek(0)
+        raw = stream.read()
+    finally:
+        if hasattr(stream, "seek"):
+            stream.seek(pos)
+    if not raw:
+        raise _UploadValidationError("上传的图片文件为空，请重新选择有效的图片")
+    import io
+    from PIL import Image, UnidentifiedImageError
+    try:
+        with Image.open(io.BytesIO(raw)) as img:
+            img.verify()
+    except Image.DecompressionBombError as exc:
+        raise _UploadValidationError("图片分辨率过高，超出安全限制，请压缩后重新上传") from exc
+    except (UnidentifiedImageError, OSError, SyntaxError, ValueError, Exception) as exc:
+        raise _UploadValidationError(
+            "图片文件已损坏或无法识别，请上传有效的 JPG/PNG/WebP 图片"
+        ) from exc
+
+
 def _persist_upload(file_storage, *, auto_rembg: bool = False) -> dict:
     """落盘一个 FileStorage + 可选 rembg,返回统一描述 dict。
 
     `/api/upload` 和 `_save_upload` 共享,避免 uid/filename/save 逻辑漂移。
-    调用方保证 file_storage.filename 已校验非空且格式合法。
     """
+    _validate_uploaded_image(file_storage)
     ext = file_storage.filename.rsplit(".", 1)[-1].lower() if "." in file_storage.filename else "png"
     uid = uuid.uuid4().hex
     filename = f"{uid}.{ext}"
@@ -1264,7 +1324,12 @@ def _persist_upload(file_storage, *, auto_rembg: bool = False) -> dict:
             final_filename = cutout_filename
         except Exception as error:
             cutout_status = "failed"
-            known_codes = {"CUTOUT_MODEL_UNAVAILABLE", "CUTOUT_MODEL_INVALID", "CUTOUT_MASK_INVALID"}
+            known_codes = {
+                "CUTOUT_MODEL_UNAVAILABLE",
+                "CUTOUT_MODEL_INVALID",
+                "CUTOUT_MASK_INVALID",
+                "CUTOUT_IMAGE_TOO_LARGE",
+            }
             cutout_code = str(error) if str(error) in known_codes else "CUTOUT_PROCESSING_FAILED"
             print(f"[cutout] {cutout_code}", flush=True)
         auto_rembg = False
@@ -1294,6 +1359,7 @@ def _save_upload(file_field_name, auto_rembg: bool = False) -> str:
     f = request.files.get(file_field_name)
     if not f or not f.filename:
         return ""
+    _validate_uploaded_image(f)
     return _persist_upload(f, auto_rembg=auto_rembg)["url"]
 
 
@@ -1530,8 +1596,10 @@ def upload():
     file = request.files["file"]
     if not file.filename:
         return jsonify({"error": "文件名为空"}), 400
-    if not allowed_img(file.filename):
-        return jsonify({"error": f"不支持的格式，请上传 {', '.join(ALLOWED_IMG)}"}), 400
+    try:
+        _validate_uploaded_image(file)
+    except _UploadValidationError as exc:
+        return jsonify({"error": str(exc)}), 400
 
     auto_rembg = str(request.form.get("auto_rembg", "")).lower() in ("1", "true", "yes")
     return jsonify(_persist_upload(file, auto_rembg=auto_rembg))
@@ -1643,6 +1711,9 @@ def batch_upload():
     except _zf.BadZipFile:
         shutil.rmtree(batch_dir, ignore_errors=True)
         return jsonify({"error": "无效的 zip 文件（损坏或不是 zip 格式）"}), 400
+    except ValueError as e:
+        shutil.rmtree(batch_dir, ignore_errors=True)
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         shutil.rmtree(batch_dir, ignore_errors=True)
         return jsonify({"error": f"解压失败：{type(e).__name__}: {e}"}), 500
@@ -5908,12 +5979,14 @@ def export_generic(product_type):
 
     from datetime import datetime
     model_name = data.get("block_a", {}).get("model_name", product_type)
+    safe_model_name = _safe_download_name(model_name, product_type)
+    safe_product_type = _safe_download_name(product_type, "product", max_len=24)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     # 服务端文件名含时间戳避免同型号重复导出覆盖;下载文件名只给用户看产品名
     ext = "jpg" if is_jpg else "png"
     scope_suffix = "_产品参数" if parameter_only else ""
-    server_filename = f"{product_type}_{model_name}{scope_suffix}_{timestamp}.{ext}"
-    download_filename = f"{_safe_download_name(model_name, product_type)}{scope_suffix}.{ext}"
+    server_filename = f"{safe_product_type}_{safe_model_name}{scope_suffix}_{timestamp}.{ext}"
+    download_filename = f"{safe_model_name}{scope_suffix}.{ext}"
     _user_outputs = STATIC_OUTPUTS / str(current_user.id)
     _user_outputs.mkdir(parents=True, exist_ok=True)
     out_path = _user_outputs / server_filename
@@ -5946,6 +6019,11 @@ def export_generic(product_type):
     except Exception as exc:
         import traceback; traceback.print_exc()
         return jsonify({"error": f"Playwright截图失败: {exc}"}), 500
+    finally:
+        try:
+            temp_html.unlink()
+        except OSError:
+            pass
 
     # 记录导出日志
     log = GenerationLog(

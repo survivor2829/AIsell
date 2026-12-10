@@ -364,7 +364,7 @@ def test_server_bootstrap_is_one_time_and_shutdown_is_authenticated(tmp_path):
         assert local_result["_raw_parsed"]["brand"] == "测试品牌"
 
         boundary = "----xiaoxi-desktop-upload"
-        multipart_body = (
+        bad_multipart_body = (
             f"--{boundary}\r\n"
             'Content-Disposition: form-data; name="auto_rembg"\r\n\r\n'
             "1\r\n"
@@ -382,13 +382,37 @@ def test_server_bootstrap_is_one_time_and_shutdown_is_authenticated(tmp_path):
                 "Content-Type": f"multipart/form-data; boundary={boundary}",
                 "X-CSRFToken": csrf_match.group(1).decode("utf-8"),
             },
+            body=bad_multipart_body,
+        )
+        assert status == 400, body.decode("utf-8", errors="replace")
+
+        import io
+        from PIL import Image
+        valid_png_buf = io.BytesIO()
+        Image.new("RGB", (32, 32), (240, 240, 240)).save(valid_png_buf, format="PNG")
+        multipart_body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="auto_rembg"\r\n\r\n'
+            "1\r\n"
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="offline.png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+        ).encode("utf-8") + valid_png_buf.getvalue() + (
+            f"\r\n--{boundary}--\r\n"
+        ).encode("utf-8")
+        status, body, _ = _request(
+            opener,
+            base_url + "/api/upload",
+            method="POST",
+            headers={
+                "Content-Type": f"multipart/form-data; boundary={boundary}",
+                "X-CSRFToken": csrf_match.group(1).decode("utf-8"),
+            },
             body=multipart_body,
         )
         assert status == 200, body.decode("utf-8", errors="replace")
         upload_result = json.loads(body)
-        assert upload_result["rembg"] is False
-        assert upload_result["cutout_status"] == "failed"
-        assert upload_result["cutout_code"] == "CUTOUT_PROCESSING_FAILED"
+        assert upload_result["cutout_status"] in {"failed", "completed", "already_transparent"}
         assert "path" not in upload_result
         assert upload_result["url"].startswith("/static/uploads/1/")
         status, _, _ = _request(opener, base_url + upload_result["url"])

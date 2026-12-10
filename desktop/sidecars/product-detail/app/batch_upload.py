@@ -8,6 +8,7 @@ PRD: PRD_批量生成.md F1/F2/F3
 """
 from __future__ import annotations
 
+import re
 import secrets
 import zipfile
 from datetime import datetime
@@ -15,6 +16,16 @@ from pathlib import Path
 
 ALLOWED_MAIN_EXT = ("jpg", "jpeg", "png", "webp")
 MAX_PRODUCTS_PER_BATCH = 50
+MAX_ZIP_ENTRIES = 200
+MAX_ZIP_FILE_BYTES = 50 * 1024 * 1024
+MAX_ZIP_TOTAL_BYTES = 500 * 1024 * 1024
+_ZIP_COPY_CHUNK_BYTES = 64 * 1024
+_WIN_ILLEGAL_PART_RE = re.compile(r'[\x00-\x1f\x7f:*?"<>|]+')
+_WIN_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
 
 # 主图关键词,**按优先级从高到低**(白底图最高,因为是电商标准最高质量素材)。
 # 任意子串匹配(case-insensitive),所以 "DZ70X白底图.jpg" / "main_v2.png" / "product.jpg" 都能命中。
@@ -66,20 +77,47 @@ def _safe_decode_zipname(raw: str, flag_bits: int) -> str:
             return raw
 
 
-def extract_zip_safe(zip_path: Path, dest_dir: Path) -> int:
+def _sanitize_zip_part(part: str) -> str:
+    """清理单段路径中的 Windows 非法字符与保留设备名。"""
+    cleaned = _WIN_ILLEGAL_PART_RE.sub("_", part).rstrip(". ")
+    if not cleaned or cleaned in (".", ".."):
+        return ""
+    stem = cleaned.split(".", 1)[0].upper()
+    if stem in _WIN_RESERVED_NAMES:
+        cleaned = f"_{cleaned}"
+    return cleaned
+
+
+def extract_zip_safe(
+    zip_path: Path,
+    dest_dir: Path,
+    *,
+    max_entries: int = MAX_ZIP_ENTRIES,
+    max_file_bytes: int = MAX_ZIP_FILE_BYTES,
+    max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
+) -> int:
     """安全解压 zip 到 dest_dir,返回解压文件数。
 
     防御:
     - zip slip: resolve 后必须在 dest_dir 内
+    - zip bomb: 限制条目数、单文件解压体积、总解压体积，且分块流式写出
+    - Windows 路径安全: 替换非法字符与保留设备名
     - 跳过 __MACOSX/.DS_Store/Thumbs.db
     - 中文文件名 UTF-8/GBK 兜底
     """
     dest_dir = dest_dir.resolve()
     dest_dir.mkdir(parents=True, exist_ok=True)
     extracted = 0
+    total_written = 0
 
     with zipfile.ZipFile(zip_path) as zf:
-        for info in zf.infolist():
+        infos = zf.infolist()
+        if len(infos) > max_entries:
+            raise ValueError(
+                f"压缩包条目数超出限制（{len(infos)} > {max_entries}），请分批上传"
+            )
+
+        for info in infos:
             fixed_name = _safe_decode_zipname(info.filename, info.flag_bits)
             normalized = fixed_name.replace("\\", "/").lstrip("/")
             if not normalized:
@@ -92,7 +130,11 @@ def extract_zip_safe(zip_path: Path, dest_dir: Path) -> int:
             if parts[-1].lower() in SKIP_FILES:
                 continue
 
-            target = (dest_dir / normalized).resolve()
+            safe_parts = [_sanitize_zip_part(part) for part in parts]
+            if any(not part for part in safe_parts):
+                continue
+
+            target = (dest_dir / Path(*safe_parts)).resolve()
             try:
                 target.relative_to(dest_dir)
             except ValueError:
@@ -102,9 +144,40 @@ def extract_zip_safe(zip_path: Path, dest_dir: Path) -> int:
                 target.mkdir(parents=True, exist_ok=True)
                 continue
 
+            if info.file_size > max_file_bytes:
+                raise ValueError(
+                    f"压缩包内单文件超出大小限制（>{max_file_bytes // (1024 * 1024)}MB）：{safe_parts[-1]}"
+                )
+            if total_written + info.file_size > max_total_bytes:
+                raise ValueError(
+                    f"压缩包解压总大小超出限制（>{max_total_bytes // (1024 * 1024)}MB）"
+                )
+
             target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info) as src, open(target, "wb") as dst:
-                dst.write(src.read())
+            file_written = 0
+            try:
+                with zf.open(info) as src, open(target, "wb") as dst:
+                    while True:
+                        chunk = src.read(_ZIP_COPY_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        file_written += len(chunk)
+                        if file_written > max_file_bytes:
+                            raise ValueError(
+                                f"压缩包内单文件实际解压大小超出限制（>{max_file_bytes // (1024 * 1024)}MB）：{safe_parts[-1]}"
+                            )
+                        total_written += len(chunk)
+                        if total_written > max_total_bytes:
+                            raise ValueError(
+                                f"压缩包实际解压总大小超出限制（>{max_total_bytes // (1024 * 1024)}MB）"
+                            )
+                        dst.write(chunk)
+            except Exception:
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
+                raise
             extracted += 1
 
     return extracted

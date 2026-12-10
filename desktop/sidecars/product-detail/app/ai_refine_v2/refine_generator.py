@@ -198,27 +198,35 @@ def _to_data_url(
     if not mime:
         mime = "image/png"
 
-    if len(raw) > max_bytes:
-        try:
-            from PIL import Image
-            import io
-            img = Image.open(io.BytesIO(raw))
-            if max(img.size) > max_dim:
-                ratio = max_dim / max(img.size)
-                img = img.resize(
-                    (int(img.size[0] * ratio), int(img.size[1] * ratio)),
-                    Image.LANCZOS,
-                )
-            buf = io.BytesIO()
-            if img.mode == "RGBA":
-                img.save(buf, format="PNG", optimize=True)
-                mime = "image/png"
-            else:
-                img.convert("RGB").save(buf, format="JPEG", optimize=True, quality=88)
-                mime = "image/jpeg"
-            raw = buf.getvalue()
-        except Exception:
-            pass  # resize 失败仍用原 raw, 让 API 自己拒
+    try:
+        from PIL import Image
+        import io
+        with Image.open(io.BytesIO(raw)) as opened:
+            needs_resize = len(raw) > max_bytes
+            needs_cmyk_convert = opened.mode == "CMYK"
+            if needs_resize or needs_cmyk_convert:
+                img = opened
+                if needs_resize and max(img.size) > max_dim:
+                    ratio = max_dim / max(img.size)
+                    img = img.resize(
+                        (
+                            max(1, int(img.size[0] * ratio)),
+                            max(1, int(img.size[1] * ratio)),
+                        ),
+                        Image.LANCZOS,
+                    )
+                buf = io.BytesIO()
+                if img.mode == "RGBA":
+                    img.save(buf, format="PNG", optimize=True)
+                    mime = "image/png"
+                else:
+                    img.convert("RGB").save(buf, format="JPEG", optimize=True, quality=88)
+                    mime = "image/jpeg"
+                raw = buf.getvalue()
+    except Image.DecompressionBombError as exc:
+        raise ValueError("图片分辨率过高，超出安全限制") from exc
+    except Exception:
+        pass  # 非图片或处理失败仍用原 raw, 让 API 自己拒
 
     b64 = base64.b64encode(raw).decode("ascii")
     return f"data:{mime};base64,{b64}"

@@ -298,13 +298,15 @@ def _install_desktop_contract(
     def read_refine_archive(*, include_reopened: bool = False) -> dict:
         try:
             archive = json.loads(archive_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
+        except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError):
             return {}
         if not isinstance(archive, dict):
-            raise ValueError("invalid AI refine archive")
+            return {}
         return archive if include_reopened else {
             key: value for key, value in archive.items()
-            if not value.get("saved_plan_reopened_at") or value.get("rearchived_at")
+            if isinstance(value, dict) and (
+                not value.get("saved_plan_reopened_at") or value.get("rearchived_at")
+            )
         }
 
     def write_refine_archive(archive: dict) -> None:
@@ -406,7 +408,8 @@ def _install_desktop_contract(
     startup_id = str(startup_ledger.get("task_id") or "")
     archived = read_refine_archive(include_reopened=True)
     entry = archived.get(startup_id, {})
-    if (startup_ledger.get("state") == "failed" and entry.get("state") == "failed"
+    if (isinstance(entry, dict) and startup_ledger.get("state") == "failed"
+            and entry.get("state") == "failed"
             and not entry.get("saved_plan_reopened_at")):
         current = task_state(startup_id)
         if (current and (current.get("can_replay_planner") is True or current.get("status") == "recovery_required")

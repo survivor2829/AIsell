@@ -196,13 +196,18 @@ def extract_color_anchor(
         print(f"[color_anchor] FAIL reason=cutout_missing path={p} ⚠️")
         return None
     try:
-        img = Image.open(p)
-        orig_size = img.size
-        # 下采样加速 quantize
-        if max(img.size) > downsample_to:
-            ratio = downsample_to / max(img.size)
-            new_size = (int(img.size[0] * ratio), int(img.size[1] * ratio))
-            img = img.resize(new_size, Image.LANCZOS)
+        with Image.open(p) as opened:
+            orig_size = opened.size
+            # 下采样加速 quantize，保护极端长宽比不退化为 0
+            if max(orig_size) > downsample_to:
+                ratio = downsample_to / max(orig_size)
+                new_size = (
+                    max(1, int(orig_size[0] * ratio)),
+                    max(1, int(orig_size[1] * ratio)),
+                )
+                img = opened.resize(new_size, Image.LANCZOS)
+            else:
+                img = opened.copy()
         non_bg = _filter_background_pixels(img)
         total_pixels = img.size[0] * img.size[1]
         print(f"[color_anchor] orig_size={orig_size} downsampled={img.size} mode={img.mode} "
@@ -263,6 +268,9 @@ def extract_color_anchor(
             confidence=confidence,
             swatch_png_bytes=swatch_bytes,
         )
+    except Image.DecompressionBombError as e:
+        print(f"[color_anchor] FAIL reason=decompression_bomb err={e} ⚠️")
+        return None
     except Exception as e:  # 按 spec §5.1: 任何异常 → 返 None, 不外抛
         print(f"[color_anchor] FAIL reason=extraction_exception err={e} ⚠️")
         return None

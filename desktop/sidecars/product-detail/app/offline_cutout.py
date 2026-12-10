@@ -27,8 +27,11 @@ def available():
 
 def remove_background(source, destination):
     global _session
-    with Image.open(source) as opened:
-        image = ImageOps.exif_transpose(opened).convert("RGBA")
+    try:
+        with Image.open(source) as opened:
+            image = ImageOps.exif_transpose(opened).convert("RGBA")
+    except Image.DecompressionBombError as exc:
+        raise RuntimeError("CUTOUT_IMAGE_TOO_LARGE") from exc
     alpha = np.asarray(image.getchannel("A"))
     if np.any(alpha < 250) and np.any(alpha > 200):
         image.save(destination, format="PNG")
