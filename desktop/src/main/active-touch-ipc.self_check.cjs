@@ -1,10 +1,13 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
+const fs = require("node:fs");
 const Module = require("node:module");
+const os = require("node:os");
 const path = require("node:path");
 
 const spawnCalls = [];
 const operationEnds = [];
+let mockAppPath = "C:\\packaged-app";
 let hangNext = false;
 let exitWithoutCloseNext = false;
 let killedChildren = 0;
@@ -12,7 +15,7 @@ let nextStdout = "";
 
 const originalLoad = Module._load;
 Module._load = function load(request, parent, isMain) {
-  if (request === "electron") return { app: { getAppPath: () => "C:\\packaged-app" } };
+  if (request === "electron") return { app: { getAppPath: () => mockAppPath } };
   if (request === "./diagnostics.cjs") {
     return {
       diagnostics: () => ({
@@ -231,6 +234,110 @@ assert.deepEqual(
   assert.equal(timedOut.blocked_reason, "executor_timeout");
   assert.equal(killedChildren, 1);
   assert.deepEqual(releasedOwners, ["owner-1", "owner-2", "owner-3", "owner-4", "owner-5", "owner-6", "owner-7"]);
+
+  // --- Wave 3 Track 2: readContacts cache + in-process fast-path + 8,244-contact benchmark ---
+  const stateMachine = require(path.resolve(__dirname, "..", "..", "rpa", "active_touch", "state_machine.cjs"));
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-wave3-ipc-"));
+  try {
+    const contactsFile = path.join(tempDir, "contacts.json");
+    const largeContacts = Array.from({ length: 8244 }, (_, idx) => ({
+      id: `c-${idx + 1}`,
+      name: `张伟测试客户${String(idx + 1).padStart(4, "0")}`,
+      allowed: true
+    }));
+    fs.writeFileSync(contactsFile, JSON.stringify({ contacts: largeContacts }), "utf8");
+
+    const firstRead = stateMachine.readContacts(tempDir);
+    assert.equal(firstRead.length, 8244);
+    firstRead[0].name = "MUTATED";
+    const secondRead = stateMachine.readContacts(tempDir);
+    assert.equal(secondRead[0].name, "张伟测试客户0001", "readContacts cache must return shallow-cloned rows");
+
+    const sel1 = stateMachine.selectCustomer(tempDir, "c-1", tempDir);
+    assert.equal(sel1.ok, true);
+    const sel2 = stateMachine.selectCustomer(tempDir, "c-1", tempDir);
+    assert.equal(sel2.ok, true);
+    assert.deepEqual(sel2.state.title_near_names, sel1.state.title_near_names);
+
+    // Cache invalidation when contacts.json changes
+    largeContacts[0].name = "李明远测试客户0001";
+    fs.writeFileSync(contactsFile, JSON.stringify({ contacts: largeContacts }), "utf8");
+    const updatedRead = stateMachine.readContacts(tempDir);
+    assert.equal(updatedRead[0].name, "李明远测试客户0001");
+
+    // Enable real desktop app path for in-process fast-path tests
+    mockAppPath = path.resolve(__dirname, "..", "..");
+    configureActiveTouchRuntime({
+      dataDir: tempDir,
+      coordinator: {
+        acquire: () => ({ ok: true, lock: { owner: `owner-${++ownerSequence}` } }),
+        release: (owner) => releasedOwners.push(owner)
+      }
+    });
+    const spawnsBeforeInProcess = spawnCalls.length;
+    process.env.XIAOXI_FAILURE_TRACE = "outer-trace";
+    process.env.XIAOXI_FAILURE_DIR = "outer-dir";
+
+    const inProcStatus = await runActiveTouchDev(["status"], { timeoutMs: 5000 });
+    assert.equal(inProcStatus.ok, true);
+    assert.equal(inProcStatus.action, "status");
+    assert.equal("baseDir" in inProcStatus, false, "in-process result must strip baseDir");
+    assert.equal(spawnCalls.length, spawnsBeforeInProcess, "status must run in-process with 0 spawn calls");
+    assert.equal(process.env.XIAOXI_FAILURE_TRACE, "outer-trace");
+
+    const inProcSelect = await runActiveTouchDev(["select-customer", "--id", "c-1"], { timeoutMs: 5000 });
+    assert.equal(inProcSelect.ok, true);
+    assert.equal(inProcSelect.state.selected_customer.id, "c-1");
+    assert.equal(spawnCalls.length, spawnsBeforeInProcess, "select-customer must run in-process with 0 spawn calls");
+    assert.equal(process.env.XIAOXI_FAILURE_TRACE, "outer-trace", "XIAOXI_FAILURE_TRACE restored after non-status call");
+    assert.equal(process.env.XIAOXI_FAILURE_DIR, "outer-dir", "XIAOXI_FAILURE_DIR restored after non-status call");
+
+    const inProcMomentsBlocked = await runActiveTouchDev(["moments-dry-run", "--mode", "targeted"], {
+      cliName: "moments_dry_run_cli.dev.cjs",
+      timeoutMs: 5000
+    });
+    assert.equal(inProcMomentsBlocked.ok, false);
+    assert.equal(inProcMomentsBlocked.blocked_reason, "moments_action_missing");
+    assert.equal(spawnCalls.length, spawnsBeforeInProcess, "moments_dry_run_cli.dev.cjs must run in-process with 0 spawn calls");
+    const lastOp = operationEnds.at(-1);
+    assert.equal(lastOp.details.process_pid, process.pid);
+    assert.equal(lastOp.outcome.code, "moments_action_missing");
+
+    // Guard: options.inProcess === false falls back to spawn
+    await runActiveTouchDev(["status"], { inProcess: false, timeoutMs: 100 });
+    assert.equal(spawnCalls.length, spawnsBeforeInProcess + 1, "options.inProcess=false must use spawn");
+
+    // Benchmark: real subprocess vs in-process on 8,244 contacts
+    const { spawnSync } = require("node:child_process");
+    const cliScript = path.resolve(__dirname, "..", "..", "rpa", "active_touch", "active_touch_cli.dev.cjs");
+    const subRuns = 3;
+    const subStart = performance.now();
+    for (let i = 0; i < subRuns; i += 1) {
+      const res = spawnSync(process.execPath, [cliScript, "select-customer", "--id", "c-1", "--data-dir", tempDir], {
+        encoding: "utf8",
+        windowsHide: true,
+        maxBuffer: 16 * 1024 * 1024
+      });
+      assert.equal(res.status, 0);
+    }
+    const subprocessMs = (performance.now() - subStart) / subRuns;
+
+    const inProcRuns = 10;
+    const inProcStart = performance.now();
+    for (let i = 0; i < inProcRuns; i += 1) {
+      const res = await runActiveTouchDev(["select-customer", "--id", "c-1"], { timeoutMs: 5000 });
+      assert.equal(res.ok, true);
+    }
+    const inProcessMs = (performance.now() - inProcStart) / inProcRuns;
+    console.log(
+      `benchmark(8244_contacts): subprocess_ms=${subprocessMs.toFixed(1)} in_process_ms=${inProcessMs.toFixed(1)} speedup=${(subprocessMs / Math.max(0.05, inProcessMs)).toFixed(1)}x`
+    );
+    assert.ok(inProcessMs < subprocessMs, "in-process fast-path must be faster than subprocess");
+  } finally {
+    delete process.env.XIAOXI_FAILURE_TRACE;
+    delete process.env.XIAOXI_FAILURE_DIR;
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 
   console.log("active-touch IPC self-check passed");
 })().catch((error) => {

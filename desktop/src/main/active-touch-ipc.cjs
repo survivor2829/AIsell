@@ -1,5 +1,6 @@
 const { app } = require("electron");
 const { spawn } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 const { diagnostics } = require("./diagnostics.cjs");
 const { scrubSecretText } = require("../shared/internal-diagnostics.cjs");
@@ -10,6 +11,134 @@ let runtimeDataDir = "";
 let runtimeFailureEvidenceDir = "";
 let runtimeCoordinator = null;
 const EXECUTOR_STDIO_DRAIN_MS = 50;
+const IN_PROCESS_ACTIVE_TOUCH_COMMANDS = new Set([
+  "status",
+  "calibrate",
+  "clear-customer",
+  "select-customer",
+  "set-real-send-arm",
+  "fail-conversation"
+]);
+
+function canExecuteInProcess(executable, command, args, options = {}) {
+  if (options.inProcess === false) return false;
+  if (process.env.XIAOXI_DISABLE_INPROCESS_ACTIVE_TOUCH === "1") return false;
+  if (!fs.existsSync(executable)) return false;
+  if (!options.cliName) {
+    return IN_PROCESS_ACTIVE_TOUCH_COMMANDS.has(command) || (command === "send" && !args.includes("--real"));
+  }
+  return options.cliName === "moments_dry_run_cli.dev.cjs";
+}
+
+function beginExecutorOperation(args, options, development, timeoutMs) {
+  return diagnostics().begin("wechat_adapter", "executor", {
+    action: args[0] ?? "status",
+    parent_trace_code: options.parentTraceId || "",
+    argument_count: args.length,
+    development,
+    timeout_ms: timeoutMs,
+    workflow: options.workflow || "",
+    phase: options.phase || "",
+    coordinator_owner: options.owner || "",
+    task_id: options.taskId || "",
+    contact_id: options.contactId || "",
+    current_index: Number.isFinite(Number(options.currentIndex)) ? Number(options.currentIndex) : undefined
+  }, { trace: Boolean(options.parentTraceId) });
+}
+
+function endExecutorOperation(operation, args, result, { processPid = 0, stdout = "", stderr = "" } = {}) {
+  const resultState = result?.state && typeof result.state === "object" && !Array.isArray(result.state)
+    ? result.state
+    : {};
+  const diagnosticValue = (key) => result
+    && Object.prototype.hasOwnProperty.call(result, key)
+    ? result[key]
+    : resultState[key];
+  const blockedReason = result?.blocked_reason || resultState.blocked_reason || "";
+  const sendDetail = summarizeSendResult(result);
+  const primaryReason = diagnosticValue("primary_reason") || sendDetail.reason || blockedReason;
+  operation.end({
+    ...sendDetail,
+    ok: result?.ok === true,
+    action: result?.action || args[0] || "status",
+    blocked_reason: blockedReason,
+    stage: diagnosticValue("stage"),
+    send_clicked_at: diagnosticValue("send_clicked_at"),
+    primary_reason: primaryReason,
+    cleanup_reason: diagnosticValue("cleanup_reason"),
+    verification_mode: diagnosticValue("verification_mode"),
+    real_action_attempted: diagnosticValue("real_action_attempted"),
+    error: result?.error || "",
+    process_pid: processPid,
+    stdout_bytes: Buffer.byteLength(stdout),
+    stderr_bytes: Buffer.byteLength(stderr),
+    ...(result?.ok !== true ? { raw_result: result, raw_worker: { stderr: scrubSecretText(stderr).slice(-16000),
+      stdout: scrubSecretText(stdout).slice(-16000), stderr_truncated: stderr.length > 16000, stdout_truncated: stdout.length > 16000 } } : {}),
+    diagnostics: diagnosticValue("diagnostics") ?? null,
+    // What a refused input point hit, the window and point (class/process names and numbers only):
+    // the evidence for 200% laptops whose input box is refused (2026-11-17, cfe8221b).
+    safety_diagnostics: diagnosticValue("safety_diagnostics") ?? null
+  }, { ok: result?.ok === true, code: primaryReason });
+}
+
+function normalizeInProcessResult(action, rawResult) {
+  if (!rawResult || Array.isArray(rawResult) || typeof rawResult !== "object" || typeof rawResult.ok !== "boolean") {
+    return executorFailure(action, "executor_result_invalid", "微信执行器返回结果缺少状态");
+  }
+  const { baseDir: _strippedBaseDir, ...result } = rawResult;
+  if (result.ok === false && !result.error && !result.blocked_reason) {
+    return executorFailure(action, "executor_result_invalid", "微信执行器未说明失败原因");
+  }
+  return result;
+}
+
+async function executeActiveTouchInProcess(executable, args, childArgs, options, development, timeoutMs, selectedFailureEvidenceDir) {
+  const command = args[0] ?? "status";
+  const operation = beginExecutorOperation(args, options, development, timeoutMs);
+  const invoke = async () => {
+    const shouldSetFailureEnv = command !== "status";
+    const hasPrevTrace = Object.prototype.hasOwnProperty.call(process.env, "XIAOXI_FAILURE_TRACE");
+    const prevTrace = process.env.XIAOXI_FAILURE_TRACE;
+    const hasPrevDir = Object.prototype.hasOwnProperty.call(process.env, "XIAOXI_FAILURE_DIR");
+    const prevDir = process.env.XIAOXI_FAILURE_DIR;
+    if (shouldSetFailureEnv) {
+      process.env.XIAOXI_FAILURE_TRACE = operation.traceId;
+      process.env.XIAOXI_FAILURE_DIR = selectedFailureEvidenceDir;
+    }
+    try {
+      const cli = require(executable);
+      const rawResult = options.cliName === "moments_dry_run_cli.dev.cjs"
+        ? await cli.mainAsync(["node", executable, ...childArgs])
+        : cli.main(["node", executable, ...childArgs]);
+      return normalizeInProcessResult(command, rawResult);
+    } catch (error) {
+      return executorFailure(command, "executor_spawn_failed", String(error?.message || error));
+    } finally {
+      if (shouldSetFailureEnv) {
+        if (hasPrevTrace) process.env.XIAOXI_FAILURE_TRACE = prevTrace;
+        else delete process.env.XIAOXI_FAILURE_TRACE;
+        if (hasPrevDir) process.env.XIAOXI_FAILURE_DIR = prevDir;
+        else delete process.env.XIAOXI_FAILURE_DIR;
+      }
+    }
+  };
+
+  let timer = null;
+  const runPromise = invoke();
+  const result = timeoutMs > 0
+    ? await Promise.race([
+        runPromise,
+        new Promise((resolve) => {
+          timer = setTimeout(() => {
+            resolve(executorFailure(command, "executor_timeout", "微信执行器运行超时"));
+          }, timeoutMs);
+        })
+      ])
+    : await runPromise;
+  if (timer) clearTimeout(timer);
+  endExecutorOperation(operation, args, result, { processPid: process.pid });
+  return result;
+}
 
 function executorFailure(action, blockedReason, error) {
   return { ok: false, action, blocked_reason: blockedReason, error, logs: [] };
@@ -46,28 +175,20 @@ function cliPath(development = false, cliName = "") {
 }
 
 function executeActiveTouch(args, options = {}) {
+  const development = options.development === true;
+  const timeoutMs = Number(options.timeoutMs) || 0;
+  const selectedDataDir = options.dataDir === undefined ? runtimeDataDir : String(options.dataDir || "");
+  const selectedFailureEvidenceDir = options.failureEvidenceDir === undefined
+    ? runtimeFailureEvidenceDir
+    : String(options.failureEvidenceDir || "");
+  const childArgs = selectedDataDir ? [...args, "--data-dir", selectedDataDir] : args;
+  const executable = cliPath(development, options.cliName);
+  const command = args[0] ?? "status";
+  if (canExecuteInProcess(executable, command, args, options)) {
+    return executeActiveTouchInProcess(executable, args, childArgs, options, development, timeoutMs, selectedFailureEvidenceDir);
+  }
   return new Promise((resolve) => {
-    const development = options.development === true;
-    const timeoutMs = Number(options.timeoutMs) || 0;
-    const selectedDataDir = options.dataDir === undefined ? runtimeDataDir : String(options.dataDir || "");
-    const selectedFailureEvidenceDir = options.failureEvidenceDir === undefined
-      ? runtimeFailureEvidenceDir
-      : String(options.failureEvidenceDir || "");
-    const childArgs = selectedDataDir ? [...args, "--data-dir", selectedDataDir] : args;
-    const executable = cliPath(development, options.cliName);
-    const operation = diagnostics().begin("wechat_adapter", "executor", {
-      action: args[0] ?? "status",
-      parent_trace_code: options.parentTraceId || "",
-      argument_count: args.length,
-      development,
-      timeout_ms: timeoutMs,
-      workflow: options.workflow || "",
-      phase: options.phase || "",
-      coordinator_owner: options.owner || "",
-      task_id: options.taskId || "",
-      contact_id: options.contactId || "",
-      current_index: Number.isFinite(Number(options.currentIndex)) ? Number(options.currentIndex) : undefined
-    }, { trace: Boolean(options.parentTraceId) });
+    const operation = beginExecutorOperation(args, options, development, timeoutMs);
     const child = spawn(process.execPath, [executable, ...childArgs], {
       cwd: path.dirname(executable),
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1",
@@ -86,38 +207,7 @@ function executeActiveTouch(args, options = {}) {
       settled = true;
       if (timeout) clearTimeout(timeout);
       if (exitDrain) clearTimeout(exitDrain);
-      const resultState = result?.state && typeof result.state === "object" && !Array.isArray(result.state)
-        ? result.state
-        : {};
-      const diagnosticValue = (key) => result
-        && Object.prototype.hasOwnProperty.call(result, key)
-        ? result[key]
-        : resultState[key];
-      const blockedReason = result?.blocked_reason || resultState.blocked_reason || "";
-      const sendDetail = summarizeSendResult(result);
-      const primaryReason = diagnosticValue("primary_reason") || sendDetail.reason || blockedReason;
-      operation.end({
-        ...sendDetail,
-        ok: result?.ok === true,
-        action: result?.action || args[0] || "status",
-        blocked_reason: blockedReason,
-        stage: diagnosticValue("stage"),
-        send_clicked_at: diagnosticValue("send_clicked_at"),
-        primary_reason: primaryReason,
-        cleanup_reason: diagnosticValue("cleanup_reason"),
-        verification_mode: diagnosticValue("verification_mode"),
-        real_action_attempted: diagnosticValue("real_action_attempted"),
-        error: result?.error || "",
-        process_pid: child.pid || 0,
-        stdout_bytes: Buffer.byteLength(stdout),
-        stderr_bytes: Buffer.byteLength(stderr),
-        ...(result?.ok !== true ? { raw_result: result, raw_worker: { stderr: scrubSecretText(stderr).slice(-16000),
-          stdout: scrubSecretText(stdout).slice(-16000), stderr_truncated: stderr.length > 16000, stdout_truncated: stdout.length > 16000 } } : {}),
-        diagnostics: diagnosticValue("diagnostics") ?? null,
-        // What a refused input point hit, the window and point (class/process names and numbers only):
-        // the evidence for 200% laptops whose input box is refused (2026-11-17, cfe8221b).
-        safety_diagnostics: diagnosticValue("safety_diagnostics") ?? null
-      }, { ok: result?.ok === true, code: primaryReason });
+      endExecutorOperation(operation, args, result, { processPid: child.pid || 0, stdout, stderr });
       resolve(result);
     };
     const settleFromOutput = (status) => {

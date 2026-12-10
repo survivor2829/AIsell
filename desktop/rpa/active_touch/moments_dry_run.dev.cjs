@@ -4,8 +4,8 @@ const {
   loadState,
   saveState
 } = require("./state_machine.cjs");
-const { runPowerShell } = require("./wechat_window_driver.cjs");
-const { probeVisualWechatMomentsWindow } = require("./moments_visual_dry_run.dev.cjs");
+const { runPowerShell, runPowerShellAsync } = require("./wechat_window_driver.cjs");
+const { probeVisualWechatMomentsWindow, probeVisualWechatMomentsWindowAsync } = require("./moments_visual_dry_run.dev.cjs");
 const {
   normalizeExpectedMomentsSurface,
   isVisualMomentsSurface,
@@ -449,15 +449,28 @@ $matched["posts"] = $posts
 Write-Result $matched
 `;
 
-function probeWechatMomentsWindow(expectedWindow) {
+function structuralProbeEnv(expectedWindow) {
   const expectedSurface = normalizeExpectedMomentsSurface(expectedWindow);
-  return runPowerShell(MOMENTS_WINDOW_PROBE_SCRIPT, {
+  return {
     XIAOXI_MOMENTS_EXPECTED_SURFACE_BASE64: expectedSurface
       ? Buffer.from(JSON.stringify(expectedSurface), "utf8").toString("base64")
       : ""
-  }, {
+  };
+}
+
+function probeWechatMomentsWindow(expectedWindow) {
+  return runPowerShell(MOMENTS_WINDOW_PROBE_SCRIPT, structuralProbeEnv(expectedWindow), {
     ensure: false,
     timeout: MOMENTS_STRUCTURAL_PROBE_TIMEOUT_MS
+  });
+}
+
+function probeWechatMomentsWindowAsync(expectedWindow) {
+  return runPowerShellAsync(MOMENTS_WINDOW_PROBE_SCRIPT, structuralProbeEnv(expectedWindow), {
+    ensure: false,
+    sta: true,
+    timeout: MOMENTS_STRUCTURAL_PROBE_TIMEOUT_MS,
+    hosted: true
   });
 }
 
@@ -1237,7 +1250,7 @@ function momentsDryRunBlock(baseDir, state, reason, error, plan = {}, diagnostic
   };
 }
 
-function prepareMomentsDryRun(baseDir = __dirname, payload = {}, driver = probeWechatMomentsWindow) {
+function validateMomentsDryRunContext(baseDir, payload = {}) {
   const state = loadState(baseDir);
   const mode = String(payload.mode ?? "").trim();
   const likeEnabled = payload.likeEnabled === true;
@@ -1253,46 +1266,52 @@ function prepareMomentsDryRun(baseDir = __dirname, payload = {}, driver = probeW
     target_verified: false
   };
 
-  if (!likeEnabled && !commentEnabled) return momentsDryRunBlock(baseDir, state, "moments_action_missing", MOMENTS_BLOCK_ERRORS.moments_action_missing, plan);
-  if (!["targeted", "random"].includes(mode)) return momentsDryRunBlock(baseDir, state, "moments_mode_invalid", MOMENTS_BLOCK_ERRORS.moments_mode_invalid, plan);
-  if (commentEnabled && !commentIntentOnly && !commentText) return momentsDryRunBlock(baseDir, state, "moments_comment_missing", MOMENTS_BLOCK_ERRORS.moments_comment_missing, plan);
-  if (commentText.length > MAX_MOMENTS_COMMENT_LENGTH) return momentsDryRunBlock(baseDir, state, "moments_comment_too_long", `评论文案不能超过 ${MAX_MOMENTS_COMMENT_LENGTH} 个字符`, plan);
+  if (!likeEnabled && !commentEnabled) return { blocked: momentsDryRunBlock(baseDir, state, "moments_action_missing", MOMENTS_BLOCK_ERRORS.moments_action_missing, plan) };
+  if (!["targeted", "random"].includes(mode)) return { blocked: momentsDryRunBlock(baseDir, state, "moments_mode_invalid", MOMENTS_BLOCK_ERRORS.moments_mode_invalid, plan) };
+  if (commentEnabled && !commentIntentOnly && !commentText) return { blocked: momentsDryRunBlock(baseDir, state, "moments_comment_missing", MOMENTS_BLOCK_ERRORS.moments_comment_missing, plan) };
+  if (commentText.length > MAX_MOMENTS_COMMENT_LENGTH) return { blocked: momentsDryRunBlock(baseDir, state, "moments_comment_too_long", `评论文案不能超过 ${MAX_MOMENTS_COMMENT_LENGTH} 个字符`, plan) };
 
   const targetPostRequired = payload.targetPostRequired === true
     || Object.prototype.hasOwnProperty.call(payload, "targetPost");
   const targetPost = normalizeMomentsTargetPost(payload.targetPost);
   if (targetPostRequired && !targetPost) {
-    return momentsDryRunBlock(baseDir, state, "moments_post_identity_missing", MOMENTS_BLOCK_ERRORS.moments_post_identity_missing, plan);
+    return { blocked: momentsDryRunBlock(baseDir, state, "moments_post_identity_missing", MOMENTS_BLOCK_ERRORS.moments_post_identity_missing, plan) };
   }
 
   const expectedWindowRequired = payload.expectedWindowRequired === true
     || Object.prototype.hasOwnProperty.call(payload, "expectedWindow");
   const expectedSurface = normalizeExpectedMomentsSurface(payload.expectedWindow);
   if (expectedWindowRequired && !expectedSurface) {
-    return momentsDryRunBlock(
-      baseDir,
-      state,
-      "moments_window_identity_mismatch",
-      MOMENTS_BLOCK_ERRORS.moments_window_identity_mismatch,
-      plan
-    );
+    return {
+      blocked: momentsDryRunBlock(
+        baseDir,
+        state,
+        "moments_window_identity_mismatch",
+        MOMENTS_BLOCK_ERRORS.moments_window_identity_mismatch,
+        plan
+      )
+    };
   }
   const visualProbeOptions = {
     allowBodyOnly: payload.allowBodyOnly === true,
     targetPostRequired: !!targetPost,
     interactionOnly: likeEnabled && !commentEnabled && !targetPost
   };
-  let windowResult = driver === probeWechatMomentsWindow && expectedSurface?.surfaceMode === "integrated"
-    ? probeVisualWechatMomentsWindow(expectedSurface, visualProbeOptions)
-    : driver(expectedSurface);
-  if (
-    driver === probeWechatMomentsWindow
-    && expectedSurface?.surfaceMode !== "integrated"
-    && windowResult?.ok === false
-    && ["moments_feed_not_found", "moments_window_not_found", "powershell_timeout"].includes(windowResult?.reason)
-  ) {
-    windowResult = probeVisualWechatMomentsWindow(expectedSurface, visualProbeOptions);
-  }
+  return {
+    state,
+    mode,
+    likeEnabled,
+    commentEnabled,
+    plan,
+    targetPost,
+    expectedSurface,
+    visualProbeOptions,
+    allowBodyOnly: payload.allowBodyOnly === true
+  };
+}
+
+function finalizeMomentsDryRun(baseDir, ctx, windowResult) {
+  const { state, mode, likeEnabled, commentEnabled, plan, targetPost, expectedSurface, allowBodyOnly } = ctx;
   if (!windowResult?.ok) {
     const reason = windowResult?.reason || "moments_probe_failed";
     const error = MOMENTS_BLOCK_ERRORS[reason] || "朋友圈窗口检查执行失败，请稍后重试";
@@ -1321,7 +1340,7 @@ function prepareMomentsDryRun(baseDir = __dirname, payload = {}, driver = probeW
     // A generic three-dot crop is not a post identity. It may be reused for
     // read-only diagnostics, but it must never authorize a real Like.
     allowMenuOnly: false,
-    allowBodyOnly: payload.allowBodyOnly === true,
+    allowBodyOnly,
     targetPost
   };
   const interactionCandidates = isVisualMomentsSurface(windowResult)
@@ -1389,6 +1408,43 @@ function prepareMomentsDryRun(baseDir = __dirname, payload = {}, driver = probeW
   };
 }
 
+function shouldFallbackToVisualMomentsProbe(windowResult, expectedSurface) {
+  return expectedSurface?.surfaceMode !== "integrated"
+    && windowResult?.ok === false
+    && ["moments_feed_not_found", "moments_window_not_found", "powershell_timeout"].includes(windowResult?.reason);
+}
+
+function prepareMomentsDryRun(baseDir = __dirname, payload = {}, driver = probeWechatMomentsWindow) {
+  const ctx = validateMomentsDryRunContext(baseDir, payload);
+  if (ctx.blocked) return ctx.blocked;
+  const { expectedSurface, visualProbeOptions } = ctx;
+  let windowResult = driver === probeWechatMomentsWindow && expectedSurface?.surfaceMode === "integrated"
+    ? probeVisualWechatMomentsWindow(expectedSurface, visualProbeOptions)
+    : driver(expectedSurface);
+  if (driver === probeWechatMomentsWindow && shouldFallbackToVisualMomentsProbe(windowResult, expectedSurface)) {
+    windowResult = probeVisualWechatMomentsWindow(expectedSurface, visualProbeOptions);
+  }
+  return finalizeMomentsDryRun(baseDir, ctx, windowResult);
+}
+
+async function prepareMomentsDryRunAsync(
+  baseDir = __dirname,
+  payload = {},
+  driver = probeWechatMomentsWindowAsync,
+  visualDriver = probeVisualWechatMomentsWindowAsync
+) {
+  const ctx = validateMomentsDryRunContext(baseDir, payload);
+  if (ctx.blocked) return ctx.blocked;
+  const { expectedSurface, visualProbeOptions } = ctx;
+  let windowResult = driver === probeWechatMomentsWindowAsync && expectedSurface?.surfaceMode === "integrated"
+    ? await visualDriver(expectedSurface, visualProbeOptions)
+    : await driver(expectedSurface);
+  if (driver === probeWechatMomentsWindowAsync && shouldFallbackToVisualMomentsProbe(windowResult, expectedSurface)) {
+    windowResult = await visualDriver(expectedSurface, visualProbeOptions);
+  }
+  return finalizeMomentsDryRun(baseDir, ctx, windowResult);
+}
+
 module.exports = {
   MAX_MOMENTS_COMMENT_LENGTH,
   momentsPostIdentityPrefix,
@@ -1396,8 +1452,10 @@ module.exports = {
   momentsPostDisplacementMatches,
   momentsPostTextOverlap,
   prepareMomentsDryRun,
+  prepareMomentsDryRunAsync,
   preferredVisibleMomentsPost,
   probeWechatMomentsWindow,
+  probeWechatMomentsWindowAsync,
   stableMomentsContentSimilarity,
   stableMomentsPostIdentityText,
   momentsCommentTextContainsPrevious,

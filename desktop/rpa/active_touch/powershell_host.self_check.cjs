@@ -63,6 +63,23 @@ async function main() {
     const perCall = (Date.now() - timed) / 5;
     assert.ok(perCall < 600, `a warm call is far below a new process (${perCall} ms)`);
 
+    answer = await host.run('"x"', {}, 10_000);
+    assert.equal(answer.stderr, "", "clean call has empty stderr");
+
+    // [Console]::Error capture & restoration across requests.
+    answer = await host.run('[Console]::Error.WriteLine("moments_probe_stage:bootstrap"); "ok"', {}, 10_000);
+    assert.equal(answer.stdout.trim(), "ok");
+    assert.ok(answer.stderr.includes("moments_probe_stage:bootstrap"), "captures [Console]::Error output");
+
+    answer = await host.run('"clean_after_console_err"', {}, 10_000);
+    assert.equal(answer.stdout.trim(), "clean_after_console_err");
+    assert.equal(answer.stderr, "", "[Console]::Error is restored and does not leak to next request");
+
+    answer = await host.run('[Console]::Error.WriteLine("console_err_line"); Write-Error "stream_err_line" -ErrorAction Continue; "both"', {}, 10_000);
+    assert.equal(answer.stdout.trim(), "both");
+    assert.ok(answer.stderr.includes("console_err_line"), "includes [Console]::Error");
+    assert.ok(answer.stderr.includes("stream_err_line"), "includes $ps.Streams.Error");
+
     // Add-Type elision across repeated calls & type-conflict fallback.
     const addTypeScriptV1 = `Add-Type @"\npublic static class PsHostElisionProbe {\n  public static string Greet() { return "v1"; }\n}\n"@\n[PsHostElisionProbe]::Greet()`;
     const addTypeScriptV2 = `Add-Type @"\npublic static class PsHostElisionProbe {\n  public static string Greet() { return "v2"; }\n}\n"@\n[PsHostElisionProbe]::Greet()`;
@@ -111,6 +128,27 @@ async function main() {
   }
   const broken = createPowerShellHost({ spawnProcess: () => { throw new Error("blocked"); } });
   assert.equal((await broken.run('"x"')).hostUnavailable, true, "a host that cannot start lets the caller fall back");
+
+  const { EventEmitter } = require("node:events");
+  const mockTimeoutHost = createPowerShellHost({
+    spawnProcess: () => {
+      const proc = new EventEmitter();
+      proc.stdin = new EventEmitter();
+      proc.stdin.write = () => {
+        queueMicrotask(() => proc.stderr.emit("data", Buffer.from("moments_probe_stage:window_identity\n")));
+      };
+      proc.stdin.end = () => {};
+      proc.stdout = new EventEmitter();
+      proc.stdout.setEncoding = () => {};
+      proc.stderr = new EventEmitter();
+      proc.stderr.setEncoding = () => {};
+      proc.kill = () => true;
+      return proc;
+    }
+  });
+  const timedOutMock = await mockTimeoutHost.run('"hang"', {}, 1000);
+  assert.equal(timedOutMock.timedOut, true);
+  assert.ok(String(timedOutMock.stderr || "").includes("moments_probe_stage:window_identity"), "timeout returns stderr captured before stop()");
   console.log("powershell host self-check passed");
 }
 

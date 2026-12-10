@@ -1,4 +1,4 @@
-const { runPowerShell } = require("./wechat_window_driver.cjs");
+const { runPowerShell, runPowerShellAsync } = require("./wechat_window_driver.cjs");
 const { MOMENTS_VISUAL_READONLY_POWERSHELL } = require("./moments_visual_probe.dev.cjs");
 const {
   normalizeExpectedMomentsSurface
@@ -574,24 +574,37 @@ $result["diagnostics"] = @{
 Close-And-Write $result $firstFrame $secondFrame
 `;
 
-function probeVisualWechatMomentsWindow(expectedWindow, options = {}) {
+function visualProbeEnv(expectedWindow, options = {}) {
   const expectedSurface = normalizeExpectedMomentsSurface(expectedWindow);
+  return {
+    XIAOXI_MOMENTS_EXPECTED_SURFACE_BASE64: expectedSurface
+      ? Buffer.from(JSON.stringify(expectedSurface), "utf8").toString("base64")
+      : "",
+    XIAOXI_MOMENTS_ALLOW_BODY_ONLY: options.allowBodyOnly === true ? "1" : "",
+    XIAOXI_MOMENTS_TARGET_POST_REQUIRED: options.targetPostRequired === true ? "1" : "",
+    XIAOXI_MOMENTS_INTERACTION_ONLY: options.interactionOnly === true ? "1" : ""
+  };
+}
+
+function probeVisualWechatMomentsWindow(expectedWindow, options = {}) {
   return runPowerShell(
     MOMENTS_VISUAL_WINDOW_PROBE_SCRIPT,
-    {
-      XIAOXI_MOMENTS_EXPECTED_SURFACE_BASE64: expectedSurface
-        ? Buffer.from(JSON.stringify(expectedSurface), "utf8").toString("base64")
-        : "",
-      XIAOXI_MOMENTS_ALLOW_BODY_ONLY: options.allowBodyOnly === true ? "1" : "",
-      XIAOXI_MOMENTS_TARGET_POST_REQUIRED: options.targetPostRequired === true ? "1" : "",
-      XIAOXI_MOMENTS_INTERACTION_ONLY: options.interactionOnly === true ? "1" : ""
-    },
+    visualProbeEnv(expectedWindow, options),
     { ensure: false, sta: true, timeout: 30000, diagnostics: true }
+  );
+}
+
+function probeVisualWechatMomentsWindowAsync(expectedWindow, options = {}) {
+  return runPowerShellAsync(
+    MOMENTS_VISUAL_WINDOW_PROBE_SCRIPT,
+    visualProbeEnv(expectedWindow, options),
+    { ensure: false, sta: true, timeout: 30000, diagnostics: true, hosted: true }
   );
 }
 
 module.exports = {
   MOMENTS_VISUAL_STABILITY_TOLERANCE_PX,
   MOMENTS_VISUAL_WINDOW_PROBE_SCRIPT,
-  probeVisualWechatMomentsWindow
+  probeVisualWechatMomentsWindow,
+  probeVisualWechatMomentsWindowAsync
 };

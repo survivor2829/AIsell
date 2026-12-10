@@ -65,7 +65,7 @@ $previousKeys = @()
 while ($true) {
   $line = $reader.ReadLine()
   if ($null -eq $line) { break }
-  $response = $null; $ps = $null; $rs = $null
+  $response = $null; $ps = $null; $rs = $null; $origErr = $null; $errWriter = $null
   try {
     # Requests and answers travel as base64 of UTF-8 JSON: plain ASCII, so neither the console
     # code page (GBK on a Chinese Windows, 437 on CI) nor a script changing it can garble a
@@ -85,13 +85,20 @@ while ($true) {
     $ps = [powershell]::Create()
     $ps.Runspace = $rs
     [void]$ps.AddScript('$ProgressPreference = "SilentlyContinue"; ' + $text)
+    $origErr = [Console]::Error
+    $errWriter = New-Object System.IO.StringWriter
+    [Console]::SetError($errWriter)
     $output = $ps.Invoke()
     $stdout = ($output | ForEach-Object { [string]$_ }) -join [string][char]10
-    $stderr = ($ps.Streams.Error | Select-Object -First 5 | ForEach-Object { $_.ToString() }) -join [string][char]10
+    $consoleErr = $errWriter.ToString().TrimEnd([char]13, [char]10)
+    $streamErr = ($ps.Streams.Error | Select-Object -First 5 | ForEach-Object { $_.ToString() }) -join [string][char]10
+    $stderr = (@($consoleErr, $streamErr) | Where-Object { $_ }) -join [string][char]10
     $response = @{ id = [string]$request.id; stdout = $stdout; stderr = $stderr } | ConvertTo-Json -Compress -Depth 3
   } catch {
     $response = @{ id = [string]$request.id; host_error = $_.Exception.GetType().Name } | ConvertTo-Json -Compress
   } finally {
+    if ($null -ne $origErr) { [Console]::SetError($origErr) }
+    if ($null -ne $errWriter) { $errWriter.Dispose() }
     if ($null -ne $ps) { $ps.Dispose() }
     if ($null -ne $rs) { $rs.Dispose() }
   }
@@ -104,6 +111,7 @@ function createPowerShellHost(options = {}) {
   const spawnProcess = typeof options.spawnProcess === "function" ? options.spawnProcess : spawn;
   let child = null;
   let buffer = "";
+  let stderrBuffer = "";
   let pending = null;
   let queue = Promise.resolve();
   let sequence = 0;
@@ -113,6 +121,7 @@ function createPowerShellHost(options = {}) {
     const current = child;
     child = null;
     buffer = "";
+    stderrBuffer = "";
     compiledTypeFingerprints.clear();
     if (current) {
       try { current.stdin.end(); } catch {}
@@ -144,10 +153,15 @@ function createPowerShellHost(options = {}) {
         if (String(message.id) !== pending.id) continue;
         const settle = pending.settle;
         pending = null;
-        settle(message.host_error ? { hostUnavailable: true, cause: "powershell_host_error" } : { stdout: String(message.stdout || ""), stderr: String(message.stderr || "") });
+        const mergedStderr = [stderrBuffer.trimEnd(), String(message.stderr || "").trimEnd()].filter(Boolean).join("\n");
+        stderrBuffer = "";
+        settle(message.host_error ? { hostUnavailable: true, cause: "powershell_host_error" } : { stdout: String(message.stdout || ""), stderr: mergedStderr });
       }
     });
-    created.stderr.on("data", () => {});
+    created.stderr.setEncoding?.("utf8");
+    created.stderr.on("data", (chunk) => {
+      stderrBuffer += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    });
     created.stdin.on("error", () => {});
     const lost = () => { if (child === created) stop(); };
     created.on("error", lost);
@@ -172,11 +186,13 @@ function createPowerShellHost(options = {}) {
       let process_;
       try { process_ = start(); } catch { resolve({ hostUnavailable: true, cause: "powershell_host_spawn_failed" }); return; }
       const id = `${Date.now()}-${++sequence}`;
+      stderrBuffer = "";
       const timer = setTimeout(() => {
         if (!pending || pending.id !== id) return;
         pending = null;
+        const capturedStderr = stderrBuffer;
         stop();
-        resolve({ timedOut: true });
+        resolve({ timedOut: true, stderr: capturedStderr });
       }, Math.max(1000, Number(timeoutMs) || 15000));
       pending = {
         id,

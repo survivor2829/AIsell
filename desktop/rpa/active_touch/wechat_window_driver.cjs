@@ -2808,29 +2808,46 @@ function runPowerShellAsync(script, env = {}, options = {}) {
       const hostedTimeout = options.timeout === false ? 15000 : (Number(options.timeout) > 0 ? Number(options.timeout) : 15000);
       return host.run(`${DPI_AWARE_POWERSHELL}\n${FAILURE_EVIDENCE_SCRIPT}\n${script}`, hostedEnv, hostedTimeout).then((answer) => {
         if (answer?.hostUnavailable) return runPowerShellAsync(script, env, { ...options, hosted: false, ensure: false, _ensureResult: ensureResult });
-        if (answer?.timedOut) return { ok: false, reason: "powershell_timeout" };
         const stderr = String(answer?.stderr || "");
+        const elapsedMs = Math.round(performance.now() - hostedStart);
         const withEvidence = (value) => workerEvidence(value, {
           evidence: hostedEnv,
           script,
           stdout: answer?.stdout,
           stderr,
-          elapsedMs: performance.now() - hostedStart,
-          exitCode: 0
+          elapsedMs,
+          exitCode: answer?.timedOut ? undefined : 0
         });
+        if (answer?.timedOut) {
+          return withEvidence({
+            ok: false,
+            reason: "powershell_timeout",
+            ...(options.diagnostics === true ? {
+              diagnostics: {
+                ...readMomentsDiagnostics(stderr, elapsedMs, hostedTimeout),
+                timeout_ms: hostedTimeout,
+                elapsed_ms: elapsedMs,
+                termination_reason: "powershell_timeout"
+              }
+            } : {})
+          });
+        }
+        const withWindowDiagnostics = (value) => options.windowDiagnostics === true
+          ? { ...value, diagnostics: { ...value.diagnostics, ...readWechatWindowDiagnostics(stderr, elapsedMs, hostedTimeout) } }
+          : value;
         if (powershellBlockedByAntivirus(stderr)) {
-          return withEvidence({ ...ANTIVIRUS_BLOCKED_RESULT });
+          return withEvidence(withWindowDiagnostics({ ...ANTIVIRUS_BLOCKED_RESULT }));
         }
         const output = String(answer?.stdout || "").trim();
-        if (!output) return withEvidence({ ok: false, reason: ensureResult?.reason || "powershell_output_invalid" });
+        if (!output) return withEvidence(withWindowDiagnostics({ ok: false, reason: ensureResult?.reason || "powershell_output_invalid" }));
         try {
           const parsed = JSON.parse(output);
           const resolved = !parsed.ok && !parsed.reason
             ? { ...parsed, reason: ensureResult?.reason || "powershell_output_invalid" }
             : parsed;
-          return withEvidence(resolved);
+          return withEvidence(withWindowDiagnostics(resolved));
         } catch {
-          return withEvidence(ensureResult?.reason ? { ok: false, reason: ensureResult.reason } : { ok: false, reason: "powershell_output_invalid" });
+          return withEvidence(withWindowDiagnostics(ensureResult?.reason ? { ok: false, reason: ensureResult.reason } : { ok: false, reason: "powershell_output_invalid" }));
         }
       });
     }
