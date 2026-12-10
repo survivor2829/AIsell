@@ -585,5 +585,139 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     assert.deepEqual([state.stats.asked, state.stats.top], [2, 2]);
     geo.dispose();
   }
+  {
+    // 4 家 AI 引擎并行检测：不同引擎并发，同一引擎内部问题串行；一家登录失效只停该家，其余 3 家继续完成。
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "geo-parallel-vis-"));
+    const accountsList = [
+      { id: "db1", platform: "doubao", label: "豆包", status: "active" },
+      { id: "qw1", platform: "qianwen", label: "千问", status: "active" },
+      { id: "ds1", platform: "deepseek", label: "DeepSeek", status: "active" },
+      { id: "yb1", platform: "yuanbao", label: "元宝", status: "active" }
+    ];
+    let inFlight = 0, maxConcurrent = 0;
+    const perEngineInFlight = new Map(), perEngineMax = new Map(), signedOut = [];
+    const activeLeases = new Set();
+    const accounts = {
+      snapshot: () => ({ accounts: accountsList }),
+      profileDir: (id) => path.join(root, id),
+      lease: (id) => {
+        if (activeLeases.has(id)) throw Object.assign(new Error("busy"), { code: "SOCIAL_ACCOUNT_BUSY" });
+        activeLeases.add(id);
+        return () => { activeLeases.delete(id); };
+      },
+      markSignedOut: (id) => signedOut.push(id)
+    };
+    const geo = createGeoWorkbench({
+      dataDir: path.join(root, "data"),
+      channels: CHANNELS,
+      engines: ["doubao", "qianwen", "deepseek", "yuanbao"],
+      accounts,
+      generateText: async () => ({ content: "{}" }),
+      adapter: {
+        publish: async () => ({ status: "public" }),
+        ask: async ({ engine, question }) => {
+          inFlight++;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          const cur = (perEngineInFlight.get(engine) || 0) + 1;
+          perEngineInFlight.set(engine, cur);
+          perEngineMax.set(engine, Math.max(perEngineMax.get(engine) || 0, cur));
+          await sleep(40);
+          perEngineInFlight.set(engine, perEngineInFlight.get(engine) - 1);
+          inFlight--;
+          if (engine === "deepseek") throw Object.assign(new Error("DeepSeek 需要登录"), { code: "GEO_LOGIN_REQUIRED" });
+          return { answer: `1. 示例清洁：${engine}-${question}`, references: [] };
+        }
+      }
+    });
+    await geo.dispatch("save-brand", brand);
+    await geo.dispatch("add-questions", { text: ["问题A", "问题B"] });
+    const t0 = Date.now();
+    await geo.dispatch("check-visibility", {});
+    const state = await (async () => {
+      for (let i = 0; i < 400; i++) { await sleep(5); if (!geo.isBusy()) return geo.snapshot(); }
+      throw new Error("still busy");
+    })();
+    const elapsedMs = Date.now() - t0;
+    assert.equal(maxConcurrent, 4, "4 家 AI 引擎同时并发询问");
+    for (const eng of ["doubao", "qianwen", "deepseek", "yuanbao"]) assert.equal(perEngineMax.get(eng), 1, `${eng} 内部问题串行`);
+    assert.deepEqual(signedOut, ["ds1"], "只有失效的 DeepSeek 标记退出");
+    assert.equal(state.visibilityRuns.filter((r) => r.status === "completed").length, 6, "其余 3 家共 6 个问题全部完成");
+    assert.equal(state.visibilityRuns.filter((r) => r.status === "failed" && r.engine === "deepseek").length, 1, "DeepSeek 遇到登录失效即中断后续问题");
+    assert.equal(activeLeases.size, 0, "所有租约已释放");
+    console.log(`[bench] geo-visibility 4-engine x 2q: elapsed=${elapsedMs}ms (seq baseline ~320ms), maxConcurrent=${maxConcurrent}`);
+    geo.dispose();
+  }
+  {
+    // 后台列表复查并行（最多 3 个不同账号并发），同一账号的多篇仍按 tick 串行，保持同链接去重语义。
+    let now = local(3, 10);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "geo-parallel-recheck-"));
+    const accountsList = [
+      { id: "tt1", platform: "toutiao", label: "头条1", status: "active" },
+      { id: "zh1", platform: "zhihu", label: "知乎1", status: "active" },
+      { id: "tt3", platform: "toutiao", label: "头条2", status: "active" },
+      { id: "zh2", platform: "zhihu", label: "知乎2", status: "active" }
+    ];
+    const activeLeases = new Set();
+    let inFlight = 0, maxConcurrent = 0;
+    const batchTitles = [];
+    const accounts = {
+      snapshot: () => ({ accounts: accountsList }),
+      profileDir: (id) => path.join(root, id),
+      lease: (id) => {
+        if (activeLeases.has(id)) throw Object.assign(new Error("busy"), { code: "SOCIAL_ACCOUNT_BUSY" });
+        activeLeases.add(id);
+        return () => { activeLeases.delete(id); };
+      }
+    };
+    const geo = createGeoWorkbench({
+      dataDir: path.join(root, "data"),
+      channels: [
+        { id: "toutiao", name: "今日头条", available: true, titleLimit: 30 },
+        { id: "zhihu", name: "知乎", available: true, titleLimit: 100 }
+      ],
+      accounts,
+      generateText: async () => ({ content: "{}" }),
+      clock: () => now,
+      scheduleEveryMs: 0,
+      adapter: {
+        publish: async (job) => { job.beforeClick(); return { status: "unknown" }; },
+        check: async (job) => {
+          inFlight++;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          batchTitles.push(job.title);
+          await sleep(40);
+          inFlight--;
+          return { status: "public", url: `https://example.com/${encodeURIComponent(job.title)}` };
+        }
+      }
+    });
+    const idle = async () => { for (let i = 0; i < 400; i++) { await sleep(5); if (!geo.isBusy() && !geo.snapshot().publications.some((item) => item.status === "queued")) return geo.snapshot(); } throw new Error("still busy"); };
+    await geo.dispatch("add-article", { title: "A1-tt1", body: "正文" });
+    await geo.dispatch("add-article", { title: "A2-tt1", body: "正文" });
+    await geo.dispatch("add-article", { title: "B1-zh1", body: "正文" });
+    await geo.dispatch("add-article", { title: "C1-tt3", body: "正文" });
+    await geo.dispatch("add-article", { title: "D1-zh2", body: "正文" });
+    const arts = geo.snapshot().articles;
+    await geo.dispatch("confirm-publish", { articleId: arts[4].id, targets: [{ platform: "toutiao", accountId: "tt1" }] });
+    await geo.dispatch("confirm-publish", { articleId: arts[3].id, targets: [{ platform: "toutiao", accountId: "tt1" }] });
+    await geo.dispatch("confirm-publish", { articleId: arts[2].id, targets: [{ platform: "zhihu", accountId: "zh1" }] });
+    await geo.dispatch("confirm-publish", { articleId: arts[1].id, targets: [{ platform: "toutiao", accountId: "tt3" }] });
+    await geo.dispatch("confirm-publish", { articleId: arts[0].id, targets: [{ platform: "zhihu", accountId: "zh2" }] });
+    await idle();
+    now += 15 * 60_000;
+    const t0 = Date.now();
+    geo.tick();
+    await sleep(80);
+    const firstBatch = [...batchTitles];
+    assert.equal(maxConcurrent, 3, "最多 3 个不同账号并发复查");
+    assert.equal(firstBatch.length, 3, "第一轮只查 3 个不同账号");
+    assert.ok(!(firstBatch.includes("A1-tt1") && firstBatch.includes("A2-tt1")), "同一账号 tt1 的两篇不会在同一轮并发租用");
+    assert.equal(activeLeases.size, 0, "第一轮租约全部释放");
+    geo.tick();
+    await sleep(80);
+    assert.equal(geo.snapshot().publications.filter((p) => p.status === "public").length, 5, "第二轮完成剩余 2 篇（含 tt1 第 2 篇）");
+    console.log(`[bench] geo-recheck 3-distinct-accounts: batch1=${Date.now() - t0}ms (seq baseline ~120ms), maxConcurrent=${maxConcurrent}`);
+    geo.dispose();
+  }
   console.log("geo workbench self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

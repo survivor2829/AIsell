@@ -35,11 +35,37 @@ async function typeBody(page, editor, body) {
   }
   await sleep(600);
 }
+// V8-side DOM fast-path walking document + open shadowRoots + same-origin iframes for visible elements,
+// falling back to CDP tree/find when page.findInJs is unavailable or returns null.
+async function findFast(page, jsExpr, predicate) {
+  if (typeof page.findInJs === "function") {
+    try {
+      const hit = await page.findInJs(`(() => {
+        const match = ${jsExpr};
+        const visible = (el) => { const r = el.getBoundingClientRect(); return r.width >= 2 && r.height >= 2; };
+        const walk = (root) => {
+          if (!root) return null;
+          const els = root.querySelectorAll ? root.querySelectorAll("*") : [];
+          for (let i = 0; i < els.length; i++) {
+            const el = els[i];
+            if (match(el) && visible(el)) return el;
+            if (el.shadowRoot) { const found = walk(el.shadowRoot); if (found) return found; }
+            if (el.localName === "iframe") { try { if (el.contentDocument) { const found = walk(el.contentDocument); if (found) return found; } } catch {} }
+          }
+          return null;
+        };
+        return walk(document);
+      })()`);
+      if (hit) return hit;
+    } catch {}
+  }
+  return page.find(predicate);
+}
 // A slow page, or a tip passing over it, holds a field back for a while: one look 8 seconds after opening
 // failed Toutiao's body field on 2026-11-09 although the second try went through. Looks again each second.
-async function findSoon(page, predicate, { tries = 22, shouldStop = () => false, between = null } = {}) {
+async function findSoon(page, predicate, { tries = 22, shouldStop = () => false, between = null, jsExpr = null } = {}) {
   for (let left = tries; ; left--) {
-    const node = await page.find(predicate);
+    const node = jsExpr ? await findFast(page, jsExpr, predicate) : await page.find(predicate);
     if (node || left <= 0) return node;
     if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
     await between?.();
@@ -99,7 +125,7 @@ const ZHIHU = {
   editorUrl: "https://zhuanlan.zhihu.com/write",
   loginRequired: (url) => /\/signin|\/signup/.test(url),
   async fill(page, job) {
-    const title = await findSoon(page, (node) => node.localName === "textarea" && /标题/.test(attr(node, "placeholder") || ""), { shouldStop: job.shouldStop });
+    const title = await findSoon(page, (node) => node.localName === "textarea" && /标题/.test(attr(node, "placeholder") || ""), { shouldStop: job.shouldStop, jsExpr: '(el) => el.localName === "textarea" && /标题/.test(el.getAttribute("placeholder") || "")' });
     if (!title) throw fail("GEO_FORM_CHANGED", "没有找到知乎的标题输入框，平台页面可能改版了。");
     await page.type(title, job.title);
     const editor = await findSoon(page, page.byClass("public-DraftEditor-content"), { tries: 10, shouldStop: job.shouldStop });
@@ -174,20 +200,20 @@ const TOUTIAO = {
     const dismiss = () => page.evaluate(`[...document.querySelectorAll("svg.close-btn")].find((el) => el.getClientRects().length)?.dispatchEvent(new MouseEvent("click", { bubbles: true }))`).catch(() => {});
     await dismiss();
     await sleep(1200);
-    const title = await findSoon(page, (node) => node.localName === "textarea" && /文章标题/.test(attr(node, "placeholder") || ""), { shouldStop: job.shouldStop, between: dismiss });
+    const title = await findSoon(page, (node) => node.localName === "textarea" && /文章标题/.test(attr(node, "placeholder") || ""), { shouldStop: job.shouldStop, between: dismiss, jsExpr: '(el) => el.localName === "textarea" && /文章标题/.test(el.getAttribute("placeholder") || "")' });
     if (!title) throw fail("GEO_FORM_CHANGED", "没有找到头条的标题输入框，平台页面可能改版了。");
     await page.type(title, job.title);
     const editor = await findSoon(page, page.byClass("ProseMirror"), { tries: 15, shouldStop: job.shouldStop, between: dismiss });
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到头条的正文输入框，平台页面可能改版了。");
     await typeBody(page, editor, job.body);
     // 展示封面 is required and defaults to a single image; this version publishes text only.
-    const noCover = await page.find((node) => node.localName === "label" && attr(node, "class")?.includes("byte-radio") && /无封面/.test(textOf(node)));
+    const noCover = await findFast(page, '(el) => el.localName === "label" && String(el.getAttribute("class") || "").includes("byte-radio") && /无封面/.test(el.textContent || "")', (node) => node.localName === "label" && attr(node, "class")?.includes("byte-radio") && /无封面/.test(textOf(node)));
     if (!noCover) throw fail("GEO_FORM_CHANGED", "没有找到头条的「无封面」选项，平台页面可能改版了。");
     await page.click(noCover);
     await sleep(600);
     // User decision 2026-11-02: 发布得更多收益 stays off. It is ticked by default, and an article published with it
     // carried a 首发 mark although it was also on Zhihu. Refusing here beats publishing a claim that is not true.
-    const income = () => page.find((node) => node.localName === "label" && /发布得更多收益/.test(textOf(node)));
+    const income = () => findFast(page, '(el) => el.localName === "label" && /发布得更多收益/.test(el.textContent || "")', (node) => node.localName === "label" && /发布得更多收益/.test(textOf(node)));
     const isOn = (node) => String(attr(node, "class") || "").includes("byte-checkbox-checked");
     let option = await income();
     for (let tries = 0; !option && tries < 3; tries++) { await sleep(1000); option = await income(); }
@@ -195,11 +221,11 @@ const TOUTIAO = {
     if (isOn(option)) { await page.click(option); await sleep(400); option = await income(); }
     if (!option || isOn(option)) throw fail("GEO_FORM_CHANGED", "没能取消头条的「发布得更多收益」，这篇没有发布。");
     // 头条首发 claims the article appears nowhere else, which the software cannot know: it stays off.
-    const claim = await page.find((node) => node.localName === "label" && attr(node, "class")?.includes("byte-checkbox-checked") && /头条首发/.test(textOf(node)));
+    const claim = await findFast(page, '(el) => el.localName === "label" && String(el.getAttribute("class") || "").includes("byte-checkbox-checked") && /头条首发/.test(el.textContent || "")', (node) => node.localName === "label" && attr(node, "class")?.includes("byte-checkbox-checked") && /头条首发/.test(textOf(node)));
     if (claim) { await page.click(claim); await sleep(300); }
     // Toutiao asks authors to label AI-written text.
     if (job.aiWritten) {
-      const label = await page.find((node) => node.localName === "label" && /引用AI/.test(textOf(node)));
+      const label = await findFast(page, '(el) => el.localName === "label" && /引用AI/.test(el.textContent || "")', (node) => node.localName === "label" && /引用AI/.test(textOf(node)));
       if (!label) throw fail("GEO_FORM_CHANGED", "没有找到头条的「引用AI」声明，平台页面可能改版了。");
       await page.click(label);
       await sleep(400);
@@ -247,10 +273,11 @@ const TOUTIAO = {
 // another product's publisher, used with the user's word that the two companies have an agreement (2026-11-02); this
 // is our own code. They refuse to click unless the page reads back the confirmed text, and only ever report
 // "submitted, please check": the user settles the result on the platform until a real article has gone through.
-const titleField = (page, name, shouldStop) => findSoon(page, (node) => (["input", "textarea"].includes(node.localName) || attr(node, "contenteditable") === "true") && /标题/.test(attr(node, "placeholder") || ""), { tries: 10, shouldStop })
+const titleField = (page, name, shouldStop) => findSoon(page, (node) => (["input", "textarea"].includes(node.localName) || attr(node, "contenteditable") === "true") && /标题/.test(attr(node, "placeholder") || ""), { tries: 10, shouldStop, jsExpr: '(el) => (["input", "textarea"].includes(el.localName) || el.getAttribute("contenteditable") === "true") && /标题/.test(el.getAttribute("placeholder") || "")' })
   .then((node) => { if (!node) throw fail("GEO_FORM_CHANGED", `没有找到${name}的标题输入框，平台页面可能和预想的不同。`); return node; });
 const pressByWords = async (page, words) => {
-  const node = await page.find((item) => ["button", "a", "span", "div", "label"].includes(item.localName) && words.includes(textOf(item).trim()));
+  const jsExpr = `(el) => ["button", "a", "span", "div", "label"].includes(el.localName) && ${JSON.stringify(words)}.includes((el.textContent || "").trim())`;
+  const node = await findFast(page, jsExpr, (item) => ["button", "a", "span", "div", "label"].includes(item.localName) && words.includes(textOf(item).trim()));
   if (node) { await page.click(node); await sleep(800); }
   return Boolean(node);
 };
@@ -281,14 +308,14 @@ const SOHU = {
     return /实名认证可解锁|实名认证后可解锁|您的账号未实名/.test(text) && !/addarticle/.test(url) ? "这个搜狐号还没有实名认证，平台不允许发文章。请先到搜狐号后台完成实名认证。" : "";
   },
   async fill(page, job) {
-    let title = await findSoon(page, (node) => node.localName === "input" && /标题/.test(attr(node, "placeholder") || ""), { tries: 12, shouldStop: job.shouldStop });
+    let title = await findSoon(page, (node) => node.localName === "input" && /标题/.test(attr(node, "placeholder") || ""), { tries: 12, shouldStop: job.shouldStop, jsExpr: '(el) => el.localName === "input" && /标题/.test(el.getAttribute("placeholder") || "")' });
     // The editor can also be reached from the site's own 发布内容 entry.
     if (!title && await pressByWords(page, ["发布内容"])) await sleep(4000);
     const refusal = this.blocked(String(await page.url()), await shownText(page));
     if (refusal) throw fail("GEO_ACCOUNT_NOT_READY", refusal);
     title = title || await titleField(page, this.name, job.shouldStop);
     await page.type(title, job.title);
-    const editor = await findSoon(page, (node) => attr(node, "contenteditable") === "true" && String(attr(node, "class") || "").includes("ql-editor"), { tries: 10, shouldStop: job.shouldStop });
+    const editor = await findSoon(page, (node) => attr(node, "contenteditable") === "true" && String(attr(node, "class") || "").includes("ql-editor"), { tries: 10, shouldStop: job.shouldStop, jsExpr: '(el) => el.getAttribute("contenteditable") === "true" && String(el.getAttribute("class") || "").includes("ql-editor")' });
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到搜狐号的正文输入框，平台页面可能和预想的不同。");
     await typeBody(page, editor, job.body);
     // The required creation statement says what the article is.
@@ -320,21 +347,21 @@ const BAIJIAHAO = {
   holdText: /百度安全验证|请完成下方验证/,
   blocked: (_url, text) => /注册百家号|申请入驻/.test(text) ? "这个账号还没有开通百家号，请先到百家号后台完成注册和认证。" : "",
   async fill(page, job) {
-    const title = await findSoon(page, (node) => node.localName === "div" && attr(node, "contenteditable") === "true" && /-editor\b/.test(String(attr(node, "class") || "")), { tries: 15, shouldStop: job.shouldStop });
+    const title = await findSoon(page, (node) => node.localName === "div" && attr(node, "contenteditable") === "true" && /-editor\b/.test(String(attr(node, "class") || "")), { tries: 15, shouldStop: job.shouldStop, jsExpr: '(el) => el.localName === "div" && el.getAttribute("contenteditable") === "true" && /-editor\\b/.test(String(el.getAttribute("class") || ""))' });
     if (!title) throw fail("GEO_FORM_CHANGED", "没有找到百家号的标题输入框，平台页面可能和预想的不同。");
     await page.type(title, job.title);
     // The article body is the body of an iframe.
-    const editor = await findSoon(page, (node) => node.localName === "body" && attr(node, "contenteditable") === "true", { tries: 10, shouldStop: job.shouldStop });
+    const editor = await findSoon(page, (node) => node.localName === "body" && attr(node, "contenteditable") === "true", { tries: 10, shouldStop: job.shouldStop, jsExpr: '(el) => el.localName === "body" && el.getAttribute("contenteditable") === "true"' });
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到百家号的正文输入框，平台页面可能和预想的不同。");
     await typeBody(page, editor, job.body);
     await this.setCover(page, job.coverFile);
     // AI-written articles say so, on the page's own 创作声明.
     if (job.aiWritten) {
-      const label = await page.find((node) => node.localName === "label" && /采用AI生成内容/.test(textOf(node)));
+      const label = await findFast(page, '(el) => el.localName === "label" && /采用AI生成内容/.test(el.textContent || "")', (node) => node.localName === "label" && /采用AI生成内容/.test(textOf(node)));
       if (!label) throw fail("GEO_FORM_CHANGED", "没有找到百家号的「采用AI生成内容」声明，这篇没有发布。");
       if (!String(attr(label, "class") || "").includes("checkbox-wrapper-checked")) await page.click(label);
       await sleep(500);
-      const on = await page.find((node) => node.localName === "label" && /采用AI生成内容/.test(textOf(node)) && String(attr(node, "class") || "").includes("checkbox-wrapper-checked"));
+      const on = await findFast(page, '(el) => el.localName === "label" && /采用AI生成内容/.test(el.textContent || "") && String(el.getAttribute("class") || "").includes("checkbox-wrapper-checked")', (node) => node.localName === "label" && /采用AI生成内容/.test(textOf(node)) && String(attr(node, "class") || "").includes("checkbox-wrapper-checked"));
       if (!on) throw fail("GEO_FORM_CHANGED", "没能勾选百家号的「采用AI生成内容」，这篇没有发布。");
     }
     return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor) }) };
@@ -355,8 +382,13 @@ const BAIJIAHAO = {
     }
     if (!opened) throw fail("GEO_FORM_CHANGED", "没有找到百家号的封面入口，平台页面可能和预想的不同。");
     await sleep(1500);
-    const view = await page.tree();
-    const input = view.nodes.find((node) => node.localName === "input" && attr(node, "type") === "file" && view.ancestors(node).some((item) => String(attr(item, "class") || "").includes("cheetah-modal")));
+    let input = typeof page.findInJs === "function"
+      ? await page.findInJs("document.querySelector('.cheetah-modal input[type=\"file\"]')").catch(() => null)
+      : null;
+    if (!input) {
+      const view = await page.tree();
+      input = view.nodes.find((node) => node.localName === "input" && attr(node, "type") === "file" && view.ancestors(node).some((item) => String(attr(item, "class") || "").includes("cheetah-modal")));
+    }
     if (!input) throw fail("GEO_FORM_CHANGED", "没有找到百家号的封面上传入口，平台页面可能和预想的不同。");
     await page.setFile(input, file);
     let pressed = false;
@@ -692,4 +724,4 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
   return { publish, check, ask, stop, dispose: stop };
 }
 
-module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, waitThroughVerify, findSoon, noticesOf, VERIFY };
+module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };

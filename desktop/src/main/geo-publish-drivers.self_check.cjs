@@ -340,6 +340,54 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     assert.ok(ENGINE_PAGES.yuanbao.conversation.test("/chat/naQivTmsDa/0SOFFwEEPsO") && !ENGINE_PAGES.yuanbao.conversation.test("/chat/naQivTmsDa"), "元宝打开就在 /chat/<助手>，要多一段才是新对话");
     assert.ok(ENGINE_PAGES.qianwen.conversation.test("/chat/9e2a53a7dbca453394c66e487790b019") && !ENGINE_PAGES.qianwen.conversation.test("/"));
   }
+  {
+    // V8 findFast / BAIJIAHAO.setCover 快路径：命中时 0 次 tree()/find()，未命中时安全回退。
+    const { findFast } = require("./geo-publish-drivers.cjs");
+    let treeCalls = 0, findCalls = 0, findInJsCalls = 0;
+    const hitNode = { localName: "input", backendNodeId: 11 };
+    const fastPage = {
+      findInJs: async () => { findInJsCalls++; return hitNode; },
+      find: async () => { findCalls++; return { localName: "fallback" }; },
+      tree: async () => { treeCalls++; return { nodes: [] }; }
+    };
+    const fastHit = await findFast(fastPage, "(el) => true", () => true);
+    assert.equal(fastHit, hitNode);
+    assert.deepEqual([findInJsCalls, findCalls, treeCalls], [1, 0, 0], "findFast 命中时不走 tree()/find()");
+
+    const nullPage = {
+      findInJs: async () => { findInJsCalls++; return null; },
+      find: async () => { findCalls++; return { localName: "fallback" }; }
+    };
+    const fallbackHit = await findFast(nullPage, "(el) => true", () => true);
+    assert.equal(fallbackHit.localName, "fallback");
+    assert.equal(findCalls, 1, "findInJs 返回 null 时回退到 page.find()");
+
+    // BAIJIAHAO.setCover 快路径 vs 回退
+    let bjhTree = 0, bjhJs = 0, bjhFiles = [];
+    const bjhFastPage = {
+      findInJs: async (expr) => { bjhJs++; return expr.includes("cheetah-modal") ? { localName: "input", backendNodeId: 22 } : null; },
+      tree: async () => { bjhTree++; return { nodes: [], ancestors: () => [] }; },
+      evaluate: async (expr) => expr.includes("选择封面") ? { x: 10, y: 10 } : true,
+      mouse: async () => {},
+      setFile: async (_node, file) => { bjhFiles.push(file); }
+    };
+    await DRIVERS.baijiahao.setCover(bjhFastPage, "cover.png");
+    assert.deepEqual([bjhJs, bjhTree, bjhFiles], [1, 0, ["cover.png"]], "百家号封面 input 命中快路径时 0 次 tree()");
+
+    let bjhFallbackTree = 0;
+    const modal = { localName: "div", attributes: ["class", "cheetah-modal"] };
+    const modalInput = { localName: "input", attributes: ["type", "file"] };
+    const bjhFallbackPage = {
+      findInJs: async () => null,
+      tree: async () => { bjhFallbackTree++; return { nodes: [modal, modalInput], ancestors: (n) => n === modalInput ? [modal] : [] }; },
+      evaluate: async (expr) => expr.includes("选择封面") ? { x: 10, y: 10 } : true,
+      mouse: async () => {},
+      setFile: async (_node, file) => { bjhFiles.push(file); }
+    };
+    await DRIVERS.baijiahao.setCover(bjhFallbackPage, "cover2.png");
+    assert.equal(bjhFallbackTree, 1, "findInJs 返回 null 时百家号封面回退到 tree()");
+    console.log(`[bench] geo-publish findFast RPCs: hit=${0} tree() vs fallback=${1} tree()`);
+  }
   console.log("geo publish drivers self-check passed");
   process.exit(0);
 })().catch((error) => { console.error(error); process.exit(1); });

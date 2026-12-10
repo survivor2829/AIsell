@@ -96,5 +96,75 @@ assert.equal(DRIVERS.douyin.titleLimit, 30); assert.equal(DRIVERS.xiaohongshu.ti
   assert.deepEqual(current.ui.clicks, ["个人主页和分享卡片(3:4)", "上传封面", "确认"], "新版编辑框点「确认」关掉，不用人盯着");
   assert.equal(current.ui.uploadShownAtConfirm, true, "上传的图出现在框里之后才确认，不会把视频帧当封面确认掉");
   assert.equal(current.ui.image, "https://finder.video.qq.com/cover.jpg", "表单预览晚一点才换，也算换成功");
+
+  // V8 快路径（0 次 tree()）与安全回退（closed shadow root / null 时回退到 tree()/text()）。
+  {
+    const { visibleImages, confirmButton, fileInput, listed } = require("./social-publish-drivers.cjs");
+    let treeCalls = 0, evalCalls = 0, jsCalls = 0, textCalls = 0;
+    const fastImgPage = {
+      findInJs: async () => ({ backendNodeId: 1 }),
+      evaluate: async () => { evalCalls++; return ["https://img.example/1.jpg", "https://img.example/2.jpg"]; },
+      tree: async () => { treeCalls++; return { nodes: [] }; }
+    };
+    assert.deepEqual(await visibleImages(fastImgPage), ["https://img.example/1.jpg", "https://img.example/2.jpg"]);
+    assert.deepEqual([evalCalls, treeCalls], [1, 0], "visibleImages 快路径仅 1 次 evaluate, 0 次 tree()");
+
+    const emptyImgPage = {
+      findInJs: async () => null,
+      evaluate: async () => [],
+      tree: async () => { treeCalls++; return { nodes: [{ localName: "img", attributes: ["src", "closed.jpg"] }] }; },
+      visible: async () => true
+    };
+    assert.deepEqual(await visibleImages(emptyImgPage), ["closed.jpg"]);
+    assert.equal(treeCalls, 1, "visibleImages 空结果回退到 tree()");
+
+    treeCalls = 0;
+    const fastBtn = { localName: "button", backendNodeId: 2 };
+    const fastConfirmPage = {
+      findInJs: async () => { jsCalls++; return fastBtn; },
+      tree: async () => { treeCalls++; return { nodes: [] }; }
+    };
+    assert.equal(await confirmButton(fastConfirmPage), fastBtn);
+    assert.deepEqual([jsCalls, treeCalls], [1, 0], "confirmButton 快路径 0 次 tree()");
+
+    const fallbackConfirmPage = {
+      findInJs: async () => null,
+      tree: async () => { treeCalls++; return { nodes: [{ nodeType: 1, localName: "button", children: [{ nodeType: 3, nodeValue: "确认" }] }] }; },
+      visible: async () => true
+    };
+    assert.equal((await confirmButton(fallbackConfirmPage)).localName, "button");
+    assert.equal(treeCalls, 1, "confirmButton 返回 null 回退到 tree()");
+
+    treeCalls = 0; jsCalls = 0;
+    const fastVideo = { localName: "input", backendNodeId: 3 };
+    assert.equal(await fileInput({ findInJs: async () => { jsCalls++; return fastVideo; }, tree: async () => { treeCalls++; return { nodes: [] }; } }), fastVideo);
+    assert.deepEqual([jsCalls, treeCalls], [1, 0], "fileInput 快路径 0 次 tree()");
+
+    assert.equal(await fileInput({
+      findInJs: async () => null,
+      tree: async () => { treeCalls++; return { nodes: [{ nodeType: 1, localName: "input", attributes: ["type", "file", "accept", "video/mp4"] }] }; }
+    }).then((n) => n.localName), "input");
+    assert.equal(treeCalls, 1, "fileInput 返回 null 回退到 tree()");
+
+    // listed(): 优先使用 shownText()，未命中再回退到 text()。
+    const listedFastPage = {
+      navigate: async () => {},
+      url: async () => DRIVERS.douyin.manageUrl,
+      shownText: async () => "作品列表\n测试视频标题\n已发布",
+      text: async () => { textCalls++; return ""; }
+    };
+    assert.equal(await listed(listedFastPage, DRIVERS.douyin, "测试视频标题"), true);
+    assert.equal(textCalls, 0, "listed 命中 shownText 时不调用 tree()/text()");
+
+    const listedFallbackPage = {
+      navigate: async () => {},
+      url: async () => DRIVERS.douyin.manageUrl,
+      shownText: async () => "作品列表",
+      text: async () => { textCalls++; return "closed-shadow 测试视频标题"; }
+    };
+    assert.equal(await listed(listedFallbackPage, DRIVERS.douyin, "测试视频标题"), true);
+    assert.equal(textCalls, 1, "listed 在 shownText 未命中时回退到 text()");
+    console.log("[bench] social-publish fast-path RPCs: visibleImages=1 evaluate/0 tree, confirmButton=1 findInJs/0 tree, fileInput=1 findInJs/0 tree, listed=1 shownText/0 tree");
+  }
   console.log("social publish drivers self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });
