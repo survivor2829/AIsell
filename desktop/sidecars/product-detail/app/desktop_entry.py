@@ -734,13 +734,15 @@ def _install_desktop_contract(
 
     def internal_health():
         require_loopback()
+        with contract.lock:
+            capabilities = dict(contract.capabilities)
         return jsonify(
             {
                 "ok": True,
                 "status": "ready",
                 "version": VERSION,
                 "mode": "desktop",
-                "capabilities": contract.capabilities,
+                "capabilities": capabilities,
             }
         )
 
@@ -844,16 +846,17 @@ def create_desktop_application(
     config: DesktopConfig,
     *,
     shutdown_callback: Callable[[], None],
+    verify_browser: bool = False,
 ):
     _startup_stage("prepare_data")
     config = _validate_config(config)
     paths = prepare_runtime_paths(config.data_dir)
     _configure_environment(paths)
-    # A packaged sidecar must prove the shared Chromium can start before it
-    # advertises browser features. Merely finding chrome.exe lets a partial
-    # portable extraction fail later during an export.
+    # Live desktop startup verifies only that Playwright and the packaged browser
+    # binary are present (<10ms) and probes headless Chromium launch in the
+    # background after binding; self_check passes verify_browser=True.
     _startup_stage("browser_check")
-    capabilities = detect_capabilities(verify_browser=True)
+    capabilities = detect_capabilities(verify_browser=verify_browser)
     _startup_stage("load_app")
     with contextlib.redirect_stdout(sys.stderr):
         app_module = importlib.import_module("app")
@@ -881,6 +884,7 @@ def self_check(data_dir: Path) -> dict:
     application, contract = create_desktop_application(
         DesktopConfig("127.0.0.1", 0, data_dir, secrets.token_hex(32), secrets.token_hex(32)),
         shutdown_callback=lambda: None,
+        verify_browser=True,
     )
     health = application.test_client().get("/internal/health")
     if health.status_code != 200 or not health.get_json().get("ok"):
@@ -975,15 +979,28 @@ def _run_server(config: DesktopConfig, protocol_stdout) -> int:
     _startup_stage("listen")
     server = _make_browser_server(config.host, config.port, flask_app)
     holder["server"] = server
+    with contract.lock:
+        initial_capabilities = dict(contract.capabilities)
     ready = {
         "event": "ready",
         "host": config.host,
         "port": server.port,
         "version": VERSION,
-        "capabilities": contract.capabilities,
+        "capabilities": initial_capabilities,
     }
     protocol_stdout.write(json.dumps(ready, ensure_ascii=False) + "\n")
     protocol_stdout.flush()
+    if initial_capabilities.get("playwright"):
+        def _verify_browser_launch() -> None:
+            if not playwright_available(verify_launch=True):
+                with contract.lock:
+                    contract.capabilities["playwright"] = False
+
+        threading.Thread(
+            target=_verify_browser_launch,
+            name="xiaoxi-browser-verify",
+            daemon=True,
+        ).start()
     try:
         server.serve_forever()
     finally:

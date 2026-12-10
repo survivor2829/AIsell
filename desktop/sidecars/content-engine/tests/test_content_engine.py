@@ -249,6 +249,67 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ContentEngineError, "transition"):
             self.service.update_task(task["task_id"], "completed")
 
+    def test_cancelling_completed_or_cancelled_task_is_idempotent(self):
+        completed_task = self.service.create_task("course_clipping", {"title": "done"})
+        self.service.update_task(completed_task["task_id"], "analyzing")
+        self.service.update_task(completed_task["task_id"], "completed")
+
+        res_completed = self.service.update_task(completed_task["task_id"], "cancelled")
+        self.assertEqual("completed", res_completed["status"])
+
+        cancelled_task = self.service.create_task("course_clipping", {"title": "abort"})
+        first_cancel = self.service.update_task(cancelled_task["task_id"], "cancelled")
+        self.assertEqual("cancelled", first_cancel["status"])
+        second_cancel = self.service.update_task(cancelled_task["task_id"], "cancelled")
+        self.assertEqual("cancelled", second_cancel["status"])
+        self.assertEqual(first_cancel["updated_at"], second_cancel["updated_at"])
+
+    def test_import_folder_rolls_back_corrupt_entry_savepoint_and_commits_batch(self):
+        self._make_video("01-good.mp4", b"good-one")
+        corrupt = self._make_video("02-corrupt.mp4", b"bad-two")
+        self._make_video("03-good.mp4", b"good-three")
+
+        original_import = self.service._import_file
+
+        def flaky_import(path, *, progress_writer=None, connection=None):
+            if path.name == corrupt.name:
+                if connection is not None:
+                    connection.execute(
+                        "INSERT INTO assets(id, fingerprint, full_fingerprint, media_kind, extension, size_bytes, display_name, rights_status, created_at, updated_at) "
+                        "VALUES ('asset_orphan_probe', 'fp', NULL, 'video', '.mp4', 7, 'orphan.mp4', 'unknown', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+                    )
+                raise ContentEngineError("corrupt_media", "simulated corrupt file")
+            return original_import(path, progress_writer=progress_writer, connection=connection)
+
+        with mock.patch.object(self.service, "_import_file", side_effect=flaky_import):
+            result = self.service.import_folder(str(self.source_dir), batch_size=10)
+
+        self.assertEqual("completed", result["status"])
+        self.assertEqual(2, result["created_assets"])
+        self.assertEqual(1, result["skipped_count"])
+        self.assertEqual(3, result["processed_entries"])
+        names = sorted(item["display_name"] for item in self.service.list_assets()["items"])
+        self.assertEqual(["01-good.mp4", "03-good.mp4"], names)
+        orphan = self.service.connection.execute(
+            "SELECT 1 FROM assets WHERE id = 'asset_orphan_probe'"
+        ).fetchone()
+        self.assertIsNone(orphan)
+
+    def test_import_folder_100_files_batch_transaction_speed(self):
+        import time
+
+        for idx in range(100):
+            self._make_video(f"clip-{idx:03d}.mp4", f"video-payload-{idx}".encode())
+
+        started = time.perf_counter()
+        result = self.service.import_folder(str(self.source_dir), batch_size=200)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+
+        self.assertEqual("completed", result["status"])
+        self.assertEqual(100, result["created_assets"])
+        self.assertEqual(100, result["processed_entries"])
+        self.assertLess(elapsed_ms, 5000, f"100-file batch import took too long: {elapsed_ms:.1f}ms")
+
     def test_inflight_tasks_are_paused_when_service_restarts(self):
         analyzing = self.service.create_task("course_clipping", {})
         rendering = self.service.create_task("smart_mix", {})

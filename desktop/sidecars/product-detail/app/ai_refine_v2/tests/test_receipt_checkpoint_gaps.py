@@ -532,6 +532,7 @@ def test_new_paid_planner_requires_fresh_reference_upload_first(task, monkeypatc
         if not connected:
             raise adapter.APIMartNotSubmitted("secret upstream body", stage="reference_upload", http_status=503)
         return "https://example.invalid/reference.png"
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
     monkeypatch.setattr(adapter, "upload_data_url", upload)
     def planner(*args, **kwargs):
         events.append("planner")
@@ -539,7 +540,7 @@ def test_new_paid_planner_requires_fresh_reference_upload_first(task, monkeypatc
     monkeypatch.setattr(refine_planner, "plan" if schema == "v1" else "plan_v2", planner)
     runner._TASKS[task.name] = runner.TaskState(task_id=task.name, user_id=73)
     runner._worker(task.name, TEXT, str(reference), "产品", "planner-key", "image-key", mode=schema)
-    assert events == (["quote", "upload", "planner"] if connected else ["quote", "upload"])
+    assert events == (["quote", "upload", "planner"] if connected else ["quote", "upload", "upload", "upload"])
     assert pricing.CostJournal(task).load()["operations"] == {}
     runner._TASKS.clear()
     state = runner.get_task_status(task.name)
@@ -779,3 +780,67 @@ def test_finished_screens_are_on_screen_while_a_slow_one_is_still_drawing(task, 
     assert seen_while_slow.count(False) == 1, "only the slow screen was missing while it drew"
     assert seen_while_slow[0] is True, "the first screen was already visible"
     assert all(block["success"] for block in result), "the final step keeps every screen"
+
+
+@pytest.mark.parametrize("status_code", [429, 502, 503, 504])
+def test_preflight_retries_transient_http_status_then_succeeds(task, monkeypatch, status_code):
+    import ai_image_apimart as adapter
+
+    reference = task / "reference.png"
+    Image.new("RGB", (60, 60), "#11aa44").save(reference)
+    runner._atomic_write_json(task / "_input.json", {
+        "product_text": TEXT,
+        "product_title": "产品",
+        "product_image_url": str(reference),
+        "schema_mode": "v2",
+        "user_id": 73,
+        "reference_preflight_required": True,
+    })
+    runner._TASKS[task.name] = runner.TaskState(task_id=task.name, user_id=73)
+    waits = []
+    attempts = []
+    monkeypatch.setattr(runner.time, "sleep", waits.append)
+
+    def fake_upload(data_url, key, *, force_refresh=False):
+        attempts.append(len(attempts) + 1)
+        if len(attempts) < 3:
+            raise adapter.APIMartNotSubmitted("transient", stage="reference_upload", http_status=status_code)
+        return "https://cdn.invalid/reference.png"
+
+    monkeypatch.setattr(adapter, "upload_data_url", fake_upload)
+    journal = pricing.CostJournal(task)
+    runner._preflight_before_paid_planner(task, str(reference), "image-key", saved_response=None, journal=journal)
+    assert len(attempts) == 3
+    assert waits == [3, 8]
+    assert "reference_preflight_required" not in runner._read_json(task / "_input.json")
+
+
+def test_preflight_fast_fails_on_401_without_retrying(task, monkeypatch):
+    import ai_image_apimart as adapter
+
+    reference = task / "reference.png"
+    Image.new("RGB", (60, 60), "#11aa44").save(reference)
+    runner._atomic_write_json(task / "_input.json", {
+        "product_text": TEXT,
+        "product_title": "产品",
+        "product_image_url": str(reference),
+        "schema_mode": "v2",
+        "user_id": 73,
+        "reference_preflight_required": True,
+    })
+    runner._TASKS[task.name] = runner.TaskState(task_id=task.name, user_id=73)
+    waits = []
+    attempts = []
+    monkeypatch.setattr(runner.time, "sleep", waits.append)
+
+    def fake_upload(data_url, key, *, force_refresh=False):
+        attempts.append(len(attempts) + 1)
+        raise adapter.APIMartNotSubmitted("unauthorized", stage="reference_upload", http_status=401)
+
+    monkeypatch.setattr(adapter, "upload_data_url", fake_upload)
+    journal = pricing.CostJournal(task)
+    with pytest.raises(adapter.APIMartNotSubmitted) as caught:
+        runner._preflight_before_paid_planner(task, str(reference), "image-key", saved_response=None, journal=journal)
+    assert caught.value.details["http_status"] == 401
+    assert len(attempts) == 1
+    assert waits == []
