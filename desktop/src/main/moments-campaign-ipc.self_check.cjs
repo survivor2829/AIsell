@@ -5,6 +5,7 @@ const path = require("node:path");
 
 const {
   createMomentsCampaignController,
+  isMomentsAdPost,
   momentsReadingSnapshotMatch
 } = require("./moments-campaign-ipc.cjs");
 const { createWechatWorkflowController } = require("./wechat-workflow.cjs");
@@ -394,6 +395,82 @@ async function main() {
   assert.equal(recoveryFinished.liked_count, 1);
   assert.equal(recoveryFinished.commented_count, 1);
   assert.equal(recoveryEvents.some((item) => item.event === "campaign.reading_menu_fallback"), true);
+
+  assert.equal(isMomentsAdPost({ is_ad: true }), true);
+  assert.equal(
+    isMomentsAdPost({
+      identity_text: "0 张哥虬新房整装 贈·户型方 00 立领取 1小盯前",
+      content_text: "0\n张哥虬新房整装\n贈·户型方\n00\n立领取"
+    }),
+    true
+  );
+  assert.equal(isMomentsAdPost({ content_text: "某品牌装修案例\n广告 ▾\n点击查看详情" }), true);
+  assert.equal(isMomentsAdPost({ content_text: "老客户现场验收合格，感谢信任！", identity_text: "张总 1小时前" }), false);
+
+  let adSkipObservationCalls = 0;
+  let adSkipActionCalls = 0;
+  const adSkipEvents = [];
+  const adSkipRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-ad-skip-"));
+  const adSkipController = createMomentsCampaignController({
+    baseDir: adSkipRoot,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "ad-skip-owner" } }), release() {} },
+    logger: { event: (module, event, details) => adSkipEvents.push({ module, event, details }) },
+    openMoments: async () => INTEGRATED_OPEN_RESULT,
+    scrollMoments: async () => ({ ok: true, delta: -240, observedDelta: -240 }),
+    generateComment: async ({ postText }) => {
+      assert.equal(postText, "老朋友周末新品到店体验，欢迎预约。".normalize("NFKC"));
+      return { comment: "新品很赞，有空去看看！" };
+    },
+    runStep: async (args) => {
+      if (args[0] === "moments-dry-run") {
+        adSkipObservationCalls += 1;
+        if (adSkipObservationCalls === 1) {
+          return {
+            ok: true,
+            window: INTEGRATED_OBSERVED_WINDOW,
+            post_snapshot: {
+              ...firstReadingFrame,
+              observation_id: "ad-post-1",
+              post_fingerprint: "ad-post-1-fp",
+              avatar_hash: "c".repeat(64),
+              stable_anchor_text: "张哥90㎡新房整装",
+              is_ad: true,
+              identity_text: "张哥90㎡新房整装 立领取 1小盯前",
+              content_text: "张哥90㎡新房整装\n立即领取"
+            }
+          };
+        }
+        return {
+          ok: true,
+          window: INTEGRATED_OBSERVED_WINDOW,
+          post_snapshot: {
+            ...firstReadingFrame,
+            observation_id: "friend-post-2",
+            post_fingerprint: "friend-post-2-fp",
+            avatar_hash: "d".repeat(64),
+            stable_anchor_text: "老朋友周末新品",
+            identity_text: "老朋友 2小时前",
+            content_text: "老朋友周末新品到店体验，欢迎预约。"
+          }
+        };
+      }
+      adSkipActionCalls += 1;
+      assert.equal(args.includes("friend-post-2"), true, "ad post must never trigger like or comment actions");
+      return { ok: true, status: "verified", real_action_attempted: true };
+    }
+  });
+  assert.equal(adSkipController.start({ maxPosts: 1, commentEnabled: true }).ok, true);
+  const adSkipFinished = await waitFor(
+    () => adSkipController.status().state,
+    (state) => state.status !== "running"
+  );
+  assert.equal(adSkipFinished.status, "completed");
+  assert.equal(adSkipObservationCalls, 2);
+  assert.equal(adSkipActionCalls, 2);
+  assert.equal(adSkipFinished.liked_count, 1);
+  assert.equal(adSkipFinished.commented_count, 1);
+  assert.equal(adSkipFinished.skipped_count, 1);
+  assert.equal(adSkipEvents.some((item) => item.event === "campaign.post_skipped" && item.details?.reason === "moments_ad_post_skipped" && item.details?.ad_post === true), true);
 
   const surfaceRetryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-surface-retry-"));
   let surfaceRetryObservationCalls = 0;

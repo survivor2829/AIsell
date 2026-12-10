@@ -78,6 +78,22 @@ function publicState(value = {}) {
   };
 }
 
+const MOMENTS_AD_CTA_TIME_PATTERN = /(?:^|[\s·•])(?:立即领取|立领取|了解详情|查看详情|立即预约|立即购买|立即下载|进入小程序|查看活动详情|免费领取|点击查看)\s+\d+\s*(?:分钟|小时|小盯|天)前/u;
+
+function isMomentsAdPost(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return false;
+  if (snapshot.is_ad === true || snapshot.isAd === true) return true;
+  const fields = [snapshot.content_text, snapshot.identity_text, snapshot.preview, snapshot.label]
+    .map((value) => String(value ?? "").normalize("NFKC"))
+    .filter(Boolean);
+  for (const text of fields) {
+    if (/(?:^|\r?\n)\s*广告\s*[▾▼vV]?\s*(?:\r?\n|$)/u.test(text)) return true;
+    if (/(?:^|\s)广告\s*[▾▼](?:\s|$)/u.test(text)) return true;
+    if (MOMENTS_AD_CTA_TIME_PATTERN.test(text)) return true;
+  }
+  return false;
+}
+
 function sanitizeMomentsPositionDiagnostics(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const sanitized = {};
@@ -808,6 +824,28 @@ function createMomentsCampaignController(options = {}) {
           }
           if (!processedMatch.matched) {
             repeatedFingerprintScans = 0;
+            if (isMomentsAdPost(observed.post_snapshot)) {
+              processedPostMarkers.push(campaignPostMarker(observed.post_snapshot));
+              handledMenus = rememberHandledMenu(handledMenus, observed.post_snapshot);
+              if (workflowContext) {
+                saveWorkflowProgress({
+                  processed_posts: processedPostMarkers,
+                  in_flight: null,
+                  last_reason: "moments_ad_post_skipped"
+                });
+              }
+              writeState({
+                processed_count: state.processed_count + 1,
+                skipped_count: state.skipped_count + 1,
+                last_reason: "moments_ad_post_skipped"
+              });
+              record("campaign.post_skipped", {
+                skipped: true,
+                reason: "moments_ad_post_skipped",
+                ad_post: true,
+                post_fingerprint: fingerprint
+              }, "info");
+            } else {
             const preparedObservationId = observationId;
             let commentText = "";
             let commentSkipped = false;
@@ -1065,6 +1103,7 @@ function createMomentsCampaignController(options = {}) {
                 target: dailyState.target
               });
             }
+            }
           } else {
             repeatedFingerprintScans = lastRepeatedPostMarker
               && findProcessedPostMatch([lastRepeatedPostMarker], observed.post_snapshot).matched
@@ -1086,7 +1125,7 @@ function createMomentsCampaignController(options = {}) {
         if (successfulPostCount() >= state.max_posts || shouldStop()) break;
         if (pendingSnapshots.length > 0) continue;
         pendingObservation = null;
-        const foundNextCommentCandidate = state.comment_enabled
+        const foundNextCommentCandidate = (state.comment_enabled || state.last_reason === "moments_ad_post_skipped")
           && state.processed_count > processedCountAtScreenStart;
         if (successfulPostCount() > successfulCountAtScreenStart || foundNextCommentCandidate) {
           noProgressScreens = 0;
@@ -1112,7 +1151,7 @@ function createMomentsCampaignController(options = {}) {
           const measured = overhang > 0;
           const scrolled = await scrollMoments({
             expectedWindow: observed?.window,
-            ...(measured ? { scrollMode: "seek_post_menu_down" } : {}),
+            ...(measured ? { scrollMode: "seek_post_menu_down", targetPixels: Math.round(overhang) } : {}),
             minIdleMs: state.automated_run ? AUTOMATED_WINDOW_IDLE_MS : 0,
             shouldContinue: () => !stopRequested && !pendingPauseReason
           });
@@ -1591,6 +1630,7 @@ module.exports = {
   DEFAULT_MAX_POSTS,
   MAX_POSTS_PER_RUN,
   createMomentsCampaignController,
+  isMomentsAdPost,
   momentsReadingSnapshotMatch,
   publicState,
   registerMomentsCampaignIpc

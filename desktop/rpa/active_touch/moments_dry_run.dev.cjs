@@ -889,6 +889,7 @@ function visualMomentsPostSnapshot(windowResult, verifiedWindow, options = {}) {
             bounds,
             avatar_bounds: avatarBounds,
             body_only: true,
+            ...(post.isAd === true ? { is_ad: true } : {}),
             ...(typeof post.contentText === "string" ? { content_text: post.contentText } : {}),
             like_state: "unknown",
             comment_state: "unknown"
@@ -1124,6 +1125,7 @@ function visualMomentsPostSnapshot(windowResult, verifiedWindow, options = {}) {
       avatar_anchor_hashes: post.avatarAnchorHashes ?? [],
       layout_hash: layoutHash,
       ...(interactionOnly ? { menu_hash: menuHash, interaction_only: true } : {}),
+      ...(post.isAd === true ? { is_ad: true } : {}),
       label,
       identity_text: identityText,
       stable_anchor_text: stableAnchorText,
