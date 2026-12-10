@@ -627,6 +627,47 @@ class ServiceTests(unittest.TestCase):
         resumed = self.service.update_task(task["task_id"], "ready_for_review")
         self.assertEqual("ready_for_review", resumed["status"])
         self.assertIsNone(resumed["resume_from_status"])
+
+    def test_list_assets_recovers_reconnected_location_and_thumbnail_uses_keyframe_fallback(self):
+        source = self._make_video("network-clip.mp4")
+        imported = self.service.import_files([str(source)])["items"][0]
+        asset_id = imported["asset_id"]
+        with self.service.database.transaction() as connection:
+            connection.execute(
+                "UPDATE asset_locations SET is_available = 0 WHERE asset_id = ?",
+                (asset_id,),
+            )
+
+        listed = self.service.list_assets()["items"]
+        self.assertEqual(1, listed[0]["available_location_count"])
+
+        source.unlink()
+        with self.service.database.transaction() as connection:
+            connection.execute(
+                "UPDATE asset_locations SET is_available = 0 WHERE asset_id = ?",
+                (asset_id,),
+            )
+            keyframe_rel = f"derivatives/{asset_id}/hash/frame-000.jpg"
+            keyframe_path = self.data_dir / keyframe_rel
+            keyframe_path.parent.mkdir(parents=True, exist_ok=True)
+            keyframe_path.write_bytes(b"\xff\xd8\xff\xd9")
+            connection.execute(
+                """
+                INSERT INTO asset_derivatives(
+                    id, asset_id, derivative_kind, ordinal, config_hash,
+                    relative_path, status, metadata_json, created_at, updated_at
+                ) VALUES ('deriv_1', ?, 'keyframe', 0, 'cfg', ?, 'ready', '{}', 'now', 'now')
+                """,
+                (asset_id, keyframe_rel),
+            )
+
+        preview = self.service.resolve_asset_preview(asset_id, "thumbnail")
+        self.assertEqual(asset_id, preview["asset_id"])
+        self.assertEqual("thumbnail", preview["variant"])
+        self.assertEqual("image/jpeg", preview["mime_type"])
+        self.assertEqual(str(keyframe_path.resolve()), preview["absolute_path"])
+
+
 class WorkerProtocolTests(unittest.TestCase):
     def test_jsonl_protocol_emits_one_ready_and_echoes_request_ids(self):
         with tempfile.TemporaryDirectory() as temp_dir:

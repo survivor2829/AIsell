@@ -762,12 +762,51 @@ class ContentEngineService:
             return domain.get(batch_id)
         return self._start_narrated_batch(batch_id, "continue")
 
+    def _resolve_keyframe_thumbnail_fallback(self, asset_id: str) -> dict[str, Any] | None:
+        """Return a ready keyframe derivative path when the original asset file is temporarily unavailable."""
+        _validate_id(asset_id, "asset_id")
+        rows = self.connection.execute(
+            """
+            SELECT relative_path
+            FROM asset_derivatives
+            WHERE asset_id = ? AND derivative_kind = 'keyframe' AND status = 'ready'
+            ORDER BY ordinal ASC, created_at ASC
+            LIMIT 3
+            """,
+            (asset_id,),
+        ).fetchall()
+        data_root = self.database.data_dir.resolve()
+        for row in rows:
+            rel = str(row["relative_path"] or "").strip()
+            if not rel:
+                continue
+            candidate = (self.database.data_dir / rel).resolve()
+            try:
+                candidate.relative_to(data_root)
+            except ValueError:
+                continue
+            if candidate.is_file() and not has_unsafe_component(candidate):
+                return {
+                    "asset_id": asset_id,
+                    "variant": "thumbnail",
+                    "absolute_path": str(candidate),
+                    "mime_type": "image/jpeg",
+                }
+        return None
+
     def resolve_asset_preview(self, asset_id, variant="thumbnail"):
         import subprocess
         from .auto_mix_v2 import canonical_hash
         if variant not in {"thumbnail", "preview"}:
             raise ContentEngineError("invalid_asset_preview", "素材预览类型无效。")
-        source = Path(self.resolve_asset_path(asset_id)["absolute_path"])
+        try:
+            source = Path(self.resolve_asset_path(asset_id)["absolute_path"])
+        except ContentEngineError as error:
+            if error.code == "asset_path_unavailable" and variant == "thumbnail":
+                fallback = self._resolve_keyframe_thumbnail_fallback(asset_id)
+                if fallback is not None:
+                    return fallback
+            raise
         asset = self.creative_domain._asset_row(asset_id)
         # Native supported files are served only through main's controlled
         # protocol. Other formats use a local cached proxy, never cloud upload.
@@ -1799,9 +1838,30 @@ class ContentEngineService:
             ).fetchall()
 
         rows = load_rows()
-        if self._refresh_latest_asset_locations([row["id"] for row in rows]):
+        asset_ids = [row["id"] for row in rows]
+        changed = self._refresh_latest_asset_locations(asset_ids)
+        changed += self._recover_available_asset_locations(asset_ids)
+        if changed:
             rows = load_rows()
         return {"items": [_public_asset_row(row) for row in rows]}
+
+    @staticmethod
+    def _location_matches_file(location: Any) -> bool:
+        path = Path(location["absolute_path"])
+        try:
+            if (
+                not path.is_absolute()
+                or not path.is_file()
+                or has_unsafe_component(path)
+            ):
+                return False
+            file_stat = path.stat()
+            return (
+                file_stat.st_size == location["size_bytes"]
+                and file_stat.st_mtime_ns == location["modified_ns"]
+            )
+        except (OSError, RuntimeError):
+            return False
 
     def _refresh_latest_asset_locations(self, asset_ids: list[str]) -> int:
         if not asset_ids:
@@ -1823,25 +1883,11 @@ class ContentEngineService:
             """,
             tuple(asset_ids),
         ).fetchall()
-        unavailable_ids = []
-        for location in locations:
-            path = Path(location["absolute_path"])
-            try:
-                if (
-                    not path.is_absolute()
-                    or not path.is_file()
-                    or has_unsafe_component(path)
-                ):
-                    unavailable_ids.append(location["id"])
-                    continue
-                file_stat = path.stat()
-                if (
-                    file_stat.st_size != location["size_bytes"]
-                    or file_stat.st_mtime_ns != location["modified_ns"]
-                ):
-                    unavailable_ids.append(location["id"])
-            except (OSError, RuntimeError):
-                unavailable_ids.append(location["id"])
+        unavailable_ids = [
+            location["id"]
+            for location in locations
+            if not self._location_matches_file(location)
+        ]
         if unavailable_ids:
             with self.database.transaction() as connection:
                 connection.executemany(
@@ -1849,6 +1895,46 @@ class ContentEngineService:
                     ((location_id,) for location_id in unavailable_ids),
                 )
         return len(unavailable_ids)
+
+    def _recover_available_asset_locations(self, asset_ids: list[str]) -> int:
+        """Auto-heal locations marked unavailable when a network/removable path becomes reachable again."""
+        if not asset_ids:
+            return 0
+        placeholders = ",".join("?" for _ in asset_ids)
+        locations = self.connection.execute(
+            f"""
+            WITH ranked_unavailable AS (
+                SELECT id, asset_id, absolute_path, size_bytes, modified_ns,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY asset_id ORDER BY last_seen_at DESC, id
+                       ) AS location_rank
+                FROM asset_locations
+                WHERE is_available = 0
+                  AND asset_id IN ({placeholders})
+                  AND NOT EXISTS (
+                      SELECT 1 FROM asset_locations avail
+                      WHERE avail.asset_id = asset_locations.asset_id AND avail.is_available = 1
+                  )
+            )
+            SELECT id, absolute_path, size_bytes, modified_ns
+            FROM ranked_unavailable
+            WHERE location_rank = 1
+            """,
+            tuple(asset_ids),
+        ).fetchall()
+        recovered_ids = [
+            location["id"]
+            for location in locations
+            if self._location_matches_file(location)
+        ]
+        if recovered_ids:
+            now = utc_now()
+            with self.database.transaction() as connection:
+                connection.executemany(
+                    "UPDATE asset_locations SET is_available = 1, last_seen_at = ? WHERE id = ?",
+                    ((now, location_id) for location_id in recovered_ids),
+                )
+        return len(recovered_ids)
 
     def update_asset_rights(
         self, asset_id: str, rights_status: str

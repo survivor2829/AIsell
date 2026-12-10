@@ -1,5 +1,5 @@
 .business-assistant-page { color: #172033; --business-border: #e3d1b4; --business-muted: #6d604f; --business-panel: #fffaf2; }
-.business-page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 20px; }
+.business-page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 8px; }
 .business-page-head h1 { margin: 0 0 8px; font-size: 25px; }
 .business-page-head p { margin: 0; color: var(--business-muted); font-size: var(--t-body); line-height: 1.7; }
 .business-personalize { display: inline-flex; align-items: center; gap: 6px; padding: 8px 0; border: 0; background: transparent; color: var(--agent-accent-strong); font: inherit; font-size: var(--t-small); cursor: pointer; }
