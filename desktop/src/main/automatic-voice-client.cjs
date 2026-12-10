@@ -80,7 +80,7 @@ function createAutomaticVoiceClient({ provider, rootDir, uploadSample = (source,
     if (response.output?.finish_reason !== 'stop') throw fail('reference_audio_incomplete', '本人配音尚未完整结束，请查询原任务；未购买人物视频。');
     const encoded = response.output?.audio?.data;
     if (encoded) {
-      if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(encoded) || encoded.length % 4 || Buffer.byteLength(encoded, 'base64') > 8 * 1024 * 1024) throw fail('reference_audio_invalid', '完整配音数据无法校验，原回执已保留。');
+      if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(encoded) || encoded.length % 4 || Buffer.byteLength(encoded, 'base64') > 16 * 1024 * 1024) throw fail('reference_audio_invalid', '完整配音数据无法校验，原回执已保留。', { audioBytes: Buffer.byteLength(encoded, 'base64') });
       fs.writeFileSync(destination, Buffer.from(encoded, 'base64'));
     } else await provider.download(ttsAudioUrl(response), destination, { maxBytes: 20 * 1024 * 1024 });
     return { file: destination, audio_digest: sha256(fs.readFileSync(destination)) };

@@ -604,6 +604,51 @@ class VideoPresentationTests(unittest.TestCase):
                 database.close()
 
 
+    def test_prepared_transcript_tolerates_aac_muxing_duration_overflow(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            source = root / "source.mp4"
+            source.write_bytes(b"aac-rounding-video-fixture")
+            database = Database(root / "engine").open()
+            def render(**request):
+                target = request["output_dir"]
+                target.mkdir(parents=True)
+                (target / "video.mp4").write_bytes(source.read_bytes())
+                (target / "cover.jpg").write_bytes(b"local-cover")
+                return {"video_path": target / "video.mp4", "thumbnail_path": target / "cover.jpg"}
+            analyzer = SimpleNamespace(cloud_client=None, ffmpeg_path="not-needed",
+                _command=lambda *_args: self.fail("Prepared speech must not be transcribed again"))
+            probed_ms = {"value": 4999}
+            renderer = SimpleNamespace(_probe_rendered_media=lambda _: {"duration_ms": probed_ms["value"]}, render=render)
+            try:
+                with mock.patch.object(CreativeDomain, "_sync_configured_voice_persona"):
+                    domain = CreativeDomain(database, new_id=lambda prefix: prefix + "_" + uuid.uuid4().hex,
+                        now=lambda: "2026-12-10T12:00:00Z", analyzer=analyzer, renderer=renderer,
+                        cover_client=SimpleNamespace(configured=False))
+                def make_request():
+                    return {"source_id": "digital_human_" + uuid.uuid4().hex, "input_video_path": str(source),
+                        "title": "看清细节", "confirmed_script": "看清细节。", "cover_mode": "local_frame",
+                        "prepared_transcript": {"source_sha256": domain._sha256_file(source), "time_unit": "ms",
+                            "utterances": [{"text": "看清细节。", "start_time": 100, "end_time": 5000,
+                                "words": [{"text": "看清", "start_time": 100, "end_time": 2500},
+                                          {"text": "细节", "start_time": 2600, "end_time": 5000}]}]}}
+                # 1ms AAC truncation passes and clamps end_ms to actual duration
+                task = domain.import_base_video(make_request())
+                result = domain.run_task(task["task_id"])
+                self.assertEqual("completed", result["status"], result)
+                recipe = json.loads(database.connection.execute("SELECT recipe_json FROM generated_videos WHERE id = ?", (result["generated_video_id"],)).fetchone()[0])
+                self.assertEqual(4999, recipe["captions"][0]["alignment"]["words"][-1]["end_ms"])
+                self.assertEqual(4999, recipe["captions"][0]["alignment"]["sentences"][-1]["end_ms"])
+                # 150ms overflow exceeds 100ms tolerance and still fails
+                probed_ms["value"] = 4850
+                overflow_task = domain.import_base_video(make_request())
+                overflow_result = domain.run_task(overflow_task["task_id"])
+                self.assertEqual("failed", overflow_result["status"])
+                self.assertEqual("digital_human_script_mismatch", overflow_result["error_code"])
+            finally:
+                database.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -87,6 +87,28 @@ async function main() {
   assert.throws(() => selectVoiceReference(overloaded), { code: 'reference_voice_clipped' });
   audio.verifyRecordingTranscript([{ text: '实际录音', start_time: 3000, end_time: 7000 }], 15);
   audio.assertSpeechCoverage({ seconds: 15, speechStart: 3, speechEnd: 7, maxGapSeconds: 2 }, 15, 0, { allowNaturalPauses: true });
+  // +120ms 结尾容差与 2.0s 尾部静音容差
+  assert.ok(audio.verifyTranscript([{ text: '测试口播。', start_time: 0, end_time: 15120 }], '测试口播。', 15));
+  assert.throws(() => audio.verifyTranscript([{ text: '测试口播。', start_time: 0, end_time: 15121 }], '测试口播。', 15), /超出时长/);
+  assert.ok(audio.verifyTranscript([{ text: '测试口播。', start_time: 0, end_time: 13100 }], '测试口播。', 15));
+  assert.throws(() => audio.verifyTranscript([{ text: '测试口播。', start_time: 0, end_time: 12900 }], '测试口播。', 15), /预定结尾/);
+  // 小数、百分号、连字符区间、多音字同声调谐音
+  const formatScript = '这个行业干得很好，效率提升30%，能耗降低3.5%，3-5天就能回本。';
+  const formatSpeech = [{ text: '这个航业赣德很好，效率提升百分之三十，能耗降低百分之三点五，三到五天就能回本。', start_time: 0, end_time: 14500 }];
+  const formatAligned = audio.verifyTranscript(formatSpeech, formatScript, 15);
+  assert.equal(packagingKey(formatAligned.alignedUtterances[0].text), packagingKey(formatScript));
+  assert.throws(() => audio.verifyTranscript([{ text: '效率提升百分之四十。', start_time: 0, end_time: 14500 }], '效率提升30%。', 15), /不一致/);
+  // 450 字长文案含真实 ASR 漂移（小数、百分号、连字符、AI、声调漂移、多语气词、少量漏字 <=5%）放行且对齐文本与确认文案一致
+  const longUnit = '我们这套清洁方案覆盖一万平车间，效率提升30%，能耗降3.5%，3-5天验收，配合AI巡检帮老板买对设备。';
+  const longScript = longUnit.repeat(9);
+  const driftedHeard = longUnit.replace('30%', '百分之三十').replace('3.5%', '百分之三点五').replace('3-5', '三到五').replace('AI', '哎').replace('买对', '卖对').replace('覆盖', '覆盖一下')
+    + longUnit.repeat(8);
+  const longAligned = audio.verifyTranscript([{ text: driftedHeard, start_time: 0, end_time: 103500 }], longScript, 105);
+  assert.equal(packagingKey(longAligned.alignedUtterances[0].text), packagingKey(longScript), 'aligned long transcript keeps exact packaging key');
+  assert.ok(longAligned.editDistance > 0 && longAligned.editDistance <= Math.floor(longScript.length * 0.05));
+  // 长文案截断（丢句）或大面积乱码仍必须拦截
+  assert.throws(() => audio.verifyTranscript([{ text: longUnit.repeat(8), start_time: 0, end_time: 103500 }], longScript, 105), /不一致/);
+  assert.throws(() => audio.verifyTranscript([{ text: driftedHeard.replace('30%', '百分之九十'), start_time: 0, end_time: 103500 }], longScript, 105), /不一致/);
   console.log('digital-human audio self-check passed: natural boundaries, exact transcript anchors, phonetic alignment without touching receipts, speech coverage, voice reference selection, uploaded actual speech');
 }
 

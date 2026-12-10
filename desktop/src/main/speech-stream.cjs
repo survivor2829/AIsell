@@ -1,3 +1,4 @@
+const MAX_SPEECH_STREAM_BYTES = 16 * 1024 * 1024;
 // Preserve every audio chunk from one synthesis and its original receipt.
 function parseSpeechStream(source) {
   const chunks = []; let last, requestId;
@@ -17,7 +18,7 @@ function parseSpeechStream(source) {
   }
   if (last?.output?.finish_reason !== 'stop' || !chunks.length) throw Object.assign(Error('完整语音流尚未结束，请查询原请求；未购买人物视频。'), { code: 'reference_speech_stream_unknown', outcomeUnknown: true });
   const audio = Buffer.concat(chunks);
-  if (audio.length > 8 * 1024 * 1024) throw Object.assign(Error('语音流超出当前长度限制，原回执已保留。'), { code: 'reference_speech_stream_large' });
+  if (audio.length > MAX_SPEECH_STREAM_BYTES) throw Object.assign(Error('语音流超出当前长度限制，原回执已保留。'), { code: 'reference_speech_stream_large', retrySafe: true, audioBytes: audio.length });
   return { request_id: requestId, usage: last.usage, output: { finish_reason: 'stop', audio: { data: audio.toString('base64') } } };
 }
-module.exports = { parseSpeechStream };
+module.exports = { parseSpeechStream, MAX_SPEECH_STREAM_BYTES };

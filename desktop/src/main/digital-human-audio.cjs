@@ -8,7 +8,8 @@ const { videoEncoderArgs } = require('./product-video-media.cjs');
 const { promptRef } = require("../shared/prompt-ref.cjs");
 
 const VOICE_IDS = Object.freeze({ natural_female: 'Cherry', steady_male: 'Ethan', lively: 'Serena' });
-const MAX_TAIL_SECONDS = .9;
+const MAX_TAIL_SECONDS = 2.0;
+const TRANSCRIPT_END_TOLERANCE_MS = 120;
 const RATE = 16000;
 async function run(binary, args, { binaryOutput = false, cwd, maxOutputBytes = 8 * 1024 * 1024 } = {}) {
   await require('./component-paths.cjs').ensureRuntimeGroup('content');
@@ -148,13 +149,13 @@ function verifyTranscript(utterances, script, durationSeconds) {
   for (const item of utterances) {
     if (!normalize(item?.text)) continue;
     if (!Number.isInteger(item.start_time) || !Number.isInteger(item.end_time)
-      || item.start_time < last || item.end_time <= item.start_time || item.end_time > durationSeconds * 1000) {
+      || item.start_time < last || item.end_time <= item.start_time || item.end_time > durationSeconds * 1000 + TRANSCRIPT_END_TOLERANCE_MS) {
       throw fail('digital_human_transcript_coverage', '口播字幕时间缺失、重叠或超出时长，音轨与识别结果已保留，尚未生成视频。');
     }
     last = item.end_time;
   }
   if (last < (durationSeconds - MAX_TAIL_SECONDS) * 1000) throw fail('digital_human_transcript_coverage', '口播字幕时间没有覆盖预定结尾，尚未生成视频。');
-  return { editDistance: 0, ...aligned, verifiedAt: new Date().toISOString() };
+  return { editDistance: aligned.editDistance || 0, ...aligned, verifiedAt: new Date().toISOString() };
 }
 function verifyRecordingTranscript(utterances, durationSeconds) {
   if (!Array.isArray(utterances) || !utterances.length || !utterances.some((item) => normalize(item.text))) throw fail('digital_human_transcript_missing', '录音未识别出讲话，请换一段清晰单人录音。');

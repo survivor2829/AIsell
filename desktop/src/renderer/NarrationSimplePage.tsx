@@ -17,8 +17,8 @@ const STUCK = new Set(['needs_attention', 'outcome_unknown']);
 async function unwrap<T>(result: Promise<DigitalHumanResult<T>>): Promise<T> {
   const value = await result; if (!value.ok || value.data === undefined) throw new Error(value.error || '操作未完成，请稍后重试。'); return value.data;
 }
-// 每条最多花 12 元（用户 2026-12-03：从 8 元提到 12 元，润色后最多 420 字的稿报价 11.84 元，都能出片）；超过仍然拦下。
-const MAX_CNY = 12;
+// 每条最多花 18 元（覆盖 400–500 字长文案及 119 秒上限报价）；超过仍然拦下。
+const MAX_CNY = 18;
 // 主进程 spoken-script.cjs 出片时去掉表情和微信表情码（[月亮] 等）；这里只在有表情符号时提示，免得 [重要] 这类真字也被提示。
 const UNSPOKEN = /\p{Extended_Pictographic}/u;
 const DEVELOPMENT_EDITION = import.meta.env.VITE_XIAOXI_EDITION === 'development';

@@ -200,9 +200,15 @@ def run_imported_video(domain, task_id, payload):
         finally:
             audio.unlink(missing_ok=True)
     script = payload["confirmed_script"]
-    alignment = align_narration(script, segments, duration)
+    # Allow 100ms tolerance for AAC muxing duration rounding (typically 1-50ms) so
+    # valid prepared transcripts do not fail packaging after paid video generation.
+    alignment = align_narration(script, segments, duration + 100)
     if not alignment.get("matched") or alignment.get("source") not in {"asr_words", "asr_sentences"}:
         raise ContentEngineError("digital_human_script_mismatch", "视频实际口播与确认文案不一致，原视频已保留，请检查后重新生成。")
+    for key in ("words", "sentences"):
+        for unit in alignment.get(key) or []:
+            if int(unit["end_ms"]) > duration > int(unit["start_ms"]):
+                unit["end_ms"] = duration
     captions = [{"text": script, "start_ms": 0, "end_ms": duration, "alignment": alignment,
                  "caption_source": "source_transcript", "timing": "asr_aligned"}]
     recipe = {"kind": "course", "imported_base_video": str(source.relative_to(domain.data_dir)),

@@ -10,6 +10,8 @@ const { createProviderGatewayClient } = require('./provider-gateway-client.cjs')
 const { createAutomaticVoiceClient } = require('./automatic-voice-client.cjs');
 const { createDigitalHumanProvider } = require('./digital-human-provider.cjs');
 const { parseSpeechStream } = require('./speech-stream.cjs');
+const { isExpectedStop } = require('./digital-human-ipc.cjs');
+const { createViralPipeline } = require('./viral-pipeline.cjs');
 const costs = require('./reference-human-costs.cjs');
 const packaging = require('../../remotion-packaging/narration-plan.cjs');
 
@@ -61,8 +63,10 @@ async function main() {
   const source = path.join(root, 'input.mp4'), sound = path.join(root, 'prepared.wav');
   fs.writeFileSync(source, 'reference-fixture'); fs.writeFileSync(sound, 'voice-fixture');
   const utterances = [{ text: '测试口播。', start_time: 0, end_time: 3000 }];
+  const loggedEvents = [];
   const options = {
     rootDir: root,
+    logger: { event: (moduleName, action, payload, meta) => loggedEvents.push({ moduleName, action, payload, meta }) },
     readReferencePrices: async () => ({ ...price, checkedAt: new Date().toISOString() }),
     readCoverPrices: async () => ({ imageUsd: .2, fxCnyPerUsd: 8 }),
     getGeneratedVideo: async () => ({ cover_status: 'completed' }),
@@ -98,7 +102,7 @@ async function main() {
           assert.equal(input.body.input.voice, 'cosyvoice-v3.5-flash-myvoice-fixture');
           assert.equal(Object.hasOwn(input.body.input, 'instruction'), false, 'default original delivery must omit the instruction field, matching the accepted voice');
           assert.equal(input.body.input.rate, 1);
-          assert.ok(['测试口播。', '口播'.repeat(80)].includes(input.body.input.text), 'delivery instructions never change the approved spoken script');
+          assert.ok(['测试口播。', '口播'.repeat(80), '口播'.repeat(225)].includes(input.body.input.text), 'delivery instructions never change the approved spoken script');
           return { output: { finish_reason: 'stop', audio: { url: 'https://example.com/voice.wav' } } };
         }
         if (route === '/narration/script-quota') return { quota: { status: 'available', remaining: 2 - counts.script } };
@@ -504,10 +508,10 @@ async function main() {
     fs.writeFileSync(personPath, JSON.stringify({ ...person, seconds: 21.6 }));
     const shortDraft = service.create({ referenceAssetId: automaticAsset.id, script: '测试口播。' });
     const shortQuote = await service.quote(shortDraft.id);
-    assert.equal(shortQuote.quote.maximumSeconds, 5, 'the quote follows the script: 5 characters at 4.2 per second, plus 3 seconds');
+    assert.equal(shortQuote.quote.maximumSeconds, 5, 'the quote follows the script: 5 characters at 3.4 per second, plus 3 seconds');
     const longScript = '口播'.repeat(80);
     const longDraft = service.create({ referenceAssetId: automaticAsset.id, script: longScript });
-    assert.equal((await service.quote(longDraft.id)).quote.maximumSeconds, 42, 'a 160-character script may run 42 seconds, longer than the 21.6-second recording');
+    assert.equal((await service.quote(longDraft.id)).quote.maximumSeconds, 51, 'a 160-character script may run 51 seconds, longer than the 21.6-second recording');
     // A price page that times out (slow network to help.aliyun.com or apimart.ai) must not stop the video.
     const liveReference = options.readReferencePrices, liveCover = options.readCoverPrices;
     options.readCoverPrices = async () => { throw new Error('price_timeout'); };
@@ -554,15 +558,47 @@ async function main() {
     fs.writeFileSync(legacyPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(legacyPath)), version: 5 }));
     const movedQuote = await service.quote(legacyDraft.id);
     assert.deepEqual([movedQuote.pipelineVersion, movedQuote.quote.maximumSeconds], [6, 5], 'an unpaid version 5 draft is quoted by the script');
-    // 60 秒稿约 276 字（实测每秒 4.6 字）：真实报价 2.41 + 0.08×秒。
-    // 润色稿最多 420 字（云端 POLISH_MAX_CHARS）：连封面预留一起，报价要放得进一键出片每条 12 元的上限（用户 2026-12-03）。
+    // 400–500 字长文案按每秒 3.4 字估时长并封顶 119 秒，且尊重 includeCover: false，不强制叠加封面预留。
     const longest = service.create({ referenceAssetId: automaticAsset.id, script: '好'.repeat(420) });
-    assert.equal((await service.quote(longest.id)).quote.maximumCny, 11.84, 'a 420-character polished script is quoted at 11.84 yuan, inside the 12-yuan cap');
+    const longestQuoted = await service.quote(longest.id);
+    assert.equal(longestQuoted.quote.maximumSeconds, 119, 'a 420-character script caps at 119 seconds');
+    assert.equal(longestQuoted.quote.maximumCny, 13.12, 'a 420-character script with cover stays inside the 18-yuan cap');
+    const longestNoCover = service.create({ referenceAssetId: automaticAsset.id, script: '好'.repeat(450), includeCover: false });
+    const longestNoCoverQuoted = await service.quote(longestNoCover.id);
+    assert.equal(longestNoCoverQuoted.includeCover, false, 'includeCover: false is respected');
+    assert.equal(longestNoCoverQuoted.quote.coverReserveCny, 0, 'includeCover: false omits cover reserve');
+    assert.equal(longestNoCoverQuoted.quote.maximumSeconds, 119);
+    assert.equal(longestNoCoverQuoted.quote.maximumCny, 11.52, 'a 450-character script without cover costs 11.52 yuan');
+    // 450 字长文案配出 105 秒语音（3.8 字/秒自然语速）顺利完成，不会触发 reference_audio_too_long。
+    measuredSeconds = 105;
+    const longNarration = service.create({ referenceAssetId: automaticAsset.id, script: '口播'.repeat(225), includeCover: false });
+    const longNarrationQuote = await service.quote(longNarration.id);
+    await service.prepare(longNarration.id, longNarrationQuote.quoteRevision, true, true);
+    while (service.isBusy()) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(service.get(longNarration.id).status, 'completed', '450-char script with 105s measured audio completes');
+    assert.equal(packageModes.at(-1), 'local_frame', 'includeCover: false packages with local_frame');
+    // 超过 119 秒硬上限时仍拦截，并记录脱敏数值取证字段（不含 script 键名）。
+    loggedEvents.length = 0;
+    measuredSeconds = 119.5;
+    const overMax = service.create({ referenceAssetId: automaticAsset.id, script: '口播'.repeat(225), includeCover: false });
+    const overMaxQuote = await service.quote(overMax.id);
+    await service.prepare(overMax.id, overMaxQuote.quoteRevision, true, true);
+    while (service.isBusy()) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(service.get(overMax.id).errorCode, 'reference_audio_too_long');
+    const failedEvent = loggedEvents.find((item) => item.action === 'task_failed' && item.payload?.task_id === overMax.id);
+    assert.ok(failedEvent, 'task_failed telemetry event is logged');
+    assert.equal(failedEvent.payload.char_count, 450);
+    assert.equal(failedEvent.payload.measured_ms, 119500);
+    assert.equal(failedEvent.payload.max_ms, 119000);
+    assert.ok(failedEvent.payload.audio_bytes > 0);
+    assert.equal(failedEvent.payload.sample_rate, 48000);
+    assert.ok(Object.keys(failedEvent.payload).every((k) => !/script/iu.test(k)), 'telemetry keys must never contain script');
+    measuredSeconds = 3;
     const sixty = service.create({ referenceAssetId: automaticAsset.id, script: '好'.repeat(276) });
-    assert.equal((await service.quote(sixty.id)).quote.maximumSeconds, 69, 'a 276-character script is quoted at 69 seconds');
+    assert.equal((await service.quote(sixty.id)).quote.maximumSeconds, 85, 'a 276-character script is quoted at 85 seconds');
     // 数字念出来比写出来长（1280 念「一千二百八十」），报价要留够，否则配音花了钱才发现超长。
     const digits = service.create({ referenceAssetId: automaticAsset.id, script: '1'.repeat(40) });
-    assert.equal((await service.quote(digits.id)).quote.maximumSeconds, 18, 'digits count one and a half: 60 units at 4.2 per second, plus 3');
+    assert.equal((await service.quote(digits.id)).quote.maximumSeconds, 21, 'digits count one and a half: 60 units at 3.4 per second, plus 3');
     for (const seconds of [9.9, 10, 20, 40, 60]) {
       fs.writeFileSync(personPath, JSON.stringify({ ...person, seconds }));
       const item = service.create({ referenceAssetId: automaticAsset.id, script: '测试口播。' });
@@ -643,6 +679,40 @@ async function main() {
     const fullFile = path.join(root, 'streamed.wav'); await recoveryClient.materialize(fullSpeech, fullFile);
     assert.equal(fs.readFileSync(fullFile, 'utf8'), 'first sentencesecond sentencelast sentence');
     assert.throws(() => parseSpeechStream(speechEvents.split('data: {"output":{"finish_reason"')[0]), { outcomeUnknown: true }, 'partial speech cannot be accepted as complete');
+    // 105 秒 48kHz 单声道 WAV（约 10.08MB）通过 16MB 语音流与落盘校验；超过 16MB 抛 retrySafe 而不永久锁死任务。
+    const wav105s = Buffer.alloc(105 * 48000 * 2, 0x11);
+    const largeStreamEvents = `data: ${JSON.stringify({ request_id: 'req-105s', output: { audio: { data: wav105s.toString('base64') } } })}\n\ndata: {"output":{"finish_reason":"stop"},"usage":{"characters":420}}\n\n`;
+    const parsed105s = parseSpeechStream(largeStreamEvents);
+    assert.equal(Buffer.from(parsed105s.output.audio.data, 'base64').length, wav105s.length);
+    const largeFile = path.join(root, 'streamed-105s.wav');
+    await recoveryClient.materialize(parsed105s, largeFile);
+    assert.equal(fs.statSync(largeFile).size, wav105s.length);
+    const wavOver16m = Buffer.alloc(16 * 1024 * 1024 + 1024, 0x22);
+    const overStreamEvents = `data: ${JSON.stringify({ output: { audio: { data: wavOver16m.toString('base64') } } })}\n\ndata: {"output":{"finish_reason":"stop"}}\n\n`;
+    assert.throws(() => parseSpeechStream(overStreamEvents), (err) => err.code === 'reference_speech_stream_large' && err.retrySafe === true && err.audioBytes === wavOver16m.length);
+    // EXPECTED_STOP 收缩：响应/边界/分段内部故障必须按 error 上报生成问题包，用户参数校验错误仍为 warn。
+    for (const fault of ['digital_human_response_invalid', 'digital_human_audio_boundary_missing', 'digital_human_script_segment_invalid']) {
+      assert.equal(isExpectedStop(fault), false, `${fault} must log at error level`);
+    }
+    assert.equal(isExpectedStop('reference_script_invalid'), true);
+    assert.equal(isExpectedStop('viral_person_missing'), true);
+    // 自写稿上次失败后，重新提交同一篇稿子允许创建新任务，不静默锁回旧失败任务。
+    const viralRoot = path.join(root, 'viral-resubmit');
+    const viralPipeline = createViralPipeline({
+      root: viralRoot,
+      reference: { assets: () => ({ items: [{ id: automaticAsset.id, available: true, voiceSampleReady: true, voiceConsented: true }] }) },
+      scout: {}, provider: {}, renderCover: async () => {}, probe: async () => ({ width: 720, height: 1280 }), resolveVideo: async () => null,
+    });
+    const ownEntry = { own: true, title: '自写稿测试', script: '这是一段用来测试自写稿失败后重新提交的口播文案。' };
+    const firstOwn = viralPipeline.startFromScript({ libraryItem: ownEntry, assetId: automaticAsset.id });
+    const firstJobPath = path.join(viralRoot, 'viral-jobs', `${firstOwn.id}.json`);
+    const firstJobRecord = JSON.parse(fs.readFileSync(firstJobPath, 'utf8'));
+    firstJobRecord.status = 'failed'; firstJobRecord.final = false; firstJobRecord.taskId = overMax.id;
+    fs.writeFileSync(firstJobPath, JSON.stringify(firstJobRecord));
+    const resubmittedOwn = viralPipeline.startFromScript({ libraryItem: ownEntry, assetId: automaticAsset.id });
+    assert.notEqual(resubmittedOwn.id, firstOwn.id, 'resubmitting a failed own script starts a fresh job');
+    assert.equal(resubmittedOwn.status, 'queued');
+    await viralPipeline.close();
     assert.equal(fs.readFileSync(source, 'utf8'), 'reference-fixture');
     console.log('reference-human self-check passed: automatic voice consent/budget, enrollment interruption/restart/reuse, script receipt, legacy tasks, captions/music/cover');
   } finally {

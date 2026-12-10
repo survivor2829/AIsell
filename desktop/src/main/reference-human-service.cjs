@@ -40,10 +40,10 @@ const SCRIPT_SECONDS = [30, 45, 60];
 const EXTENDED_VERSION = 6;
 // 没有指定时长的写稿（爆款链接一键出片、完整页）按 45 秒写。
 const DEFAULT_SCRIPT_SECONDS = 45;
-// 报价按稿子估的最长配音：每秒 4.2 个字再加 3 秒（实测 171 字的稿子配出 37 秒，每秒 4.6 字，2026-11-02），不超过对口型服务的上限。
-// 实际报价约为 2.41 元加每秒 0.08 元，所以 276 字的 60 秒稿报 69 秒、7.93 元；润色稿最多 420 字报 11.84 元，都放得进一键出片每条 12 元的上限。
+// 报价按稿子估的最长配音：每秒 3.4 个字再加 3 秒（为自然语速的克隆音色留出余量），封顶 119 秒（不超过对口型服务 120 秒上限）。
 // 数字按一个半字算：1280 念「一千二百八十」，念出来比写出来长。
-const voiceSecondsFor = (script) => { const text = String(script || ''); return Math.min(policy.limits.maxSeconds - 1, Math.ceil(([...text].length + (text.match(/[0-9]/gu) || []).length / 2) / 4.2) + 3); };
+const MAX_REFERENCE_AUDIO_SECONDS = policy.limits.maxSeconds - 1;
+const voiceSecondsFor = (script) => { const text = String(script || ''); return Math.min(MAX_REFERENCE_AUDIO_SECONDS, Math.ceil(([...text].length + (text.match(/[0-9]/gu) || []).length / 2) / 3.4) + 3); };
 function libraryOriginality(reported) {
   const ratio = Number(reported?.overlapRatio), limit = Number(reported?.limit) || 0.15;
   if (!Number.isFinite(ratio) || ratio < 0) return null;
@@ -390,9 +390,9 @@ function createReferenceHumanService(options = {}) {
       packagingMode, soundEffects: input.soundEffects !== false,
       title: String(input.title || script.split(/[，。！？\n]/u)[0]).trim().slice(0, 24), captionStyleId, emphasisPhrases,
       voiceStyleId: voiceDelivery.id, voiceDelivery: { ...voiceDelivery, sampleRate: previous?.version < 4 ? 24000 : 48000 },
-      // Covers are automatic: the content engine draws one AI cover per finished video
-      // (engineCover); the quote always reserves it. Customers make no cover choices.
-      includeCover: true, engineCover: true, coverStyle, coverStyleExplicit: Boolean(input.coverStyle), referenceSource: sources.validateReference(input.referenceSource),
+      // Covers are automatic by default; callers such as viral-pipeline that render
+      // their own local cover may explicitly pass includeCover: false to avoid extra reserve.
+      includeCover: input.includeCover !== false, engineCover: input.includeCover !== false, coverStyle, coverStyleExplicit: Boolean(input.coverStyle), referenceSource: sources.validateReference(input.referenceSource),
       referenceSeconds: asset.seconds, status: 'draft', operations: {}, progress: 0, createdAt: previous?.createdAt || new Date().toISOString() };
     save(task); return publicTask(task);
   }
@@ -550,10 +550,11 @@ function createReferenceHumanService(options = {}) {
         task.asrAudioFile = relativeAsr; task.asrAudioSha256 = copy.sha256; save(task);
       }
       const measured = await audio.measureAudio({ source: verified(task.audioFile, task.audioSha256), ffmpegPath: options.ffmpegPath || 'ffmpeg' });
-      // Version 6 checks the voice against the confirmed quote only; the recording is extended to fit it.
-      if (task.version >= EXTENDED_VERSION && measured.seconds <= policy.limits.minSeconds) throw fail('reference_audio_too_long', `实际配音只有${measured.seconds.toFixed(1)}秒，太短了。请把文案写长一些再确认；已有配音保留，未购买人物视频。`);
-      if (task.version >= EXTENDED_VERSION && measured.seconds > task.quote.maximumSeconds) throw fail('reference_audio_too_long', `实际配音${measured.seconds.toFixed(1)}秒，超过了确认费用时的${task.quote.maximumSeconds}秒。请把文案改短一些再确认；已有配音保留，未购买人物视频。`);
-      if (task.version < EXTENDED_VERSION && (measured.seconds <= policy.limits.minSeconds || measured.seconds >= policy.limits.maxSeconds || measured.seconds > Math.min(task.referenceSeconds, task.quote.maximumSeconds || task.referenceSeconds))) throw fail('reference_audio_too_long', `实际配音${measured.seconds.toFixed(1)}秒，可用人物时长${Math.min(task.referenceSeconds, task.quote.maximumSeconds || task.referenceSeconds).toFixed(1)}秒。请缩短文案或补充更长参考视频；已有配音保留，未购买人物视频，不会加速或倒放人物。`);
+      // Version 6 checks the voice against the confirmed quote (up to MAX_REFERENCE_AUDIO_SECONDS); the recording is extended to fit it.
+      if (task.version >= EXTENDED_VERSION && measured.seconds <= policy.limits.minSeconds) throw fail('reference_audio_too_long', `实际配音只有${measured.seconds.toFixed(1)}秒，太短了。请把文案写长一些再确认；已有配音保留，未购买人物视频。`, { measuredMs: Math.round(measured.seconds * 1000), maxMs: Math.round(task.quote.maximumSeconds * 1000) });
+      const extendedLimit = Math.min(MAX_REFERENCE_AUDIO_SECONDS, task.quote.maximumSeconds || MAX_REFERENCE_AUDIO_SECONDS);
+      if (task.version >= EXTENDED_VERSION && measured.seconds > extendedLimit) throw fail('reference_audio_too_long', `实际配音${measured.seconds.toFixed(1)}秒，超过了确认费用时的${extendedLimit}秒。请把文案改短一些再确认；已有配音保留，未购买人物视频。`, { measuredMs: Math.round(measured.seconds * 1000), maxMs: Math.round(extendedLimit * 1000) });
+      if (task.version < EXTENDED_VERSION && (measured.seconds <= policy.limits.minSeconds || measured.seconds >= policy.limits.maxSeconds || measured.seconds > Math.min(task.referenceSeconds, task.quote.maximumSeconds || task.referenceSeconds))) throw fail('reference_audio_too_long', `实际配音${measured.seconds.toFixed(1)}秒，可用人物时长${Math.min(task.referenceSeconds, task.quote.maximumSeconds || task.referenceSeconds).toFixed(1)}秒。请缩短文案或补充更长参考视频；已有配音保留，未购买人物视频，不会加速或倒放人物。`, { measuredMs: Math.round(measured.seconds * 1000), maxMs: Math.round(Math.min(task.referenceSeconds, task.quote.maximumSeconds || task.referenceSeconds) * 1000) });
       task.actualDurationSeconds = measured.seconds; save(task);
       const asr = await operation(task, 'asr', (operationId) => provider.request('/volcengine/asr/recognize/flash', { method: 'POST', operationId,
         headers: { 'X-Api-Resource-Id': 'volc.bigasr.auc_turbo', 'X-Api-Sequence': '-1', 'X-Api-Request-Id': operationId },
@@ -655,10 +656,34 @@ function createReferenceHumanService(options = {}) {
         const code = String(error?.code || 'reference_step_failed');
         transition(task, error.outcomeUnknown ? 'outcome_unknown' : 'needs_attention', { resumeStatus, error: cleanMessage(error.message), errorCode: code });
         try {
-          options.logger?.event?.('digital_human', 'task_failed', {
+          const measuredMs = Number.isFinite(error?.measuredMs) ? Math.round(error.measuredMs)
+            : Number.isFinite(task.actualDurationSeconds) ? Math.round(task.actualDurationSeconds * 1000) : undefined;
+          const maxMs = Number.isFinite(error?.maxMs) ? Math.round(error.maxMs)
+            : Number.isFinite(task.quote?.maximumSeconds) ? Math.round(task.quote.maximumSeconds * 1000) : undefined;
+          let audioBytes = Number.isFinite(error?.audioBytes) ? error.audioBytes : undefined;
+          if (audioBytes === undefined && task.audioFile) {
+            try { audioBytes = fs.statSync(file(task.audioFile)).size; } catch {}
+          }
+          const sampleRate = Number.isFinite(task.audioSampleRate) ? task.audioSampleRate
+            : Number.isFinite(task.voiceDelivery?.sampleRate) ? task.voiceDelivery.sampleRate : undefined;
+          const httpStatus = Number.isInteger(error?.status) ? error.status
+            : Number.isInteger(error?.statusCode) ? error.statusCode : undefined;
+          const upstreamCode = typeof error?.upstreamCode === 'string' && error.upstreamCode
+            ? error.upstreamCode.slice(0, 80)
+            : (task.videoFailure?.code ? String(task.videoFailure.code).slice(0, 80) : undefined);
+          const payload = {
             stage: String(resumeStatus || ''),
-            error_code: code
-          }, { level: 'error', code });
+            error_code: code,
+            task_id: task.id,
+            char_count: [...String(task.script || '')].length,
+            ...(measuredMs !== undefined ? { measured_ms: measuredMs } : {}),
+            ...(maxMs !== undefined ? { max_ms: maxMs } : {}),
+            ...(audioBytes !== undefined ? { audio_bytes: audioBytes } : {}),
+            ...(sampleRate !== undefined ? { sample_rate: sampleRate } : {}),
+            ...(httpStatus !== undefined ? { http_status: httpStatus } : {}),
+            ...(upstreamCode !== undefined ? { upstream_code: upstreamCode } : {}),
+          };
+          options.logger?.event?.('digital_human', 'task_failed', payload, { level: 'error', code });
         } catch {}
       }
     })).finally(() => active.delete(id));
