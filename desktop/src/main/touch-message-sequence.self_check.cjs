@@ -1543,6 +1543,10 @@ async function checkMultipartReuse() {
         const full = path.join(taskDir, file);
         if (fs.statSync(full).isFile() && /\.json(?:l)?$/u.test(file)) assert.doesNotMatch(fs.readFileSync(full, "utf8"), /session_anchor/u);
       }
+      if (result.status === "completed") {
+        const partsRoot = path.join(taskDir, "message-parts");
+        assert.deepEqual(fs.existsSync(partsRoot) ? fs.readdirSync(partsRoot) : [], [], "completed multipart contact cleans up message-parts");
+      }
       assert.equal(global.__t8PowerShellLaunches || 0, 0);
       return { result, counts, inspections, reuse, stages, task, events };
     } finally { unsubscribe(); fs.rmSync(root, { recursive: true, force: true }); }

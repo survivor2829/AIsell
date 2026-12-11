@@ -247,6 +247,7 @@ function createTouchWorkflow(options = {}) {
       cleanupStaleSearchCaptures(stepStartedAt);
     }
     let owner = "";
+    let cleanupPartsIfTerminal = null;
     let task;
     const taskDir = workflowDirectory(id);
     let imageIds = Array.isArray(payload?.imageIds) ? payload.imageIds : [];
@@ -955,11 +956,20 @@ function createTouchWorkflow(options = {}) {
               { trace: true, traceId: sendOperation.traceId, level: restored?.ok === true ? "info" : "warn", code: restored?.ok === true ? (restored.changed ? "returned_to_chat" : "already_chat") : String(restored?.reason || "restore_failed") });
           }
           const recipientKey = crypto.createHash("sha256").update(current.request_id).digest("hex");
-          const executionDir = multipart ? path.join(taskDir, "message-parts", recipientKey, String(partIndex)) : taskDir;
+          const recipientPartsDir = path.join(taskDir, "message-parts", recipientKey);
+          cleanupPartsIfTerminal = () => {
+            if (multipart && COMPLETED_ROW_STATES.has(task.results?.[index]?.status)) {
+              try { fs.rmSync(recipientPartsDir, { recursive: true, force: true }); } catch {}
+            }
+          };
+          const executionDir = multipart ? path.join(recipientPartsDir, String(partIndex)) : taskDir;
           // Every part has its own CLI transaction. A text receipt must never
           // make the entire contact look complete while images remain unsent.
           fs.mkdirSync(executionDir, { recursive: true });
-          if (multipart) writeJsonAtomic(path.join(executionDir, "contacts.json"), liveContacts);
+          if (multipart) {
+            const targetContact = (Array.isArray(liveContacts) ? liveContacts.find((c) => String(c?.id) === String(current.id)) : null) || current.contact;
+            writeJsonAtomic(path.join(executionDir, "contacts.json"), targetContact ? [targetContact] : []);
+          }
           let image;
           if (part.kind === "image") {
             try { image = options.mediaStore.resolve(part.imageId); }
@@ -1389,6 +1399,7 @@ function createTouchWorkflow(options = {}) {
       reportWorkflowBlock("touch_step_exception", { error_name: String(error?.name || "Error") });
       return { status: "needs_attention", reasonCode: "touch_step_exception", progress: task ? progress() : fallback, error: String(error?.message || "触达任务读取失败") };
     } finally {
+      try { cleanupPartsIfTerminal?.(); } catch {}
       try {
         if (owner) coordinator.release(owner);
       } finally {

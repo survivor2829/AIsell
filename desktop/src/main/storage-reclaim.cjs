@@ -1,4 +1,4 @@
-const fs = require("node:fs"), path = require("node:path");
+const crypto = require("node:crypto"), fs = require("node:fs"), path = require("node:path");
 
 // What an update leaves behind and nothing reads once this version has started healthy (user 2026-11-29:
 // a customer's C drive went from 50 GB free to 5 GB; "你备份那么多，有什么用呢"):
@@ -58,6 +58,56 @@ async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "",
     if (!await young(target)) await remove(target);
   }
   await remove(path.join(cloud, "preserved-backup-data"));
+
+  // Orphan component generations left behind when an earlier update or interrupted prepare never entered
+  // the retention ledger: keep active, previous, pending, backup-registry references, running execPath,
+  // and anything touched in the last hour. Only run when selection.json has a valid active generation.
+  const HEX64 = /^[a-f0-9]{64}$/;
+  let selection;
+  try { selection = JSON.parse(fs.readFileSync(path.join(components, "selection.json"), "utf8")); } catch { selection = null; }
+  if (selection && HEX64.test(String(selection.active || ""))) {
+    const keepGenerations = new Set([selection.active, selection.previous].filter(id => HEX64.test(String(id || ""))));
+    try {
+      const sets = JSON.parse(fs.readFileSync(path.join(components, "backup-registry.json"), "utf8")).sets || [];
+      for (const set of sets) {
+        for (const id of [set?.programBackup?.selection?.active, set?.programBackup?.selection?.previous]) {
+          if (HEX64.test(String(id || ""))) keepGenerations.add(id);
+        }
+      }
+    } catch { /* No readable backup registry. */ }
+    try {
+      const pendingState = JSON.parse(fs.readFileSync(path.join(cloud, "state.json"), "utf8")).pending;
+      if (pendingState?.kind === "components" && typeof pendingState?.payload === "string") {
+        keepGenerations.add(crypto.createHash("sha256").update(pendingState.payload).digest("hex"));
+      }
+    } catch { /* No readable pending state. */ }
+    const execResolved = path.resolve(process.execPath).toLowerCase();
+    for (const target of await children(path.join(components, "generations"))) {
+      const name = path.basename(target);
+      if (!HEX64.test(name) && !name.startsWith(".prepare-")) continue;
+      if (keepGenerations.has(name)) continue;
+      if (execResolved.startsWith(path.resolve(target).toLowerCase() + path.sep)) continue;
+      if (!await young(target)) await remove(target);
+    }
+  }
+
+  // Historical multipart per-recipient temp copies under active_touch/workflow-tasks/*/message-parts.
+  for (const taskDir of await children(path.join(profile, "data", "active_touch", "workflow-tasks"))) {
+    const partsDir = path.join(taskDir, "message-parts");
+    try { if (!(await fs.promises.lstat(partsDir)).isDirectory()) continue; } catch { continue; }
+    let taskState = null;
+    try { taskState = JSON.parse(fs.readFileSync(path.join(taskDir, "touch_task.json"), "utf8").replace(/^\uFEFF/, "")); } catch { taskState = null; }
+    if (!taskState || taskState.status === "completed" || taskState.status === "stopped") {
+      if (!await young(partsDir)) await remove(partsDir);
+    } else {
+      const activeReqId = taskState.results?.[taskState.current_index]?.request_id;
+      const activeKey = activeReqId ? crypto.createHash("sha256").update(String(activeReqId)).digest("hex") : "";
+      for (const child of await children(partsDir)) {
+        if (activeKey && path.basename(child) === activeKey) continue;
+        if (!await young(child)) await remove(child);
+      }
+    }
+  }
 
   // The ledger goes too, unless it still points at copies kept somewhere else (a developer's
   // relocated backups): those stay findable.
