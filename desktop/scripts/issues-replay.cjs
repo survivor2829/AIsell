@@ -37,17 +37,17 @@ function buildDeletePrelude() {
   const source = VISUAL_DELETE_SCRIPT.replace(/\r\n/g, "\n");
   const cardLabel = source.match(/\$script:cardLabel = [^\n]*/u)?.[0] || "$script:cardLabel = '^.{0,2}称\\s*[:：.]?'";
   const names = [
-    "Fold", "Core", "Like", "Find-CardLabels", "Test-IsLabel", "Test-Under",
+    "Fold", "Convert-FlagEmojis", "Core", "Like", "Find-CardLabels", "Test-IsLabel", "Test-Under",
     "Test-Follows", "Test-NameOnCard", "Get-IdTail", "Get-IdShape", "Add-IdTail",
     "Get-CardIdBandRect", "Select-CardWechatId", "Find-Label", "Find-WrappedConfirmQuestion", "Read-Confirm"
   ];
   return [
-    ...names.slice(0, 3).map((name) => extractDeleteFunction(source, name)),
+    ...names.slice(0, 4).map((name) => extractDeleteFunction(source, name)),
     cardLabel,
     "$script:labelSet = @()",
     "$wechatId = ''",
     "$idTail = ''",
-    ...names.slice(3).map((name) => extractDeleteFunction(source, name))
+    ...names.slice(4).map((name) => extractDeleteFunction(source, name))
   ].join("\n");
 }
 

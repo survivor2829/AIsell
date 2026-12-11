@@ -93,6 +93,56 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
     const yielded = await require("./update-startup-maintenance.cjs").maintainAfterStartup(busyRoot, { profile: busyProfile, version: "1.3.86" });
     assert.equal(yielded.outcome, "update_running", JSON.stringify(yielded));
     assert.ok(fs.existsSync(path.join(root, "busy-profile-update-backups", "second-set")), "nothing deleted while an update starts");
+
+    // Orphan component generations (2026-12-11 浩阳: 31.7 GB across 22 generations) and completed multipart message-parts (52.2 GB).
+    const orphanProfile = path.join(root, "orphan-profile");
+    const orphanCloud = path.join(orphanProfile, "data/cloud-maintenance");
+    const orphanComps = path.join(orphanCloud, "components");
+    const genActive = "1".repeat(64), genPrev = "2".repeat(64), genOld = "3".repeat(64), genFresh = "4".repeat(64);
+    put(path.join(orphanComps, "generations", genActive, "app.exe"), 2048); old(path.join(orphanComps, "generations", genActive));
+    put(path.join(orphanComps, "generations", genPrev, "app.exe"), 2048); old(path.join(orphanComps, "generations", genPrev));
+    put(path.join(orphanComps, "generations", genOld, "app.exe"), 4096); old(path.join(orphanComps, "generations", genOld));
+    put(path.join(orphanComps, "generations", genFresh, "app.exe"), 2048);
+    put(path.join(orphanComps, "generations", ".prepare-stale", "x.bin"), 2048); old(path.join(orphanComps, "generations", ".prepare-stale"));
+    fs.writeFileSync(path.join(orphanComps, "selection.json"), JSON.stringify({ active: genActive, previous: genPrev }));
+
+    const wtRoot = path.join(orphanProfile, "data/active_touch/workflow-tasks");
+    const doneTask = path.join(wtRoot, "done-task");
+    put(path.join(doneTask, "touch_task.json"), 128);
+    fs.writeFileSync(path.join(doneTask, "touch_task.json"), JSON.stringify({ status: "completed" }));
+    put(path.join(doneTask, "message-parts/r1/0/contacts.json"), 4096);
+    old(path.join(doneTask, "message-parts"));
+
+    const pausedTask = path.join(wtRoot, "paused-task");
+    const activeReqId = "req-active-1", doneReqId = "req-done-0";
+    const crypto = require("node:crypto");
+    const activeKey = crypto.createHash("sha256").update(activeReqId).digest("hex");
+    const doneKey = crypto.createHash("sha256").update(doneReqId).digest("hex");
+    put(path.join(pausedTask, "touch_task.json"), 128);
+    fs.writeFileSync(path.join(pausedTask, "touch_task.json"), JSON.stringify({
+      status: "paused", current_index: 1, results: [{ request_id: doneReqId }, { request_id: activeReqId }]
+    }));
+    put(path.join(pausedTask, "message-parts", doneKey, "0/contacts.json"), 4096); old(path.join(pausedTask, "message-parts", doneKey));
+    put(path.join(pausedTask, "message-parts", activeKey, "0/contacts.json"), 4096); old(path.join(pausedTask, "message-parts", activeKey));
+
+    const orphanRes = await reclaimStorage(orphanProfile);
+    assert.ok(orphanRes.freed_bytes >= 3 * 4096 + 2048);
+    assert.equal(fs.existsSync(path.join(orphanComps, "generations", genActive)), true, "active generation kept");
+    assert.equal(fs.existsSync(path.join(orphanComps, "generations", genPrev)), true, "previous generation kept");
+    assert.equal(fs.existsSync(path.join(orphanComps, "generations", genFresh)), true, "fresh generation kept");
+    assert.equal(fs.existsSync(path.join(orphanComps, "generations", genOld)), false, "orphan old generation removed");
+    assert.equal(fs.existsSync(path.join(orphanComps, "generations", ".prepare-stale")), false, "stale .prepare-* removed");
+    assert.equal(fs.existsSync(path.join(doneTask, "message-parts")), false, "completed task message-parts removed");
+    assert.equal(fs.existsSync(path.join(doneTask, "touch_task.json")), true, "completed touch_task.json preserved");
+    assert.equal(fs.existsSync(path.join(pausedTask, "message-parts", doneKey)), false, "paused task finished recipient parts removed");
+    assert.equal(fs.existsSync(path.join(pausedTask, "message-parts", activeKey)), true, "paused task active recipient parts preserved");
+
+    // Unreadable selection.json must never delete any generation.
+    put(path.join(orphanComps, "generations", genOld, "app.exe"), 2048); old(path.join(orphanComps, "generations", genOld));
+    fs.writeFileSync(path.join(orphanComps, "selection.json"), "{broken");
+    await reclaimStorage(orphanProfile);
+    assert.equal(fs.existsSync(path.join(orphanComps, "generations", genOld)), true, "unreadable selection.json keeps generations");
+
     console.log("storage-reclaim self-check passed");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

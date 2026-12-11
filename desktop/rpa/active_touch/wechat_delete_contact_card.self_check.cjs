@@ -56,9 +56,16 @@ const cases = {
   signApart: [line("李四", 1281, 153), line("微信号：abc", 1281, 180, 16), line("个性签名", 1281, 260, 16), line("张三", 1400, 260, 16)],
   // A line under the 微信号 one row further down (a region value read without its label) is not its end.
   farTail: [line("张三", 1281, 153), line("微信号：abc", 1281, 216, 16), line("22", 1341, 252, 16)],
+  // Avatar "0" (H=74, L=1185) beside wrapped name (L=1280, T=153, H=21) must not swallow the first name line.
+  avatarZero: [
+    "@{ text = '0'; left = 1185; top = 148; bottom = 222; right = 1262 }",
+    "@{ text = '龙田数码科技陈'; left = 1280; top = 153; bottom = 174; right = 1427 }",
+    "@{ text = '总T17D'; left = 1281; top = 181; bottom = 199; right = 1356 }",
+    line("昵称:julia", 1281, 214, 17), line("微信号:julia-0528", 1281, 235, 17),
+  ],
 };
 const script = [
-  take("Fold"), take("Core"), take("Like"), take("Test-ReadbackTitle"), take("Get-DeleteReadbackKind"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], "$script:labelSet = @()",
+  take("Fold"), take("Convert-FlagEmojis"), take("Core"), take("Like"), take("Test-ReadbackTitle"), take("Get-DeleteReadbackKind"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], "$script:labelSet = @()",
   take("Find-CardLabels"), take("Test-IsLabel"), take("Test-Under"), take("Test-Follows"), take("Test-NameOnCard"),
   take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"), take("Get-CardIdBandRect"), take("Select-CardWechatId"), take("Find-WrappedConfirmQuestion"), take("Read-Confirm"), take("Find-Confirm"),
   FAILURE_EVIDENCE_SCRIPT,
@@ -309,6 +316,42 @@ const script = [
     nickMisread = Test-NameOnCard $nickMisread (Core '张三')
     signApart = Test-NameOnCard $signApart (Core '张三')
     farTail = Get-IdTail $farTail ($farTail | Where-Object { $_.text -like '微信号*' })
+    avatarZeroOk = Test-NameOnCard $avatarZero (Core '龙田数码科技陈总T17D')
+    avatarZeroWrong = Test-NameOnCard $avatarZero (Core '龙田数码科技王总T17D')
+    vvShape = (Get-IdShape 'vvman555') -eq (Get-IdShape 'wman555')
+    flagWrappedOk = & {
+      $phase = 'prepare'; $script:beforeConfirm = @(); $script:trackSymbolConfirm = $false
+      $script:exactConfirmId = $true; $uniqueName = $false; $wechatId = 'chao848988404'; $nameShown = $true
+      $name = '淡定.低调.大白\u{1F1E8}\u{1F1F3} PLAAE0086'; $coreName = Core $name
+      $script:confirmLines = @(
+        @{ text = '删除"淡定.低调.大白CN'; left = 1246; top = 280; right = 1430; bottom = 301 },
+        @{ text = 'PLAAE0086"?'; left = 1260; top = 310; right = 1410; bottom = 328 },
+        @{ text = '删除'; left = 1238; top = 568; right = 1274; bottom = 585 }
+      )
+      $script:secondReadLines = $script:confirmLines
+      $okRes = Read-Confirm
+      $name = '淡定.低调.大白\u{1F1FA}\u{1F1F8} PLAAE0086'; $coreName = Core $name
+      $wrongFlagRes = Read-Confirm
+      @([bool]$okRes.button, [string]$okRes.by, [bool]$wrongFlagRes)
+    }
+    uniqueNoIdWrapped = & {
+      $phase = 'prepare'; $script:beforeConfirm = @(); $script:trackSymbolConfirm = $false
+      $script:exactConfirmId = $false
+      $name = '龙田数码科技 陈总 T17D'; $coreName = Core $name
+      $script:confirmLines = @(
+        @{ text = '删除"龙田数码科技 陈总'; left = 1246; top = 280; right = 1430; bottom = 301 },
+        @{ text = 'T17D"?'; left = 1260; top = 310; right = 1390; bottom = 328 },
+        @{ text = '删除'; left = 1238; top = 568; right = 1274; bottom = 585 }
+      )
+      $script:secondReadLines = $script:confirmLines
+      $uniqueName = $true; $wechatId = ''; $nameShown = $true
+      $okNoId = Read-Confirm
+      $wechatId = 'julia-0528'
+      $blockedHasId = Read-Confirm
+      $wechatId = ''; $uniqueName = $false
+      $blockedNotUnique = Read-Confirm
+      @([bool]$okNoId.button, [string]$okNoId.by, [bool]$blockedHasId, [bool]$blockedNotUnique)
+    }
   }
   $out | ConvertTo-Json -Compress`
 ].join("\n");
@@ -395,6 +438,11 @@ assert.equal(out.signApart, false, "nor a value of another label lower down");
 // At commit the vision model is asked only about the confirm prepare checked.
 assert.match(VISUAL_DELETE_SCRIPT, /if \(\$phase -eq "commit" -and \[string\]\$h -ne \[string\]\$env:XIAOXI_VDEL_CONFIRM_HWND\) \{ return \$dialog \}\r?\n  Uncover \$h/u);
 assert.equal(out.farTail, "", "a line a row further down is not the 微信号's end");
+assert.equal(out.avatarZeroOk, true, "avatar '0' box beside the wrapped name does not swallow the first name line");
+assert.equal(out.avatarZeroWrong, false, "avatar '0' fix never accepts a different name");
+assert.equal(out.vvShape, true, "Get-IdShape normalizes vv to w for OCR");
+assert.deepEqual(out.flagWrappedOk, [true, "wrapped_ocr", false], "Convert-FlagEmojis matches CN flag emoji in wrapped confirm while rejecting wrong country flags");
+assert.deepEqual(out.uniqueNoIdWrapped, [true, "wrapped_ocr", false, false], "wrapped confirm accepts uniqueName+noStoredId+nameShown but still rejects unverified stored ID or non-unique names");
 // The shape alone never decides: it counts only beside the name on the card.
 // Never where the 微信号 alone must decide (REQUIRE_ID: the title not confirmed, or a row from a near 微信号).
 // ... and only when the 微信号 search itself opened the chat (second review: by name, friends of one name differ by it).

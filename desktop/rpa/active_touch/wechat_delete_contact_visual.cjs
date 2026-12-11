@@ -235,6 +235,9 @@ function Like([string]$text, [string]$target, [int]$slack = 2) {
   return $hit -ge [Math]::Max(2, $target.Length - $slack)
 }
 function Fold([string]$text) { ([string]$text).Normalize([Text.NormalizationForm]::FormKC) -replace '[\s​-‏﻿]', '' }
+function Convert-FlagEmojis([string]$text) {
+  return [regex]::Replace([string]$text, '\uD83C[\uDDE6-\uDDFF]', { param($m) [string][char](0x41 + ([int][char]$m.Value[1] - 0xDDE6)) })
+}
 $plainName = Fold ($name -replace '\[[^\[\]]{1,12}\]', '')
 # A name by its letters and digits: OCR cannot read emoji or symbols (秋🌸花姐 read without the flower), so both sides
 # drop them before comparing. A name with fewer than two such characters is never confirmed by its text alone.
@@ -274,8 +277,11 @@ function Find-CardLabels($sorted) {
 }
 function Test-IsLabel($line) { foreach ($l in $script:labelSet) { if ([object]::ReferenceEquals($l, $line)) { return $true } }; return $false }
 function Test-Under($upper, $lower) {
-  $height = [Math]::Max(1, $upper.bottom - $upper.top)
-  return ($lower.top -gt $upper.top -and $lower.top - $upper.bottom -le $height -and [Math]::Abs($lower.left - $upper.left) -le $height * 1.5)
+  $uh = [Math]::Max(1, $upper.bottom - $upper.top)
+  $lh = [Math]::Max(1, $lower.bottom - $lower.top)
+  $minH = [Math]::Min($uh, $lh)
+  return ($lower.top -gt $upper.top -and $lower.top -ge ($upper.bottom - $minH * 0.4) -and
+    ($lower.top - $upper.bottom) -le $uh -and [Math]::Abs($lower.left - $upper.left) -le ($minH * 1.5))
 }
 function Test-Follows($upper, $lower) { return ((Test-Under $upper $lower) -and -not (Test-IsLabel $upper) -and -not (Test-IsLabel $lower)) }
 function Test-NameOnCard($lines, [string]$core) {
@@ -325,7 +331,7 @@ function Get-IdTail($lines, $idLine) {
 }
 # Characters Windows' OCR mistakes for each other in a 微信号 (lk13702070643 read as lkl3702070643, 浩阳 1.3.96): 1, l,
 # I and | are one, 0 and o are one. Used only when the name on the card matched as well.
-function Get-IdShape([string]$text) { ((Fold $text).ToLowerInvariant() -replace '[il|]', '1') -replace 'o', '0' }
+function Get-IdShape([string]$text) { (((Fold $text).ToLowerInvariant() -replace '[il|]', '1') -replace 'o', '0') -replace 'vv', 'w' }
 function Rect([int64]$h) { $r = New-Object XiaoxiVisualDelete+RECT; [void][XiaoxiVisualDelete]::GetWindowRect([IntPtr]$h, [ref]$r); $r }
 # OCR lines of a screen rectangle, in screen coordinates: @{ text; left; top; right; bottom; x; y }.
 function Read-Lines([int]$left, [int]$top, [int]$width, [int]$height, [int]$scale = 3) {
@@ -599,7 +605,7 @@ function Wait-For([scriptblock]$probe, [int]$ms = 3000) {
   return $null
 }
 function Find-WrappedConfirmQuestion($lines, [string]$expectedName, $rect) {
-  $expected = Fold $expectedName
+  $expected = Fold (Convert-FlagEmojis $expectedName)
   $quotedQuestion = '^删除["“”](?<contact>.+)["“”]\?$'
   for ($i = 0; $i + 1 -lt $lines.Count; $i++) {
     $first = $lines[$i]
@@ -727,20 +733,21 @@ function Read-Confirm([switch]$Still) {
       elseif ((Core $text).Contains($coreName)) { $question = $lines[$i] }
     }
     # At this customer's scale, 3x OCR dropped digits on the second line; 2x kept the full quoted name.
-    # Try it only on the fresh popup after an exact profile ID match, and recheck that same popup at commit.
+    # Try it only on the fresh popup after an exact profile ID match (or unique-name match with no stored ID), and recheck that same popup at commit.
     $script:confirmReadHwnd = $h
+    $allowWrapped = [bool]($script:exactConfirmId -or ($uniqueName -and -not $wechatId -and $nameShown))
     if ($wrappedCommit) { $question = Find-WrappedConfirmQuestion $lines $name $r }
     elseif (-not $short -and $phase -eq "prepare" -and $h -ne $mainHwnd) {
-      $wrappedQuestion = Find-WrappedConfirmQuestion $lines $name $(if ($script:exactConfirmId) { $r })
-      if ($script:exactConfirmId -and $wrappedQuestion) { $question = $wrappedQuestion; $fromWrappedRead = $true }
-      elseif ($script:exactConfirmId -and (-not $question -or $script:wrappedConfirmCandidate -eq $h)) {
+      $wrappedQuestion = Find-WrappedConfirmQuestion $lines $name $(if ($allowWrapped) { $r })
+      if ($allowWrapped -and $wrappedQuestion) { $question = $wrappedQuestion; $fromWrappedRead = $true }
+      elseif ($allowWrapped -and (-not $question -or $script:wrappedConfirmCandidate -eq $h)) {
         $scale = 2
         $lines = @(Read-Lines $r.Left $r.Top $width $height 2 | Sort-Object { $_.top })
         $confirmLineCount2x = $lines.Count
         $question = Find-WrappedConfirmQuestion $lines $name $r
         $fromWrappedRead = [bool]$question
       }
-      # A detected wrapped question must satisfy the full-name and ID checks before any delete.
+      # A detected wrapped question must satisfy the full-name and ID/unique-name checks before any delete.
       if (-not $fromWrappedRead -and $script:wrappedConfirmCandidate -eq $h) { & $recordConfirmMiss; return $null }
     }
     # The Windows engine read 删除"O®"? as 删除°C@"?. Re-read only the question line after an exact card ID check.
@@ -840,11 +847,12 @@ if ($phase -eq "commit") {
   if ($gone) {
     $script:confirmHandled = $true
     $dpi = [XiaoxiVisualDelete]::GetDpiForWindow([IntPtr]$mainHwnd)
-    $currentMain = Rect $mainHwnd
-    $band = Get-WechatHeaderBounds $currentMain $dpi
-    $verifyKind = "title_unreadable"
-    if (-not (Test-DeleteReadbackWindow)) { $verifyKind = "readback_interrupted" }
-    elseif ($band) {
+    $readVerifyState = {
+      $currentMain = Rect $mainHwnd
+      $cmw = $currentMain.Right - $currentMain.Left; $cmh = $currentMain.Bottom - $currentMain.Top
+      $band = Get-WechatHeaderBounds $currentMain $dpi
+      if (-not (Test-DeleteReadbackWindow)) { return @{ kind = "readback_interrupted" } }
+      if (-not $band) { return @{ kind = "title_unreadable" } }
       $band.TitleStartRight = $band.Left + 64 * $dpi / 96.0
       $band.TitleBottom = $band.Bottom
       # Leave room for glyphs extending below the title band; candidate centres must still lie within it.
@@ -852,10 +860,28 @@ if ($phase -eq "commit") {
       $head = @(Read-Lines $band.Left $band.Top ($band.Right - $band.Left) ($band.Bottom - $band.Top))
       $script:confirmLineBudgetStarted = $false
       $script:lineOcrIdErrors = 0
-      $verifyKind = Get-DeleteReadbackKind $head $coreName $band
-      if (-not (Test-DeleteReadbackWindow)) { $verifyKind = "readback_interrupted" }
-      elseif ($verifyKind -eq "title_changed") { Out-Result $true "commit" "" @{ deleted = $true } }
+      $vk = Get-DeleteReadbackKind $head $coreName $band
+      if (-not (Test-DeleteReadbackWindow)) { return @{ kind = "readback_interrupted" } }
+      if ($vk -eq "title_unreadable" -and $head.Count -eq 0) {
+        $headerDots = @(Find-Dots ($currentMain.Left + [int]($cmw * 0.6)) $currentMain.Top ([int]($cmw * 0.4)) ([Math]::Max(40, [int]($cmh * 0.1))))
+        if ($headerDots.Count -eq 0) { return @{ kind = "chat_cleared_candidate" } }
+      }
+      return @{ kind = $vk }
     }
+    $state = & $readVerifyState
+    $verifyKind = $state.kind
+    for ($retry = 0; $retry -lt 4 -and $verifyKind -eq "same_title_visible"; $retry++) {
+      Start-Sleep -Milliseconds 500
+      $state = & $readVerifyState
+      $verifyKind = $state.kind
+    }
+    if ($verifyKind -eq "chat_cleared_candidate") {
+      Start-Sleep -Milliseconds 300
+      $state2 = & $readVerifyState
+      if ($state2.kind -eq "chat_cleared_candidate") { Out-Result $true "commit" "" @{ deleted = $true; verify_kind = "chat_cleared" } }
+      $verifyKind = $state2.kind
+    }
+    if ($verifyKind -eq "title_changed") { Out-Result $true "commit" "" @{ deleted = $true } }
   }
   Save-DeleteFrame "stop" @{ reason = "delete_outcome_unknown"; stage = "verify"; verify_kind = $verifyKind }
   $script:stopFrameSaved = $true
@@ -1094,6 +1120,7 @@ if (-not $item) {
 }
 Save-DeleteFrame "menu"
 $script:exactConfirmId = $idCheck.id_check_state -eq 'matched' -and $idCheck.same_ignoring_case
+$script:wrappedConfirmAllowed = $script:exactConfirmId -or ($uniqueName -and -not $wechatId -and $nameShown)
 $script:beforeConfirm = @(Get-Popups)
 Press $item.x $item.y "confirm"
 

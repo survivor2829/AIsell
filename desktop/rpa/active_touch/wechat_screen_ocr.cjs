@@ -80,7 +80,9 @@ function Find-XiaoxiContactNameInSearchCrop($source, $origin, [double]$dpi, $row
   if (-not $header) { return }
   $ends = @(foreach ($row in $rows) {
     $text = & $fold $row.text
-    if ($text -in $otherLabels -or $text.Contains('查找') -or ($networkLabels | Where-Object { $text.Contains([string]$_) })) { [int]$row.top }
+    $col = ($row.left - $origin.left) / $columns
+    $nextContactHeader = $row.top -ge $header.bottom -and $col -ge 24 -and $col -le 60 -and $text -in $contactLabels
+    if ($nextContactHeader -or $text -in $otherLabels -or $text.Contains('查找') -or ($networkLabels | Where-Object { $text.Contains([string]$_) })) { [int]$row.top }
   })
   if (-not $ends.Count) { return }
   $bottom = ($ends | Measure-Object -Minimum).Minimum
@@ -115,6 +117,42 @@ function Find-XiaoxiContactNameInSearchCrop($source, $origin, [double]$dpi, $row
         x = [int](($left + $right) / 2); y = [int](($top + $lineBottom) / 2) }
     })
     if ($matches.Count -eq 1) { return $matches[0] }
+    if (($bottom - $header.bottom) -le 120 * $columns) {
+      $bandLeft = [int][Math]::Max(0, [Math]::Floor(72 * $columns))
+      $bandRight = [int][Math]::Min($source.Width, [Math]::Ceiling($source.Width - 52 * $columns))
+      $bandTop = [int][Math]::Max(0, $header.bottom - $origin.top + 4)
+      $bandBottom = [int][Math]::Min($source.Height, $bottom - $origin.top - 4)
+      if (($bandRight - $bandLeft) -ge 16 -and ($bandBottom - $bandTop) -ge 12) {
+        $minGx = $bandRight; $maxGx = $bandLeft; $minGy = $bandBottom; $maxGy = $bandTop; $hasGreen = $false
+        for ($py = $bandTop; $py -lt $bandBottom; $py++) {
+          for ($px = $bandLeft; $px -lt $bandRight; $px++) {
+            $pxc = $source.GetPixel($px, $py)
+            if (($pxc.G - $pxc.R) -gt 40 -and ($pxc.G - $pxc.B) -gt 20) {
+              $hasGreen = $true
+              if ($px -lt $minGx) { $minGx = $px }
+              if ($px -gt $maxGx) { $maxGx = $px }
+              if ($py -lt $minGy) { $minGy = $py }
+              if ($py -gt $maxGy) { $maxGy = $py }
+            }
+          }
+        }
+        $cropX = if ($hasGreen) { [int][Math]::Max($bandLeft, $minGx - 10) } else { $bandLeft }
+        $cropY = if ($hasGreen) { [int][Math]::Max($bandTop, $minGy - 10) } else { $bandTop }
+        $cropR = if ($hasGreen) { [int][Math]::Min($bandRight, $maxGx + 11) } else { $bandRight }
+        $cropB = if ($hasGreen) { [int][Math]::Min($bandBottom, $maxGy + 11) } else { $bandBottom }
+        $cropW = $cropR - $cropX; $cropH = $cropB - $cropY
+        if ($cropW -ge 16 -and $cropH -ge 12) {
+          $reading = Read-SearchLineOcr $source $cropX $cropY $cropW $cropH
+          if ($reading -and [double]$reading.score -ge 0.8 -and (& $fold ([string]$reading.text)) -ceq $wanted) {
+            return @{
+              left = $origin.left + $cropX; top = $origin.top + $cropY
+              right = $origin.left + $cropX + $cropW; bottom = $origin.top + $cropY + $cropH
+              x = [int]($origin.left + $cropX + $cropW / 2); y = [int]($origin.top + $cropY + $cropH / 2)
+            }
+          }
+        }
+      }
+    }
   } catch {
     # A failed optional read cannot authorize a click.
   } finally {

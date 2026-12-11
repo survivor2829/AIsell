@@ -861,6 +861,15 @@ process.stdout.write(chain.stdout);
   assert.equal(result.ok, false);
   console.log("moved named row is never re-pressed from a stale reading");
 }
+
+// Search green-text PP-OCRv4 fallback and second contact header boundary (森妮张卓丽 1.4.27 field fix).
+{
+  const { WECHAT_SCREEN_OCR_POWERSHELL } = require("./wechat_screen_ocr.cjs");
+  assert.match(WECHAT_SCREEN_OCR_POWERSHELL, /\$nextContactHeader = \$row\.top -ge \$header\.bottom -and \$col -ge 24 -and \$col -le 60 -and \$text -in \$contactLabels/u);
+  assert.match(WECHAT_SCREEN_OCR_POWERSHELL, /\$reading = Read-SearchLineOcr \$source \$cropX \$cropY \$cropW \$cropH/u);
+  assert.match(WECHAT_SCREEN_OCR_POWERSHELL, /\[double\]\$reading\.score -ge 0\.8 -and \(& \$fold \(\[string\]\$reading\.text\)\) -ceq \$wanted/u);
+  console.log("search green-text PP-OCRv4 fallback and contact-section boundary verified");
+}
 }
 runAllChecks()
   .finally(() => stopPowerShellTestHost())
