@@ -313,6 +313,13 @@ function Test-NameOnCard($lines, [string]$core) {
     if ($block.Count -gt 3) { continue }
     $joined = -join @($block | ForEach-Object { Core $_.text })
     if ($joined -eq $core) { return $true }
+    if ($block.Count -ge 2) {
+      $tail = $block[-1]
+      if (($tail.bottom - $tail.top) -le $startHeight * 0.65 -and ($tail.right - $tail.left) -le $startHeight * 0.85 -and (Core $tail.text).Length -eq 1) {
+        $withoutIcon = -join @($block[0..($block.Count - 2)] | ForEach-Object { Core $_.text })
+        if ($withoutIcon -eq $core) { return $true }
+      }
+    }
     # The person icon as one more letter: only on a name of one line with nothing but a label row right under it.
     $under = @($sorted | Where-Object { -not [object]::ReferenceEquals($_, $start) -and (Test-Under $start $_) -and -not (Test-IsLabel $_) })
     if ($block.Count -eq 1 -and -not $under.Count -and $joined.StartsWith($core) -and $joined.Length -eq $core.Length + 1) { return $true }
@@ -991,6 +998,37 @@ if (-not $nameShown -and $coreName.Length -ge 2 -and $script:labelSet.Count -gt 
           }
         }
       } finally { $nameBitmap.Dispose() }
+    }
+  } else {
+    $maxH = ($aboveInCol | ForEach-Object { [Math]::Max(1, $_.bottom - $_.top) } | Measure-Object -Maximum).Maximum
+    $nameRows = @($aboveInCol | Where-Object { ($_.bottom - $_.top) -gt $maxH * 0.65 -or ($_.right - $_.left) -gt $maxH * 0.85 } | Sort-Object { $_.top })
+    if ($nameRows.Count -ge 1 -and $nameRows.Count -le 3) {
+      $nameLeft = [Math]::Max([int]$cr.Left + 4, [int]$column - 6)
+      $nameRight = [int]$cr.Right - [Math]::Max(64, [int][Math]::Ceiling($cw * 0.16))
+      $script:lineOcrBudget.Restart(); $script:lineOcrIdErrors = 0
+      $ppTexts = @(); $allConfident = $true
+      foreach ($row in $nameRows) {
+        $rowTop = [Math]::Max([int]$cr.Top + 4, [int]($row.top - 4))
+        $rowBottom = [Math]::Min([int]($firstLabel - 2), [int]($row.bottom + 4))
+        $rw = $nameRight - $nameLeft; $rh = $rowBottom - $rowTop
+        if ($rw -lt 20 -or $rh -lt 8) { $allConfident = $false; break }
+        $rowBitmap = New-Object System.Drawing.Bitmap $rw, $rh
+        $rowBig = $null
+        try {
+          if (-not [XiaoxiScreenPixels]::Copy($rowBitmap, $nameLeft, $rowTop)) { $allConfident = $false; break }
+          $rowBig = New-Object System.Drawing.Bitmap ($rw * 2), ($rh * 2)
+          $rg = [System.Drawing.Graphics]::FromImage($rowBig)
+          try { $rg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; $rg.DrawImage($rowBitmap, 0, 0, $rowBig.Width, $rowBig.Height) }
+          finally { $rg.Dispose() }
+          $nameReading = Read-SearchLineOcr $rowBig 0 0 $rowBig.Width $rowBig.Height
+          if (-not $nameReading -or [double]$nameReading.score -lt 0.8) { $allConfident = $false; break }
+          $ppTexts += [string]$nameReading.text
+        } finally { $rowBitmap.Dispose(); if ($rowBig) { $rowBig.Dispose() } }
+      }
+      if ($allConfident -and $ppTexts.Count -eq $nameRows.Count -and (Core ($ppTexts -join '')) -ceq $coreName) {
+        $nameShown = $true
+        $nameByLineOcr = $true
+      }
     }
   }
 }

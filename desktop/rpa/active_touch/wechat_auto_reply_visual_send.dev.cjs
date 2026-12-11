@@ -17,9 +17,11 @@ public static class Win32WechatVisualAutoReply {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public UIntPtr extraInfo; }
+  [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort virtualKey; public ushort scanCode; public uint flags; public uint time; public UIntPtr extraInfo; }
   [StructLayout(LayoutKind.Explicit)] public struct INPUT {
     [FieldOffset(0)] public uint type;
     [FieldOffset(8)] public MOUSEINPUT mouseInput;
+    [FieldOffset(8)] public KEYBDINPUT keyboardInput;
   }
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
@@ -55,6 +57,27 @@ public static class Win32WechatVisualAutoReply {
     inputs[1].type = 0;
     inputs[1].mouseInput = new MOUSEINPUT { dx = dx, dy = dy, mouseData = 0, dwFlags = common | 0x0004u, time = 0, extraInfo = UIntPtr.Zero };
     return SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT))) == 2;
+  }
+  public static bool SendControlChord(ushort key) {
+    if (IntPtr.Size != 8) return false;
+    INPUT[] inputs = new INPUT[4];
+    for (int index = 0; index < inputs.Length; index++) inputs[index].type = 1;
+    inputs[0].keyboardInput.virtualKey = 0x11;
+    inputs[1].keyboardInput.virtualKey = key;
+    inputs[2].keyboardInput.virtualKey = key;
+    inputs[2].keyboardInput.flags = 0x0002u;
+    inputs[3].keyboardInput.virtualKey = 0x11;
+    inputs[3].keyboardInput.flags = 0x0002u;
+    return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) == (uint)inputs.Length;
+  }
+  public static bool SendVirtualKey(ushort key) {
+    if (IntPtr.Size != 8) return false;
+    INPUT[] inputs = new INPUT[2];
+    for (int index = 0; index < inputs.Length; index++) inputs[index].type = 1;
+    inputs[0].keyboardInput.virtualKey = key;
+    inputs[1].keyboardInput.virtualKey = key;
+    inputs[1].keyboardInput.flags = 0x0002u;
+    return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) == (uint)inputs.Length;
   }
 }
 "@
@@ -1141,7 +1164,14 @@ function Invoke-VisualSendKeys($lock, [int]$relativeX, [int]$relativeY, [string]
   if (-not (Test-VisualSendInputLease) -or
       [Win32WechatVisualAutoReply]::GetForegroundWindow() -ne $lock.hWnd -or
       -not (Test-VisualSendOwnedPoint $lock $relativeX $relativeY)) { return $false }
-  [System.Windows.Forms.SendKeys]::SendWait($keys)
+  $sent = switch ($keys) {
+    "^a" { [Win32WechatVisualAutoReply]::SendControlChord(0x41) }
+    "^c" { [Win32WechatVisualAutoReply]::SendControlChord(0x43) }
+    "^v" { [Win32WechatVisualAutoReply]::SendControlChord(0x56) }
+    "{BACKSPACE}" { [Win32WechatVisualAutoReply]::SendVirtualKey(0x08) }
+    default { $false }
+  }
+  if (-not $sent) { [System.Windows.Forms.SendKeys]::SendWait($keys) }
   if (-not (Update-VisualSendInputLease)) { return $false }
   Start-Sleep -Milliseconds 25
   return (Test-VisualSendInputLease) -and

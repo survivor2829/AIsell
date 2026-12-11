@@ -229,9 +229,25 @@ function finiteSearchEvidence(diagnostics = {}, includeAttempts = true) {
   return evidence;
 }
 
+function describeInterferingProcess(coverCode) {
+  const code = String(coverCode || "").toLowerCase().trim();
+  if (!code || code === "none") return "";
+  if (/^(seappservice|360se|360chrome|360desktop|360desk|360bdoctor)/u.test(code)) return "360浏览器/桌面助手";
+  if (/^(360tray|360sd|zhudongfangyu|360safe|360rp|qhsafe)/u.test(code)) return "360安全卫士/杀毒";
+  if (/^(sogou|sgim|sgtool|sgsmart)/u.test(code)) return "搜狗输入法";
+  if (/^(qqpinyin|qqpy)/u.test(code)) return "QQ输入法";
+  if (/^(baidupinyin|baiduime)/u.test(code)) return "百度输入法";
+  if (/^(huorong|usysdiag|hrservice)/u.test(code)) return "火绒安全";
+  if (/^(qqpctray|qqpc|qmcommon)/u.test(code)) return "腾讯电脑管家";
+  if (/^(wps|ksolaunch|wpscloudsvr)/u.test(code)) return "WPS弹窗";
+  if (/^(dingtalk|feishu|lark|wework|wxwork)/u.test(code)) return "其他办公软件弹窗";
+  return `外部程序（${code}）`;
+}
+
 module.exports = {
   CLICK_EXPLAINED_REASONS,
   clickCause,
+  describeInterferingProcess,
   finiteDriverEvidence,
   finiteSearchEvidence,
   preSendCause,
