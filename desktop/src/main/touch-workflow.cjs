@@ -39,6 +39,7 @@ const {
 const {
   CLICK_EXPLAINED_REASONS,
   clickCause,
+  describeInterferingProcess,
   finiteDriverEvidence,
   finiteSearchEvidence,
   preSendCause,
@@ -812,7 +813,12 @@ function createTouchWorkflow(options = {}) {
         delete task.pre_send_skip_streak;
         delete task.identity_skip_streak;
         task.status = "paused";
-        const pauseMessage = classification === "environment" ? ENVIRONMENT_PAUSE_MESSAGE : draftFailure ? DRAFT_FAILURE_PAUSE_MESSAGE : EARLY_FAILURE_PAUSE_MESSAGE;
+        const coverLabel = CLICK_EXPLAINED_REASONS.has(reasonCode)
+          ? describeInterferingProcess(clickCause(current.search_evidence?.click_observation).click_cover_code)
+          : "";
+        const pauseMessage = coverLabel
+          ? `检测到「${coverLabel}」多次遮挡或抢占微信窗口，导致无法正常打开联系人，任务已自动暂停。请先关闭或退出「${coverLabel}」后再点「继续」。`
+          : classification === "environment" ? ENVIRONMENT_PAUSE_MESSAGE : draftFailure ? DRAFT_FAILURE_PAUSE_MESSAGE : EARLY_FAILURE_PAUSE_MESSAGE;
         task.pause_reason = pauseMessage;
         persist();
         return response("needs_attention", { error: pauseMessage, reasonCode: "touch_early_failure_paused",
@@ -1182,7 +1188,10 @@ function createTouchWorkflow(options = {}) {
           : { ...finiteSearchEvidence(searchDiagnostics), ...(ruleId ? { rule_id: ruleId } : {}), fingerprint };
         if (["image_send_pre_click_timeout", "image_paste_not_accepted"].includes(failureReason)
           && result?.pre_send_retry_exhausted === true) {
-          return preSendSkip(failureReason, String(result.error || "图片发送前检查仍未通过") + "，已跳过当前联系人", "", result);
+          const skipText = failureReason === "image_paste_not_accepted"
+            ? String(result.error || "图片未能粘贴进微信输入框") + "（可能被安全软件或输入法拦截），已跳过当前联系人"
+            : String(result.error || "图片发送前检查仍未通过") + "，已跳过当前联系人";
+          return preSendSkip(failureReason, skipText, "", result);
         }
         if (failureReason === "wechat_search_network_lookup_misclick" && !reasonCode) {
           current.poisoned = poisonedSearchCandidate(result, now().toISOString());
@@ -1223,7 +1232,12 @@ function createTouchWorkflow(options = {}) {
           if (countIdentityFailure) task.identity_skip_streak = { key: `identity:${ruleId}`, rule_id: ruleId, count: nextStreak };
           poisonSearchCandidate(current, result);
           current.status = "identity_skipped";
-          current.reason = String(result.error || reasonCode) + "，已跳过当前联系人";
+          const skipCoverLabel = CLICK_EXPLAINED_REASONS.has(reasonCode)
+            ? describeInterferingProcess(clickCause(current.search_evidence?.click_observation).click_cover_code)
+            : "";
+          current.reason = String(result.error || reasonCode)
+            + (skipCoverLabel ? `（检测到「${skipCoverLabel}」遮挡了微信，建议先关闭后再试）` : "")
+            + "，已跳过当前联系人";
           current.retry_blocked = true;
           const deliveryStatus = skippedDelivery(current);
           current.updated_at = now().toISOString();

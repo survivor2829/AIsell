@@ -63,6 +63,13 @@ const cases = {
     "@{ text = '总T17D'; left = 1281; top = 181; bottom = 199; right = 1356 }",
     line("昵称:julia", 1281, 214, 17), line("微信号:julia-0528", 1281, 235, 17),
   ],
+  // 盛美半导体马跃采购DW700BS + 9x10px wrapped gender icon "0" (pid=4500, 1.4.28 field frame).
+  wrappedGenderIcon: [
+    "@{ text = '盛美半导体马跃'; left = 1281; top = 153; bottom = 173; right = 1427 }",
+    "@{ text = '采购DW700BS'; left = 1281; top = 181; bottom = 201; right = 1421 }",
+    "@{ text = '0'; left = 1286; top = 210; bottom = 220; right = 1295 }",
+    line("昵称:跃0", 1281, 239, 18), line("微信号:mayuel76782", 1281, 262, 17),
+  ],
 };
 const script = [
   take("Fold"), take("Convert-FlagEmojis"), take("Core"), take("Like"), take("Test-ReadbackTitle"), take("Get-DeleteReadbackKind"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], "$script:labelSet = @()",
@@ -318,6 +325,8 @@ const script = [
     farTail = Get-IdTail $farTail ($farTail | Where-Object { $_.text -like '微信号*' })
     avatarZeroOk = Test-NameOnCard $avatarZero (Core '龙田数码科技陈总T17D')
     avatarZeroWrong = Test-NameOnCard $avatarZero (Core '龙田数码科技王总T17D')
+    wrappedGenderIconOk = Test-NameOnCard $wrappedGenderIcon (Core '盛美半导体马跃采购DW700BS')
+    wrappedGenderIconWrong = Test-NameOnCard $wrappedGenderIcon (Core '盛美半导体王跃采购DW700BS')
     vvShape = (Get-IdShape 'vvman555') -eq (Get-IdShape 'wman555')
     flagWrappedOk = & {
       $phase = 'prepare'; $script:beforeConfirm = @(); $script:trackSymbolConfirm = $false
@@ -440,6 +449,9 @@ assert.match(VISUAL_DELETE_SCRIPT, /if \(\$phase -eq "commit" -and \[string\]\$h
 assert.equal(out.farTail, "", "a line a row further down is not the 微信号's end");
 assert.equal(out.avatarZeroOk, true, "avatar '0' box beside the wrapped name does not swallow the first name line");
 assert.equal(out.avatarZeroWrong, false, "avatar '0' fix never accepts a different name");
+assert.equal(out.wrappedGenderIconOk, true, "tiny wrapped gender icon '0' at end of multi-line name is ignored");
+assert.equal(out.wrappedGenderIconWrong, false, "tiny wrapped gender icon rule never accepts a different name");
+assert.match(VISUAL_DELETE_SCRIPT, /\$nameRows = @\(\$aboveInCol \| Where-Object \{ \(\$_.bottom - \$_.top\) -gt \$maxH \* 0\.65/u, "multi-line PP-OCRv4 card name rescue branch is present");
 assert.equal(out.vvShape, true, "Get-IdShape normalizes vv to w for OCR");
 assert.deepEqual(out.flagWrappedOk, [true, "wrapped_ocr", false], "Convert-FlagEmojis matches CN flag emoji in wrapped confirm while rejecting wrong country flags");
 assert.deepEqual(out.uniqueNoIdWrapped, [true, "wrapped_ocr", false, false], "wrapped confirm accepts uniqueName+noStoredId+nameShown but still rejects unverified stored ID or non-unique names");

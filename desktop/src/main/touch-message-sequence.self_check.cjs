@@ -42,6 +42,19 @@ async function checkSequenceExactlyOnce() {
 async function checkTouchMessageSequence() {
   await checkSequenceExactlyOnce();
   assert.deepEqual(require("../shared/failure-diagnostics.cjs").sanitizeFailureDiagnostics(null), {}, "empty legacy diagnostic details remain valid");
+  assert.match(IMAGE_SEND_SCRIPT, /public static bool SendControlChord\(ushort key\)[\s\S]*SendInput\(/u,
+    "image send driver must define Win32 SendInput SendControlChord");
+  assert.match(IMAGE_SEND_SCRIPT, /public static bool SendVirtualKey\(ushort key\)[\s\S]*SendInput\(/u,
+    "image send driver must define Win32 SendInput SendVirtualKey");
+  assert.match(IMAGE_SEND_SCRIPT, /function Image-Keys[\s\S]*SendControlChord\(0x56\)[\s\S]*SendControlChord\(0x41\)[\s\S]*SendVirtualKey\(0x08\)[\s\S]*SendKeys\]::SendWait/u,
+    "Image-Keys must prefer Win32 SendInput for Ctrl+V / Ctrl+A / Backspace with SendKeys fallback");
+  const { describeInterferingProcess } = require("./touch-workflow-evidence.cjs");
+  assert.equal(describeInterferingProcess("seappservice"), "360浏览器/桌面助手");
+  assert.equal(describeInterferingProcess("360tray"), "360安全卫士/杀毒");
+  assert.equal(describeInterferingProcess("sogoucloud"), "搜狗输入法");
+  assert.equal(describeInterferingProcess("unknownoverlay"), "外部程序（unknownoverlay）");
+  assert.equal(describeInterferingProcess("none"), "");
+  assert.equal(describeInterferingProcess(""), "");
   assert.match(IMAGE_SEND_SCRIPT, /function Clear-ImageComposer[\s\S]*Image-Keys "\^a" \$mainWindow[\s\S]*Image-Keys "\{BACKSPACE\}" \$mainWindow[\s\S]*Wait-SendButton \$false[\s\S]*image_existing_draft_clear_failed/u,
     "a verified image composer must replace and then prove removal of any stale draft");
   assert.match(IMAGE_SEND_SCRIPT, /function Invoke-ImageClipboardWrite[\s\S]*hresult_800401D0[\s\S]*InnerException[\s\S]*attempt -eq 5[\s\S]*80 \* \$attempt/u,

@@ -28,12 +28,41 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class Win32WechatImage {
+  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public UIntPtr extraInfo; }
+  [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort virtualKey; public ushort scanCode; public uint flags; public uint time; public UIntPtr extraInfo; }
+  [StructLayout(LayoutKind.Explicit)] public struct INPUT {
+    [FieldOffset(0)] public uint type;
+    [FieldOffset(8)] public MOUSEINPUT mouseInput;
+    [FieldOffset(8)] public KEYBDINPUT keyboardInput;
+  }
   [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
   [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr hWndNewOwner);
   [DllImport("user32.dll")] public static extern bool CloseClipboard();
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint command);
+  [DllImport("user32.dll")] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
+  public static bool SendControlChord(ushort key) {
+    if (IntPtr.Size != 8) return false;
+    INPUT[] inputs = new INPUT[4];
+    for (int index = 0; index < inputs.Length; index++) inputs[index].type = 1;
+    inputs[0].keyboardInput.virtualKey = 0x11;
+    inputs[1].keyboardInput.virtualKey = key;
+    inputs[2].keyboardInput.virtualKey = key;
+    inputs[2].keyboardInput.flags = 0x0002u;
+    inputs[3].keyboardInput.virtualKey = 0x11;
+    inputs[3].keyboardInput.flags = 0x0002u;
+    return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) == (uint)inputs.Length;
+  }
+  public static bool SendVirtualKey(ushort key) {
+    if (IntPtr.Size != 8) return false;
+    INPUT[] inputs = new INPUT[2];
+    for (int index = 0; index < inputs.Length; index++) inputs[index].type = 1;
+    inputs[0].keyboardInput.virtualKey = key;
+    inputs[1].keyboardInput.virtualKey = key;
+    inputs[1].keyboardInput.flags = 0x0002u;
+    return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) == (uint)inputs.Length;
+  }
   public static uint InputTick() { if (Environment.GetEnvironmentVariable("XIAOXI_UNATTENDED_INPUT") == "1") return 1u; var i = new LASTINPUTINFO(); i.cbSize = (uint)Marshal.SizeOf(i); if (!GetLastInputInfo(ref i)) throw new Exception("image_input_unavailable"); return i.dwTime; }
 }
 "@
@@ -160,7 +189,13 @@ function Click-ImagePoint([int]$x, [int]$y, [IntPtr]$window) {
 }
 function Image-Keys([string]$keys, [IntPtr]$window) {
   Assert-ImageWindow $window
-  [System.Windows.Forms.SendKeys]::SendWait($keys)
+  $sent = switch ($keys) {
+    "^v" { [Win32WechatImage]::SendControlChord(0x56) }
+    "^a" { [Win32WechatImage]::SendControlChord(0x41) }
+    "{BACKSPACE}" { [Win32WechatImage]::SendVirtualKey(0x08) }
+    default { $false }
+  }
+  if (-not $sent) { [System.Windows.Forms.SendKeys]::SendWait($keys) }
   Settle-ImageInputLease
 }
 function Get-SendButtonPoint {

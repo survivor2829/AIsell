@@ -142,7 +142,19 @@ function Find-XiaoxiContactNameInSearchCrop($source, $origin, [double]$dpi, $row
         $cropB = if ($hasGreen) { [int][Math]::Min($bandBottom, $maxGy + 11) } else { $bandBottom }
         $cropW = $cropR - $cropX; $cropH = $cropB - $cropY
         if ($cropW -ge 16 -and $cropH -ge 12) {
-          $reading = Read-SearchLineOcr $source $cropX $cropY $cropW $cropH
+          $lineScaled = $null; $lineGraphics = $null
+          try {
+            $script:lineOcrBudget.Restart(); $script:lineOcrIdErrors = 0
+            $lineScaled = [System.Drawing.Bitmap]::new($cropW * 2, $cropH * 2)
+            $lineGraphics = [System.Drawing.Graphics]::FromImage($lineScaled)
+            $lineGraphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $lineGraphics.DrawImage($source, [System.Drawing.Rectangle]::new(0, 0, $lineScaled.Width, $lineScaled.Height),
+              $cropX, $cropY, $cropW, $cropH, [System.Drawing.GraphicsUnit]::Pixel)
+            $reading = Read-SearchLineOcr $lineScaled 0 0 $lineScaled.Width $lineScaled.Height
+          } finally {
+            if ($lineGraphics) { $lineGraphics.Dispose() }
+            if ($lineScaled) { $lineScaled.Dispose() }
+          }
           if ($reading -and [double]$reading.score -ge 0.8 -and (& $fold ([string]$reading.text)) -ceq $wanted) {
             return @{
               left = $origin.left + $cropX; top = $origin.top + $cropY
