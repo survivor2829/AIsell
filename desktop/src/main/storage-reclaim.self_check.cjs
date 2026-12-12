@@ -39,6 +39,12 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
       path.join(cloud, `${sha}.exe.verified.json`)
     ];
     for (const file of [...kept, ...gone]) put(file, 4096);
+    const oldRuntimeDir = path.join(components, "helper-runtime", "old-runtime");
+    const oldRuntimeStat = fs.lstatSync(oldRuntimeDir, { bigint: true });
+    fs.writeFileSync(path.join(oldRuntimeDir, ".helper-runtime.json"), JSON.stringify({
+      schema: 2,
+      owned: { directory: oldRuntimeDir, identity: { dev: String(oldRuntimeStat.dev), ino: String(oldRuntimeStat.ino) } }
+    }));
     fs.writeFileSync(path.join(cloud, "state.json"), JSON.stringify({ pending: null }));
     for (const directory of ["old-runtime", ".discard-old", "current-identity"]) old(path.join(components, "helper-runtime", directory));
     old(path.join(components, "program-backups/22222222-2222-2222-2222-222222222222"));
@@ -142,6 +148,36 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
     fs.writeFileSync(path.join(orphanComps, "selection.json"), "{broken");
     await reclaimStorage(orphanProfile);
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", genOld)), true, "unreadable selection.json keeps generations");
+
+    // Helper-runtime sibling slots (<id>-<8hex>) and non-terminal job references must survive reclaimStorage (Round-7 P1 #2).
+    const helperKeepId = "a".repeat(64);
+    const helperSibling = `${helperKeepId}-1234abcd`;
+    const helperJobId = "b".repeat(64);
+    const helperJobSlot = `${helperJobId}-deadbeef`;
+    const helperOldSlot = `${"c".repeat(64)}-00001111`;
+    const helperUnverifiedSlot = `${"d".repeat(64)}-22223333`;
+    put(path.join(orphanComps, "helper-runtime", helperSibling, "ai-update-helper.exe")); old(path.join(orphanComps, "helper-runtime", helperSibling));
+    put(path.join(orphanComps, "helper-runtime", helperJobSlot, "ai-update-helper.exe")); old(path.join(orphanComps, "helper-runtime", helperJobSlot));
+    const oldSlotDir = path.join(orphanComps, "helper-runtime", helperOldSlot);
+    put(path.join(oldSlotDir, "ai-update-helper.exe"));
+    const oldSlotStat = fs.lstatSync(oldSlotDir, { bigint: true });
+    fs.writeFileSync(path.join(oldSlotDir, ".helper-runtime.json"), JSON.stringify({
+      schema: 2,
+      owned: { directory: oldSlotDir, identity: { dev: String(oldSlotStat.dev), ino: String(oldSlotStat.ino) } }
+    }));
+    old(oldSlotDir);
+    put(path.join(orphanComps, "helper-runtime", helperUnverifiedSlot, "keep.txt")); old(path.join(orphanComps, "helper-runtime", helperUnverifiedSlot));
+    put(path.join(orphanComps, "jobs", "44444444-4444-4444-8444-444444444444.json"));
+    fs.writeFileSync(path.join(orphanComps, "jobs", "44444444-4444-4444-8444-444444444444.json"), JSON.stringify({
+      id: "44444444-4444-4444-8444-444444444444",
+      helperRuntimeIdentity: helperJobId,
+      helperExecutable: path.join(orphanComps, "helper-runtime", helperJobSlot, "ai-update-helper.exe")
+    }));
+    await reclaimStorage(orphanProfile, { keepHelperRuntime: helperKeepId });
+    assert.equal(fs.existsSync(path.join(orphanComps, "helper-runtime", helperSibling)), true, "sibling of keepHelperRuntime is preserved");
+    assert.equal(fs.existsSync(path.join(orphanComps, "helper-runtime", helperJobSlot)), true, "active job helper slot is preserved");
+    assert.equal(fs.existsSync(oldSlotDir), false, "verified unreferenced old sibling slot is reclaimed");
+    assert.equal(fs.existsSync(path.join(orphanComps, "helper-runtime", helperUnverifiedSlot)), true, "unverified directory without valid receipt is preserved");
 
     console.log("storage-reclaim self-check passed");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }

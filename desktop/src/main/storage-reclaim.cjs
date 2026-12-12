@@ -53,9 +53,56 @@ async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "",
 
   for (const target of await children(backups)) await remove(target);
   for (const target of await children(path.join(components, "program-backups"))) if (!await young(target)) await remove(target);
+  const matchesHelperSlot = (name, id) => Boolean(id) && (name === id
+    || (name.startsWith(id + "-") && /^[a-f0-9]{8}$/.test(name.slice(id.length + 1))));
+  const activeHelperSlots = new Set();
+  let jobsUncertain = false;
+  const jobsDir = path.join(components, "jobs");
+  try {
+    if (fs.existsSync(jobsDir)) {
+      for (const name of fs.readdirSync(jobsDir)) {
+        if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
+        let job;
+        try { job = JSON.parse(fs.readFileSync(path.join(jobsDir, name), "utf8")); }
+        catch { jobsUncertain = true; break; }
+        let status = null;
+        try {
+          const statusFile = path.join(jobsDir, `${name.slice(0, -5)}.status.json`);
+          if (fs.existsSync(statusFile)) status = JSON.parse(fs.readFileSync(statusFile, "utf8"));
+        } catch { jobsUncertain = true; break; }
+        if (!["complete", "error"].includes(status?.phase)) {
+          if (/^[a-f0-9]{64}$/.test(String(job?.helperRuntimeIdentity || ""))) activeHelperSlots.add(job.helperRuntimeIdentity);
+          if (job?.helperExecutable) activeHelperSlots.add(path.basename(path.dirname(job.helperExecutable)));
+        }
+      }
+    }
+  } catch { jobsUncertain = true; }
+  const canReclaimHelperTarget = async target => {
+    const name = path.basename(target);
+    let stat;
+    try { stat = await fs.promises.lstat(target, { bigint: true }); }
+    catch { return false; }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+    if (name.startsWith(".discard-") || name.startsWith(".reclaim-")) return true;
+    try {
+      const receiptPath = path.join(target, ".helper-runtime.json");
+      const receiptStat = await fs.promises.lstat(receiptPath);
+      if (receiptStat.isSymbolicLink() || !receiptStat.isFile()) return false;
+      const record = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+      const sameDir = process.platform === "win32"
+        ? path.resolve(String(record?.owned?.directory || "")).toLowerCase() === path.resolve(target).toLowerCase()
+        : path.resolve(String(record?.owned?.directory || "")) === path.resolve(target);
+      return record?.schema === 2 && sameDir
+        && String(stat.dev) === String(record?.owned?.identity?.dev)
+        && String(stat.ino) === String(record?.owned?.identity?.ino);
+    } catch { return false; }
+  };
   for (const target of await children(path.join(components, "helper-runtime"))) {
-    if (keepHelperRuntime && path.basename(target) === keepHelperRuntime) continue;
-    if (!await young(target)) await remove(target);
+    if (jobsUncertain) break;
+    const slotName = path.basename(target);
+    if (matchesHelperSlot(slotName, keepHelperRuntime) || activeHelperSlots.has(slotName)
+        || [...activeHelperSlots].some(id => matchesHelperSlot(slotName, id))) continue;
+    if (!await young(target) && await canReclaimHelperTarget(target)) await remove(target);
   }
   await remove(path.join(cloud, "preserved-backup-data"));
 
