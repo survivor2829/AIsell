@@ -6,7 +6,7 @@ const crypto = require("node:crypto"), fs = require("node:fs"), path = require("
 //   program only and never these copies, so they were pure growth (21.7 GB on that customer machine).
 // - program-backups: the program copy used to undo a full install that failed; done once it started.
 // - preserved-backup-data: files kept back from those copies.
-// - helper-runtime: updater copies of an older program, including leftover .discard-* folders.
+// - helper-runtime: verified older updater copies. Quarantines belong to the retention ledger.
 // - backup-registry.json: the ledger of all of the above.
 // - <sha256>.exe / .part: a full installer already installed.
 // The caller runs this only after this version's page rendered and with no update helper alive. An update
@@ -53,9 +53,57 @@ async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "",
 
   for (const target of await children(backups)) await remove(target);
   for (const target of await children(path.join(components, "program-backups"))) if (!await young(target)) await remove(target);
+  const matchesHelperSlot = (name, id) => Boolean(id) && (name === id
+    || (name.startsWith(id + "-") && /^[a-f0-9]{8}$/.test(name.slice(id.length + 1))));
+  const activeHelperSlots = new Set();
+  let jobsUncertain = false;
+  const jobsDir = path.join(components, "jobs");
+  try {
+    if (fs.existsSync(jobsDir)) {
+      for (const name of fs.readdirSync(jobsDir)) {
+        if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
+        let job;
+        try { job = JSON.parse(fs.readFileSync(path.join(jobsDir, name), "utf8")); }
+        catch { jobsUncertain = true; break; }
+        let status = null;
+        try {
+          const statusFile = path.join(jobsDir, `${name.slice(0, -5)}.status.json`);
+          if (fs.existsSync(statusFile)) status = JSON.parse(fs.readFileSync(statusFile, "utf8"));
+        } catch { jobsUncertain = true; break; }
+        if (!["complete", "error"].includes(status?.phase)) {
+          if (/^[a-f0-9]{64}$/.test(String(job?.helperRuntimeIdentity || ""))) activeHelperSlots.add(job.helperRuntimeIdentity);
+          if (job?.helperExecutable) activeHelperSlots.add(path.basename(path.dirname(job.helperExecutable)));
+        }
+      }
+    }
+  } catch { jobsUncertain = true; }
+  const canReclaimHelperTarget = async target => {
+    const name = path.basename(target);
+    let stat;
+    try { stat = await fs.promises.lstat(target, { bigint: true }); }
+    catch { return false; }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+    // Only the retention ledger can verify a renamed quarantine against its original identity.
+    if (name.startsWith(".discard-") || name.startsWith(".reclaim-")) return false;
+    try {
+      const receiptPath = path.join(target, ".helper-runtime.json");
+      const receiptStat = await fs.promises.lstat(receiptPath);
+      if (receiptStat.isSymbolicLink() || !receiptStat.isFile()) return false;
+      const record = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+      const sameDir = process.platform === "win32"
+        ? path.resolve(String(record?.owned?.directory || "")).toLowerCase() === path.resolve(target).toLowerCase()
+        : path.resolve(String(record?.owned?.directory || "")) === path.resolve(target);
+      return record?.schema === 2 && sameDir
+        && String(stat.dev) === String(record?.owned?.identity?.dev)
+        && String(stat.ino) === String(record?.owned?.identity?.ino);
+    } catch { return false; }
+  };
   for (const target of await children(path.join(components, "helper-runtime"))) {
-    if (keepHelperRuntime && path.basename(target) === keepHelperRuntime) continue;
-    if (!await young(target)) await remove(target);
+    if (jobsUncertain) break;
+    const slotName = path.basename(target);
+    if (matchesHelperSlot(slotName, keepHelperRuntime) || activeHelperSlots.has(slotName)
+        || [...activeHelperSlots].some(id => matchesHelperSlot(slotName, id))) continue;
+    if (!await young(target) && await canReclaimHelperTarget(target)) await remove(target);
   }
   await remove(path.join(cloud, "preserved-backup-data"));
 
@@ -75,14 +123,21 @@ async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "",
         }
       }
     } catch { /* No readable backup registry. */ }
+    let canSweep = false;
     try {
       const pendingState = JSON.parse(fs.readFileSync(path.join(cloud, "state.json"), "utf8")).pending;
-      if (pendingState?.kind === "components" && typeof pendingState?.payload === "string") {
-        keepGenerations.add(crypto.createHash("sha256").update(pendingState.payload).digest("hex"));
+      canSweep = pendingState === null;
+      if (pendingState?.kind === "components") {
+        const payload = pendingState.envelope?.payload ?? pendingState.payload;
+        const hasPayload = typeof payload === "string" && payload.length > 0;
+        if (hasPayload) keepGenerations.add(crypto.createHash("sha256").update(payload).digest("hex"));
+        const staged = typeof pendingState.generationRoot === "string" && path.basename(pendingState.generationRoot);
+        if (HEX64.test(staged)) keepGenerations.add(staged);
+        canSweep = hasPayload || HEX64.test(staged);
       }
-    } catch { /* No readable pending state. */ }
+    } catch { /* Wait for a readable state before deleting generations. */ }
     const execResolved = path.resolve(process.execPath).toLowerCase();
-    for (const target of await children(path.join(components, "generations"))) {
+    if (canSweep) for (const target of await children(path.join(components, "generations"))) {
       const name = path.basename(target);
       if (!HEX64.test(name) && !name.startsWith(".prepare-")) continue;
       if (keepGenerations.has(name)) continue;
@@ -96,14 +151,21 @@ async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "",
     const partsDir = path.join(taskDir, "message-parts");
     try { if (!(await fs.promises.lstat(partsDir)).isDirectory()) continue; } catch { continue; }
     let taskState = null;
-    try { taskState = JSON.parse(fs.readFileSync(path.join(taskDir, "touch_task.json"), "utf8").replace(/^\uFEFF/, "")); } catch { taskState = null; }
+    try {
+      taskState = JSON.parse(fs.readFileSync(path.join(taskDir, "touch_task.json"), "utf8").replace(/^\uFEFF/, ""));
+      if (!taskState?.status) continue;
+    } catch (error) {
+      // Recovery can restore a paused task from a lagging backup. Only the task loader may decide which part is current.
+      if (error.code !== "ENOENT" || fs.existsSync(path.join(taskDir, "touch_task.json.bak"))) continue;
+    }
     if (!taskState || taskState.status === "completed" || taskState.status === "stopped") {
       if (!await young(partsDir)) await remove(partsDir);
     } else {
       const activeReqId = taskState.results?.[taskState.current_index]?.request_id;
-      const activeKey = activeReqId ? crypto.createHash("sha256").update(String(activeReqId)).digest("hex") : "";
+      if (!activeReqId) continue;
+      const activeKey = crypto.createHash("sha256").update(String(activeReqId)).digest("hex");
       for (const child of await children(partsDir)) {
-        if (activeKey && path.basename(child) === activeKey) continue;
+        if (path.basename(child) === activeKey) continue;
         if (!await young(child)) await remove(child);
       }
     }

@@ -255,13 +255,17 @@ async function checkInstallFailures(rootDir, config, manifest, sign, bytes) {
     launch(executable, args, options) {
       assert.equal(options.cwd, path.dirname(executable), "Independent updater must not inherit a working directory inside the installation being restored");
       launches++;
-      const child = new EventEmitter(); child.unref = () => {};
+      const child = new EventEmitter(); child.unref = () => {}; child.pid = process.pid;
       queueMicrotask(() => {
         if (mode === "launch") child.emit("error", Object.assign(Error("private launch detail"), { code: "EBUSY", path: privatePath }));
         else {
           if (mode === "ready") { let ticks = 0; Date.now = () => originalNow() + ticks++ * 31000; }
-          else fs.writeFileSync(path.join(cache, "fixture.ready.json"), JSON.stringify({ pid: process.pid }));
+          else {
+            fs.writeFileSync(path.join(dir, "active-job.json"), JSON.stringify({ id: mode === "replaced" ? "other" : "fixture", pid: child.pid }));
+            fs.writeFileSync(path.join(cache, "fixture.ready.json"), JSON.stringify({ pid: child.pid }));
+          }
           child.emit("spawn");
+          if (mode === "exited") child.emit("exit", 1);
         }
       });
       return child;
@@ -322,6 +326,20 @@ async function checkInstallFailures(rootDir, config, manifest, sign, bytes) {
     assert.equal(creates, beforeCreates);
     pendingHelper.reject(Object.assign(Error("copy failed"), { code: "EACCES" }));
     assert.equal(await first, false);
+    pendingHelper = null;
+    const launch = new AbortController(), beforeTimeout = launches;
+    const late = controller.beginInstall({ signal: launch.signal });
+    while (!pendingHelper) await new Promise(resolve => setImmediate(resolve));
+    launch.abort(); pendingHelper.resolve();
+    assert.equal(await late, false);
+    assert.equal(launches, beforeTimeout, "a helper prepared after the gate expired cannot start");
+    assert.ok(fs.existsSync(path.join(cache, "fixture.cancel.json")));
+    assert.ok(!fs.existsSync(path.join(cache, "fixture.commit.json")));
+    for (mode of ["exited", "replaced"]) {
+      assert.equal(await controller.beginInstall(), false, "a stale helper receipt cannot authorize quitting");
+      assert.ok(fs.existsSync(path.join(cache, "fixture.cancel.json")));
+      assert.ok(!fs.existsSync(path.join(cache, "fixture.commit.json")));
+    }
     mode = "success";
     assert.equal(await controller.beginInstall(), true, "A failed attempt releases the lock so a later ready helper can permit exit");
     assert.equal(controller.status().stage, "waiting");
@@ -340,6 +358,8 @@ async function checkFailureDiagnostics(rootDir, config) {
       await controller.check();
       assert.equal(controller.status().stage, "error", "A failed diagnostic write must not hide a check/download failure");
       assert.equal(events.at(-1)[3].code, "update_failed", "Check failures must also keep raw error messages and paths out of diagnostics");
+      assert.match(controller.status().error, /（故障编号：update_failed）/u);
+      assert.ok(!controller.status().error.includes(privateDetail));
       assert.ok(!JSON.stringify(events).includes(privateDetail));
     } finally { controller.stop(); }
   }

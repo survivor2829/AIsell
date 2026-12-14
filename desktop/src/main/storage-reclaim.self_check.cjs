@@ -20,6 +20,8 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
       path.join(components, "selection.json"),
       path.join(cloud, "state.json"),
       path.join(components, "helper-runtime/new-runtime/helper.exe"),
+      path.join(components, "helper-runtime/.discard-old/helper.exe"),
+      path.join(components, "helper-runtime/.reclaim-old/keep.txt"),
       // This program's own updater copy, days old, reused by the next update.
       path.join(components, "helper-runtime/current-identity/helper.exe"),
       // A full update preparing its program copy right now.
@@ -31,7 +33,6 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
       path.join(root, "xiaoxi-active-touch-test-update-backups/11111111-1111-1111-1111-111111111111/data/big.bin"),
       path.join(root, "xiaoxi-active-touch-test-update-backups/not-even-registered/x.bin"),
       path.join(components, "program-backups/22222222-2222-2222-2222-222222222222/program/app.exe"),
-      path.join(components, "helper-runtime/.discard-old/helper.exe"),
       path.join(components, "helper-runtime/old-runtime/helper.exe"),
       path.join(cloud, "preserved-backup-data/objects/abc"),
       path.join(components, "backup-registry.json"),
@@ -39,8 +40,14 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
       path.join(cloud, `${sha}.exe.verified.json`)
     ];
     for (const file of [...kept, ...gone]) put(file, 4096);
+    const oldRuntimeDir = path.join(components, "helper-runtime", "old-runtime");
+    const oldRuntimeStat = fs.lstatSync(oldRuntimeDir, { bigint: true });
+    fs.writeFileSync(path.join(oldRuntimeDir, ".helper-runtime.json"), JSON.stringify({
+      schema: 2,
+      owned: { directory: oldRuntimeDir, identity: { dev: String(oldRuntimeStat.dev), ino: String(oldRuntimeStat.ino) } }
+    }));
     fs.writeFileSync(path.join(cloud, "state.json"), JSON.stringify({ pending: null }));
-    for (const directory of ["old-runtime", ".discard-old", "current-identity"]) old(path.join(components, "helper-runtime", directory));
+    for (const directory of ["old-runtime", ".discard-old", ".reclaim-old", "current-identity"]) old(path.join(components, "helper-runtime", directory));
     old(path.join(components, "program-backups/22222222-2222-2222-2222-222222222222"));
     for (const file of [`${sha}.exe`, `${sha}.exe.verified.json`]) old(path.join(cloud, file));
 
@@ -94,7 +101,7 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
     assert.equal(yielded.outcome, "update_running", JSON.stringify(yielded));
     assert.ok(fs.existsSync(path.join(root, "busy-profile-update-backups", "second-set")), "nothing deleted while an update starts");
 
-    // Orphan component generations (2026-12-11 浩阳: 31.7 GB across 22 generations) and completed multipart message-parts (52.2 GB).
+    // Reclaim orphan component generations and completed multipart message copies.
     const orphanProfile = path.join(root, "orphan-profile");
     const orphanCloud = path.join(orphanProfile, "data/cloud-maintenance");
     const orphanComps = path.join(orphanCloud, "components");
@@ -116,6 +123,10 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
     const pausedTask = path.join(wtRoot, "paused-task");
     const activeReqId = "req-active-1", doneReqId = "req-done-0";
     const crypto = require("node:crypto");
+    const envelope = { payload: "prepared component update" };
+    const staged = path.join(orphanComps, "generations", crypto.createHash("sha256").update(envelope.payload).digest("hex"));
+    put(path.join(staged, "app.exe"), 2048); old(staged);
+    fs.writeFileSync(path.join(orphanCloud, "state.json"), JSON.stringify({ pending: { kind: "components", envelope } }));
     const activeKey = crypto.createHash("sha256").update(activeReqId).digest("hex");
     const doneKey = crypto.createHash("sha256").update(doneReqId).digest("hex");
     put(path.join(pausedTask, "touch_task.json"), 128);
@@ -124,24 +135,70 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
     }));
     put(path.join(pausedTask, "message-parts", doneKey, "0/contacts.json"), 4096); old(path.join(pausedTask, "message-parts", doneKey));
     put(path.join(pausedTask, "message-parts", activeKey, "0/contacts.json"), 4096); old(path.join(pausedTask, "message-parts", activeKey));
+    const recovering = path.join(wtRoot, "recovering-task");
+    const recoveryPart = path.join(recovering, "message-parts", activeKey, "0/contacts.json");
+    put(recoveryPart);
+    fs.writeFileSync(path.join(recovering, "touch_task.json"), "{broken");
+    fs.copyFileSync(path.join(pausedTask, "touch_task.json"), path.join(recovering, "touch_task.json.bak"));
+    old(path.join(recovering, "message-parts", activeKey));
+    old(path.join(recovering, "message-parts"));
 
     const orphanRes = await reclaimStorage(orphanProfile);
     assert.ok(orphanRes.freed_bytes >= 3 * 4096 + 2048);
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", genActive)), true, "active generation kept");
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", genPrev)), true, "previous generation kept");
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", genFresh)), true, "fresh generation kept");
+    assert.equal(fs.existsSync(path.join(staged, "app.exe")), true, "the pending envelope protects a prepared generation older than an hour");
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", genOld)), false, "orphan old generation removed");
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", ".prepare-stale")), false, "stale .prepare-* removed");
     assert.equal(fs.existsSync(path.join(doneTask, "message-parts")), false, "completed task message-parts removed");
     assert.equal(fs.existsSync(path.join(doneTask, "touch_task.json")), true, "completed touch_task.json preserved");
     assert.equal(fs.existsSync(path.join(pausedTask, "message-parts", doneKey)), false, "paused task finished recipient parts removed");
     assert.equal(fs.existsSync(path.join(pausedTask, "message-parts", activeKey)), true, "paused task active recipient parts preserved");
+    assert.ok(fs.existsSync(recoveryPart), "a corrupt task can still recover the paused recipient from its backup");
+    assert.equal(fs.readFileSync(path.join(recovering, "touch_task.json"), "utf8"), "{broken", "cleanup does not restore or run tasks");
 
+    const pendingPath = path.join(orphanCloud, "state.json");
+    for (const state of ["{broken", JSON.stringify({ pending: { kind: "components" } })]) {
+      fs.writeFileSync(pendingPath, state);
+      await reclaimStorage(orphanProfile);
+      assert.ok(fs.existsSync(path.join(staged, "app.exe")), "uncertain pending state keeps the prepared generation");
+    }
+    fs.writeFileSync(pendingPath, JSON.stringify({ pending: null }));
     // Unreadable selection.json must never delete any generation.
     put(path.join(orphanComps, "generations", genOld, "app.exe"), 2048); old(path.join(orphanComps, "generations", genOld));
     fs.writeFileSync(path.join(orphanComps, "selection.json"), "{broken");
     await reclaimStorage(orphanProfile);
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", genOld)), true, "unreadable selection.json keeps generations");
+
+    // Helper-runtime sibling slots (<id>-<8hex>) and non-terminal job references must survive reclaimStorage (Round-7 P1 #2).
+    const helperKeepId = "a".repeat(64);
+    const helperSibling = `${helperKeepId}-1234abcd`;
+    const helperJobId = "b".repeat(64);
+    const helperJobSlot = `${helperJobId}-deadbeef`;
+    const helperOldSlot = `${"c".repeat(64)}-00001111`;
+    const helperUnverifiedSlot = `${"d".repeat(64)}-22223333`;
+    for (const slot of [helperSibling, helperJobSlot, helperOldSlot]) {
+      const directory = path.join(orphanComps, "helper-runtime", slot);
+      put(path.join(directory, "ai-update-helper.exe"));
+      const stat = fs.lstatSync(directory, { bigint: true });
+      fs.writeFileSync(path.join(directory, ".helper-runtime.json"), JSON.stringify({
+        schema: 2, owned: { directory, identity: { dev: String(stat.dev), ino: String(stat.ino) } }
+      }));
+      old(directory);
+    }
+    put(path.join(orphanComps, "helper-runtime", helperUnverifiedSlot, "keep.txt")); old(path.join(orphanComps, "helper-runtime", helperUnverifiedSlot));
+    put(path.join(orphanComps, "jobs", "44444444-4444-4444-8444-444444444444.json"));
+    fs.writeFileSync(path.join(orphanComps, "jobs", "44444444-4444-4444-8444-444444444444.json"), JSON.stringify({
+      id: "44444444-4444-4444-8444-444444444444",
+      helperRuntimeIdentity: helperJobId,
+      helperExecutable: path.join(orphanComps, "helper-runtime", helperJobSlot, "ai-update-helper.exe")
+    }));
+    await reclaimStorage(orphanProfile, { keepHelperRuntime: helperKeepId });
+    assert.equal(fs.existsSync(path.join(orphanComps, "helper-runtime", helperSibling)), true, "sibling of keepHelperRuntime is preserved");
+    assert.equal(fs.existsSync(path.join(orphanComps, "helper-runtime", helperJobSlot)), true, "active job helper slot is preserved");
+    assert.equal(fs.existsSync(path.join(orphanComps, "helper-runtime", helperOldSlot)), false, "verified unreferenced old sibling slot is reclaimed");
+    assert.equal(fs.existsSync(path.join(orphanComps, "helper-runtime", helperUnverifiedSlot)), true, "unverified directory without valid receipt is preserved");
 
     console.log("storage-reclaim self-check passed");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }

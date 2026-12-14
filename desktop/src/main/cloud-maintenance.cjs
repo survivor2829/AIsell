@@ -28,6 +28,13 @@ function diskFullMessage(error) {
     ? `：这次更新需要约 ${gigabytes(error.requiredBytes, Math.ceil)} GB，现在只剩 ${gigabytes(Math.max(0, error.availableBytes), Math.floor)} GB` : "";
   return `${where}空间不足${amounts}。请清理${where}后重新打开软件，会自动更新到最新版。故障编号：disk_space_insufficient`;
 }
+function checkFailureMessage(code) {
+  const message = code === "cloud_signature_invalid" ? "更新签名校验失败，未安装此更新。请稍后重新检查。"
+    : ["cloud_range_invalid", "cloud_http_416", "cloud_download_invalid"].includes(code) ? "下载内容需要重新获取，下次将从头下载。"
+    : ["EPERM", "EACCES", "EBUSY"].includes(code) ? "更新文件无法访问或正被占用，请稍后重试。"
+    : "更新检查或下载失败，已保留下载进度，请稍后重试。";
+  return `${message}（故障编号：${code}）`;
+}
 function announcementId(manifest) { return `${manifest.schema}:${manifest.sequence}`; }
 const ROUTINE_CHECK_FAILURES = new Set(["cloud_timeout", "cloud_slow", "cloud_stopped", "cloud_release_superseded", "cloud_release_rollback", "cloud_release_conflict"]);
 const NETWORK_ERROR_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "ENOTFOUND", "ETIMEDOUT", "EAI_AGAIN", "EHOSTUNREACH",
@@ -108,7 +115,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
   if (!Array.isArray(queue)) queue = [];
   queue = retainReports(queue.filter((item) => item?.report?.appId === config?.appId));
   if (!state.consent) queue = [];
-  let checking = false, uploading = false, stopped = false, unsubscribe, updateLaunching = false;
+  let checking = null, uploading = false, stopped = false, unsubscribe, updateLaunching = false;
   let retryAt = 0, attempts = 0, checkTimer, uploadTimer, announcementTimer, latestRequest, latestComponentRequest;
   let view = { stage: network ? "idle" : "disabled", progress: 0, downloadedBytes: 0, totalBytes: 0, nextVersion: "", nextUrgency: "", error: "", uploadError: "", announcementError: "", announcementsChecking: false };
   const listeners = new Set();
@@ -307,7 +314,10 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
   }
   async function check() {
     if (!network || checking || stopped || view.updateRequested) return status();
-    checking = true; notify({ stage: "checking", error: "" });
+    // A routine update opens the launch gate during prepare. Cleanup must wait for the actual file work.
+    let finishCheck;
+    checking = new Promise(resolve => { finishCheck = resolve; });
+    notify({ stage: "checking", error: "" });
     let temporary, fullUpgradeRequired = false;
     try {
       // Drain before replacing an identity within a retention category. This
@@ -337,7 +347,8 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
                   const now = Date.now();
                   if (progress.phase === lastPhase && now - lastProgressAt < 100 && progress.phase !== "ready") return;
                   lastPhase = progress.phase; lastProgressAt = now;
-                  notify({ stage: progress.phase === "download" ? "downloading" : progress.phase === "ready" ? "ready" : "verifying",
+                  // Only the committed pending record below is installable.
+                  notify({ stage: progress.phase === "download" ? "downloading" : "verifying",
                   downloadedBytes: progress.downloadedBytes, totalBytes: progress.totalBytes,
                   downloadResumedBytes: progress.resumedBytes || 0, downloadSlowReconnects: progress.slowReconnects || 0,
                   progress: progress.totalBytes ? Math.floor(progress.downloadedBytes / progress.totalBytes * 100) : 0 });
@@ -403,25 +414,27 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
       retainFullDownload(manifest, true);
       notify({ stage: "ready", progress: 100 });
     } catch (error) {
-      const baseDamaged = ["component_base_file_missing", "component_base_file_damaged"].includes(error?.code);
+      const { code } = updateFailure(error, "prepare");
+      const baseDamaged = ["component_base_file_missing", "component_base_file_damaged"].includes(code);
       // Only routine trouble (offline, a slow or unreachable server, a newer release, stopping) stays out
       // of the field reports; a full disk, a bad signature, failed verification or a locked file is a
       // real reason a computer cannot update and becomes a field report (review 2026-11-18).
       const routine = ROUTINE_CHECK_FAILURES.has(error?.code) || NETWORK_ERROR_CODES.has(error?.code);
-      try { logger?.event?.(routine ? "maintenance" : "update", "update.failed", { stage: view.stage, ...(baseDamaged ? { base_entry_kind: String(error.path || "").split("/").pop().slice(0, 120) } : {}) }, {
-        level: "error", code: updateFailure(error, "prepare").code, phase: "check"
+      // Only file operation categories, never paths or raw system messages.
+      const action = /^(?:open|read|write|rename|stat|lstat|readdir|scandir|mkdir|rmdir|link|unlink|copyfile|truncate|ftruncate|access)$/u.test(error?.syscall) ? error.syscall : "";
+      try { logger?.event?.(routine ? "maintenance" : "update", "update.failed", { stage: view.stage, ...(action ? { action } : {}), ...(baseDamaged ? { base_entry_kind: String(error.path || "").split("/").pop().slice(0, 120) } : {}) }, {
+        level: "error", code, phase: "check"
       }); } catch {}
       // Both are fixed by the customer, not by retrying: the launch gate lets them in and shows these steps.
       const message = baseDamaged
-        ? `软件程序文件不完整（${error.code === "component_base_file_missing" ? "缺少" : "损坏"}：${String(error.path || "").split("/").pop()}），无法自动更新，常见原因是被杀毒软件（如 360）删除或隔离。请先在杀毒软件里把本软件的安装目录加入信任区，再到官网 ${OFFICIAL_SITE} 下载安装包，直接覆盖安装（客户资料和设置会保留），装好后会自动更新到最新版。故障编号：${error.code}`
-        : DISK_FULL_CODES.includes(error?.code) ? diskFullMessage(error)
-        : error?.code === "full_upgrade_required" ? "新版正在准备，请稍后重试。故障编号：full_upgrade_required"
-        : error?.code === "cloud_signature_invalid" ? "更新签名校验失败，未安装此更新。请稍后重新检查。" : "更新检查或下载失败，已保留下载进度，请稍后重试。";
+        ? `软件程序文件不完整（${code === "component_base_file_missing" ? "缺少" : "损坏"}：${String(error.path || "").split("/").pop()}），无法自动更新，常见原因是被杀毒软件（如 360）删除或隔离。请先在杀毒软件里把本软件的安装目录加入信任区，再到官网 ${OFFICIAL_SITE} 下载安装包，直接覆盖安装（客户资料和设置会保留），装好后会自动更新到最新版。故障编号：${code}`
+        : DISK_FULL_CODES.includes(code) ? diskFullMessage(error)
+        : code === "full_upgrade_required" ? "新版正在准备，请稍后重试。故障编号：full_upgrade_required"
+        : checkFailureMessage(code);
       // The code travels with the state so the launch gate can report why it let the customer in.
-      notify({ stage: "error", error: message, errorCode: updateFailure(error, "prepare").code });
+      notify({ stage: "error", error: message, errorCode: code });
     } finally {
-      // Keep the hash-addressed partial file for a verified Range resume.
-      checking = false;
+      checking = null; finishCheck();
     }
     return status();
   }
@@ -447,46 +460,52 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
       ...(finalTarget && require("../shared/component-contract.cjs").supportsComponentBridge(m, finalTarget)
         ? { finalTargetVersion: finalTarget.version } : {}) };
   }
-  async function beginInstall() {
-    if (updateLaunching || !userData) return false;
+  async function beginInstall({ signal } = {}) {
+    if (updateLaunching || !userData || signal?.aborted) return false;
     updateLaunching = true;
     let phase = "prepare";
     let launchedJobFile;
     try {
       const prepared = await prepareInstall();
-      if (!prepared) return false;
+      if (!prepared || signal?.aborted) return false;
       notify({ stage: "preparing", error: "" });
       phase = "helper";
       const { file, job } = await require("./update-helper.cjs").createUpdateJob({ userData, prepared, currentVersion: version, channel: config.channel });
       launchedJobFile = file;
+      signal?.throwIfAborted();
       phase = "launch";
+      // This Electron helper owns the user-visible update progress window.
+      const child = launch(job.helperExecutable, ["--xiaoxi-update-job", file], { detached: true, stdio: "ignore", windowsHide: false, cwd: path.dirname(job.helperExecutable) });
+      let exited = false;
+      child.once("exit", () => { exited = true; });
       await new Promise((resolve, reject) => {
-        // This Electron helper owns the user-visible update progress window.
-        const child = launch(job.helperExecutable, ["--xiaoxi-update-job", file], { detached: true, stdio: "ignore", windowsHide: false, cwd: path.dirname(job.helperExecutable) });
         child.once("error", reject);
         child.once("spawn", () => { child.unref(); resolve(); });
       });
       phase = "ready";
       // 150 s, longer than the helper's own 120 s wait for the maintenance lock: a slow computer
       // started the freshly copied helper (antivirus scan) in more than 30 s and every update ended
-      // in update_helper_not_ready (customer 8a275cd0, 2026-11-18).
+      // in update_helper_not_ready.
       const ready = path.join(path.dirname(file), job.id + ".ready.json"), startedAt = Date.now(), deadline = startedAt + 150000;
       let slowNotice = false;
-      while (!fs.existsSync(ready) && Date.now() < deadline) {
+      while (!exited && !fs.existsSync(ready) && Date.now() < deadline) {
+        signal?.throwIfAborted();
         if (!slowNotice && Date.now() - startedAt > 15000) {
           slowNotice = true;
           notify({ stage: "preparing", error: "", detail: "正在准备更新助手，较慢的电脑需要一两分钟，请稍候。" });
         }
         await new Promise(resolve => setTimeout(resolve, 100));
       }
-      if (!fs.existsSync(ready)) fail("update_helper_not_ready");
+      if (exited || !fs.existsSync(ready)) fail("update_helper_not_ready");
+      signal?.throwIfAborted();
       notify({ stage: "waiting", error: "" });
-      require("./update-helper.cjs").authorizeUpdateJob(file, job);
+      require("./update-helper.cjs").authorizeUpdateJob(file, job, child);
       return true;
     } catch (error) {
       if (launchedJobFile) {
         try { require("./update-helper.cjs").revokeUpdateJob(launchedJobFile); } catch { /* Without a commit, a late helper cannot install. */ }
       }
+      if (signal?.aborted) return false;
       const failure = updateFailure(error, phase);
       // Where the helper itself got to (its own status file): phase names and milliseconds only.
       let helper = {};
@@ -512,7 +531,8 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
   }
   function installOnExit() { return false; }
   function setUpdateRequest(requested, waitingReason = "") {
-    let stage = requested ? "waiting" : view.stage === "waiting" ? "ready" : view.stage;
+    const interrupted = view.stage === "waiting" || (view.updateRequested && view.stage === "preparing");
+    let stage = requested ? "waiting" : interrupted ? "ready" : view.stage;
     if (!requested && stage === "ready" && state.pending) {
       const pending = JSON.parse((state.pending.envelope || state.pending).payload);
       if (pending.sequence < (state.pending.kind === "components" ? state.componentSequence : state.sequence)) stage = "idle";
@@ -549,6 +569,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
   }
   function stop() { stopped = true; clearInterval(checkTimer); clearInterval(uploadTimer); clearInterval(announcementTimer); unsubscribe?.(); network?.close(); retryArtifacts(dir, fullRetentionOptions()); }
   return { status, check, refreshAnnouncements, markAnnouncementRead, markAnnouncementsRead, releaseHistory: history, flush, enqueue, setConsent, acknowledgeConsentNotice, identity, consentEnabled: () => Boolean(network) && state.consent && !stopped, installId: state.installId, start, stop, prepareInstall, installOnExit, beginInstall, setUpdateRequest, setInstallBlocked, setLaunchGate, acknowledgeUpdate, refreshLocalState: () => notify(),
+    whenCheckFinished: () => checking,
     onUpdate(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
 }
 module.exports = { createCloudMaintenance, fileHash, diskFullMessage };

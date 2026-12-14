@@ -38,7 +38,8 @@ function gitChangedPaths(output) {
   const paths = [];
   for (const record of String(output || "").split(/\0|\r?\n/u)) {
     if (!record) continue;
-    const value = /^[ MADRCU?!]{2} /u.test(record) ? record.slice(3) : record.trim();
+    // The build and dev launchers trim Git output. The first unstaged " M path" then reads "M path".
+    const value = record.replace(/^[ MADRCUT?!]{1,2} /u, "");
     for (const candidate of value.split(" -> ")) {
       const normalized = candidate.trim().replace(/^"|"$/gu, "").replaceAll("\\", "/");
       if (normalized) paths.push(normalized);

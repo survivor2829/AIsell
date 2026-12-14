@@ -36,6 +36,7 @@ const shutdownTimeoutMs = 30_000;
 const playwrightNodePath = process.env.XIAOXI_PRODUCT_DETAIL_PLAYWRIGHT_NODE || process.execPath;
 
 const browserDriver = String.raw`
+import base64
 import json
 import os
 import sys
@@ -326,8 +327,27 @@ def run():
             if workspace.locator(".xx-ann-bell, .xx-ann-panel").count():
                 raise AssertionError("the retired product-detail announcement is back")
             if phase == "produce":
-                workspace.locator("#upload_product input[type=file]").set_input_files(
-                    config["fixture_path"]
+                embedded_frame.evaluate(
+                    """encoded => {
+                      const data = new DataTransfer();
+                      const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+                      data.items.add(new File([bytes], 'main.png', { type: 'image/png' }));
+                      const paste = () => document.body.dispatchEvent(new ClipboardEvent('paste', {
+                        clipboardData: data, bubbles: true, cancelable: true
+                      }));
+                      for (const id of ['edit_modal', 'detail_history_overlay']) {
+                        const existing = document.getElementById(id);
+                        const modal = existing || document.body.appendChild(document.createElement('div'));
+                        modal.id = id;
+                        const previous = modal.style.display;
+                        modal.style.display = 'flex';
+                        if (!paste()) throw Error('Image paste reached the workspace under ' + id);
+                        if (existing) modal.style.display = previous;
+                        else modal.remove();
+                      }
+                      if (paste()) throw Error('Image paste was ignored after closing overlays');
+                    }""",
+                    base64.b64encode(Path(config["fixture_path"]).read_bytes()).decode("ascii")
                 )
                 workspace.locator("#upload_product .upload-preview img").wait_for(
                     state="visible", timeout=60_000

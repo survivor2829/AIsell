@@ -1301,6 +1301,10 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
           setHold: value => { updateHolds.launch = value; applyUpdateHold(); },
           publish: state => cloudMaintenance.setLaunchGate(state),
           onOpen: (reason, gate) => {
+            // A diagnostic write failure must never strand the services waiting for startup.
+            openLaunchGate();
+            productVideoRegistration?.service?.resumeAfterUpdate();
+            digitalHumanRegistration?.service?.resumeAfterUpdate();
             // total = failed attempts before opening; with elapsed_ms it shows how long the customer waited.
             // Traced so it reaches the report: an untraced info event stays on this computer.
             logger.event("maintenance", "launch_gate_open", { reason, elapsed_ms: gate?.elapsedMs, total: gate?.attempts }, { trace: true });
@@ -1312,14 +1316,11 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
                 slow_reconnects: Number(now.downloadSlowReconnects) || 0, elapsed_ms: gate?.elapsedMs, total: gate?.attempts },
                 { level: "error", code: "update_download_retry_limit" });
             }
-            productVideoRegistration?.service?.resumeAfterUpdate();
-            digitalHumanRegistration?.service?.resumeAfterUpdate();
-            openLaunchGate();
           }
         }).start();
       }
       cloudMaintenance.start();
-      autoUpdate.start();
+      void launchGateOpened.then(() => { if (!quitCleanupStarted) autoUpdate.start(); });
       failureCapsules = createFailureCapsules({
         rootDir: runtime.rootDir, logger, engineLogsDir: path.join(app.getPath("userData"), "content-engine", "logs"),
         serviceLogsDirs: { product_detail: path.join(app.getPath("userData"), "product-detail", "logs") },
@@ -1416,6 +1417,10 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         });
       } catch { /* Reporting never blocks the started app. */ }
       if (app.isPackaged) {
+        // Health was recorded above. Routine updates may still be writing files after the gate opens.
+        await launchGateOpened;
+        await cloudMaintenance?.whenCheckFinished();
+        if (quitCleanupStarted || cloudMaintenance?.status().updateRequested) return;
         // 小玺 shows the cleanup while old backups go; the result reaches the field reports (user 2026-11-29).
         const storage = require("./storage-cleanup-feedback.cjs").storageCleanupFeedback({
           sprite: () => workflowController,

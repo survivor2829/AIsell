@@ -20,6 +20,19 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert.equal(installs, 0); assert.equal(held, false);
   await coordinator.request(); await sleep(15);
   assert.equal(installs, 1); assert.equal(quits, 1);
+  let finishPrepare, paused = false;
+  const late = createUpdateCoordinator({
+    controller: { status: () => ({}), prepareInstall: async () => true, setUpdateRequest() {} },
+    prepare: () => new Promise((_, reject) => {
+      finishPrepare = () => { paused = true; reject(Error("update_state_timeout")); };
+    }),
+    release: async () => { paused = false; }, setHold() {}, quit: () => assert.fail("cancelled request")
+  });
+  await late.request();
+  await late.cancel();
+  finishPrepare();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(paused, false, "a late failing prepare cannot leave the product workspace paused");
   const { trackLaunch } = require("./update-helper.cjs");
   const started = Date.parse("2026-10-11T12:00:00Z");
   const processes = trackLaunch([
@@ -34,6 +47,10 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const job = { id: "handoff", targetVersion: "1.1.79", parentPid: process.pid };
     await fs.writeFile(jobFile.replace(/\.json$/, ".ready.json"), JSON.stringify({ pid: process.pid }));
     await assert.rejects(helper.waitForAuthorization(jobFile, job, 0), /not_committed/, "A late ready helper cannot install when the parent timed out");
+    const statusFile = jobFile.replace(/\.json$/, ".status.json");
+    await fs.writeFile(statusFile, JSON.stringify({ phase: "error" }));
+    assert.throws(() => helper.authorizeUpdateJob(jobFile, job), /not_committed/, "A stale ready receipt cannot close the running app");
+    await fs.unlink(statusFile);
     helper.authorizeUpdateJob(jobFile, job);
     await helper.waitForAuthorization(jobFile, job, 0);
     helper.revokeUpdateJob(jobFile);

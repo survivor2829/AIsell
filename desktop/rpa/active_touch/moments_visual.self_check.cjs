@@ -1171,7 +1171,7 @@ assert.match(menuMorphology, /\$first\.width -lt 4 -or \$first\.height -lt 3 -or
 assert.match(menuMorphology, /\$second\.width -lt 4 -or \$second\.height -lt 3 -or \$second\.count -lt 10/u);
 assert.match(menuMorphology, /\$matched = @\(\$first, \$second\)/u);
 assert.match(menuMorphology, /Abs\(\$first\.centerY - \$second\.centerY\) -gt 2\.0/u);
-assert.match(menuMorphology, /\$gapOne -lt 2 -or \$gapOne -gt 8/u);
+assert.match(menuMorphology, /\$gapOne -lt 2 -or \$gapOne -gt \$maxGap/u);
 assert.match(menuMorphology, /Abs\(\$first\.width - \$second\.width\) -gt 2/u);
 assert.match(menuMorphology, /Abs\(\$first\.height - \$second\.height\) -gt 2/u);
 assert.match(menuMorphology, /Abs\(\$first\.count - \$second\.count\) -gt 12/u);

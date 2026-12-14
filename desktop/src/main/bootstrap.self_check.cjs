@@ -258,6 +258,201 @@ async function main() {
   fs.appendFileSync(path.join(target.root, "component-base.json"), " ");
   assert.equal(pathsApi.bootVerificationReceipt(healthy.paths, target.root).hit, false, "manifest mutation invalidates receipt");
   fs.writeFileSync(path.join(target.root, "component-base.json"), originals);
+
+  // Corrupted or partial helper caches heal in sibling slots without deleting existing directories.
+  const helperRuntimeApi = require("./update-helper.cjs");
+  const heal = setup("helper-runtime-self-heal");
+  const healExe = path.join(heal.installed, "ai-app.exe");
+  write(healExe, "exe");
+  write(path.join(heal.installed, "resources/app/package.json"), "{}");
+  json(path.join(heal.installed, "component-base.json"), {
+    ...heal.baseline,
+    components: { updater: { treeSha256: contract.digest("updater") } }
+  });
+  const identity = helperRuntimeApi.helperRuntimeIdentity(heal.installed, path.join(heal.installed, "resources/app"));
+  const healOpts = {
+    paths: heal.paths,
+    installedRoot: heal.installed,
+    applicationRoot: path.join(heal.installed, "resources/app"),
+    executable: healExe
+  };
+  const helperDir = path.join(heal.paths.directory, "helper-runtime", identity);
+  // 1) Partial/unowned directory at primary slot heals by creating an immutable sibling slot without deleting stale.tmp.
+  write(path.join(helperDir, "stale.tmp"), "partial");
+  const healed1 = await helperRuntimeApi.prepareHelperRuntime(healOpts);
+  assert.equal(healed1.created, true, "partial primary slot heals via immutable sibling slot");
+  assert.notEqual(path.dirname(healed1.helperExecutable), helperDir, "sibling slot has its own immutable path");
+  assert.equal(fs.existsSync(healed1.helperExecutable), true);
+  assert.equal(fs.existsSync(path.join(helperDir, "stale.tmp")), true, "existing primary slot is never deleted in place");
+  const reused1 = await helperRuntimeApi.prepareHelperRuntime(healOpts);
+  assert.equal(reused1.created, false, "clean sibling slot is reused");
+  assert.equal(reused1.helperExecutable, healed1.helperExecutable);
+  // 2) Healthy sibling slot + missing sourceExe -> preserves original ENOENT and keeps healthy cache intact.
+  await assert.rejects(
+    helperRuntimeApi.prepareHelperRuntime({ ...healOpts, executable: path.join(heal.installed, "missing-app.exe") }),
+    error => error && error.code === "ENOENT"
+  );
+  assert.equal(fs.existsSync(healed1.helperExecutable), true, "healthy sibling cache is preserved when sourceExe is unreadable");
+  // 3) Corrupted sibling slot (inventory mismatch) -> heals via a fresh immutable sibling slot without deleting old.
+  const sibling1Dir = path.dirname(healed1.helperExecutable);
+  write(path.join(sibling1Dir, "extra-junk.txt"), "corrupt");
+  const healed2 = await helperRuntimeApi.prepareHelperRuntime(healOpts);
+  assert.equal(healed2.created, true, "mismatched sibling inventory heals via new sibling slot");
+  assert.notEqual(path.dirname(healed2.helperExecutable), sibling1Dir);
+  assert.equal(fs.existsSync(path.join(sibling1Dir, "extra-junk.txt")), true, "old sibling slot is left intact for retention");
+  // 4) Lingering .helper-preparing.json with matching valid receipt (even with different path casing) stays reusable.
+  const sibling2Dir = path.dirname(healed2.helperExecutable);
+  json(path.join(sibling2Dir, ".helper-preparing.json"), {
+    identity,
+    owned: { parent: healed2.owned.parent.toUpperCase(), directory: healed2.owned.directory.toUpperCase(), identity: healed2.owned.identity }
+  });
+  assert.equal((await helperRuntimeApi.prepareHelperRuntime(healOpts)).created, false, "case-differing matching preparing+receipt stays reusable");
+  // 5) Internal symlink/junction inside primary slot is never traversed or deleted.
+  const externalTarget = path.join(heal.root, "external-target");
+  fs.mkdirSync(externalTarget, { recursive: true });
+  write(path.join(externalTarget, "keep.txt"), "keep");
+  fs.symlinkSync(externalTarget, path.join(helperDir, "escape-link"), "junction");
+  assert.equal((await helperRuntimeApi.prepareHelperRuntime(healOpts)).created, false, "healthy sibling still reused safely");
+  assert.equal(fs.existsSync(path.join(externalTarget, "keep.txt")), true, "external target is untouched");
+  fs.unlinkSync(path.join(helperDir, "escape-link"));
+  // Same size and receipt, damaged executable. Do not launch it or alter the old slot.
+  write(healed2.helperExecutable, "bad");
+  const repaired = await helperRuntimeApi.prepareHelperRuntime(healOpts);
+  assert.equal(fs.readFileSync(repaired.helperExecutable, "utf8"), "exe", "reuse requires the original helper bytes");
+  assert.equal(fs.readFileSync(healed2.helperExecutable, "utf8"), "bad");
+  // 6) Ancestor cloud-maintenance junction is rejected before mkdir.
+  const ancestorRoot = path.join(heal.root, "ancestor-link-test");
+  const realCloudMaint = path.join(heal.root, "real-cloud-maint");
+  fs.mkdirSync(path.join(realCloudMaint, "components"), { recursive: true });
+  fs.mkdirSync(path.join(ancestorRoot, "data"), { recursive: true });
+  fs.symlinkSync(realCloudMaint, path.join(ancestorRoot, "data", "cloud-maintenance"), "junction");
+  await assert.rejects(
+    helperRuntimeApi.prepareHelperRuntime({ ...healOpts, paths: pathsApi.updatePaths(ancestorRoot) }),
+    /Artifact path contains a link|update_helper_runtime_invalid/
+  );
+  // 7) Separate resources/app missing its own component-base.json must NOT fall back to installedRoot.
+  const separateGen = path.join(heal.root, "separate-gen");
+  write(path.join(separateGen, "resources/app/package.json"), "{}");
+  await assert.rejects(
+    helperRuntimeApi.prepareHelperRuntime({ ...healOpts, applicationRoot: path.join(separateGen, "resources/app") }),
+    /update_helper_identity_invalid/
+  );
+  // 8) Standalone helper payload omitting non-updater application files in component-base.json succeeds.
+  const standaloneGen = path.join(heal.root, "standalone-gen");
+  write(path.join(standaloneGen, "resources/app/version.txt"), "standalone");
+  json(path.join(standaloneGen, "component-base.json"), {
+    schema: 2,
+    base: heal.base,
+    files: [
+      ...heal.baseline.files,
+      { path: "resources/app/src/main/main.cjs", component: "application", size: 999 }
+    ],
+    components: { updater: { treeSha256: contract.digest("updater-standalone") } }
+  });
+  const standaloneRes = await helperRuntimeApi.prepareHelperRuntime({
+    ...healOpts,
+    applicationRoot: path.join(standaloneGen, "resources/app")
+  });
+  assert.equal(standaloneRes.created, true, "standalone helper omitting non-updater application files succeeds");
+  // 9) Non-regular-file (dir) .helper-runtime.json receipt at primary slot fails closed.
+  const primaryReceiptPath = path.join(helperDir, ".helper-runtime.json");
+  fs.mkdirSync(primaryReceiptPath);
+  await assert.rejects(helperRuntimeApi.prepareHelperRuntime(healOpts), /update_helper_runtime_invalid/);
+  fs.rmSync(primaryReceiptPath, { recursive: true, force: true });
+  // 10) Non-directory at primary slot fails closed.
+  fs.rmSync(helperDir, { recursive: true, force: true });
+  write(helperDir, "not-a-directory");
+  await assert.rejects(helperRuntimeApi.prepareHelperRuntime(healOpts), /update_helper_runtime_invalid/);
+  // 11) Deferred retirement (dev, ino) guard in artifact-retention.cjs refuses to delete an unrelated directory at the same path.
+  const { retainArtifacts, retryArtifacts } = require("../shared/artifact-retention.cjs");
+  const retentionRoot = path.join(heal.root, "retention-identity");
+  const unrelatedDir = path.join(retentionRoot, "helper-runtime", ".discard-replaced");
+  write(path.join(unrelatedDir, "keep-me.txt"), "unrelated");
+  retainArtifacts(retentionRoot, "failed-helper-preparations", [], 1, [unrelatedDir], {
+    deferCleanup: true,
+    ownedIdentities: { [unrelatedDir]: { dev: "0", ino: "0" } }
+  });
+  assert.equal(retryArtifacts(retentionRoot, { deferCleanup: false }), true);
+  assert.equal(fs.existsSync(path.join(unrelatedDir, "keep-me.txt")), true, "mismatched dev/ino prevents deleting unrelated directory");
+  // 12) Legacy helper-runtime ledger entry without ownedIdentities refuses to delete a replaced directory (Round-7 P1 #3).
+  const { artifactOwnershipRegistered } = require("../shared/artifact-retention.cjs");
+  const legacyTarget = path.join(retentionRoot, "helper-runtime", "legacy-slot");
+  write(path.join(legacyTarget, "keep-legacy.txt"), "replaced");
+  retainArtifacts(retentionRoot, "helper-runtime", [legacyTarget], 1, [legacyTarget], { deferCleanup: true });
+  const keepTarget = path.join(retentionRoot, "helper-runtime", "keep-slot");
+  write(path.join(keepTarget, "ok.txt"), "ok");
+  retainArtifacts(retentionRoot, "helper-runtime", [keepTarget], 1, [keepTarget], { deferCleanup: false });
+  assert.equal(fs.existsSync(path.join(legacyTarget, "keep-legacy.txt")), true, "legacy ledger without verified receipt is not deleted");
+  if (process.platform === "win32") {
+    assert.equal(artifactOwnershipRegistered(retentionRoot, keepTarget.toUpperCase()), true, "artifactOwnershipRegistered is case-insensitive on win32");
+  }
+  // 13) Same-size corrupted base file is rejected with update_helper_source_incomplete (Round-7 P1 #3).
+  const corruptBaseOpts = setup("corrupt-base-sha");
+  const corruptBaseExe = path.join(corruptBaseOpts.installed, "ai-app.exe");
+  write(corruptBaseExe, "exe");
+  json(path.join(corruptBaseOpts.installed, "component-base.json"), {
+    ...corruptBaseOpts.baseline,
+    components: { updater: { treeSha256: contract.digest("updater") } }
+  });
+  write(path.join(corruptBaseOpts.installed, "fixed-runtime.bin"), "XXXX"); // same size (4), wrong sha256
+  await assert.rejects(
+    helperRuntimeApi.prepareHelperRuntime({
+      paths: corruptBaseOpts.paths,
+      installedRoot: corruptBaseOpts.installed,
+      applicationRoot: path.join(corruptBaseOpts.installed, "resources/app"),
+      executable: corruptBaseExe
+    }),
+    /update_helper_source_incomplete/
+  );
+  // 14) Missing package.json main entrypoint is rejected with update_helper_source_incomplete (Round-7 P1 #3).
+  write(path.join(corruptBaseOpts.installed, "fixed-runtime.bin"), "base");
+  json(path.join(corruptBaseOpts.installed, "resources/app/package.json"), { main: "src/main/missing-entry.cjs" });
+  await assert.rejects(
+    helperRuntimeApi.prepareHelperRuntime({
+      paths: corruptBaseOpts.paths,
+      installedRoot: corruptBaseOpts.installed,
+      applicationRoot: path.join(corruptBaseOpts.installed, "resources/app"),
+      executable: corruptBaseExe
+    }),
+    /update_helper_source_incomplete/
+  );
+
+  const desktop = setup("helper-desktop-bootstrap");
+  const desktopOpts = { paths: desktop.paths, installedRoot: desktop.installed,
+    applicationRoot: path.join(desktop.installed, "resources/app"), executable: path.join(desktop.installed, "app.exe") };
+  write(desktopOpts.executable, "exe");
+  const dependency = "resources/app/src/main/atomic-file.cjs";
+  const files = [desktop.baseFile];
+  for (const [file, component, bytes] of [
+    ["resources/app/package.json", "application", JSON.stringify({ main: "src/main/bootstrap.cjs" })],
+    ["resources/app/src/main/bootstrap.cjs", "base", "boot"], [dependency, "base", "good"],
+    [locations.updater, "updater", "update"]
+  ]) {
+    write(path.join(desktop.installed, file), bytes);
+    files.push({ path: file, component, size: bytes.length, sha256: contract.digest(bytes) });
+  }
+  json(path.join(desktop.installed, "component-base.json"), { ...desktop.baseline, files, components: { updater: { treeSha256: contract.digest("update") } } });
+  const firstCopy = await helperRuntimeApi.prepareHelperRuntime(desktopOpts);
+  write(path.join(firstCopy.owned.directory, dependency), "oops");
+  assert.equal(fs.readFileSync(path.join(desktop.installed, dependency), "utf8"), "good", "bootstrap dependencies are isolated copies");
+  const newCopy = await helperRuntimeApi.prepareHelperRuntime(desktopOpts);
+  assert.equal(newCopy.created, true, "equal-length startup damage forces a fresh helper");
+  assert.equal(fs.readFileSync(path.join(newCopy.owned.directory, dependency), "utf8"), "good");
+  const unfinished = [];
+  for (const suffix of ["abc00001", "abc00002", "abc00003"]) {
+    const owned = await require("./update-storage.cjs").createOwnedDirectory(newCopy.owned.parent, newCopy.identity + "-" + suffix);
+    if (suffix === "abc00003") owned.identity.ino = "0";
+    json(path.join(owned.directory, ".helper-preparing.json"), { identity: newCopy.identity, owned });
+    fs.utimesSync(owned.directory, new Date(0), new Date(0));
+    unfinished.push(owned.directory);
+  }
+  const jobId = crypto.randomUUID();
+  json(path.join(desktop.paths.jobs, jobId + ".json"), { id: jobId, helperRuntimeIdentity: newCopy.identity,
+    helperExecutable: path.join(unfinished[1], "ai-update-helper.exe") });
+  assert.equal((await helperRuntimeApi.prepareHelperRuntime(desktopOpts)).created, false);
+  assert.ok(fs.existsSync(unfinished[0]), "cleanup is deferred outside the update lock");
+  assert.equal(retryArtifacts(desktop.paths.directory, { deferCleanup: false }), true);
+  assert.deepEqual(unfinished.map(dir => fs.existsSync(dir)), [false, true, true], "only unreferenced, verified interrupted copies retire");
   console.log("bootstrap self-check passed: signed prepare receipt, JSON-only startup, helper isolation, installer precedence and clean-process failure fallback");
 }
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {

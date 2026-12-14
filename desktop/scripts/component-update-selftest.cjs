@@ -546,6 +546,36 @@ test("a base file removed or altered in the installed program is reported by nam
   void base;
 });
 
+test("EPERM after structure verification releases the gate without installing or racing cleanup", async t => {
+  const { root, source, base } = await fixture(t);
+  const atomic = require("../src/main/atomic-file.cjs"), replace = atomic.replaceWithRetry;
+  let failures = 0;
+  t.mock.method(atomic, "replaceWithRetry", (from, ...args) => {
+    if (!path.basename(from).startsWith(".prepare-")) return replace(from, ...args);
+    failures++;
+    throw Object.assign(Error("private test detail"), { code: "EPERM", syscall: "rename", path: from });
+  });
+  for (const urgency of ["normal", "critical"]) {
+    failures = 0;
+    const events = [], holds = [];
+    const latest = sign({ ...base.manifest, version: "1.1.1", sequence: 100, urgency });
+    const controller = createCloudMaintenance({ rootDir: path.join(root, urgency), userData: path.join(root, urgency),
+      componentBaseRoot: source, config, version: "1.1.0", canInstall: () => true, logger: { event(...args) { events.push(args); } },
+      transport: { async request(route) { return route.startsWith("/v2/") ? latest : { empty: true }; }, close() {} } });
+    t.after(() => controller.stop());
+    const gate = require("../src/main/update-launch-gate.cjs").createLaunchGate({ controller, setHold: held => holds.push(held), sleep: async () => {} });
+    const result = await gate.start();
+    assert.equal(result.reason, urgency === "normal" ? "background_update" : "update_failing");
+    assert.deepEqual(holds, [true, false]);
+    if (urgency === "normal") assert.equal(failures, 0, "routine updates enter before file work finishes");
+    await controller.whenCheckFinished();
+    assert.equal(failures, urgency === "normal" ? 1 : 3);
+    assert.equal(await controller.prepareInstall(), null);
+    assert.match(controller.status().error, /（故障编号：EPERM）/u);
+    assert.deepEqual(events.at(-1), ["update", "update.failed", { stage: "verifying", action: "rename" }, { level: "error", code: "EPERM", phase: "check" }]);
+  }
+});
+
 test("new component metadata invalidates ready and in-flight older updates", async t => {
   const { root, source, base } = await fixture(t);
   let latest = sign({ ...base.manifest, version: "1.1.1", sequence: 100 });
@@ -612,6 +642,11 @@ test("HTTPS partial download resumes with strict Range and falls back to a full 
       setTimeout(() => res.destroy(), 30); return;
     }
     if (mode === "fallback") { res.writeHead(200, { "Content-Length": data.length }); res.end(data); return; }
+    if (mode === "advanced") {
+      require("node:fs").appendFileSync(destination, data.subarray(100, 200));
+      res.writeHead(416); res.end(); return;
+    }
+    if (mode === 416 || mode === 503) { res.writeHead(mode); res.end(); return; }
     const start = Number((req.headers.range || "bytes=0-").match(/\d+/)[0]);
     res.writeHead(206, { "Content-Length": data.length - start,
       "Content-Range": `bytes ${mode === "invalid" ? start + 1 : start}-${data.length - 1}/${data.length}` });
@@ -628,12 +663,19 @@ test("HTTPS partial download resumes with strict Range and falls back to a full 
   mode = "resume";
   await transport.request("/components/test.zip", options);
   assert.equal(requested, `bytes=${partial}-`); assert.equal(await hashFile(destination), expected.sha256);
-  await fs.writeFile(destination, data.subarray(0, 100)); mode = "invalid";
-  await assert.rejects(transport.request("/components/test.zip", options), /range_invalid/);
-  assert.equal((await fs.stat(destination)).size, 100);
-  mode = "fallback";
-  await transport.request("/components/test.zip", options);
-  assert.equal(await hashFile(destination), expected.sha256);
+  for (const [response, code] of [["invalid", "cloud_range_invalid"], [416, "cloud_http_416"], [503, "cloud_http_503"]]) {
+    await fs.writeFile(destination, data.subarray(0, 100)); mode = response;
+    await assert.rejects(transport.request("/components/test.zip", options), { code });
+    assert.equal(requested, "bytes=100-");
+    assert.equal((await fs.stat(destination)).size, response === 503 ? 100 : 0);
+    mode = "fallback";
+    await transport.request("/components/test.zip", options);
+    assert.equal(requested, response === 503 ? "bytes=100-" : undefined, "only a rejected range needs a fresh download");
+    assert.equal(await hashFile(destination), expected.sha256);
+  }
+  await fs.writeFile(destination, data.subarray(0, 100)); mode = "advanced";
+  await assert.rejects(transport.request("/components/test.zip", options), { code: "cloud_http_416" });
+  assert.deepEqual(await fs.readFile(destination), data.subarray(0, 200), "a late 416 cannot truncate newer progress");
 });
 // Field 2026-11: an update crawled until the customer closed and reopened the app. The reopen only
 // replaced the connection and resumed; the downloader now does that by itself.

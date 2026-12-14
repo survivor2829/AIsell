@@ -17,7 +17,7 @@ export function downloadDetail(downloaded: number, total: number, speed: number 
   return `${done}，每秒 ${rate}，大约还要 ${seconds < 60 ? `${Math.max(1, seconds)} 秒` : `${Math.ceil(seconds / 60)} 分钟`}`;
 }
 
-// 打开即更新：有新版时先装好再进入，期间不挂载业务页面，也就不会启动任何任务。
+// 仅在启动检查和关键更新的有限等待期间暂停业务页面。
 export function LaunchUpdateGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<CloudStatus | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -56,9 +56,9 @@ export function LaunchUpdateGate({ children }: { children: ReactNode }) {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [downloading]);
-  // 程序文件缺失或磁盘满时放行进入当前版本，并说明原因和修复办法（重试补不回被删的文件，也腾不出空间）。
+  // 放行后保留失败原因，客户可以先工作，再核对故障编号。
   useEffect(() => {
-    if (!notice && gate?.phase === "open" && (gate.reason === "base_damaged" || gate.reason === "disk_full") && state?.error) setNotice({ text: state.error, closed: false });
+    if (!notice && gate?.phase === "open" && ["base_damaged", "disk_full", "update_failing"].includes(gate.reason) && state?.error) setNotice({ text: state.error, closed: false });
     // 2026-11-18: the download kept breaking; the customer works on the current version meanwhile.
     if (!notice && gate?.phase === "open" && gate.reason === "download_failing") setNotice({ text: "", closed: false });
   }, [notice, gate?.phase, gate?.reason, state?.error]);
@@ -68,7 +68,7 @@ export function LaunchUpdateGate({ children }: { children: ReactNode }) {
       {gate?.reason === "download_failing"
         // Follows the background download: the version once known, and 「已下好」 when it is ready.
         ? state?.stage === "ready" ? <><strong>新版已经下好</strong><p>新版{state.nextVersion ? ` ${state.nextVersion} ` : ""}会在你不用电脑时自动装好。</p></>
-          : <><strong>新版还在后台下载</strong><p>网络不太稳，新版{state?.nextVersion ? ` ${state.nextVersion} ` : ""}还没下完。先用当前版本，更新会在后台继续下载，已下好的部分不会丢，下完后会在你不用电脑时自动装好。</p></>
+          : <><strong>可以先用当前版本</strong><p>新版{state?.nextVersion ? ` ${state.nextVersion} ` : ""}还没下完，软件会在后台重试。下载完成后，会在你不用电脑时自动安装。</p></>
         : <><strong>{notice.title || "暂时无法自动更新"}</strong><p>{notice.text}</p></>}
       <button type="button" onClick={() => setNotice({ ...notice, closed: true })}>知道了</button>
     </aside>
@@ -84,7 +84,7 @@ export function LaunchUpdateGate({ children }: { children: ReactNode }) {
   const stateDetail = "detail" in state && typeof (state as Record<string, unknown>).detail === "string"
     ? String((state as Record<string, unknown>).detail) : "";
   const detail = gate.phase === "retrying"
-    ? `${seconds} 秒后自动重试（第 ${gate.attempt} 次），已下载的部分会保留。`
+    ? `${seconds} 秒后自动重试（第 ${gate.attempt} 次）。`
     : stateDetail ? stateDetail
     : gate.phase === "installing" ? "安装完成后软件会自动重新打开，请不要关闭电脑。"
     : downloading ? downloadDetail(state.downloadedBytes || 0, state.totalBytes || 0, speed, state.downloadSlowReconnects || 0)
@@ -96,7 +96,7 @@ export function LaunchUpdateGate({ children }: { children: ReactNode }) {
       <div className="launch-update-hero">
         <MascotHello moment="work" width={132} />
         <div>
-          <strong>{gate.phase === "retrying" ? "网络有点慢，我再试一次～" : state.nextUrgency === "critical" ? "检测到关键修复更新，装好后马上进入～" : "我去换身新本领，马上回来～"}</strong>
+          <strong>{gate.phase === "retrying" ? "更新暂未完成，我再试一次～" : state.nextUrgency === "critical" ? "检测到关键修复更新，装好后马上进入～" : "我去换身新本领，马上回来～"}</strong>
           {highlight && <p>这次会带回来：{highlight}</p>}
         </div>
       </div>
@@ -104,7 +104,7 @@ export function LaunchUpdateGate({ children }: { children: ReactNode }) {
       {downloading ? <progress max={100} value={percent} aria-label={`已下载 ${percent}%`} /> : <progress aria-label={title} />}
       {gate.phase === "retrying" && state.error && <p className="launch-update-error">{state.error}</p>}
       <p>{detail}</p>
-      <p className="launch-update-note">更新完成后自动进入软件，不需要做任何操作。</p>
+      <p className="launch-update-note">无需手动操作。多次失败或等待超时后，会自动进入当前版本。</p>
     </section>
   </main>;
 }

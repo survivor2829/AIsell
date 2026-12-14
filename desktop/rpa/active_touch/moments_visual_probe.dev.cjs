@@ -15,22 +15,27 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class Win32WechatMomentsVisualReadOnly {
-  // This scan runs thousands of times per frame. Keep the exact sampled pixels
-  // and isolation rules, but avoid interpreting the inner loops in PowerShell.
+  // Keep the inner scan in C#: it runs thousands of times per frame.
   public static double[] MeasureAvatar(byte[] bytes, int stride, int width, int height, int left, int top, int size) {
     if (size <= 0 || left < 0 || top < 0 || left + size > width || top + size > height)
       return new double[] { 0, 0 };
+    // Beyond the old 52px cap the entire avatar should fit, including pale
+    // portraits. Compare with the nearby background and require a clean ring
+    // on every side so a clipped media tile cannot stand in for an avatar.
+    bool scaled = size > 52;
+    int sample = Math.Max(0, top - 4) * stride + Math.Max(0, left - 4) * 4;
+    int cutoff = scaled ? Math.Max(218, Math.Min(bytes[sample], Math.Min(bytes[sample + 1], bytes[sample + 2])) - 2) : 218;
     int foreground = 0, total = 0;
     for (int y = top; y < top + size; y += 4) {
       for (int x = left; x < left + size; x += 4) {
         int offset = y * stride + x * 4;
-        if (!(bytes[offset + 2] >= 218 && bytes[offset + 1] >= 218 && bytes[offset] >= 218)) foreground++;
+        if (bytes[offset + 2] < cutoff || bytes[offset + 1] < cutoff || bytes[offset] < cutoff) foreground++;
         total++;
       }
     }
     if (total == 0) return new double[] { 0, 0 };
     double foregroundRatio = (double)foreground / total;
-    if (foregroundRatio < 0.16 || foregroundRatio > 0.98) return new double[] { 0, 0 };
+    if (scaled ? foregroundRatio < 0.33 : foregroundRatio < 0.16 || foregroundRatio > 0.98) return new double[] { 0, 0 };
     int ring = Math.Max(3, (int)Math.Round(size * 0.1));
     int ringLight = 0, ringTotal = 0;
     int[] sideLight = new int[4], sideTotal = new int[4];
@@ -41,7 +46,7 @@ public static class Win32WechatMomentsVisualReadOnly {
         sideTotal[side]++;
         if (x >= 0 && y >= 0 && x < width && y < height) {
           int offset = y * stride + x * 4;
-          if (bytes[offset + 2] >= 218 && bytes[offset + 1] >= 218 && bytes[offset] >= 218) {
+          if (bytes[offset + 2] >= cutoff && bytes[offset + 1] >= cutoff && bytes[offset] >= cutoff) {
             ringLight++; sideLight[side]++;
           }
         }
@@ -52,7 +57,7 @@ public static class Win32WechatMomentsVisualReadOnly {
     double ringRatio = (double)ringLight / ringTotal;
     bool isolated = true;
     for (int side = 0; side < 4; side++) {
-      if (sideTotal[side] == 0 || (double)sideLight[side] / sideTotal[side] < 0.50) { isolated = false; break; }
+      if (sideTotal[side] == 0 || (double)sideLight[side] / sideTotal[side] < (scaled ? 0.80 : 0.50)) { isolated = false; break; }
     }
     return new double[] { isolated ? 1 : 0, foregroundRatio * 0.68 + ringRatio * 0.32, foregroundRatio, ringRatio };
   }
@@ -117,8 +122,11 @@ public static class Win32WechatMomentsVisualReadOnly {
     return peaks.ToArray();
   }
   public struct MenuComponent { public int Left, Right, Top, Bottom, Width, Height, Count; public double CenterX, CenterY; }
-  public static MenuComponent[] MenuComponents(byte[] bytes, int stride, int left, int top, int right, int bottom, int[] bands) {
+  public static MenuComponent[] MenuComponents(byte[] bytes, int stride, int left, int top, int right, int bottom, int[] bands, double scale) {
     int width = right - left, height = bottom - top;
+    // At 200% the 4-DIP dots occupy 8x8 px. Small punctuation and sparse
+    // strokes in the same gutter must not become interaction anchors.
+    int minDot = Math.Max(3, (int)Math.Floor(3 * scale)), maxDot = Math.Max(7, (int)Math.Ceiling(4.5 * scale));
     var mask = new bool[width * height];
     // The bands and four-neighbour connectivity match the original scan exactly.
     for (int x = 0; x < width; x++) {
@@ -153,7 +161,8 @@ public static class Win32WechatMomentsVisualReadOnly {
         }
       }
       int componentWidth = maxX - minX + 1, componentHeight = maxY - minY + 1;
-      if (count >= 1 && count <= 36 && componentWidth >= 1 && componentWidth <= 7 && componentHeight >= 1 && componentHeight <= 7) {
+      if (componentWidth >= minDot && componentWidth <= maxDot && componentHeight >= minDot && componentHeight <= maxDot
+          && Math.Abs(componentWidth - componentHeight) <= 2 && count >= 0.60 * componentWidth * componentHeight) {
         components.Add(new MenuComponent { Left = left + minX, Right = left + maxX, Top = top + minY, Bottom = top + maxY,
           Width = componentWidth, Height = componentHeight, Count = count, CenterX = left + (minX + maxX) / 2.0, CenterY = top + (minY + maxY) / 2.0 });
       }
@@ -163,6 +172,7 @@ public static class Win32WechatMomentsVisualReadOnly {
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -308,9 +318,12 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     $bitmap.Dispose()
     return @{ ok = $false; reason = "moments_visual_capture_failed" }
   }
+  $dpiScale = 1.0
+  try { $dpiScale = [Win32WechatMomentsVisualReadOnly]::GetDpiForWindow($hWnd) / 96.0 } catch {}
   if (Test-XiaoxiFlight) { Save-XiaoxiFlightFrame 'moments.frame' $bitmap @{ left = [int]$windowRect.Left; top = [int]$windowRect.Top; hwnd = [int64]$hWnd } }
   return @{
     ok = $true
+    dpiScale = $dpiScale
     bitmap = $bitmap
     bytes = $bytes
     stride = $stride
@@ -416,9 +429,10 @@ function Get-MomentsPatchLightRatio($frame, [int]$left, [int]$top, [int]$right, 
     [Math]::Max(0, $left), [Math]::Max(0, $top), [Math]::Min($frame.width, $right), [Math]::Min($frame.height, $bottom))
 }
 
-function Get-MomentsVisualFeedScanProfile($viewportBounds, $avatarCandidates = $null) {
+function Get-MomentsVisualFeedScanProfile($viewportBounds, $avatarCandidates = $null, [double]$dpiScale = 1.0) {
+  if ($dpiScale -lt 0.75 -or $dpiScale -gt 4.0) { $dpiScale = 1.0 }
   $viewportRight = [double]$viewportBounds.left + [double]$viewportBounds.width
-  $avatarSize = [int][Math]::Max(32, [Math]::Min(52, [Math]::Round([double]$viewportBounds.width * 0.09)))
+  $avatarSize = [int][Math]::Max(32.0, [Math]::Min([Math]::Max(52.0, 40.0 * $dpiScale), [Math]::Round([double]$viewportBounds.width * 0.09)))
   $anchorCandidates = New-Object System.Collections.Generic.List[double]
   [void]$anchorCandidates.Add([double]$viewportBounds.left + ([double]$viewportBounds.width * 0.055))
   [void]$anchorCandidates.Add(
@@ -467,7 +481,7 @@ function Get-MomentsVisualFeedScanProfile($viewportBounds, $avatarCandidates = $
   # Large avatars also occur in narrow standalone windows at Windows scaling.
   # The centred wide feed depends on available column width, not avatar size.
   $expandedLayout = [double]$viewportBounds.width -ge ($avatarSize * 16.0)
-  # The avatar size above is an estimate capped at 52 px, so a ~800 px integrated
+  # The avatar size above is an estimate, so a ~800 px integrated
   # Moments pane (WeChat 4.1 with the 发现 column) reads as narrow while its feed is
   # centred. Avatars actually seen well inside the pane prove the centred feed; the
   # locked post's own verified avatar alone is enough when re-finding its menu.
@@ -486,6 +500,7 @@ function Get-MomentsVisualFeedScanProfile($viewportBounds, $avatarCandidates = $
   }
   return @{
     avatarSize = $avatarSize
+    dpiScale = $dpiScale
     avatarXPositions = @($avatarXPositions | Sort-Object)
     menuBands = @($menuBands.ToArray())
   }
@@ -524,7 +539,7 @@ function Find-MomentsMenuDotsDetailed($frame, $viewportBounds = $null, $avatarCa
   }
   $viewportRight = [double]$scanViewport.left + [double]$scanViewport.width
   $viewportBottom = [double]$scanViewport.top + [double]$scanViewport.height
-  $scanProfile = Get-MomentsVisualFeedScanProfile $scanViewport $avatarCandidates
+  $scanProfile = Get-MomentsVisualFeedScanProfile $scanViewport $avatarCandidates $frame.dpiScale
   $scanBands = @($scanProfile.menuBands)
   if ($scanBands.Count -eq 0) {
     if (Test-XiaoxiFlight) { Add-XiaoxiFlightNote 'moments.menu_scan' @{ fn = 'Find-MomentsMenuDotsDetailed'; viewport = $scanViewport; avatars = @($avatarCandidates); localBounds = $localBounds; profile = $scanProfile; menus = @(); result = 'no_scan_band' } }
@@ -569,7 +584,8 @@ function Find-MomentsMenuDotsDetailed($frame, $viewportBounds = $null, $avatarCa
     return @{ menus = @(); diagnostics = @{ componentCount = 0; rawCandidateCount = 0; acceptedCandidateCount = 0; rejectedWhitespaceCount = 0; rejectedAvatarLaneCount = 0 } }
   }
   $bands = [int[]]@($scanBands | ForEach-Object { [int][Math]::Floor([double]$_.left); [int][Math]::Ceiling([double]$_.right) })
-  $components = [Win32WechatMomentsVisualReadOnly]::MenuComponents($frame.bytes, $frame.stride, $xStart, $yStart, $xEnd, $yEnd, $bands)
+  $components = [Win32WechatMomentsVisualReadOnly]::MenuComponents($frame.bytes, $frame.stride, $xStart, $yStart, $xEnd, $yEnd, $bands, $scanProfile.dpiScale)
+  $maxGap = [Math]::Max(8.0, [Math]::Ceiling(4.5 * $scanProfile.dpiScale))
   $ordered = @($components | Sort-Object { [double]$_.centerY }, { [double]$_.centerX })
   $menus = New-Object System.Collections.Generic.List[object]
   # A dot already in an accepted button belongs to that button. At 200% one 「··」 drew three
@@ -589,7 +605,7 @@ function Find-MomentsMenuDotsDetailed($frame, $viewportBounds = $null, $avatarCa
         continue
       }
       $gapOne = $second.left - $first.right - 1
-      if ($gapOne -lt 2 -or $gapOne -gt 8 -or
+      if ($gapOne -lt 2 -or $gapOne -gt $maxGap -or
         [Math]::Abs($first.width - $second.width) -gt 2 -or
         [Math]::Abs($first.height - $second.height) -gt 2 -or
         [Math]::Abs($first.count - $second.count) -gt 12) { continue }
@@ -597,7 +613,7 @@ function Find-MomentsMenuDotsDetailed($frame, $viewportBounds = $null, $avatarCa
       $centerX = [double](($matched | ForEach-Object { [double]$_.centerX } | Measure-Object -Average).Average)
       $centerY = [double](($matched | ForEach-Object { [double]$_.centerY } | Measure-Object -Average).Average)
       $span = [double]$matched[-1].right - [double]$matched[0].left + 1
-      if ($span -lt 5 -or $span -gt 28) { continue }
+      if ($span -lt 5 -or $span -gt [Math]::Max(28.0, 3.0 * $maxGap)) { continue }
       $lightRatio = Get-MomentsPatchLightRatio $frame ([int]($centerX - 18)) ([int]($centerY - 12)) ([int]($centerX + 19)) ([int]($centerY + 13))
       if ($lightRatio -lt 0.58) { continue }
       $rawCandidateCount += 1
@@ -716,7 +732,7 @@ function Test-MomentsVisualBoundsInside($inner, $outer) {
 
 function Find-MomentsAvatarForMenu($frame, $menus, [int]$menuIndex, $viewportBounds, $visibleAvatars = $null) {
   $menu = $menus[$menuIndex]
-  $profile = Get-MomentsVisualFeedScanProfile $viewportBounds $visibleAvatars
+  $profile = Get-MomentsVisualFeedScanProfile $viewportBounds $visibleAvatars $frame.dpiScale
   $size = [int]$profile.avatarSize
   $viewportBottom = [double]$viewportBounds.top + [double]$viewportBounds.height
   $previousMenuY = if ($menuIndex -gt 0) { [double]$menus[$menuIndex - 1].centerY } else { [double]$viewportBounds.top }
@@ -751,7 +767,7 @@ function Find-MomentsAvatarForMenu($frame, $menus, [int]$menuIndex, $viewportBou
 }
 
 function Find-MomentsVisibleAvatars($frame, $viewportBounds) {
-  $profile = Get-MomentsVisualFeedScanProfile $viewportBounds
+  $profile = Get-MomentsVisualFeedScanProfile $viewportBounds $null $frame.dpiScale
   $size = [int]$profile.avatarSize
   $viewportBottom = [double]$viewportBounds.top + [double]$viewportBounds.height
   $peaks = [Win32WechatMomentsVisualReadOnly]::AvatarPeaks($frame.bytes, $frame.stride, $frame.width, $frame.height,

@@ -7,9 +7,9 @@ const { promisify } = require("node:util");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { readJson, updatePaths, verifySelected, saveSelection, rollbackSelection } = require("./component-paths.cjs");
 const { verifyManifest, VERSION } = require("../shared/cloud-contract.cjs");
-const { digest, HEX } = require("../shared/component-contract.cjs");
+const { digest, HEX, hashFile } = require("../shared/component-contract.cjs");
 const { safePath, retainArtifacts, artifactOwnershipRegistered } = require("../shared/artifact-retention.cjs");
-const { copyBytes, checkCopySpace, createOwnedDirectory, removeOwnedDirectory, updateFailure, formatUpdateFailure, metadataInventory, copySnapshot } = require("./update-storage.cjs");
+const { copyBytes, checkCopySpace, createOwnedDirectory, removeOwnedDirectory, updateFailure, formatUpdateFailure, fileIdentity, metadataInventory, copySnapshot } = require("./update-storage.cjs");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const productBrand = require("../../product-brand.json");
 const PROCESS_QUERY_TIMEOUT_MS = 60000;
@@ -137,9 +137,18 @@ async function waitForExit(job, onStage, timeoutMs = 120000, { roots = [], appEx
     await sleep(pollIntervalMs);
   }
 }
-function authorizeUpdateJob(file, job) {
+function authorizeUpdateJob(file, job, child) {
   const ready = readJson(file.replace(/\.json$/, ".ready.json"));
   if (!Number.isInteger(ready?.pid) || ready.pid <= 0 || readJson(file.replace(/\.json$/, ".cancel.json"))) throw Error("update_helper_not_ready");
+  // The ready file survives a handoff timeout. Never quit into a failed helper.
+  if (readJson(file.replace(/\.json$/, ".status.json"))?.phase === "error") throw Error("update_request_not_committed");
+  if (child) {
+    const owner = readJson(path.join(path.dirname(file), "..", "active-job.json"));
+    if (child.pid !== ready.pid || child.exitCode != null || child.signalCode != null
+        || owner?.id !== job.id || owner?.pid !== child.pid) throw Error("update_helper_not_ready");
+    // A helper can die between writing ready and delivery of its exit event.
+    try { process.kill(child.pid, 0); } catch { throw Error("update_helper_not_ready"); }
+  }
   writeJsonAtomic(file.replace(/\.json$/, ".commit.json"), { id: job.id, targetVersion: job.targetVersion, parentPid: job.parentPid, helperPid: ready.pid });
 }
 function revokeUpdateJob(file) {
@@ -217,41 +226,229 @@ function hasLiveUpdateHelper(root, probe = pid => process.kill(pid, 0)) {
   }
   return true;
 }
-function helperRuntimeIdentity(installedRoot, applicationRoot) {
-  const baseline = readJson(path.resolve(applicationRoot, "../../component-base.json")) || readJson(path.join(installedRoot, "component-base.json"));
-  const updater = baseline?.components?.updater?.treeSha256 || baseline?.components?.application?.treeSha256;
-  if (!HEX.test(baseline?.base?.fingerprint || "") || !HEX.test(updater || "")) throw Error("update_helper_identity_invalid");
-  return digest(JSON.stringify({ base: baseline.base.fingerprint, updater, copyRecipe: 2 }));
+const samePath = (left, right) => {
+  const a = path.resolve(String(left || "")), b = path.resolve(String(right || ""));
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+};
+function readJsonObjectStrict(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, "utf8"); }
+  catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  try { return JSON.parse(raw.replace(/^\uFEFF/, "")); }
+  catch { throw Error("update_helper_identity_invalid"); }
 }
-async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot, executable }) {
-  const identity = helperRuntimeIdentity(installedRoot, applicationRoot), parent = safePath(paths.directory, "helper-runtime");
-  const directory = path.join(parent, identity), receipt = path.join(directory, ".helper-runtime.json");
-  const helperExecutable = path.join(directory, "ai-update-helper.exe");
-  const preparing = path.join(directory, ".helper-preparing.json");
-  if (fs.existsSync(preparing)) {
-    const interrupted = readJson(preparing);
-    const realParent = await fs.promises.realpath(parent), stat = await fs.promises.lstat(directory, { bigint: true });
-    if (interrupted?.identity !== identity || interrupted.owned?.parent !== realParent
-        || interrupted.owned?.directory !== path.join(realParent, identity) || stat.isSymbolicLink()
-        || String(stat.dev) !== interrupted.owned?.identity?.dev || String(stat.ino) !== interrupted.owned?.identity?.ino) throw Error("update_helper_runtime_invalid");
-    if (!fs.existsSync(receipt)) await removeOwnedDirectory(interrupted.owned);
-    else {
-      const completed = readJson(receipt);
-      if (completed?.identity !== identity || JSON.stringify(completed.owned) !== JSON.stringify(interrupted.owned)) throw Error("update_helper_runtime_invalid");
-      await fs.promises.unlink(preparing);
+function readBaselineStrict(installedRoot, applicationRoot) {
+  const appBaseDir = path.resolve(applicationRoot, "../..");
+  const appBaselineFile = path.join(appBaseDir, "component-base.json");
+  const appBaseline = readJsonObjectStrict(appBaselineFile);
+  if (appBaseline) return { baseline: appBaseline, crossRootFallback: false };
+  const isSeparateAppTree = !samePath(appBaseDir, installedRoot)
+    && path.basename(applicationRoot).toLowerCase() === "app"
+    && path.basename(path.dirname(applicationRoot)).toLowerCase() === "resources";
+  if (isSeparateAppTree) return { baseline: null, crossRootFallback: false };
+  const installedBaseline = readJsonObjectStrict(path.join(installedRoot, "component-base.json"));
+  return { baseline: installedBaseline, crossRootFallback: Boolean(installedBaseline && !samePath(appBaseDir, installedRoot)) };
+}
+function assertManagedAncestorsClean(directory) {
+  const resolved = path.resolve(String(directory || ""));
+  const parts = resolved.split(path.sep).filter(Boolean);
+  let anchor = null;
+  if (parts.length >= 4 && parts.at(-1).toLowerCase() === "components" && parts.at(-2).toLowerCase() === "cloud-maintenance"
+      && parts.at(-3).toLowerCase() === "data") {
+    anchor = path.resolve(resolved, "..", "..", "..");
+  } else if (parts.length >= 3 && parts.at(-1).toLowerCase() === "components" && parts.at(-2).toLowerCase() === "cloud-maintenance") {
+    anchor = path.resolve(resolved, "..", "..");
+  }
+  if (anchor && fs.existsSync(anchor)) {
+    const anchorStat = fs.lstatSync(anchor);
+    if (anchorStat.isSymbolicLink() || !anchorStat.isDirectory()) throw Error("update_helper_runtime_invalid");
+    safePath(anchor, path.relative(anchor, resolved));
+    safePath(anchor, path.relative(anchor, path.join(resolved, "helper-runtime")));
+    return;
+  }
+  let rawStat = null;
+  try { rawStat = fs.lstatSync(resolved); }
+  catch (error) { if (error?.code !== "ENOENT") throw error; }
+  if (rawStat && (rawStat.isSymbolicLink() || !rawStat.isDirectory())) throw Error("update_helper_runtime_invalid");
+  let cursor = path.dirname(resolved);
+  while (cursor && cursor !== path.dirname(cursor)) {
+    try {
+      const st = fs.lstatSync(cursor);
+      if (st.isSymbolicLink()) throw Error("update_helper_runtime_invalid");
+      if (!st.isDirectory()) throw Error("update_helper_runtime_invalid");
+      break;
+    } catch (error) {
+      if (error?.code === "ENOENT") { cursor = path.dirname(cursor); continue; }
+      throw error;
     }
   }
-  if (fs.existsSync(directory)) {
-    const record = readJson(receipt), stat = await fs.promises.lstat(directory, { bigint: true });
-    if (record?.schema !== 2 || record.identity !== identity || stat.isSymbolicLink()
-        || String(stat.dev) !== record.owned?.identity?.dev || String(stat.ino) !== record.owned?.identity?.ino) throw Error("update_helper_runtime_invalid");
-    const metadata = await metadataInventory(directory, file => file !== receipt);
-    const shape = entries => entries.map(({ path, size, link }) => ({ path, size, ...(link ? { link } : {}) }));
-    const [sourceExe, helperExe] = await Promise.all([fs.promises.stat(executable, { bigint: true }), fs.promises.stat(helperExecutable, { bigint: true })]);
-    if (metadata.some(file => file.link) || JSON.stringify(shape(metadata)) !== JSON.stringify(record.files)
-        || (sourceExe.dev === helperExe.dev && sourceExe.ino === helperExe.ino)) throw Error("update_helper_runtime_invalid");
-    return { identity, owned: record.owned, helperExecutable, created: false, bytes: record.bytes, entries: metadata.length };
+  if (rawStat) safePath(resolved, "helper-runtime");
+}
+function helperRuntimeIdentity(installedRoot, applicationRoot) {
+  const { baseline, crossRootFallback } = readBaselineStrict(installedRoot, applicationRoot);
+  const updater = baseline?.components?.updater?.treeSha256 || baseline?.components?.application?.treeSha256;
+  if (!HEX.test(baseline?.base?.fingerprint || "") || !HEX.test(updater || "")) throw Error("update_helper_identity_invalid");
+  return digest(JSON.stringify({
+    base: baseline.base.fingerprint,
+    updater,
+    copyRecipe: 3, // Earlier copies may hard-link bootstrap dependencies to the installed app.
+    ...(crossRootFallback ? { applicationRoot: path.resolve(applicationRoot).toLowerCase() } : {})
+  }));
+}
+// Check the files Electron loads against the installed base and selected updater.
+// A cache receipt describes a previous copy, not the bytes currently on disk.
+async function helperRequirements(installedRoot, applicationRoot, executable, sourceExe) {
+  const normRel = value => {
+    const rel = String(value || "").replace(/\\/g, "/");
+    return process.platform === "win32" ? rel.toLowerCase() : rel;
+  };
+  const { baseline } = readBaselineStrict(installedRoot, applicationRoot);
+  const installed = samePath(path.resolve(applicationRoot, "../.."), installedRoot)
+    ? baseline : readJsonObjectStrict(path.join(installedRoot, "component-base.json"));
+  const pkg = readJsonObjectStrict(path.join(applicationRoot, "package.json"));
+  const main = typeof pkg?.main === "string" && pkg.main.trim() ? normRel(path.join("resources/app", pkg.main)) : "";
+  const required = new Map();
+  const packagePath = "resources/app/package.json";
+  if (pkg) required.set(packagePath, {});
+  if (main) required.set(main, {});
+  for (const entry of baseline?.files || []) {
+    const rel = normRel(entry.path);
+    if (rel === packagePath && !main) throw Error("update_helper_source_incomplete");
+    const desktopDependency = main === "resources/app/src/main/bootstrap.cjs" && rel.startsWith("resources/app/")
+      && (entry.component === "updater" || (entry.component === "base" && rel.startsWith("resources/app/src/"))
+        || rel === packagePath || rel === "resources/app/product-brand.json" || rel === "resources/app/dist/build-edition.json");
+    if (rel === main || desktopDependency) {
+      required.set(rel, entry);
+    }
   }
+  const exeName = normRel(path.basename(executable));
+  let exeDigest;
+  for (const entry of installed?.files || []) {
+    if (entry.component && entry.component !== "base") continue;
+    const rel = normRel(entry.path);
+    if (rel === exeName) exeDigest = entry.sha256;
+    if ((!rel.includes("/") && (!rel.endsWith(".exe") || rel === "crashpad_handler.exe")) || rel.startsWith("locales/")) {
+      required.set(rel, entry);
+    }
+  }
+  required.set("ai-update-helper.exe", {
+    size: Number(sourceExe.size), sha256: HEX.test(exeDigest || "") ? exeDigest : await hashFile(executable)
+  });
+  const validPayload = async (root, files) => {
+    const inventory = new Map(files.map(file => [normRel(file.path), file]));
+    for (const [rel, expected] of required) {
+      const file = inventory.get(rel);
+      if (!file || file.link || (Number.isFinite(expected.size) && file.size !== expected.size)) return false;
+      if (root && HEX.test(expected.sha256 || "") && await hashFile(path.join(root, file.path)) !== expected.sha256) return false;
+    }
+    if (root && pkg && readJsonObjectStrict(path.join(root, packagePath))?.main !== pkg.main) return false;
+    return true;
+  };
+  // A damaged updater copy must not also damage the source it heals from.
+  return { validPayload, canLink: rel => !required.has(normRel(path.join("resources/app", rel))) };
+}
+async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot, executable, pinned = null, expectedIdentity = null }, incomplete) {
+  const identity = helperRuntimeIdentity(installedRoot, applicationRoot);
+  if (expectedIdentity && identity !== expectedIdentity) throw Error("update_helper_identity_changed");
+  const verifyPinned = async () => {
+    assertManagedAncestorsClean(paths.directory);
+    const curRoot = await fs.promises.realpath(paths.directory);
+    const curRootStat = await fs.promises.lstat(curRoot, { bigint: true });
+    const curParentPath = safePath(curRoot, "helper-runtime");
+    const curParent = await fs.promises.realpath(curParentPath);
+    const curParentStat = await fs.promises.lstat(curParent, { bigint: true });
+    if (curRootStat.isSymbolicLink() || !curRootStat.isDirectory() || curParentStat.isSymbolicLink() || !curParentStat.isDirectory()) {
+      throw Error("update_helper_runtime_invalid");
+    }
+    if (pinned) {
+      if (!samePath(curRoot, pinned.root) || !samePath(curParent, pinned.parent)
+          || String(curRootStat.dev) !== String(pinned.rootStat.dev) || String(curRootStat.ino) !== String(pinned.rootStat.ino)
+          || String(curParentStat.dev) !== String(pinned.parentStat.dev) || String(curParentStat.ino) !== String(pinned.parentStat.ino)) {
+        throw Error("update_helper_runtime_invalid");
+      }
+    }
+    return { realRoot: curRoot, realParent: curParent, parentStat: curParentStat };
+  };
+  const { realRoot, realParent } = await verifyPinned();
+  const parent = realParent;
+  // Validate the source executable before inspecting or creating any helper runtime.
+  const sourceExe = await fs.promises.lstat(executable, { bigint: true });
+  if (!sourceExe.isFile()) throw Error("update_helper_source_incomplete");
+  const { validPayload, canLink } = await helperRequirements(installedRoot, applicationRoot, executable, sourceExe);
+  const sameOwned = (candidate, expectedParent, ownedDir, stat) => Boolean(
+    candidate && samePath(candidate.parent, expectedParent) && samePath(candidate.directory, ownedDir)
+    && candidate.identity?.dev === String(stat.dev) && candidate.identity?.ino === String(stat.ino)
+  );
+  const readRegularJson = async (filePath) => {
+    let info;
+    try { info = await fs.promises.lstat(filePath); }
+    catch (error) { if (error.code === "ENOENT") return { exists: false, data: null }; throw error; }
+    if (info.isSymbolicLink() || !info.isFile()) throw Error("update_helper_runtime_invalid");
+    return { exists: true, data: readJson(filePath) };
+  };
+  const primarySlotDir = path.join(realParent, identity);
+  if (fs.existsSync(primarySlotDir)) {
+    const primaryStat = await fs.promises.lstat(primarySlotDir, { bigint: true });
+    if (primaryStat.isSymbolicLink() || !primaryStat.isDirectory()) throw Error("update_helper_runtime_invalid");
+    await readRegularJson(path.join(primarySlotDir, ".helper-preparing.json"));
+    await readRegularJson(path.join(primarySlotDir, ".helper-runtime.json"));
+  }
+  const slotEntries = await fs.promises.readdir(realParent, { withFileTypes: true });
+  const candidates = [];
+  for (const entry of slotEntries) {
+    if (entry.name !== identity && !(entry.name.startsWith(identity + "-") && /^[a-f0-9]{8}$/.test(entry.name.slice(identity.length + 1)))) continue;
+    const candDir = path.join(realParent, entry.name);
+    let stat;
+    try { stat = await fs.promises.lstat(candDir, { bigint: true }); }
+    catch (error) { if (error?.code === "ENOENT") continue; throw error; }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    candidates.push({ candDir, stat, isPrimary: entry.name === identity });
+  }
+  candidates.sort((a, b) => Number(b.stat.mtimeMs) - Number(a.stat.mtimeMs));
+  let reusable = null;
+  for (const { candDir, stat, isPrimary } of candidates) {
+    const candReceipt = path.join(candDir, ".helper-runtime.json");
+    const candPreparing = path.join(candDir, ".helper-preparing.json");
+    const candExe = path.join(candDir, "ai-update-helper.exe");
+    let preparingInfo, receiptInfo;
+    try {
+      preparingInfo = await readRegularJson(candPreparing);
+      receiptInfo = await readRegularJson(candReceipt);
+    } catch (error) {
+      if (isPrimary) throw error;
+      continue;
+    }
+    const interrupted = preparingInfo.data, record = receiptInfo.data;
+    // The identity lock excludes another writer. Keep scanning older slots even after finding a good copy.
+    const preparingOwned = interrupted?.identity === identity && sameOwned(interrupted.owned, realParent, candDir, stat);
+    if (preparingOwned && !receiptInfo.exists) incomplete.set(candDir, interrupted.owned.identity);
+    if (!reusable && (!preparingInfo.exists || preparingOwned) && record?.schema === 2
+        && record.identity === identity && sameOwned(record.owned, realParent, candDir, stat)) {
+      try {
+        const metadata = await metadataInventory(candDir, file => file !== candReceipt && file !== candPreparing);
+        const shape = entries => entries.map(({ path, size, link }) => ({ path, size, ...(link ? { link } : {}) }));
+        const helperExe = await fs.promises.lstat(candExe, { bigint: true });
+        if (helperExe.isFile() && !metadata.some(file => file.link) && JSON.stringify(shape(metadata)) === JSON.stringify(record.files)
+            && !(sourceExe.dev === helperExe.dev && sourceExe.ino === helperExe.ino) && await validPayload(candDir, metadata)) {
+          reusable = { identity, owned: record.owned, helperExecutable: candExe, exeIdentity: fileIdentity(helperExe), created: false, bytes: record.bytes, entries: metadata.length };
+        }
+      } catch (readError) {
+        if (["EBUSY", "EACCES", "EPERM"].includes(readError?.code)) throw readError;
+      }
+      if (reusable && preparingOwned) {
+        const curCandStat = await fs.promises.lstat(candDir, { bigint: true }).catch(() => null);
+        if (curCandStat?.isDirectory() && sameOwned(interrupted.owned, realParent, candDir, curCandStat)) {
+          await fs.promises.unlink(candPreparing).catch(error => {
+            if (!["ENOENT", "EBUSY", "EPERM", "EACCES"].includes(error?.code)) throw error;
+          });
+        }
+      }
+    }
+  }
+  if (reusable) return reusable;
   const copies = [];
   for (const entry of fs.readdirSync(installedRoot, { withFileTypes: true })) {
     if ((entry.isFile() && (!entry.name.endsWith(".exe") || entry.name === "crashpad_handler.exe"))
@@ -259,84 +456,203 @@ async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot,
   }
   copies.push({ source: executable, target: "ai-update-helper.exe" }, { source: applicationRoot, target: "resources/app" });
   let bytes = 0;
-  for (const copy of copies) bytes += await copyBytes(copy.source);
-  const copyBudget = await checkCopySpace([{ path: parent, bytes }]), owned = await createOwnedDirectory(parent, identity);
+  const expectedFiles = [];
+  for (const copy of copies) {
+    bytes += await copyBytes(copy.source);
+    const stat = await fs.promises.lstat(copy.source);
+    if (stat.isSymbolicLink()) throw Error("update_program_link_unsupported");
+    if (stat.isDirectory()) {
+      const sub = await metadataInventory(copy.source);
+      for (const item of sub) {
+        if (item.link) throw Error("update_program_link_unsupported");
+        expectedFiles.push({ path: path.join(copy.target, item.path), size: item.size });
+      }
+    } else if (stat.isFile()) {
+      expectedFiles.push({ path: copy.target, size: Number(stat.size) });
+    } else {
+      throw Error("update_copy_file_type_invalid");
+    }
+  }
+  expectedFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  if (!await validPayload(null, expectedFiles)) throw Error("update_helper_source_incomplete");
+  const copyBudget = await checkCopySpace([{ path: parent, bytes }]);
+  await verifyPinned();
+  const slotName = fs.existsSync(primarySlotDir) ? `${identity}-${crypto.randomBytes(4).toString("hex")}` : identity;
+  const owned = await createOwnedDirectory(parent, slotName);
+  await verifyPinned();
+  if (!samePath(path.dirname(owned.directory), realParent)) throw Error("update_helper_runtime_invalid");
+  const ownedPreparing = path.join(owned.directory, ".helper-preparing.json");
+  const ownedReceipt = path.join(owned.directory, ".helper-runtime.json");
+  const ownedExe = path.join(owned.directory, "ai-update-helper.exe");
+  const assertOwnedDirIntact = async () => {
+    await verifyPinned();
+    const st = await fs.promises.lstat(owned.directory, { bigint: true });
+    if (st.isSymbolicLink() || !st.isDirectory()
+        || String(st.dev) !== String(owned.identity.dev) || String(st.ino) !== String(owned.identity.ino)) {
+      throw Error("update_helper_runtime_invalid");
+    }
+  };
   try {
-    writeJsonAtomic(preparing, { identity, owned });
+    writeJsonAtomic(ownedPreparing, { identity, owned });
     for (const copy of copies) {
       const target = path.join(owned.directory, copy.target), stat = await fs.promises.lstat(copy.source);
       if (stat.isSymbolicLink()) throw Error("update_program_link_unsupported");
-      if (stat.isDirectory()) await copySnapshot(copy.source, target, undefined, undefined, { allowLinks: false, linkImmutable: copy.target === "resources/app" });
+      if (stat.isDirectory()) await copySnapshot(copy.source, target, undefined, undefined, { allowLinks: false, linkImmutable: copy.target === "resources/app" && canLink });
       // Electron also maps ICU, snapshots, resource packs and locale packs.
       // Sharing those inodes would let the exit helper lock its own GC targets.
       else if (stat.isFile()) await fs.promises.copyFile(copy.source, target, fs.constants.COPYFILE_EXCL);
       else throw Error("update_copy_file_type_invalid");
     }
-    const metadata = await metadataInventory(owned.directory, file => file !== preparing);
+    const metadata = await metadataInventory(owned.directory, file => file !== ownedPreparing);
     const files = metadata.map(({ path, size }) => ({ path, size }));
-    writeJsonAtomic(receipt, { schema: 2, identity, owned, files, bytes });
-    await fs.promises.unlink(preparing);
-    return { identity, owned, helperExecutable, created: true, bytes, entries: files.length, copyBudget };
+    const sortedFiles = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    const helperExe = await fs.promises.lstat(ownedExe, { bigint: true });
+    if (!helperExe.isFile() || metadata.some(file => file.link) || JSON.stringify(sortedFiles) !== JSON.stringify(expectedFiles)
+        || (sourceExe.dev === helperExe.dev && sourceExe.ino === helperExe.ino)) {
+      throw Error("update_helper_copy_incomplete");
+    }
+    if (!await validPayload(owned.directory, files)) throw Error("update_helper_source_incomplete");
+    await assertOwnedDirIntact();
+    writeJsonAtomic(ownedReceipt, { schema: 2, identity, owned, files, bytes });
+    await assertOwnedDirIntact();
+    await fs.promises.unlink(ownedPreparing).catch(error => {
+      if (error?.code !== "ENOENT") console.warn(`Helper preparing marker cleanup deferred: ${error.message}`);
+    });
+    return { identity, owned, helperExecutable: ownedExe, exeIdentity: fileIdentity(helperExe), created: true, bytes, entries: files.length, copyBudget };
   } catch (error) {
     await removeOwnedDirectory(owned).catch(cleanup => {
       error.cleanupCode = cleanup.code || cleanup.message;
       // Only a directory whose inode and boundary were checked by the remover
       // may enter the existing retry ledger. Historical quarantines are not scanned.
-      if (cleanup.ownedRetirement) retainArtifacts(paths.directory, "failed-helper-preparations", [], 1,
-        [cleanup.ownedRetirement.directory], { deferCleanup: true });
+      if (cleanup.ownedRetirement) retainArtifacts(realRoot, "failed-helper-preparations", [], 1,
+        [cleanup.ownedRetirement.directory], {
+          deferCleanup: true,
+          ownedIdentities: { [cleanup.ownedRetirement.directory]: cleanup.ownedRetirement.identity }
+        });
     });
     throw error;
   }
 }
 const helperPreparations = new Map();
-async function retainHelperRuntimes(paths, current, processes = null) {
+const inFlightHelperDirs = new Map();
+const addInFlightHelper = dir => inFlightHelperDirs.set(dir, (inFlightHelperDirs.get(dir) || 0) + 1);
+const removeInFlightHelper = dir => {
+  const count = (inFlightHelperDirs.get(dir) || 0) - 1;
+  if (count <= 0) inFlightHelperDirs.delete(dir);
+  else inFlightHelperDirs.set(dir, count);
+};
+async function retainHelperRuntimes(paths, current, processes = null, currentOwned = null, incomplete = new Map()) {
   if (!fs.existsSync(paths.directory)) return;
-  const parent = safePath(paths.directory, "helper-runtime"), pins = new Set(), historical = new Map();
+  // Match the native paths used when pinning the slots, including Windows 8.3 profile aliases.
+  assertManagedAncestorsClean(paths.directory);
+  const root = await fs.promises.realpath(paths.directory);
+  const parent = safePath(root, "helper-runtime"), pins = new Set(), historical = new Map();
   if (!fs.existsSync(parent)) return;
+  for (const dir of inFlightHelperDirs.keys()) {
+    if (samePath(path.dirname(dir), parent)) pins.add(dir);
+  }
   processes ||= await processSnapshot();
   for (const row of processes) {
+    if (!row.executable && String(row.name).toLowerCase() === "ai-update-helper.exe") incomplete.clear();
     const relative = path.relative(parent, String(row.executable || ""));
-    const identity = relative.split(path.sep)[0];
-    if (HEX.test(identity)) pins.add(path.join(parent, identity));
+    const slot = relative.split(path.sep)[0];
+    if (/^[a-f0-9]{64}(?:-[a-f0-9]{8})?$/.test(slot)) pins.add(path.join(parent, slot));
   }
+  const pinAllExistingSlots = () => {
+    try {
+      for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
+        if (/^[a-f0-9]{64}(?:-[a-f0-9]{8})?$/.test(entry.name)) pins.add(path.join(parent, entry.name));
+      }
+    } catch { /* ignore */ }
+  };
   if (fs.existsSync(paths.jobs)) for (const name of fs.readdirSync(paths.jobs).filter(name => /^[a-f0-9-]{36}\.json$/.test(name))) {
-    const job = readJson(path.join(paths.jobs, name));
-    if (!job || job.id + ".json" !== name) continue;
+    let job;
+    try { job = JSON.parse(fs.readFileSync(path.join(paths.jobs, name), "utf8")); }
+    catch (error) {
+      if (error?.code !== "ENOENT") { incomplete.clear(); pinAllExistingSlots(); }
+      continue;
+    }
+    if (!job || job.id + ".json" !== name) { incomplete.clear(); continue; }
+    if (incomplete.size) {
+      const reference = typeof job.helperExecutable === "string" && path.isAbsolute(job.helperExecutable)
+        ? path.dirname(job.helperExecutable) : null;
+      if (!reference && !HEX.test(job.helperRuntimeIdentity || "")) incomplete.clear();
+      for (const dir of incomplete.keys()) {
+        if (reference ? samePath(dir, reference) : path.basename(dir).split("-")[0] === job.helperRuntimeIdentity) incomplete.delete(dir);
+      }
+    }
     if (HEX.test(job.helperRuntimeIdentity || "")) {
-      const directory = path.join(parent, job.helperRuntimeIdentity);
-      const terminal = ["complete", "error"].includes(readJson(path.join(paths.jobs, job.id + ".status.json"))?.phase);
+      const directory = job.helperExecutable ? path.dirname(job.helperExecutable) : path.join(parent, job.helperRuntimeIdentity);
+      let status = null, statusUnreadable = false;
+      try {
+        const statusFile = path.join(paths.jobs, job.id + ".status.json");
+        if (fs.existsSync(statusFile)) status = JSON.parse(fs.readFileSync(statusFile, "utf8"));
+      } catch (error) { if (error?.code !== "ENOENT") statusUnreadable = true; }
+      const terminal = !statusUnreadable && ["complete", "error"].includes(status?.phase);
       const cancelled = readJson(path.join(paths.jobs, job.id + ".cancel.json"))?.cancelled === true;
       const ready = readJson(path.join(paths.jobs, job.id + ".ready.json"));
       const uncertainLive = processes.some(row => !row.executable && (row.pid === ready?.pid || String(row.name).toLowerCase() === "ai-update-helper.exe"));
-      if (!terminal && (!cancelled || uncertainLive || pins.has(directory))) pins.add(directory);
+      if (statusUnreadable || (!terminal && (!cancelled || uncertainLive || pins.has(directory)))) pins.add(directory);
     }
     if (job?.helperCopyVersion === 2 && HEX.test(job.helperRuntimeIdentity || "")) {
-      const directory = path.join(parent, job.helperRuntimeIdentity);
+      const directory = job.helperExecutable ? path.dirname(job.helperExecutable) : path.join(parent, job.helperRuntimeIdentity);
       try {
         const record = readJson(path.join(directory, ".helper-runtime.json")), stat = fs.lstatSync(directory, { bigint: true });
         if (record?.schema === 2 && record.identity === job.helperRuntimeIdentity && !stat.isSymbolicLink()
-            && record.owned?.directory === directory && record.owned?.parent === parent
+            && samePath(record.owned?.directory, directory) && samePath(record.owned?.parent, parent)
             && String(stat.dev) === record.owned?.identity?.dev && String(stat.ino) === record.owned?.identity?.ino
-            && !artifactOwnershipRegistered(paths.directory, directory)) historical.set(directory, Number(stat.mtimeMs));
+            && !artifactOwnershipRegistered(root, directory)) {
+          historical.set(directory, { mtimeMs: Number(stat.mtimeMs), identity: record.owned.identity });
+        }
       } catch { /* Never adopt a missing, replaced or unowned historical directory. */ }
     }
   }
-  retainArtifacts(paths.directory, "active-helpers", [...pins], 1, [], { deferCleanup: true });
-  for (const [directory] of [...historical].sort((left, right) => left[1] - right[1])) {
-    retainArtifacts(paths.directory, "helper-runtime", [directory], 2, [directory], { deferCleanup: true });
+  retainArtifacts(root, "active-helpers", [...pins], 1, [], { deferCleanup: true });
+  for (const dir of incomplete.keys()) {
+    if ([...pins].some(pin => samePath(pin, dir))) incomplete.delete(dir);
   }
-  if (current) retainArtifacts(paths.directory, "helper-runtime", [path.join(parent, current)], 2, [path.join(parent, current)], { deferCleanup: true });
+  if (incomplete.size) retainArtifacts(root, "failed-helper-preparations", [], 1, [...incomplete.keys()], {
+    deferCleanup: true, ownedIdentities: Object.fromEntries(incomplete)
+  });
+  for (const [directory, meta] of [...historical].sort((left, right) => left[1].mtimeMs - right[1].mtimeMs)) {
+    retainArtifacts(root, "helper-runtime", [directory], 2, [directory], {
+      deferCleanup: true,
+      ownedIdentities: { [directory]: meta.identity }
+    });
+  }
+  if (current) {
+    const currentDir = currentOwned?.directory || path.join(parent, current);
+    retainArtifacts(root, "helper-runtime", [currentDir], 2, [currentDir], {
+      deferCleanup: true,
+      ...(currentOwned?.identity ? { ownedIdentities: { [currentDir]: currentOwned.identity } } : {})
+    });
+  }
 }
 async function prepareHelperRuntime(options) {
+  assertManagedAncestorsClean(options.paths.directory);
   await fs.promises.mkdir(options.paths.directory, { recursive: true });
-  const parent = safePath(options.paths.directory, "helper-runtime");
+  assertManagedAncestorsClean(options.paths.directory);
+  const rawRootStat = await fs.promises.lstat(options.paths.directory, { bigint: true });
+  if (rawRootStat.isSymbolicLink() || !rawRootStat.isDirectory()) throw Error("update_helper_runtime_invalid");
+  const pinnedRoot = await fs.promises.realpath(options.paths.directory);
+  const pinnedRootStat = await fs.promises.lstat(pinnedRoot, { bigint: true });
+  const parentCandidate = safePath(pinnedRoot, "helper-runtime");
+  await fs.promises.mkdir(parentCandidate, { recursive: true });
+  const pinnedParent = await fs.promises.realpath(parentCandidate);
+  const pinnedParentStat = await fs.promises.lstat(pinnedParent, { bigint: true });
+  if (pinnedRootStat.isSymbolicLink() || !pinnedRootStat.isDirectory()
+      || pinnedParentStat.isSymbolicLink() || !pinnedParentStat.isDirectory()) {
+    throw Error("update_helper_runtime_invalid");
+  }
   const identity = helperRuntimeIdentity(options.installedRoot, options.applicationRoot);
-  const key = path.join(options.paths.directory, identity);
+  const key = path.join(pinnedRoot, identity);
+  const pinned = { root: pinnedRoot, rootStat: pinnedRootStat, parent: pinnedParent, parentStat: pinnedParentStat };
   if (!helperPreparations.has(key)) helperPreparations.set(key, (async () => {
-    const release = await require("./update-process-lock.cjs").acquireProcessLock(safePath(options.paths.directory, path.join(parent, identity + ".lock")), { timeoutMs: 120000 });
+    const release = await require("./update-process-lock.cjs").acquireProcessLock(safePath(pinnedRoot, path.join(pinnedParent, identity + ".lock")), { timeoutMs: 120000 });
     try {
-      const prepared = await prepareHelperRuntimeCopy(options);
-      await retainHelperRuntimes(options.paths, prepared.identity);
+      const incomplete = new Map();
+      const prepared = await prepareHelperRuntimeCopy({ ...options, pinned, expectedIdentity: identity }, incomplete);
+      await retainHelperRuntimes(options.paths, prepared.identity, null, prepared.owned, incomplete);
       return prepared;
     }
     finally { await release(); }
@@ -344,7 +660,13 @@ async function prepareHelperRuntime(options) {
   return helperPreparations.get(key);
 }
 async function createUpdateJob({ userData, prepared, currentVersion, channel = "test" }) {
-  const paths = updatePaths(userData); fs.mkdirSync(paths.jobs, { recursive: true });
+  const paths = updatePaths(userData);
+  assertManagedAncestorsClean(paths.directory);
+  fs.mkdirSync(paths.directory, { recursive: true });
+  const jobsDir = safePath(paths.directory, "jobs");
+  fs.mkdirSync(jobsDir, { recursive: true });
+  const pinnedJobsDir = await fs.promises.realpath(jobsDir);
+  const pinnedJobsStat = await fs.promises.lstat(pinnedJobsDir, { bigint: true });
   // Command lines stay out of the job file: they are only read live by the helper.
   const id = crypto.randomUUID(), snapshot = await processSnapshot(), processes = descendants(snapshot, process.pid).map(({ commandLine, ...row }) => row);
   if (!processes.some(row => row.pid === process.pid)) throw Error("update_process_snapshot_failed");
@@ -358,22 +680,40 @@ async function createUpdateJob({ userData, prepared, currentVersion, channel = "
   const runtime = await prepareHelperRuntime({ paths, installedRoot, applicationRoot, executable: process.execPath });
   const runtimeDurationMs = Math.round(performance.now() - started);
   const owned = runtime.owned;
+  addInFlightHelper(owned.directory);
   let createdProgramBackup;
   try {
     const helperExecutable = runtime.helperExecutable;
     const selection = readJson(paths.selection, {});
     let programBackup = null;
     if (prepared.kind !== "components") programBackup = createdProgramBackup = await require("./update-program-backup.cjs").backupProgram(installedRoot, path.join(paths.directory, "program-backups"), id, selection);
+    assertManagedAncestorsClean(paths.directory);
+    const curJobsDir = await fs.promises.realpath(safePath(paths.directory, "jobs"));
+    const curJobsStat = await fs.promises.lstat(curJobsDir, { bigint: true });
+    if (curJobsStat.isSymbolicLink() || !curJobsStat.isDirectory() || !samePath(curJobsDir, pinnedJobsDir)
+        || String(curJobsStat.dev) !== String(pinnedJobsStat.dev) || String(curJobsStat.ino) !== String(pinnedJobsStat.ino)) {
+      throw Error("update_helper_runtime_invalid");
+    }
+    const ownedStat = await fs.promises.lstat(owned.directory, { bigint: true });
+    if (ownedStat.isSymbolicLink() || !ownedStat.isDirectory()
+        || String(ownedStat.dev) !== String(owned.identity.dev) || String(ownedStat.ino) !== String(owned.identity.ino)) {
+      throw Error("update_helper_runtime_invalid");
+    }
+    const exeStat = await fs.promises.lstat(helperExecutable, { bigint: true });
+    if (!exeStat.isFile() || fileIdentity(exeStat) !== runtime.exeIdentity) {
+      throw Error("update_helper_runtime_invalid");
+    }
     const job = { channel, programBackup, id, parentPid: process.pid, processes, currentVersion, targetVersion: prepared.version, prepared,
       installedRoot, executable: process.execPath, helperExecutable, helperCopyVersion: 2, helperRuntimeIdentity: runtime.identity,
       helperIdentity: owned.identity, copyBudget, helperTiming: { durationMs: runtimeDurationMs, bytes: runtime.created ? runtime.bytes : 0,
         entries: runtime.entries, reused: !runtime.created } };
-    const file = path.join(paths.jobs, id + ".json"); writeJsonAtomic(file, job);
+    const file = path.join(pinnedJobsDir, id + ".json"); writeJsonAtomic(file, job);
     return { file, job };
   } catch (error) {
     if (createdProgramBackup?.owned) await removeOwnedDirectory(createdProgramBackup.owned).catch(cleanup => { error.cleanupCode = cleanup.code || cleanup.message; });
-    if (runtime.created) try { await removeOwnedDirectory(owned); } catch (cleanupError) { error.cleanupCode = cleanupError.code || cleanupError.message; }
     throw error;
+  } finally {
+    removeInFlightHelper(owned.directory);
   }
 }
 async function runHelper({ jobFile, userData }) {

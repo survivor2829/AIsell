@@ -2,6 +2,8 @@
 
 按版本的修改记录，新的在上。当前能力与验证状态见 [PROJECT_STATUS.md](../PROJECT_STATUS.md)。2026-11-10 从 PROJECT_STATUS.md 原样移入，内容未删改；文中链接已改为相对 docs/ 目录。
 
+- 1.4.30（2026-12-14）支持拖入或粘贴替换产品主图，改进 200% 显示缩放下的朋友圈点赞菜单识别。加强更新助手文件校验，启动更新连续失败 3 次或总等待达到 3 分钟时放行当前版本。修复无效下载断点反复续传，延后启动清理，保护待安装组件和备份可恢复的任务分段。已完成本轮功能验收和本地故障回归。旧版启动受阻的电脑需成功安装新版后才能获得保护。
+
 - 1.4.29（2026-12-11）：系统性加固三类微信 RPA 底座并显性化外部环境干扰。①`wechat_image_send.dev.cjs` 与 `wechat_auto_reply_visual_send.dev.cjs` 补齐 Win32 底层 `SendInput`（`SendControlChord` / `SendVirtualKey`）优先发送 `Ctrl+V`/`Ctrl+A`/`Ctrl+C`/`Backspace` 并保留 `SendKeys::SendWait` 兜底，解决 360/输入法吞键导致的 `image_paste_not_accepted` 与 22 秒空等；②`touch-workflow-evidence.cjs` 新增 `describeInterferingProcess` 映射常见安全软件/输入法/弹窗进程，`touch-workflow.cjs` 在外部遮挡暂停、跳过及图片粘贴失败时直接中文点名提示干扰程序；③`wechat_delete_contact_visual.cjs` 与 `wechat_screen_ocr.cjs` 补齐资料卡名称多行/小性别图标过滤、PP-OCRv4 二倍放大复核以及搜索绿字读取预算重置。已通过 59 项 `check:affected` 与 `build:test`。
 
 - 1.4.28（2026-12-11）：修复 2 项 C 盘空间泄漏（83.9 GB 现场实测）与 5 类清理无效好友漏删故障。①`touch-workflow.cjs` 在图文/多段精准触达时不再向 `message-parts` 拷贝全量通讯录、改为仅写当前联系人并在终态即时清理，`storage-reclaim.cjs` 启动回收历史已完成/非活跃任务的 `message-parts` 与未被 `selection.json`/`backup-registry.json`/待安装状态引用的孤儿 `components/generations`；②`wechat_screen_ocr.cjs` 为绿色搜索高亮增加 PP-OCRv4 兜底并修正第二联系人分组头边界，`wechat_delete_contact_visual.cjs` 增加删后空白聊天区确认（`chat_cleared`）、换行确认框国旗 emoji 转换与无微信号唯一名支持、修复头像 `"0"` 吞并首行名称以及 `vv`↔`w` 形状归一化。已通过自检与测试版构建，客户实机待更新后复验。
