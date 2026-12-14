@@ -44,7 +44,7 @@ async function copySnapshot(source, destination, before, filter = () => true, { 
       await fs.promises.symlink(entry.link, target, entry.linkType);
       files.push({ path: entry.path, link: entry.link }); continue;
     }
-    if (linkImmutable && !/\.(?:exe|dll|node)$/i.test(entry.path)) {
+    if (linkImmutable && !/\.(?:exe|dll|node)$/i.test(entry.path) && (linkImmutable === true || linkImmutable(entry.path))) {
       try { await fs.promises.link(from, target); continue; }
       catch (error) { if (!["EXDEV", "EPERM", "EACCES", "EMLINK", "ENOTSUP", "EOPNOTSUPP"].includes(error.code)) throw error; }
     }
@@ -177,6 +177,10 @@ function formatUpdateFailure(failure) {
     detail = `更新文件无法访问或正被占用（${failure.code}），请检查目录权限及相关程序占用，不要卸载或删除业务数据。`;
   } else if (failure.code === "update_helper_not_ready") {
     detail = "更新助手未能按时就绪，当前程序保持打开，尚未开始安装。";
+  } else if (failure.code === "update_request_not_committed") {
+    detail = "更新助手未收到安装确认，本次没有安装。请回到软件重新检查更新，等待交接完成后再退出。（update_request_not_committed）";
+  } else if (["update_helper_runtime_invalid", "update_helper_source_incomplete", "update_helper_copy_incomplete"].includes(failure.code)) {
+    detail = `更新助手文件未通过校验，尚未开始安装。请重新打开软件检查更新。如果仍然失败，请提交此错误码，不要卸载或删除数据。（${failure.code}）`;
   } else if (["cloud_signature_invalid", "cloud_download_invalid", "update_version_mismatch"].includes(failure.code)) {
     detail = `更新文件校验失败（${failure.code}），已阻止安装，请重新检查更新。`;
   } else {
@@ -186,4 +190,4 @@ function formatUpdateFailure(failure) {
   return `${stage}失败。${detail}${failure.path ? `\n位置：${failure.path}` : ""}${failure.cleanupCode ? `\n本次临时副本未能回收（${failure.cleanupCode}）。` : ""}`;
 }
 module.exports = { copyBytes, checkCopySpace, createOwnedDirectory, removeOwnedDirectory, updateFailure, formatUpdateFailure,
-  metadataInventory, copySnapshot, verifySnapshot };
+  fileIdentity, metadataInventory, copySnapshot, verifySnapshot };

@@ -7,9 +7,9 @@ const { promisify } = require("node:util");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { readJson, updatePaths, verifySelected, saveSelection, rollbackSelection } = require("./component-paths.cjs");
 const { verifyManifest, VERSION } = require("../shared/cloud-contract.cjs");
-const { digest, HEX } = require("../shared/component-contract.cjs");
+const { digest, HEX, hashFile } = require("../shared/component-contract.cjs");
 const { safePath, retainArtifacts, artifactOwnershipRegistered } = require("../shared/artifact-retention.cjs");
-const { copyBytes, checkCopySpace, createOwnedDirectory, removeOwnedDirectory, updateFailure, formatUpdateFailure, metadataInventory, copySnapshot } = require("./update-storage.cjs");
+const { copyBytes, checkCopySpace, createOwnedDirectory, removeOwnedDirectory, updateFailure, formatUpdateFailure, fileIdentity, metadataInventory, copySnapshot } = require("./update-storage.cjs");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const productBrand = require("../../product-brand.json");
 const PROCESS_QUERY_TIMEOUT_MS = 60000;
@@ -140,6 +140,8 @@ async function waitForExit(job, onStage, timeoutMs = 120000, { roots = [], appEx
 function authorizeUpdateJob(file, job) {
   const ready = readJson(file.replace(/\.json$/, ".ready.json"));
   if (!Number.isInteger(ready?.pid) || ready.pid <= 0 || readJson(file.replace(/\.json$/, ".cancel.json"))) throw Error("update_helper_not_ready");
+  // The ready file survives a handoff timeout. Never quit into a failed helper.
+  if (readJson(file.replace(/\.json$/, ".status.json"))?.phase === "error") throw Error("update_request_not_committed");
   writeJsonAtomic(file.replace(/\.json$/, ".commit.json"), { id: job.id, targetVersion: job.targetVersion, parentPid: job.parentPid, helperPid: ready.pid });
 }
 function revokeUpdateJob(file) {
@@ -289,6 +291,55 @@ function helperRuntimeIdentity(installedRoot, applicationRoot) {
     ...(crossRootFallback ? { applicationRoot: path.resolve(applicationRoot).toLowerCase() } : {})
   }));
 }
+// Check the files Electron loads against the installed base and selected updater.
+// A cache receipt describes a previous copy, not the bytes currently on disk.
+async function helperRequirements(installedRoot, applicationRoot, executable, sourceExe) {
+  const normRel = value => {
+    const rel = String(value || "").replace(/\\/g, "/");
+    return process.platform === "win32" ? rel.toLowerCase() : rel;
+  };
+  const { baseline } = readBaselineStrict(installedRoot, applicationRoot);
+  const installed = samePath(path.resolve(applicationRoot, "../.."), installedRoot)
+    ? baseline : readJsonObjectStrict(path.join(installedRoot, "component-base.json"));
+  const pkg = readJsonObjectStrict(path.join(applicationRoot, "package.json"));
+  const main = typeof pkg?.main === "string" && pkg.main.trim() ? normRel(path.join("resources/app", pkg.main)) : "";
+  const required = new Map();
+  const packagePath = "resources/app/package.json";
+  if (pkg) required.set(packagePath, {});
+  if (main) required.set(main, {});
+  for (const entry of baseline?.files || []) {
+    const rel = normRel(entry.path);
+    if (rel === packagePath && !main) throw Error("update_helper_source_incomplete");
+    if (rel === main || (main === "resources/app/src/main/bootstrap.cjs" && entry.component === "updater" && rel.startsWith("resources/app/"))) {
+      required.set(rel, entry);
+    }
+  }
+  const exeName = normRel(path.basename(executable));
+  let exeDigest;
+  for (const entry of installed?.files || []) {
+    if (entry.component && entry.component !== "base") continue;
+    const rel = normRel(entry.path);
+    if (rel === exeName) exeDigest = entry.sha256;
+    if ((!rel.includes("/") && (!rel.endsWith(".exe") || rel === "crashpad_handler.exe")) || rel.startsWith("locales/")) {
+      required.set(rel, entry);
+    }
+  }
+  required.set("ai-update-helper.exe", {
+    size: Number(sourceExe.size), sha256: HEX.test(exeDigest || "") ? exeDigest : await hashFile(executable)
+  });
+  const validPayload = async (root, files) => {
+    const inventory = new Map(files.map(file => [normRel(file.path), file]));
+    for (const [rel, expected] of required) {
+      const file = inventory.get(rel);
+      if (!file || file.link || (Number.isFinite(expected.size) && file.size !== expected.size)) return false;
+      if (root && HEX.test(expected.sha256 || "") && await hashFile(path.join(root, file.path)) !== expected.sha256) return false;
+    }
+    if (root && pkg && readJsonObjectStrict(path.join(root, packagePath))?.main !== pkg.main) return false;
+    return true;
+  };
+  // A damaged updater copy must not also damage the source it heals from.
+  return { validPayload, canLink: rel => !required.has(normRel(path.join("resources/app", rel))) };
+}
 async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot, executable, pinned = null, expectedIdentity = null }) {
   const identity = helperRuntimeIdentity(installedRoot, applicationRoot);
   if (expectedIdentity && identity !== expectedIdentity) throw Error("update_helper_identity_changed");
@@ -314,7 +365,9 @@ async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot,
   const { realParent } = await verifyPinned();
   const parent = realParent;
   // Validate the source executable before inspecting or creating any helper runtime.
-  const sourceExe = await fs.promises.stat(executable, { bigint: true });
+  const sourceExe = await fs.promises.lstat(executable, { bigint: true });
+  if (!sourceExe.isFile()) throw Error("update_helper_source_incomplete");
+  const { validPayload, canLink } = await helperRequirements(installedRoot, applicationRoot, executable, sourceExe);
   const sameOwned = (candidate, expectedParent, ownedDir, stat) => Boolean(
     candidate && samePath(candidate.parent, expectedParent) && samePath(candidate.directory, ownedDir)
     && candidate.identity?.dev === String(stat.dev) && candidate.identity?.ino === String(stat.ino)
@@ -367,10 +420,10 @@ async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot,
       try {
         const metadata = await metadataInventory(candDir, file => file !== candReceipt && file !== candPreparing);
         const shape = entries => entries.map(({ path, size, link }) => ({ path, size, ...(link ? { link } : {}) }));
-        const helperExe = await fs.promises.stat(candExe, { bigint: true });
-        if (!metadata.some(file => file.link) && JSON.stringify(shape(metadata)) === JSON.stringify(record.files)
-            && !(sourceExe.dev === helperExe.dev && sourceExe.ino === helperExe.ino)) {
-          reusable = { identity, owned: record.owned, helperExecutable: candExe, created: false, bytes: record.bytes, entries: metadata.length };
+        const helperExe = await fs.promises.lstat(candExe, { bigint: true });
+        if (helperExe.isFile() && !metadata.some(file => file.link) && JSON.stringify(shape(metadata)) === JSON.stringify(record.files)
+            && !(sourceExe.dev === helperExe.dev && sourceExe.ino === helperExe.ino) && await validPayload(candDir, metadata)) {
+          reusable = { identity, owned: record.owned, helperExecutable: candExe, exeIdentity: fileIdentity(helperExe), created: false, bytes: record.bytes, entries: metadata.length };
         }
       } catch (readError) {
         if (["EBUSY", "EACCES", "EPERM"].includes(readError?.code)) throw readError;
@@ -414,49 +467,7 @@ async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot,
     }
   }
   expectedFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const normRel = p => {
-    const rel = String(p || "").replace(/\\/g, "/");
-    return process.platform === "win32" ? rel.toLowerCase() : rel;
-  };
-  const expectedMap = new Map(expectedFiles.map(item => [normRel(item.path), item]));
-  const appPkg = readJsonObjectStrict(path.join(applicationRoot, "package.json"));
-  if (typeof appPkg?.main === "string" && appPkg.main.trim()) {
-    const mainRel = normRel(path.join("resources/app", appPkg.main));
-    if (!expectedMap.has(mainRel)) throw Error("update_helper_source_incomplete");
-  }
-  const { baseline } = readBaselineStrict(installedRoot, applicationRoot);
-  if (Array.isArray(baseline?.files)) {
-    const hasPkgInBaseline = baseline.files.some(e => normRel(e?.path) === "resources/app/package.json");
-    if (hasPkgInBaseline && !expectedMap.has("resources/app/package.json")) throw Error("update_helper_source_incomplete");
-    const isFullBootstrapApp = typeof appPkg?.main === "string" && normRel(appPkg.main).replace(/^\.\//, "") === "src/main/bootstrap.cjs";
-    if (isFullBootstrapApp) {
-      for (const baseEntry of baseline.files) {
-        const rel = String(baseEntry?.path || "").replace(/\\/g, "/");
-        if (baseEntry?.component !== "updater" || !rel.startsWith("resources/app/")) continue;
-        const found = expectedMap.get(normRel(rel));
-        if (!found || (Number.isFinite(baseEntry?.size) && found.size !== baseEntry.size)) {
-          throw Error("update_helper_source_incomplete");
-        }
-      }
-    }
-  }
-  const installedManifest = samePath(path.resolve(applicationRoot, "../.."), installedRoot)
-    ? baseline
-    : readJsonObjectStrict(path.join(installedRoot, "component-base.json"));
-  const shaChecks = [];
-  if (Array.isArray(installedManifest?.files)) {
-    for (const baseEntry of installedManifest.files) {
-      const rel = String(baseEntry?.path || "").replace(/\\/g, "/");
-      const inInstalled = (!baseEntry?.component || baseEntry.component === "base")
-        && ((!rel.includes("/") && (!rel.endsWith(".exe") || rel === "crashpad_handler.exe")) || rel.startsWith("locales/"));
-      if (!inInstalled) continue;
-      const found = expectedMap.get(normRel(rel));
-      if (!found || (Number.isFinite(baseEntry?.size) && found.size !== baseEntry.size)) {
-        throw Error("update_helper_source_incomplete");
-      }
-      if (HEX.test(baseEntry?.sha256 || "")) shaChecks.push({ rel, sha256: baseEntry.sha256 });
-    }
-  }
+  if (!await validPayload(null, expectedFiles)) throw Error("update_helper_source_incomplete");
   const copyBudget = await checkCopySpace([{ path: parent, bytes }]);
   await verifyPinned();
   const slotName = fs.existsSync(primarySlotDir) ? `${identity}-${crypto.randomBytes(4).toString("hex")}` : identity;
@@ -479,7 +490,7 @@ async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot,
     for (const copy of copies) {
       const target = path.join(owned.directory, copy.target), stat = await fs.promises.lstat(copy.source);
       if (stat.isSymbolicLink()) throw Error("update_program_link_unsupported");
-      if (stat.isDirectory()) await copySnapshot(copy.source, target, undefined, undefined, { allowLinks: false, linkImmutable: copy.target === "resources/app" });
+      if (stat.isDirectory()) await copySnapshot(copy.source, target, undefined, undefined, { allowLinks: false, linkImmutable: copy.target === "resources/app" && canLink });
       // Electron also maps ICU, snapshots, resource packs and locale packs.
       // Sharing those inodes would let the exit helper lock its own GC targets.
       else if (stat.isFile()) await fs.promises.copyFile(copy.source, target, fs.constants.COPYFILE_EXCL);
@@ -488,22 +499,19 @@ async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot,
     const metadata = await metadataInventory(owned.directory, file => file !== ownedPreparing);
     const files = metadata.map(({ path, size }) => ({ path, size }));
     const sortedFiles = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    const helperExe = await fs.promises.stat(ownedExe, { bigint: true });
-    if (metadata.some(file => file.link) || JSON.stringify(sortedFiles) !== JSON.stringify(expectedFiles)
+    const helperExe = await fs.promises.lstat(ownedExe, { bigint: true });
+    if (!helperExe.isFile() || metadata.some(file => file.link) || JSON.stringify(sortedFiles) !== JSON.stringify(expectedFiles)
         || (sourceExe.dev === helperExe.dev && sourceExe.ino === helperExe.ino)) {
       throw Error("update_helper_copy_incomplete");
     }
-    for (const check of shaChecks) {
-      const hash = crypto.createHash("sha256").update(await fs.promises.readFile(path.join(owned.directory, check.rel))).digest("hex");
-      if (hash !== check.sha256) throw Error("update_helper_source_incomplete");
-    }
+    if (!await validPayload(owned.directory, files)) throw Error("update_helper_source_incomplete");
     await assertOwnedDirIntact();
     writeJsonAtomic(ownedReceipt, { schema: 2, identity, owned, files, bytes });
     await assertOwnedDirIntact();
     await fs.promises.unlink(ownedPreparing).catch(error => {
       if (error?.code !== "ENOENT") console.warn(`Helper preparing marker cleanup deferred: ${error.message}`);
     });
-    return { identity, owned, helperExecutable: ownedExe, created: true, bytes, entries: files.length, copyBudget };
+    return { identity, owned, helperExecutable: ownedExe, exeIdentity: fileIdentity(helperExe), created: true, bytes, entries: files.length, copyBudget };
   } catch (error) {
     await removeOwnedDirectory(owned).catch(cleanup => {
       error.cleanupCode = cleanup.code || cleanup.message;
@@ -665,8 +673,10 @@ async function createUpdateJob({ userData, prepared, currentVersion, channel = "
         || String(ownedStat.dev) !== String(owned.identity.dev) || String(ownedStat.ino) !== String(owned.identity.ino)) {
       throw Error("update_helper_runtime_invalid");
     }
-    const exeStat = await fs.promises.stat(helperExecutable, { bigint: true });
-    if (!exeStat.isFile()) throw Error("update_helper_runtime_invalid");
+    const exeStat = await fs.promises.lstat(helperExecutable, { bigint: true });
+    if (!exeStat.isFile() || fileIdentity(exeStat) !== runtime.exeIdentity) {
+      throw Error("update_helper_runtime_invalid");
+    }
     const job = { channel, programBackup, id, parentPid: process.pid, processes, currentVersion, targetVersion: prepared.version, prepared,
       installedRoot, executable: process.execPath, helperExecutable, helperCopyVersion: 2, helperRuntimeIdentity: runtime.identity,
       helperIdentity: owned.identity, copyBudget, helperTiming: { durationMs: runtimeDurationMs, bytes: runtime.created ? runtime.bytes : 0,

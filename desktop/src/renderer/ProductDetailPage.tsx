@@ -105,6 +105,7 @@ export function ProductDetailPage({ preference, onPersonalize }: { preference: R
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [showExample, setShowExample] = useState(false);
+  const page = useRef<HTMLElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   // The folder button belongs to the notice of the image it saved; any other notice has none.
   const [saved, setSaved] = useState<{ notice: string; filename: string } | null>(null);
@@ -134,6 +135,35 @@ export function ProductDetailPage({ preference, onPersonalize }: { preference: R
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, []);
+  // The retained page stays mounted behind other modules. Only the visible page owns file drops and pastes.
+  useEffect(() => {
+    const visible = () => page.current && !page.current.closest("[hidden]");
+    const preventNavigation = (event: DragEvent) => {
+      const transfer = event.dataTransfer;
+      if (!visible() || !transfer?.types.some(type => type === "Files" || type === "text/uri-list")) return;
+      event.preventDefault();
+      if (event.type === "dragover") transfer.dropEffect = "none";
+    };
+    const paste = (event: ClipboardEvent) => {
+      const target = event.target;
+      const workspace = frame.current?.contentWindow;
+      if (!visible() || !workspace || !status.origin || event.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select"))) return;
+      const data = event.clipboardData;
+      const file = data?.files[0] || Array.from(data?.items || []).find(item => item.kind === "file")?.getAsFile();
+      if (!file) return;
+      event.preventDefault();
+      workspace.postMessage({ type: "xiaoxi:product-image-paste", file }, status.origin);
+    };
+    window.addEventListener("dragover", preventNavigation, true);
+    window.addEventListener("drop", preventNavigation, true);
+    window.addEventListener("paste", paste);
+    return () => {
+      window.removeEventListener("dragover", preventNavigation, true);
+      window.removeEventListener("drop", preventNavigation, true);
+      window.removeEventListener("paste", paste);
+    };
+  }, [status.origin]);
   useEffect(() => {
     if (!status.origin) return;
     const receive = (event: MessageEvent) => {
@@ -264,7 +294,7 @@ export function ProductDetailPage({ preference, onPersonalize }: { preference: R
   };
 
   return (
-    <section className={`page product-detail-page${canShowWorkspace ? " has-workspace" : ""}`}>
+    <section ref={page} className={`page product-detail-page${canShowWorkspace ? " has-workspace" : ""}`}>
       <div className="product-detail-intro">
       <header className="product-detail-guide">
         <button type="button" className="product-detail-persona" onClick={onPersonalize} aria-label="设置产品详情图伙伴的形象与名字"><WorkClip role="operations" appearanceId={appearance.id} still={portraitAsset(appearance)} /></button>

@@ -6,6 +6,16 @@ const { Transform } = require("node:stream");
 const { fail } = require("../shared/cloud-contract.cjs");
 const { downloadProof } = require("./download-verification.cjs");
 
+// A response can arrive long after the request. Never empty a file another writer has replaced or advanced.
+async function resetRejectedRange(destination, before) {
+  const file = await fs.promises.open(destination, "r+");
+  try {
+    const current = await file.stat();
+    if (current.dev === before.dev && current.ino === before.ino && current.size === before.size
+        && current.mtimeMs === before.mtimeMs && current.nlink === 1) await file.truncate(0);
+  } finally { await file.close(); }
+}
+
 function createTransport(config) {
   const origin = new URL(config.origin);
   if (origin.protocol !== "https:" || origin.username || origin.password || origin.pathname !== "/") fail("cloud_origin_invalid");
@@ -16,12 +26,12 @@ function createTransport(config) {
     const url = new URL(route, origin);
     if (url.origin !== origin.origin || !route.startsWith("/")) fail("cloud_origin_invalid");
     const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
-    let offset = 0;
+    let offset = 0, checkpoint;
     if (destination && resume) {
       try {
-        const stat = await fs.promises.lstat(destination);
-        if (!stat.isFile() || stat.isSymbolicLink()) fail("cloud_download_path_invalid");
-        offset = stat.size;
+        checkpoint = await fs.promises.lstat(destination);
+        if (!checkpoint.isFile() || checkpoint.isSymbolicLink()) fail("cloud_download_path_invalid");
+        offset = checkpoint.size;
         if (offset >= expected.size) {
           const hash = crypto.createHash("sha256");
           if (offset === expected.size) for await (const chunk of fs.createReadStream(destination)) hash.update(chunk);
@@ -97,7 +107,15 @@ function createTransport(config) {
             }
             resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
           }
-        } catch (error) { res.destroy(); reject(error); }
+        } catch (error) {
+          res.destroy();
+          // Only a rejected Range invalidates this checkpoint. Finish resetting it before the caller retries.
+          if (offset && (error.code === "cloud_range_invalid" || error.code === "cloud_http_416")) {
+            try { await resetRejectedRange(destination, checkpoint); }
+            catch (resetError) { if (resetError.code !== "ENOENT") return reject(resetError); }
+          }
+          reject(error);
+        }
       });
       req.end(data);
     });

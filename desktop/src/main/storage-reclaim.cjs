@@ -124,8 +124,11 @@ async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "",
     } catch { /* No readable backup registry. */ }
     try {
       const pendingState = JSON.parse(fs.readFileSync(path.join(cloud, "state.json"), "utf8")).pending;
-      if (pendingState?.kind === "components" && typeof pendingState?.payload === "string") {
-        keepGenerations.add(crypto.createHash("sha256").update(pendingState.payload).digest("hex"));
+      if (pendingState?.kind === "components") {
+        const payload = pendingState.envelope?.payload ?? pendingState.payload;
+        if (typeof payload === "string") keepGenerations.add(crypto.createHash("sha256").update(payload).digest("hex"));
+        const staged = typeof pendingState.generationRoot === "string" && path.basename(pendingState.generationRoot);
+        if (HEX64.test(staged)) keepGenerations.add(staged);
       }
     } catch { /* No readable pending state. */ }
     const execResolved = path.resolve(process.execPath).toLowerCase();
@@ -143,14 +146,21 @@ async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "",
     const partsDir = path.join(taskDir, "message-parts");
     try { if (!(await fs.promises.lstat(partsDir)).isDirectory()) continue; } catch { continue; }
     let taskState = null;
-    try { taskState = JSON.parse(fs.readFileSync(path.join(taskDir, "touch_task.json"), "utf8").replace(/^\uFEFF/, "")); } catch { taskState = null; }
+    try {
+      taskState = JSON.parse(fs.readFileSync(path.join(taskDir, "touch_task.json"), "utf8").replace(/^\uFEFF/, ""));
+      if (!taskState?.status) continue;
+    } catch (error) {
+      // Recovery can restore a paused task from a lagging backup. Only the task loader may decide which part is current.
+      if (error.code !== "ENOENT" || fs.existsSync(path.join(taskDir, "touch_task.json.bak"))) continue;
+    }
     if (!taskState || taskState.status === "completed" || taskState.status === "stopped") {
       if (!await young(partsDir)) await remove(partsDir);
     } else {
       const activeReqId = taskState.results?.[taskState.current_index]?.request_id;
-      const activeKey = activeReqId ? crypto.createHash("sha256").update(String(activeReqId)).digest("hex") : "";
+      if (!activeReqId) continue;
+      const activeKey = crypto.createHash("sha256").update(String(activeReqId)).digest("hex");
       for (const child of await children(partsDir)) {
-        if (activeKey && path.basename(child) === activeKey) continue;
+        if (path.basename(child) === activeKey) continue;
         if (!await young(child)) await remove(child);
       }
     }

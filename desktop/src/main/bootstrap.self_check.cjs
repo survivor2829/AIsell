@@ -315,6 +315,11 @@ async function main() {
   assert.equal((await helperRuntimeApi.prepareHelperRuntime(healOpts)).created, false, "healthy sibling still reused safely");
   assert.equal(fs.existsSync(path.join(externalTarget, "keep.txt")), true, "external target is untouched");
   fs.unlinkSync(path.join(helperDir, "escape-link"));
+  // Same size and receipt, damaged executable. Do not launch it or alter the old slot.
+  write(healed2.helperExecutable, "bad");
+  const repaired = await helperRuntimeApi.prepareHelperRuntime(healOpts);
+  assert.equal(fs.readFileSync(repaired.helperExecutable, "utf8"), "exe", "reuse requires the original helper bytes");
+  assert.equal(fs.readFileSync(healed2.helperExecutable, "utf8"), "bad");
   // 6) Ancestor cloud-maintenance junction is rejected before mkdir.
   const ancestorRoot = path.join(heal.root, "ancestor-link-test");
   const realCloudMaint = path.join(heal.root, "real-cloud-maint");

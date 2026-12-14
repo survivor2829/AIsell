@@ -225,6 +225,9 @@ for (const [kind, expectedScope] of [
       return "?? desktop/sidecars/product-detail/app/new.py";
     };
     assert.equal(resolveFixture(fixture, readGit), "");
+    assert.equal(resolveFixture(fixture, (_, args) => args[0] === "rev-parse" ? HEAD
+      : " M desktop/sidecars/product-detail/app/templates/workspace.html\n"), "",
+      "an unstaged workspace edit on the first status line must invalidate the cached sidecar");
   } finally {
     removeFixture(fixture);
   }

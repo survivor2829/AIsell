@@ -69,7 +69,7 @@ const REPLAYERS = {
     kind: "ps_bitmap",
     needsImage: true,
     substep: true,
-    call: "Find-MomentsMenuDotsDetailed $frame (ConvertTo-ReplayValue $inputs.viewport) (ConvertTo-ReplayValue $inputs.avatars) (ConvertTo-ReplayValue $inputs.localBounds)",
+    call: "$frame.dpiScale = $inputs.profile.dpiScale; Find-MomentsMenuDotsDetailed $frame (ConvertTo-ReplayValue $inputs.viewport) (ConvertTo-ReplayValue $inputs.avatars) (ConvertTo-ReplayValue $inputs.localBounds)",
     compare(recorded, replayed) {
       const centres = list => (list || []).map(menu => [Math.round(Number(menu.centerX)), Math.round(Number(menu.centerY))]).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
       const left = centres(recorded.menus), right = centres(replayed.menus);

@@ -122,6 +122,10 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
     const pausedTask = path.join(wtRoot, "paused-task");
     const activeReqId = "req-active-1", doneReqId = "req-done-0";
     const crypto = require("node:crypto");
+    const envelope = { payload: "prepared component update" };
+    const staged = path.join(orphanComps, "generations", crypto.createHash("sha256").update(envelope.payload).digest("hex"));
+    put(path.join(staged, "app.exe"), 2048); old(staged);
+    fs.writeFileSync(path.join(orphanCloud, "state.json"), JSON.stringify({ pending: { kind: "components", envelope } }));
     const activeKey = crypto.createHash("sha256").update(activeReqId).digest("hex");
     const doneKey = crypto.createHash("sha256").update(doneReqId).digest("hex");
     put(path.join(pausedTask, "touch_task.json"), 128);
@@ -130,18 +134,28 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
     }));
     put(path.join(pausedTask, "message-parts", doneKey, "0/contacts.json"), 4096); old(path.join(pausedTask, "message-parts", doneKey));
     put(path.join(pausedTask, "message-parts", activeKey, "0/contacts.json"), 4096); old(path.join(pausedTask, "message-parts", activeKey));
+    const recovering = path.join(wtRoot, "recovering-task");
+    const recoveryPart = path.join(recovering, "message-parts", activeKey, "0/contacts.json");
+    put(recoveryPart);
+    fs.writeFileSync(path.join(recovering, "touch_task.json"), "{broken");
+    fs.copyFileSync(path.join(pausedTask, "touch_task.json"), path.join(recovering, "touch_task.json.bak"));
+    old(path.join(recovering, "message-parts", activeKey));
+    old(path.join(recovering, "message-parts"));
 
     const orphanRes = await reclaimStorage(orphanProfile);
     assert.ok(orphanRes.freed_bytes >= 3 * 4096 + 2048);
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", genActive)), true, "active generation kept");
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", genPrev)), true, "previous generation kept");
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", genFresh)), true, "fresh generation kept");
+    assert.equal(fs.existsSync(path.join(staged, "app.exe")), true, "the pending envelope protects a prepared generation older than an hour");
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", genOld)), false, "orphan old generation removed");
     assert.equal(fs.existsSync(path.join(orphanComps, "generations", ".prepare-stale")), false, "stale .prepare-* removed");
     assert.equal(fs.existsSync(path.join(doneTask, "message-parts")), false, "completed task message-parts removed");
     assert.equal(fs.existsSync(path.join(doneTask, "touch_task.json")), true, "completed touch_task.json preserved");
     assert.equal(fs.existsSync(path.join(pausedTask, "message-parts", doneKey)), false, "paused task finished recipient parts removed");
     assert.equal(fs.existsSync(path.join(pausedTask, "message-parts", activeKey)), true, "paused task active recipient parts preserved");
+    assert.ok(fs.existsSync(recoveryPart), "a corrupt task can still recover the paused recipient from its backup");
+    assert.equal(fs.readFileSync(path.join(recovering, "touch_task.json"), "utf8"), "{broken", "cleanup does not restore or run tasks");
 
     // Unreadable selection.json must never delete any generation.
     put(path.join(orphanComps, "generations", genOld, "app.exe"), 2048); old(path.join(orphanComps, "generations", genOld));

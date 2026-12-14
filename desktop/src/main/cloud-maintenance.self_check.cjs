@@ -322,6 +322,15 @@ async function checkInstallFailures(rootDir, config, manifest, sign, bytes) {
     assert.equal(creates, beforeCreates);
     pendingHelper.reject(Object.assign(Error("copy failed"), { code: "EACCES" }));
     assert.equal(await first, false);
+    pendingHelper = null;
+    const launch = new AbortController(), beforeTimeout = launches;
+    const late = controller.beginInstall({ signal: launch.signal });
+    while (!pendingHelper) await new Promise(resolve => setImmediate(resolve));
+    launch.abort(); pendingHelper.resolve();
+    assert.equal(await late, false);
+    assert.equal(launches, beforeTimeout, "a helper prepared after the gate expired cannot start");
+    assert.ok(fs.existsSync(path.join(cache, "fixture.cancel.json")));
+    assert.ok(!fs.existsSync(path.join(cache, "fixture.commit.json")));
     mode = "success";
     assert.equal(await controller.beginInstall(), true, "A failed attempt releases the lock so a later ready helper can permit exit");
     assert.equal(controller.status().stage, "waiting");
@@ -340,6 +349,8 @@ async function checkFailureDiagnostics(rootDir, config) {
       await controller.check();
       assert.equal(controller.status().stage, "error", "A failed diagnostic write must not hide a check/download failure");
       assert.equal(events.at(-1)[3].code, "update_failed", "Check failures must also keep raw error messages and paths out of diagnostics");
+      assert.match(controller.status().error, /（故障编号：update_failed）/u);
+      assert.ok(!controller.status().error.includes(privateDetail));
       assert.ok(!JSON.stringify(events).includes(privateDetail));
     } finally { controller.stop(); }
   }

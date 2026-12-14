@@ -139,35 +139,40 @@
     }
 
     /* ── Upload Grid ────────────────────────────────────────── */
-    .upload-grid { display: grid; grid-template-columns: 1fr; }
     .upload-box {
-      border: 1px solid var(--color-border-2); border-radius: var(--radius-input);
-      background: #fff; cursor: pointer;
-      transition: all var(--transition-fast); position: relative; overflow: hidden;
-      height: 200px;
+      border: 2px dashed color-mix(in srgb, var(--color-primary) 55%, white);
+      border-radius: var(--radius-input); background: var(--color-bg-subtle);
+      height: 200px; padding: 8px; overflow: hidden;
     }
     .upload-box:hover, .upload-box.drag-over {
       border-color: var(--color-primary);
       box-shadow: 0 0 0 3px var(--color-primary-light);
     }
-    .upload-placeholder {
-      display: flex; flex-direction: column; align-items: center; justify-content: center;
-      height: 100%; gap: 4px; pointer-events: none;
+    .upload-box.drag-over::after, .upload-box[aria-busy="true"]::after {
+      content: '松开鼠标，上传主图'; position: absolute; inset: 0; padding: 12px;
+      display: grid; place-items: center; background: color-mix(in srgb, var(--color-primary) 6%, white);
+      color: var(--color-primary-hover); font-weight: 600; pointer-events: none;
     }
-    .upload-placeholder .upload-icon { width: 56px; height: 56px; color: var(--color-primary); margin-bottom: 8px; }
-    .upload-icon svg { width: 100%; height: 100%; }
+    .upload-box.has-image.drag-over::after { content: '松开鼠标，替换主图'; }
+    .upload-box[aria-busy="true"] { cursor: progress; }
+    .upload-box[aria-busy="true"]::after { content: '正在本机去除背景，请稍候…'; }
     .upload-box:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
-    .upload-placeholder .upload-label { font-size: 16px; color: var(--color-text-hint); font-weight: 600; }
-    .upload-placeholder .upload-required { color: var(--color-error); font-size: var(--t-tiny); font-weight: 500; }
-    .upload-preview { display: none; width: 100%; height: 100%; position: relative; }
-    .upload-preview img { width: 100%; height: 100%; object-fit: contain; padding: 4px; }
-    .upload-remove {
-      position: absolute; top: 4px; right: 4px; width: 20px; height: 20px;
-      background: rgba(0,0,0,0.5); color: #fff; border: none; border-radius: 50%;
-      cursor: pointer; font-size: var(--t-body); line-height: 1; display: flex;
-      align-items: center; justify-content: center;
+    .upload-placeholder, .upload-preview {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      width: 100%; height: 100%; gap: 6px; pointer-events: none;
+      color: var(--color-text-hint); font-size: var(--t-small); line-height: 1.5;
     }
-    .upload-remove:hover { background: rgba(0,0,0,0.75); }
+    .upload-box.has-image .upload-placeholder, .upload-box:not(.has-image) .upload-preview { display: none; }
+    .upload-icon { width: 40px; height: 40px; color: var(--color-primary); }
+    .upload-label { font-size: var(--t-body); color: var(--color-title); font-weight: 600; }
+    .upload-required { color: var(--color-error); font-size: var(--t-tiny); font-weight: 500; }
+    .upload-preview img { width: 100%; min-height: 0; flex: 1; object-fit: contain; }
+    .upload-remove {
+      margin-left: auto; padding: 0 4px; background: none; border: 0;
+      color: var(--color-primary-hover); cursor: pointer; font-size: var(--t-small);
+    }
+    .upload-remove:hover { text-decoration: underline; }
+    .upload-note { margin: 6px 0 0; color: #9a3412; font-size: var(--t-small); }
 
     /* ── Text Input ─────────────────────────────────────────── */
     .text-area {
@@ -709,22 +714,22 @@
 
     <!-- Image Upload -->
     <div class="panel-section">
-      <p class="section-title">上传图片</p>
-      <div class="upload-grid">
-
-        <!-- 产品主图 -->
-        <div class="upload-box" id="upload_product" role="button" tabindex="0" aria-label="上传或更换产品主图">
-          <input type="file" accept="image/*" style="display:none">
-          <div class="upload-placeholder">
-            <span class="upload-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></span>
-            <span class="upload-label">产品主图</span>
-            <span class="upload-required">* 必填</span>
-          </div>
-          <div class="upload-preview"></div>
+      <p class="section-title">产品主图 <span class="upload-required">* 必填</span>
+        <button type="button" class="upload-remove" id="remove_product" hidden>移除主图</button>
+      </p>
+      <div class="upload-box" id="upload_product" role="button" tabindex="0" aria-label="上传或更换产品主图" aria-describedby="upload_hint">
+        <input type="file" accept=".jpg,.jpeg,.png,.webp" hidden>
+        <div class="upload-placeholder">
+          <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>
+          <span class="upload-label">拖入图片或点击上传</span>
+          <span id="upload_hint">可从桌面、文件夹或微信直接拖入<br>也可按 <strong>Ctrl+V</strong> 粘贴图片</span>
         </div>
-
-
+        <div class="upload-preview">
+          <img alt="当前产品主图" draggable="false">
+          <span><span id="cutout_badge" hidden>已去背景 · </span>拖入新图、点击或按 Ctrl+V 替换</span>
+        </div>
       </div>
+      <p class="upload-note" id="cutout_note" role="status" hidden>未能去除背景，当前保留原图。可重传透明 PNG，或继续使用原图。</p>
     </div>
 
     <!-- Product Title -->
@@ -1023,6 +1028,7 @@
 <script>
   /* ── State ─────────────────────────────────────────────────── */
   let productImageUrl = '';
+  let productImageUploading = false;
   let currentProductType = '{{ initial_product_type|default("设备类") }}';
   let selectedRefineStyle = 'random';
   function selectRefineStyle(id) {
@@ -1183,13 +1189,7 @@
     if (Array.from(document.querySelectorAll('.cat-pill')).some(pill => pill.dataset.type === inputs.product_category)) {
       currentProductType = inputs.product_category;
     }
-    if (inputs.product_image_url) {
-      productImageUrl = inputs.product_image_url;
-      const preview = box.querySelector('.upload-preview');
-      preview.innerHTML = `<img src="${escapeHtml(productImageUrl)}" alt="已保存的产品原图"><button class="upload-remove" onclick="removeUpload(event, 'upload_product')">&times;</button>`;
-      preview.style.display = 'block';
-      box.querySelector('.upload-placeholder').style.display = 'none';
-    }
+    if (inputs.product_image_url) setProductImage(inputs.product_image_url);
     persistAiRefineTask({ ...local, ...saved.task, ...buildAiRefineTaskMeta(text.value, title.value) });
     return true;
   }
@@ -1445,79 +1445,111 @@
   }
 
   /* ── Image Upload ───────────────────────────────────────────── */
-  /* opts.autoRembg=true → 后端自动调 rembg 抠图,返回去背景透明 PNG
-     产品主图在本机去除背景，处理失败仍可保留原图 */
-  function initUploadBox(boxId, onSuccess, opts) {
-    const box = document.getElementById(boxId);
-    const input = box.querySelector('input[type="file"]');
-    const preview = box.querySelector('.upload-preview');
-    const placeholder = box.querySelector('.upload-placeholder');
-    const autoRembg = !!(opts && opts.autoRembg);
+  function setProductImage(url, rembg) {
+    productImageUrl = url;
+    const box = document.getElementById('upload_product');
+    const image = box.querySelector('.upload-preview img');
+    if (url) image.src = url;
+    else image.removeAttribute('src');
+    box.classList.toggle('has-image', Boolean(url));
+    document.getElementById('remove_product').hidden = !url;
+    document.getElementById('cutout_badge').hidden = !rembg;
+    document.getElementById('cutout_note').hidden = rembg !== false;
+  }
 
-    box.addEventListener('click', () => input.click());
-    box.addEventListener('keydown', e => {
-      if (e.target === box && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); input.click(); }
+  function waitingForProductImage() {
+    if (productImageUploading) showError('主图正在处理，请稍候再试。');
+    return productImageUploading;
+  }
+
+  function initUploadBox() {
+    const box = document.getElementById('upload_product');
+    const input = box.querySelector('input[type="file"]');
+    const remove = document.getElementById('remove_product');
+
+    async function uploadFile(file) {
+      if (waitingForProductImage()) return;
+      if (!file) return showError('没有读到图片文件。请复制图片后按 Ctrl+V 粘贴，或先保存到桌面再拖入。');
+      // 微信和剪贴板有时只提供扩展名或 MIME。实际内容仍由上传接口校验。
+      const format = /^image\/(jpeg|jpg|png|webp)$/i.exec(file.type)?.[1];
+      const named = /\.(jpe?g|png|webp)$/i.test(file.name);
+      if (!format && (!named || (file.type && file.type !== 'application/octet-stream'))) {
+        return showError('请选择 JPG、PNG 或 WebP 图片文件。');
+      }
+      const formData = new FormData();
+      formData.append('file', file, named ? file.name : 'product.' + format);
+      formData.append('auto_rembg', '1');
+      productImageUploading = true;
+      box.setAttribute('aria-busy', 'true');
+      remove.disabled = true;
+      try {
+        const resp = await fetch('/api/upload', {
+          method: 'POST', headers: { 'X-CSRFToken': csrfToken }, body: formData,
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.url) return showError(data.error || '主图上传失败，请重新选择图片。');
+        setProductImage(data.url, data.rembg);
+      } catch {
+        showError('主图上传失败，请检查工作台连接后重试。');
+      } finally {
+        productImageUploading = false;
+        box.removeAttribute('aria-busy');
+        remove.disabled = false;
+      }
+    }
+
+    box.addEventListener('click', e => {
+      if (e.target !== input && !waitingForProductImage()) input.click();
     });
-    box.addEventListener('dragover', e => { e.preventDefault(); box.classList.add('drag-over'); });
-    box.addEventListener('dragleave', () => box.classList.remove('drag-over'));
-    box.addEventListener('drop', e => {
-      e.preventDefault(); box.classList.remove('drag-over');
-      if (e.dataTransfer.files.length) uploadFile(e.dataTransfer.files[0], box, preview, placeholder, onSuccess, autoRembg);
+    box.addEventListener('keydown', e => {
+      if (e.target === box && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); box.click(); }
     });
     input.addEventListener('change', () => {
-      if (input.files.length) uploadFile(input.files[0], box, preview, placeholder, onSuccess, autoRembg);
+      const file = input.files[0];
+      input.value = ''; // 允许再次选择同一张图
+      if (file) void uploadFile(file);
     });
-  }
+    remove.addEventListener('click', () => { setProductImage(''); box.focus(); });
 
-  async function uploadFile(file, box, preview, placeholder, onSuccess, autoRembg) {
-    const formData = new FormData();
-    formData.append('file', file);
-    if (autoRembg) formData.append('auto_rembg', '1');
-    // 抠图耗时 3-8s,给用户即时占位提示避免以为卡死
-    if (autoRembg) {
-      preview.innerHTML = `<div style="padding:24px;color:#475467;font-size: var(--t-note);">正在本机去除背景，首次处理需要稍候…</div>`;
-      preview.style.display = 'block';
-      placeholder.style.display = 'none';
+    // 拖偏也要阻止浏览器打开文件。保留工作台内部的模块排序和文字拖放。
+    const firstFile = data => data?.files?.[0] || Array.from(data?.items || []).find(item => item.kind === 'file')?.getAsFile();
+    const externalDrop = e => e.dataTransfer?.types.some(type => type === 'Files' || type === 'text/uri-list');
+    const clearDrag = () => box.classList.remove('drag-over');
+    function onDrag(e) {
+      const inside = e.composedPath().includes(box);
+      if (!e.dataTransfer || (!inside && !externalDrop(e))) return;
+      e.preventDefault();
+      const accept = inside && !productImageUploading;
+      e.dataTransfer.dropEffect = accept ? 'copy' : 'none';
+      box.classList.toggle('drag-over', accept);
     }
-    try {
-      const resp = await fetch('/api/upload', {
-        method: 'POST',
-        headers: { 'X-CSRFToken': csrfToken },
-        body: formData
-      });
-      const data = await resp.json();
-      if (data.url) {
-        const badge = data.rembg
-          ? `<div style="position:absolute;top:4px;left:4px;background:#10b981;color:#fff;font-size: var(--t-tiny);padding:2px 6px;border-radius:4px;">已去背景</div>`
-          : (autoRembg ? `<div style="padding:8px;color:#9a3412;font-size: var(--t-small);">未能去除背景，当前保留原图。可重传透明 PNG，或继续使用原图。</div>` : '');
-        preview.innerHTML = `${badge}<img src="${data.url}" alt=""><button class="upload-remove" onclick="removeUpload(event, '${box.id}')">&times;</button>`;
-        preview.style.display = 'block';
-        placeholder.style.display = 'none';
-        onSuccess(data.url);
-      } else {
-        preview.innerHTML = '';
-        preview.style.display = 'none';
-        placeholder.style.display = 'flex';
-        showError(data.error || '上传失败');
-      }
-    } catch (e) {
-      preview.innerHTML = '';
-      preview.style.display = 'none';
-      placeholder.style.display = 'flex';
-      showError('上传失败: ' + e.message);
-    }
-  }
+    window.addEventListener('dragenter', onDrag, true);
+    window.addEventListener('dragover', onDrag, true);
+    box.addEventListener('dragleave', e => {
+      if (e.target === box && !box.contains(e.relatedTarget)) clearDrag();
+    });
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('blur', clearDrag);
+    window.addEventListener('drop', e => {
+      clearDrag();
+      const inside = e.composedPath().includes(box);
+      if (!inside && !externalDrop(e)) return;
+      e.preventDefault();
+      if (inside) void uploadFile(firstFile(e.dataTransfer));
+    }, true);
 
-  function removeUpload(event, boxId) {
-    event.stopPropagation();
-    const box = document.getElementById(boxId);
-    const preview = box.querySelector('.upload-preview');
-    const placeholder = box.querySelector('.upload-placeholder');
-    preview.innerHTML = '';
-    preview.style.display = 'none';
-    placeholder.style.display = 'flex';
-    if (boxId === 'upload_product') productImageUrl = '';
-    box.querySelector('input[type=file]').value = '';
+    const canPaste = () => box.getClientRects().length && !document.querySelector('dialog[open]') && !workspaceGenerationInFlight;
+    window.addEventListener('paste', e => {
+      if (e.defaultPrevented || e.target.isContentEditable || e.target.closest?.('input, textarea, select') || !canPaste()) return;
+      const file = firstFile(e.clipboardData);
+      if (!file) return;
+      e.preventDefault();
+      void uploadFile(file);
+    });
+    if (DESKTOP_MODE && inDesktop) window.addEventListener('message', e => {
+      if (e.source !== window.parent || e.data?.type !== 'xiaoxi:product-image-paste') return;
+      if (e.data.file instanceof File && canPaste()) void uploadFile(e.data.file);
+    });
   }
 
   /* ── Theme Loading & Application ────────────────────────────── */
@@ -1731,7 +1763,7 @@
 
   /* ── Generate Preview ───────────────────────────────────────── */
   async function generatePreview(options = {}) {
-    if (workspaceGenerationInFlight) return false;
+    if (workspaceGenerationInFlight || waitingForProductImage()) return false;
     if (!productImageUrl) { showError('请先上传产品主图'); return false; }
     const rawText = document.getElementById('text_input').value.trim();
     if (!rawText) { showError('请粘贴产品资料文案'); return false; }
@@ -3131,6 +3163,7 @@
 
   async function runAiHtmlV2(options = {}) {
     let taskRecord = options.resumeTask || null;
+    if (!taskRecord?.task_id && waitingForProductImage()) return;
     let productText = '';
     let productTitle = '';
     let inputMeta = null;
@@ -3407,6 +3440,7 @@
 
   /* ── Main Image ZIP Export ─────────────────────────────────── */
   async function exportMainImagesZip() {
+    if (waitingForProductImage()) return;
     if (!currentBuildData) { showError('请先生成预览'); return; }
     const btn = event.target;
     btn.disabled = true; btn.textContent = '导出中...';
@@ -3472,7 +3506,7 @@
     initLayout();           // 必须最先,从 localStorage 恢复布局档,避免 loadThemes 后才切档导致闪烁
     restoreServerAiRefineTask(); // 新端口没有 browser storage 时，只读接管原任务。
     // 产品图走自动抠图 — 否则 AI 精修合成时原图背景 + 原图水印文字会穿透到模板
-    initUploadBox('upload_product', url => { productImageUrl = url; }, { autoRembg: true });
+    initUploadBox();
     await loadThemes();
     initPreviewFit();
     renderArkKeyStatus();   // 显示用户已配置的豆包 Key 状态(末4位)
