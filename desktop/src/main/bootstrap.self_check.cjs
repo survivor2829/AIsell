@@ -438,6 +438,21 @@ async function main() {
   const newCopy = await helperRuntimeApi.prepareHelperRuntime(desktopOpts);
   assert.equal(newCopy.created, true, "equal-length startup damage forces a fresh helper");
   assert.equal(fs.readFileSync(path.join(newCopy.owned.directory, dependency), "utf8"), "good");
+  const unfinished = [];
+  for (const suffix of ["abc00001", "abc00002", "abc00003"]) {
+    const owned = await require("./update-storage.cjs").createOwnedDirectory(newCopy.owned.parent, newCopy.identity + "-" + suffix);
+    if (suffix === "abc00003") owned.identity.ino = "0";
+    json(path.join(owned.directory, ".helper-preparing.json"), { identity: newCopy.identity, owned });
+    fs.utimesSync(owned.directory, new Date(0), new Date(0));
+    unfinished.push(owned.directory);
+  }
+  const jobId = crypto.randomUUID();
+  json(path.join(desktop.paths.jobs, jobId + ".json"), { id: jobId, helperRuntimeIdentity: newCopy.identity,
+    helperExecutable: path.join(unfinished[1], "ai-update-helper.exe") });
+  assert.equal((await helperRuntimeApi.prepareHelperRuntime(desktopOpts)).created, false);
+  assert.ok(fs.existsSync(unfinished[0]), "cleanup is deferred outside the update lock");
+  assert.equal(retryArtifacts(desktop.paths.directory, { deferCleanup: false }), true);
+  assert.deepEqual(unfinished.map(dir => fs.existsSync(dir)), [false, true, true], "only unreferenced, verified interrupted copies retire");
   console.log("bootstrap self-check passed: signed prepare receipt, JSON-only startup, helper isolation, installer precedence and clean-process failure fallback");
 }
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {

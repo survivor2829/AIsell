@@ -5,12 +5,13 @@ function createUpdateCoordinator({ controller, setHold, prepare, release, quit, 
     if (!requested || running || ticket !== epoch) return;
     running = true;
     try {
-      const waiting = await prepare();
-      if (!requested || ticket !== epoch) {
-        // A late prepare may have paused services after withdrawal. Leave a newer request alone.
+      let waiting;
+      try { waiting = await prepare(); }
+      finally {
+        // Even a timed-out prepare may have paused services after withdrawal.
         if (!requested) await release();
-        return;
       }
+      if (!requested || ticket !== epoch) return;
       if (waiting) { controller.setUpdateRequest(true, waiting); return; }
       installing = true;
       const committed = await controller.beginInstall({ signal });

@@ -350,7 +350,7 @@ async function helperRequirements(installedRoot, applicationRoot, executable, so
   // A damaged updater copy must not also damage the source it heals from.
   return { validPayload, canLink: rel => !required.has(normRel(path.join("resources/app", rel))) };
 }
-async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot, executable, pinned = null, expectedIdentity = null }) {
+async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot, executable, pinned = null, expectedIdentity = null }, incomplete) {
   const identity = helperRuntimeIdentity(installedRoot, applicationRoot);
   if (expectedIdentity && identity !== expectedIdentity) throw Error("update_helper_identity_changed");
   const verifyPinned = async () => {
@@ -408,6 +408,7 @@ async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot,
     candidates.push({ candDir, stat, isPrimary: entry.name === identity });
   }
   candidates.sort((a, b) => Number(b.stat.mtimeMs) - Number(a.stat.mtimeMs));
+  let reusable = null;
   for (const { candDir, stat, isPrimary } of candidates) {
     const candReceipt = path.join(candDir, ".helper-runtime.json");
     const candPreparing = path.join(candDir, ".helper-preparing.json");
@@ -421,12 +422,11 @@ async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot,
       continue;
     }
     const interrupted = preparingInfo.data, record = receiptInfo.data;
-    const preparingMatchesRecord = preparingInfo.exists && interrupted?.identity === identity
-      && sameOwned(interrupted.owned, realParent, candDir, stat)
-      && receiptInfo.exists && record?.schema === 2 && record?.identity === identity
-      && sameOwned(record.owned, realParent, candDir, stat);
-    if ((!preparingInfo.exists || preparingMatchesRecord) && record?.schema === 2 && record.identity === identity && sameOwned(record.owned, realParent, candDir, stat)) {
-      let reusable = null;
+    // The identity lock excludes another writer. Keep scanning older slots even after finding a good copy.
+    const preparingOwned = interrupted?.identity === identity && sameOwned(interrupted.owned, realParent, candDir, stat);
+    if (preparingOwned && !receiptInfo.exists) incomplete.set(candDir, interrupted.owned.identity);
+    if (!reusable && (!preparingInfo.exists || preparingOwned) && record?.schema === 2
+        && record.identity === identity && sameOwned(record.owned, realParent, candDir, stat)) {
       try {
         const metadata = await metadataInventory(candDir, file => file !== candReceipt && file !== candPreparing);
         const shape = entries => entries.map(({ path, size, link }) => ({ path, size, ...(link ? { link } : {}) }));
@@ -438,20 +438,17 @@ async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot,
       } catch (readError) {
         if (["EBUSY", "EACCES", "EPERM"].includes(readError?.code)) throw readError;
       }
-      if (reusable) {
-        if (preparingMatchesRecord) {
-          const curCandStat = await fs.promises.lstat(candDir, { bigint: true }).catch(() => null);
-          if (curCandStat && !curCandStat.isSymbolicLink() && curCandStat.isDirectory()
-              && String(curCandStat.dev) === String(stat.dev) && String(curCandStat.ino) === String(stat.ino)) {
-            await fs.promises.unlink(candPreparing).catch(error => {
-              if (!["ENOENT", "EBUSY", "EPERM", "EACCES"].includes(error?.code)) throw error;
-            });
-          }
+      if (reusable && preparingOwned) {
+        const curCandStat = await fs.promises.lstat(candDir, { bigint: true }).catch(() => null);
+        if (curCandStat?.isDirectory() && sameOwned(interrupted.owned, realParent, candDir, curCandStat)) {
+          await fs.promises.unlink(candPreparing).catch(error => {
+            if (!["ENOENT", "EBUSY", "EPERM", "EACCES"].includes(error?.code)) throw error;
+          });
         }
-        return reusable;
       }
     }
   }
+  if (reusable) return reusable;
   const copies = [];
   for (const entry of fs.readdirSync(installedRoot, { withFileTypes: true })) {
     if ((entry.isFile() && (!entry.name.endsWith(".exe") || entry.name === "crashpad_handler.exe"))
@@ -544,7 +541,7 @@ const removeInFlightHelper = dir => {
   if (count <= 0) inFlightHelperDirs.delete(dir);
   else inFlightHelperDirs.set(dir, count);
 };
-async function retainHelperRuntimes(paths, current, processes = null, currentOwned = null) {
+async function retainHelperRuntimes(paths, current, processes = null, currentOwned = null, incomplete = new Map()) {
   if (!fs.existsSync(paths.directory)) return;
   const parent = safePath(paths.directory, "helper-runtime"), pins = new Set(), historical = new Map();
   if (!fs.existsSync(parent)) return;
@@ -553,6 +550,7 @@ async function retainHelperRuntimes(paths, current, processes = null, currentOwn
   }
   processes ||= await processSnapshot();
   for (const row of processes) {
+    if (!row.executable && String(row.name).toLowerCase() === "ai-update-helper.exe") incomplete.clear();
     const relative = path.relative(parent, String(row.executable || ""));
     const slot = relative.split(path.sep)[0];
     if (/^[a-f0-9]{64}(?:-[a-f0-9]{8})?$/.test(slot)) pins.add(path.join(parent, slot));
@@ -568,10 +566,18 @@ async function retainHelperRuntimes(paths, current, processes = null, currentOwn
     let job;
     try { job = JSON.parse(fs.readFileSync(path.join(paths.jobs, name), "utf8")); }
     catch (error) {
-      if (error?.code && error.code !== "ENOENT") pinAllExistingSlots();
+      if (error?.code !== "ENOENT") { incomplete.clear(); pinAllExistingSlots(); }
       continue;
     }
-    if (!job || job.id + ".json" !== name) continue;
+    if (!job || job.id + ".json" !== name) { incomplete.clear(); continue; }
+    if (incomplete.size) {
+      const reference = typeof job.helperExecutable === "string" && path.isAbsolute(job.helperExecutable)
+        ? path.dirname(job.helperExecutable) : null;
+      if (!reference && !HEX.test(job.helperRuntimeIdentity || "")) incomplete.clear();
+      for (const dir of incomplete.keys()) {
+        if (reference ? samePath(dir, reference) : path.basename(dir).split("-")[0] === job.helperRuntimeIdentity) incomplete.delete(dir);
+      }
+    }
     if (HEX.test(job.helperRuntimeIdentity || "")) {
       const directory = job.helperExecutable ? path.dirname(job.helperExecutable) : path.join(parent, job.helperRuntimeIdentity);
       let status = null, statusUnreadable = false;
@@ -599,6 +605,12 @@ async function retainHelperRuntimes(paths, current, processes = null, currentOwn
     }
   }
   retainArtifacts(paths.directory, "active-helpers", [...pins], 1, [], { deferCleanup: true });
+  for (const dir of incomplete.keys()) {
+    if ([...pins].some(pin => samePath(pin, dir))) incomplete.delete(dir);
+  }
+  if (incomplete.size) retainArtifacts(paths.directory, "failed-helper-preparations", [], 1, [...incomplete.keys()], {
+    deferCleanup: true, ownedIdentities: Object.fromEntries(incomplete)
+  });
   for (const [directory, meta] of [...historical].sort((left, right) => left[1].mtimeMs - right[1].mtimeMs)) {
     retainArtifacts(paths.directory, "helper-runtime", [directory], 2, [directory], {
       deferCleanup: true,
@@ -635,8 +647,9 @@ async function prepareHelperRuntime(options) {
   if (!helperPreparations.has(key)) helperPreparations.set(key, (async () => {
     const release = await require("./update-process-lock.cjs").acquireProcessLock(safePath(pinnedRoot, path.join(pinnedParent, identity + ".lock")), { timeoutMs: 120000 });
     try {
-      const prepared = await prepareHelperRuntimeCopy({ ...options, pinned, expectedIdentity: identity });
-      await retainHelperRuntimes(options.paths, prepared.identity, null, prepared.owned);
+      const incomplete = new Map();
+      const prepared = await prepareHelperRuntimeCopy({ ...options, pinned, expectedIdentity: identity }, incomplete);
+      await retainHelperRuntimes(options.paths, prepared.identity, null, prepared.owned, incomplete);
       return prepared;
     }
     finally { await release(); }

@@ -1538,7 +1538,9 @@
       if (inside) void uploadFile(firstFile(e.dataTransfer));
     }, true);
 
-    const canPaste = () => box.getClientRects().length && !document.querySelector('dialog[open]') && !workspaceGenerationInFlight;
+    const canPaste = () => !workspaceGenerationInFlight && box.getClientRects().length
+      && !document.querySelector('dialog[open]')
+      && !['detail_history_overlay', 'edit_modal'].some(id => document.getElementById(id)?.getClientRects().length);
     window.addEventListener('paste', e => {
       if (e.defaultPrevented || e.target.isContentEditable || e.target.closest?.('input, textarea, select') || !canPaste()) return;
       const file = firstFile(e.clipboardData);
