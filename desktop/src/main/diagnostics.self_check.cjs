@@ -341,6 +341,7 @@ try {
   const quitEnd = mainSource.indexOf("\n  });\n}", quitHandler);
   assert.ok(quitEnd > quitHandler);
   let beforeQuitHandler, quitStopped = 0;
+  const disposedWorkers = [];
   vm.runInNewContext(mainSource.slice(quitHandler, quitEnd + "\n  });".length), {
     app: { on: (name, handler) => { if (name === "before-quit") beforeQuitHandler = handler; }, quit() {} },
     quitCleanupComplete: false, quitCleanupStarted: false,
@@ -353,7 +354,9 @@ try {
     keywordAcquisitionRegistration: undefined, socialAccountsRegistration: undefined, socialPublishRegistration: undefined, socialAcquisitionRegistration: undefined, geoWorkbenchRegistration: undefined, socialNurtureRegistration: undefined, phoneMatrixRegistration: undefined, businessWorkbenchRegistration: undefined, digitalHumanRegistration: undefined,
     productVideoRegistration: undefined, productDetailController: undefined,
     contentEngineController: undefined, momentsPublishController: undefined,
-    providerGatewayClient: undefined, eventLoopWatchdog: undefined, wechatDbWorker: undefined,
+    providerGatewayClient: undefined, eventLoopWatchdog: undefined,
+    wechatDbWorker: { dispose: () => { disposedWorkers.push("report"); } },
+    wechatActionDbWorker: { dispose: () => { disposedWorkers.push("action"); } },
     productDetailIpcRegistration: undefined,
     productDetailDownloadRegistration: undefined, contentEngineIpcRegistration: undefined,
     momentsCampaignController: undefined, setTimeout: () => undefined
@@ -363,6 +366,7 @@ try {
     "quitting must continue when diagnostics throws");
   assert.equal(quitPrevented, true);
   assert.equal(quitStopped, 4);
+  assert.deepEqual(disposedWorkers.sort(), ["action", "report"]);
   assert.match(fs.readFileSync(path.join(__dirname, "diagnostics.cjs"), "utf8"), /const MAX_ARCHIVES = 19;/u,
     "default retention must keep nineteen archived logs");
   const retentionRoot = path.join(root, "retention");
