@@ -127,6 +127,10 @@ const workflowPolicies = Object.freeze({
   retry_skipped_status_forbidden: { classification: "blocker", attentionScope: "global" },
   retry_skipped_poisoned_forbidden: { classification: "blocker", attentionScope: "task" },
   workflow_paused: { classification: "environment", attentionScope: "task" },
+  powershell_aborted: { classification: "environment", attentionScope: "task" },
+  user_excluded: { classification: "blocker", attentionScope: "task" },
+  // Do not allow further sends when the pre-click checkpoint cannot be persisted.
+  prepared_task_persist_failed: { classification: "blocker", attentionScope: "global" },
   contact_snapshot_changed: { classification: "blocker", attentionScope: "task" },
   batch_authorization_missing: { classification: "blocker", attentionScope: "task" },
   touch_sequence_changed: { classification: "blocker", attentionScope: "task" },
