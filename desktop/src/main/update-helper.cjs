@@ -372,7 +372,7 @@ async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot,
     }
     return { realRoot: curRoot, realParent: curParent, parentStat: curParentStat };
   };
-  const { realParent } = await verifyPinned();
+  const { realRoot, realParent } = await verifyPinned();
   const parent = realParent;
   // Validate the source executable before inspecting or creating any helper runtime.
   const sourceExe = await fs.promises.lstat(executable, { bigint: true });
@@ -524,7 +524,7 @@ async function prepareHelperRuntimeCopy({ paths, installedRoot, applicationRoot,
       error.cleanupCode = cleanup.code || cleanup.message;
       // Only a directory whose inode and boundary were checked by the remover
       // may enter the existing retry ledger. Historical quarantines are not scanned.
-      if (cleanup.ownedRetirement) retainArtifacts(paths.directory, "failed-helper-preparations", [], 1,
+      if (cleanup.ownedRetirement) retainArtifacts(realRoot, "failed-helper-preparations", [], 1,
         [cleanup.ownedRetirement.directory], {
           deferCleanup: true,
           ownedIdentities: { [cleanup.ownedRetirement.directory]: cleanup.ownedRetirement.identity }
@@ -543,7 +543,10 @@ const removeInFlightHelper = dir => {
 };
 async function retainHelperRuntimes(paths, current, processes = null, currentOwned = null, incomplete = new Map()) {
   if (!fs.existsSync(paths.directory)) return;
-  const parent = safePath(paths.directory, "helper-runtime"), pins = new Set(), historical = new Map();
+  // Match the native paths used when pinning the slots, including Windows 8.3 profile aliases.
+  assertManagedAncestorsClean(paths.directory);
+  const root = await fs.promises.realpath(paths.directory);
+  const parent = safePath(root, "helper-runtime"), pins = new Set(), historical = new Map();
   if (!fs.existsSync(parent)) return;
   for (const dir of inFlightHelperDirs.keys()) {
     if (samePath(path.dirname(dir), parent)) pins.add(dir);
@@ -598,28 +601,28 @@ async function retainHelperRuntimes(paths, current, processes = null, currentOwn
         if (record?.schema === 2 && record.identity === job.helperRuntimeIdentity && !stat.isSymbolicLink()
             && samePath(record.owned?.directory, directory) && samePath(record.owned?.parent, parent)
             && String(stat.dev) === record.owned?.identity?.dev && String(stat.ino) === record.owned?.identity?.ino
-            && !artifactOwnershipRegistered(paths.directory, directory)) {
+            && !artifactOwnershipRegistered(root, directory)) {
           historical.set(directory, { mtimeMs: Number(stat.mtimeMs), identity: record.owned.identity });
         }
       } catch { /* Never adopt a missing, replaced or unowned historical directory. */ }
     }
   }
-  retainArtifacts(paths.directory, "active-helpers", [...pins], 1, [], { deferCleanup: true });
+  retainArtifacts(root, "active-helpers", [...pins], 1, [], { deferCleanup: true });
   for (const dir of incomplete.keys()) {
     if ([...pins].some(pin => samePath(pin, dir))) incomplete.delete(dir);
   }
-  if (incomplete.size) retainArtifacts(paths.directory, "failed-helper-preparations", [], 1, [...incomplete.keys()], {
+  if (incomplete.size) retainArtifacts(root, "failed-helper-preparations", [], 1, [...incomplete.keys()], {
     deferCleanup: true, ownedIdentities: Object.fromEntries(incomplete)
   });
   for (const [directory, meta] of [...historical].sort((left, right) => left[1].mtimeMs - right[1].mtimeMs)) {
-    retainArtifacts(paths.directory, "helper-runtime", [directory], 2, [directory], {
+    retainArtifacts(root, "helper-runtime", [directory], 2, [directory], {
       deferCleanup: true,
       ownedIdentities: { [directory]: meta.identity }
     });
   }
   if (current) {
     const currentDir = currentOwned?.directory || path.join(parent, current);
-    retainArtifacts(paths.directory, "helper-runtime", [currentDir], 2, [currentDir], {
+    retainArtifacts(root, "helper-runtime", [currentDir], 2, [currentDir], {
       deferCleanup: true,
       ...(currentOwned?.identity ? { ownedIdentities: { [currentDir]: currentOwned.identity } } : {})
     });
