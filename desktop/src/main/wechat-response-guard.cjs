@@ -53,7 +53,7 @@ ${WECHAT_RESPONSE_CS}
       status = Responds(window) ? "ready" : "hung";
       return status == "ready";
     }, IntPtr.Zero);
-    return complete || status == "hung" ? status : "failed";
+    return complete || status == "hung" ? status : "probe_failed";
   }
 }
 "@
@@ -71,7 +71,7 @@ async function probeWindow({ pid, hWnd, signal, timeoutMs }) {
     XIAOXI_PROBE_PID: String(pid || 0), XIAOXI_PROBE_HWND: String(hWnd || 0)
   }, timeoutMs, signal);
   if (answer.timedOut) return "hung";
-  return answer.stderr ? "failed" : String(answer.stdout || "").trim();
+  return answer.stderr ? "probe_failed" : String(answer.stdout || "").trim();
 }
 
 function createWechatResponseGuard({ probe = probeWindow, pause, timeoutMs = 4000 } = {}) {
@@ -96,7 +96,7 @@ function createWechatResponseGuard({ probe = probeWindow, pause, timeoutMs = 400
     try {
       // Race only the read. Late callbacks never own an action or a send receipt.
       status = await waitForPreparation(probe({ pid, hWnd, signal: combined, timeoutMs }), combined, "hung");
-    } catch { status = "failed"; }
+    } catch { status = "probe_failed"; }
     finally { clearTimeout(timer); clearInterval(monitor); }
     if (stopped()) return "workflow_paused";
     if (limit.signal.aborted || performance.now() >= deadline) status = "hung";
