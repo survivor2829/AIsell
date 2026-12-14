@@ -137,11 +137,18 @@ async function waitForExit(job, onStage, timeoutMs = 120000, { roots = [], appEx
     await sleep(pollIntervalMs);
   }
 }
-function authorizeUpdateJob(file, job) {
+function authorizeUpdateJob(file, job, child) {
   const ready = readJson(file.replace(/\.json$/, ".ready.json"));
   if (!Number.isInteger(ready?.pid) || ready.pid <= 0 || readJson(file.replace(/\.json$/, ".cancel.json"))) throw Error("update_helper_not_ready");
   // The ready file survives a handoff timeout. Never quit into a failed helper.
   if (readJson(file.replace(/\.json$/, ".status.json"))?.phase === "error") throw Error("update_request_not_committed");
+  if (child) {
+    const owner = readJson(path.join(path.dirname(file), "..", "active-job.json"));
+    if (child.pid !== ready.pid || child.exitCode != null || child.signalCode != null
+        || owner?.id !== job.id || owner?.pid !== child.pid) throw Error("update_helper_not_ready");
+    // A helper can die between writing ready and delivery of its exit event.
+    try { process.kill(child.pid, 0); } catch { throw Error("update_helper_not_ready"); }
+  }
   writeJsonAtomic(file.replace(/\.json$/, ".commit.json"), { id: job.id, targetVersion: job.targetVersion, parentPid: job.parentPid, helperPid: ready.pid });
 }
 function revokeUpdateJob(file) {
@@ -287,7 +294,7 @@ function helperRuntimeIdentity(installedRoot, applicationRoot) {
   return digest(JSON.stringify({
     base: baseline.base.fingerprint,
     updater,
-    copyRecipe: 2,
+    copyRecipe: 3, // Earlier copies may hard-link bootstrap dependencies to the installed app.
     ...(crossRootFallback ? { applicationRoot: path.resolve(applicationRoot).toLowerCase() } : {})
   }));
 }
@@ -310,7 +317,10 @@ async function helperRequirements(installedRoot, applicationRoot, executable, so
   for (const entry of baseline?.files || []) {
     const rel = normRel(entry.path);
     if (rel === packagePath && !main) throw Error("update_helper_source_incomplete");
-    if (rel === main || (main === "resources/app/src/main/bootstrap.cjs" && entry.component === "updater" && rel.startsWith("resources/app/"))) {
+    const desktopDependency = main === "resources/app/src/main/bootstrap.cjs" && rel.startsWith("resources/app/")
+      && (entry.component === "updater" || (entry.component === "base" && rel.startsWith("resources/app/src/"))
+        || rel === packagePath || rel === "resources/app/product-brand.json" || rel === "resources/app/dist/build-edition.json");
+    if (rel === main || desktopDependency) {
       required.set(rel, entry);
     }
   }

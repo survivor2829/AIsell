@@ -6,7 +6,7 @@ const crypto = require("node:crypto"), fs = require("node:fs"), path = require("
 //   program only and never these copies, so they were pure growth (21.7 GB on that customer machine).
 // - program-backups: the program copy used to undo a full install that failed; done once it started.
 // - preserved-backup-data: files kept back from those copies.
-// - helper-runtime: updater copies of an older program, including leftover .discard-* folders.
+// - helper-runtime: verified older updater copies. Quarantines belong to the retention ledger.
 // - backup-registry.json: the ledger of all of the above.
 // - <sha256>.exe / .part: a full installer already installed.
 // The caller runs this only after this version's page rendered and with no update helper alive. An update
@@ -83,7 +83,8 @@ async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "",
     try { stat = await fs.promises.lstat(target, { bigint: true }); }
     catch { return false; }
     if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
-    if (name.startsWith(".discard-") || name.startsWith(".reclaim-")) return true;
+    // Only the retention ledger can verify a renamed quarantine against its original identity.
+    if (name.startsWith(".discard-") || name.startsWith(".reclaim-")) return false;
     try {
       const receiptPath = path.join(target, ".helper-runtime.json");
       const receiptStat = await fs.promises.lstat(receiptPath);
@@ -122,17 +123,21 @@ async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "",
         }
       }
     } catch { /* No readable backup registry. */ }
+    let canSweep = false;
     try {
       const pendingState = JSON.parse(fs.readFileSync(path.join(cloud, "state.json"), "utf8")).pending;
+      canSweep = pendingState === null;
       if (pendingState?.kind === "components") {
         const payload = pendingState.envelope?.payload ?? pendingState.payload;
-        if (typeof payload === "string") keepGenerations.add(crypto.createHash("sha256").update(payload).digest("hex"));
+        const hasPayload = typeof payload === "string" && payload.length > 0;
+        if (hasPayload) keepGenerations.add(crypto.createHash("sha256").update(payload).digest("hex"));
         const staged = typeof pendingState.generationRoot === "string" && path.basename(pendingState.generationRoot);
         if (HEX64.test(staged)) keepGenerations.add(staged);
+        canSweep = hasPayload || HEX64.test(staged);
       }
-    } catch { /* No readable pending state. */ }
+    } catch { /* Wait for a readable state before deleting generations. */ }
     const execResolved = path.resolve(process.execPath).toLowerCase();
-    for (const target of await children(path.join(components, "generations"))) {
+    if (canSweep) for (const target of await children(path.join(components, "generations"))) {
       const name = path.basename(target);
       if (!HEX64.test(name) && !name.startsWith(".prepare-")) continue;
       if (keepGenerations.has(name)) continue;

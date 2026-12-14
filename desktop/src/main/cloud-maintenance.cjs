@@ -474,19 +474,21 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
       launchedJobFile = file;
       signal?.throwIfAborted();
       phase = "launch";
+      // This Electron helper owns the user-visible update progress window.
+      const child = launch(job.helperExecutable, ["--xiaoxi-update-job", file], { detached: true, stdio: "ignore", windowsHide: false, cwd: path.dirname(job.helperExecutable) });
+      let exited = false;
+      child.once("exit", () => { exited = true; });
       await new Promise((resolve, reject) => {
-        // This Electron helper owns the user-visible update progress window.
-        const child = launch(job.helperExecutable, ["--xiaoxi-update-job", file], { detached: true, stdio: "ignore", windowsHide: false, cwd: path.dirname(job.helperExecutable) });
         child.once("error", reject);
         child.once("spawn", () => { child.unref(); resolve(); });
       });
       phase = "ready";
       // 150 s, longer than the helper's own 120 s wait for the maintenance lock: a slow computer
       // started the freshly copied helper (antivirus scan) in more than 30 s and every update ended
-      // in update_helper_not_ready (customer 8a275cd0, 2026-11-18).
+      // in update_helper_not_ready.
       const ready = path.join(path.dirname(file), job.id + ".ready.json"), startedAt = Date.now(), deadline = startedAt + 150000;
       let slowNotice = false;
-      while (!fs.existsSync(ready) && Date.now() < deadline) {
+      while (!exited && !fs.existsSync(ready) && Date.now() < deadline) {
         signal?.throwIfAborted();
         if (!slowNotice && Date.now() - startedAt > 15000) {
           slowNotice = true;
@@ -494,10 +496,10 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
         }
         await new Promise(resolve => setTimeout(resolve, 100));
       }
-      if (!fs.existsSync(ready)) fail("update_helper_not_ready");
+      if (exited || !fs.existsSync(ready)) fail("update_helper_not_ready");
       signal?.throwIfAborted();
       notify({ stage: "waiting", error: "" });
-      require("./update-helper.cjs").authorizeUpdateJob(file, job);
+      require("./update-helper.cjs").authorizeUpdateJob(file, job, child);
       return true;
     } catch (error) {
       if (launchedJobFile) {

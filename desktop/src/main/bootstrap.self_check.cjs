@@ -259,7 +259,7 @@ async function main() {
   assert.equal(pathsApi.bootVerificationReceipt(healthy.paths, target.root).hit, false, "manifest mutation invalidates receipt");
   fs.writeFileSync(path.join(target.root, "component-base.json"), originals);
 
-  // Corrupted or partial helper-runtime cache heals via immutable sibling slots without deleting existing directories (field 1.4.28 9ffe19c7).
+  // Corrupted or partial helper caches heal in sibling slots without deleting existing directories.
   const helperRuntimeApi = require("./update-helper.cjs");
   const heal = setup("helper-runtime-self-heal");
   const healExe = path.join(heal.installed, "ai-app.exe");
@@ -417,6 +417,27 @@ async function main() {
     /update_helper_source_incomplete/
   );
 
+  const desktop = setup("helper-desktop-bootstrap");
+  const desktopOpts = { paths: desktop.paths, installedRoot: desktop.installed,
+    applicationRoot: path.join(desktop.installed, "resources/app"), executable: path.join(desktop.installed, "app.exe") };
+  write(desktopOpts.executable, "exe");
+  const dependency = "resources/app/src/main/atomic-file.cjs";
+  const files = [desktop.baseFile];
+  for (const [file, component, bytes] of [
+    ["resources/app/package.json", "application", JSON.stringify({ main: "src/main/bootstrap.cjs" })],
+    ["resources/app/src/main/bootstrap.cjs", "base", "boot"], [dependency, "base", "good"],
+    [locations.updater, "updater", "update"]
+  ]) {
+    write(path.join(desktop.installed, file), bytes);
+    files.push({ path: file, component, size: bytes.length, sha256: contract.digest(bytes) });
+  }
+  json(path.join(desktop.installed, "component-base.json"), { ...desktop.baseline, files, components: { updater: { treeSha256: contract.digest("update") } } });
+  const firstCopy = await helperRuntimeApi.prepareHelperRuntime(desktopOpts);
+  write(path.join(firstCopy.owned.directory, dependency), "oops");
+  assert.equal(fs.readFileSync(path.join(desktop.installed, dependency), "utf8"), "good", "bootstrap dependencies are isolated copies");
+  const newCopy = await helperRuntimeApi.prepareHelperRuntime(desktopOpts);
+  assert.equal(newCopy.created, true, "equal-length startup damage forces a fresh helper");
+  assert.equal(fs.readFileSync(path.join(newCopy.owned.directory, dependency), "utf8"), "good");
   console.log("bootstrap self-check passed: signed prepare receipt, JSON-only startup, helper isolation, installer precedence and clean-process failure fallback");
 }
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
