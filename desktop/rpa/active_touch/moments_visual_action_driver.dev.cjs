@@ -1,4 +1,5 @@
 const { WECHAT_SCREEN_PIXELS_POWERSHELL } = require("./wechat_screen_pixels.cjs");
+const { WECHAT_RESPONSE_CS } = require("../../src/shared/wechat-preparation.cjs");
 const crypto = require("node:crypto");
 const path = require("node:path");
 const { momentsPostFingerprint } = require("./moments_dry_run.dev.cjs");
@@ -343,6 +344,7 @@ using System.Text;
 using System.Threading;
 using System.Runtime.InteropServices;
 public static class Win32WechatMomentsVisualAction {
+${WECHAT_RESPONSE_CS}
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
@@ -1407,6 +1409,9 @@ function Invoke-VisualOwnedClickDetailed(
     $diagnostics.ownedClickReason = "moments_click_foreground_changed"
     $diagnostics.ownedClickPhase = "confirmed_hit"
     return @{ ok = $false; reason = $diagnostics.ownedClickReason; diagnostics = $diagnostics }
+  }
+  if ($irreversible -and -not [Win32WechatMomentsVisualAction]::Responds($lock.hWnd)) {
+    Write-VisualResult @{ ok = $false; status = "blocked"; reason = "wechat_window_unresponsive"; actionAttempted = $false }
   }
   if ($expectedInputTick -ne [uint32]::MaxValue -and
     [Win32WechatMomentsVisualAction]::GetLastInputTick() -ne $expectedInputTick) {

@@ -1515,7 +1515,8 @@ async function executeMomentsLikeOnScreen(options = {}) {
     const reason = safeDriverReason(result) || "moments_like_blocked_before_click";
     // With no separate look, the like itself meets what the look used to stop at (menu unclear, the user moving the
     // mouse): it stopped before any tap, so the post stays open for a later try, as a failed look left it.
-    const status = readsMenuFirst || reason === "workflow_paused" ? "blocked_before_tap" : "prepared";
+    const status = readsMenuFirst || reason === "workflow_paused" || reason === "wechat_window_unresponsive"
+      ? "blocked_before_tap" : "prepared";
     try {
       persistAttempt(baseDir, persistedState, details, status, {
         reason,

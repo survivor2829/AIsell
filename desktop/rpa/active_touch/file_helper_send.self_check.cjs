@@ -40,6 +40,22 @@ async function main() {
 
   assert.equal((await executeVerifiedFileHelperSend({})).blocked_reason, "handoff_authorization_missing");
 
+  const stalled = drivers({
+    checkWechatResponse: async () => stalled.calls.length ? "wechat_window_unresponsive" : ""
+  });
+  const blocked = await executeVerifiedFileHelperSend(stalled.options);
+  assert.equal(blocked.send_attempted, false);
+  assert.equal(blocked.blocked_reason, "wechat_window_unresponsive");
+  assert.deepEqual(stalled.calls.map(([name]) => name), ["open", "verify"], "hang after search must stop before paste");
+  const changed = drivers({ checkWechatResponse: require("../../src/main/wechat-response-guard.cjs").createWechatResponseGuard({
+    probe: () => "changed", pause: () => assert.fail("an obsolete handoff must not keep pausing the queue")
+  }) });
+  const obsolete = await executeVerifiedFileHelperSend(changed.options);
+  assert.equal(obsolete.binding_valid, false);
+  assert.equal(obsolete.blocked_reason, "handoff_source_window_changed");
+  assert.equal(obsolete.send_attempted, false);
+  assert.equal(changed.calls.length, 0);
+
   const success = drivers();
   const result = await executeVerifiedFileHelperSend(success.options);
   assert.equal(result.ok, true);

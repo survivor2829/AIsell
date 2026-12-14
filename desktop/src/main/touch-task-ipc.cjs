@@ -8,6 +8,7 @@ const { preloadFile, rendererDir = "dist" } = require("./edition.cjs");
 const { diagnostics } = require("./diagnostics.cjs");
 const { FLOATING_PROGRESS_WINDOW, floatingProgressPosition } = require("./floating-progress-window.cjs");
 const { createLiveTouchWorkflow, restoreWechatChatSurface } = require("./touch-workflow.cjs");
+const { WECHAT_RESPONSE_PAUSES } = require("../shared/wechat-preparation.cjs");
 const { TOUCH_RECOVERY_CONSTANTS } = require("../shared/wechat-module-state.cjs");
 const { classifyWechatFailure } = require("../shared/wechat-failure-policy.cjs");
 const { createClassificationQualityLedger } = require("./classification-quality-ledger.cjs");
@@ -774,6 +775,11 @@ async function runRealContact(task, current, index) {
       && !["prepared", "clicked", "outcome_unknown"].includes(String(result.status || ""))
       && result.retry_blocked !== true;
     const failurePolicy = classifyWechatFailure(response);
+    if (safeNotAttempted && Object.hasOwn(WECHAT_RESPONSE_PAUSES, failureCode)) {
+      result.send_attempted = false;
+      pauseTask(task, WECHAT_RESPONSE_PAUSES[failureCode], index);
+      return false;
+    }
     if (failureCode === "wechat_search_network_lookup_misclick") {
       result.poisoned = poisonedSearchCandidate(response, new Date().toISOString());
       result.retry_blocked = true;
@@ -1116,7 +1122,7 @@ function buildRunnableTask(script, excludedContactIds = []) {
   };
 }
 
-function registerTouchTaskIpc({ getMainWindow, dataDir, coordinator, deepSeekClient: client, onPause, executionMode: mode, realSendExecutor: executor, wechatEyes: eyes, verifyRealSendSession: sessionVerifier, verifyMessageBubble: verifier, detectDeliveryNotice, waitForDelay: wait, passport, receipts, appVersion = "unknown", buildId = "", buildCommit = "unknown" } = {}) {
+function registerTouchTaskIpc({ getMainWindow, dataDir, coordinator, deepSeekClient: client, onPause, executionMode: mode, realSendExecutor: executor, checkWechatResponse, wechatEyes: eyes, verifyRealSendSession: sessionVerifier, verifyMessageBubble: verifier, detectDeliveryNotice, waitForDelay: wait, passport, receipts, appVersion = "unknown", buildId = "", buildCommit = "unknown" } = {}) {
   getMainWindowRef = getMainWindow;
   runtimeDataDir = String(dataDir || "");
   runtimeCoordinator = coordinator;
@@ -1386,6 +1392,7 @@ function registerTouchTaskIpc({ getMainWindow, dataDir, coordinator, deepSeekCli
   });
 
   const workflow = createLiveTouchWorkflow({
+    checkWechatResponse,
     receipts,
     appVersion: currentBuildVersion,
     dataDir: activeTouchDir(),

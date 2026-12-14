@@ -787,6 +787,16 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     }
     configureActiveTouchRuntime({ dataDir: runtime.activeTouchDir, coordinator });
     const internalRealSend = developmentEdition || pilotEdition ? require("../../rpa/active_touch/state_machine.dev.cjs") : null;
+    const { createWechatResponseGuard, guardWechatSend } = require("./wechat-response-guard.cjs");
+    const pauseForWechat = (reason) => {
+      if (workflowController?.controlSnapshot().enabled) {
+        void workflowController.pause(reason).catch(() => {}); // The controller records pause failures.
+      } else if (autoReplyController?.status().status === "running") {
+        autoReplyController.pause(reason);
+      }
+    };
+    const checkWechatResponse = createWechatResponseGuard({ pause: pauseForWechat });
+    const guardedSend = send => guardWechatSend(send, checkWechatResponse, pauseForWechat);
     const momentsCampaign = developmentEdition || pilotEdition
       ? require("./moments-campaign-ipc.cjs")
       : null;
@@ -801,6 +811,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     }
     if (momentsCampaign) {
       momentsCampaignController = momentsCampaign.registerMomentsCampaignIpc({
+        checkWechatResponse, pauseForWechat,
         workflowManaged: true,
         baseDir: runtime.momentsDir,
         loadTimelinePosts: () => wechatActionDbWorker.momentsTimelinePosts(),
@@ -816,6 +827,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     }
     if (momentsPublish) {
       momentsPublishController = momentsPublish.registerMomentsPublishIpc({
+        checkWechatResponse, pauseForWechat,
         baseDir: runtime.momentsDir,
         coordinator,
         dialog,
@@ -1072,8 +1084,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         deepSeekClient,
         expertStore: aiExpertStore,
         singleContactScopeRequired: developmentEdition,
-        send: internalRealSend.executeVerifiedContactSend,
-        sendHandoff: internalRealSend.executeVerifiedFileHelperSend,
+        send: guardedSend(internalRealSend.executeVerifiedContactSend),
+        sendHandoff: guardedSend(internalRealSend.executeVerifiedFileHelperSend),
         runStep: (command, args, owner) => runActiveTouch([command, ...args], {
           development: true,
           owner,
@@ -1123,7 +1135,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       buildId: build.buildId || process.env.XIAOXI_BUILD_ID || "",
       buildCommit: build.buildCommit || process.env.XIAOXI_BUILD_COMMIT || "",
       executionMode: "real_send",
-      realSendExecutor: internalRealSend.executeVerifiedContactSend,
+      checkWechatResponse,
+      realSendExecutor: guardedSend(internalRealSend.executeVerifiedContactSend),
       wechatEyes,
       verifyRealSendSession: internalRealSend.refreshRealSendSession,
       verifyMessageBubble: internalRealSend.verifyMessageBubble,

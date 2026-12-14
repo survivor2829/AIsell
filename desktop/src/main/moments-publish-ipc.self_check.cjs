@@ -514,8 +514,12 @@ async function main() {
   const assumedRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-publish-assumed-"));
   const assumedImage = writeMedia(assumedRoot, "assumed.jpg", Buffer.from("assumed-image"));
   let assumedDriverCalls = 0;
+  let hangAfterOpening = true;
   const assumedController = createMomentsPublishController({
     baseDir: assumedRoot,
+    checkWechatResponse: require("./wechat-response-guard.cjs").createWechatResponseGuard({
+      probe: ({ hWnd }) => hangAfterOpening && hWnd === 2 ? "hung" : "ready"
+    }),
     coordinator: makeCoordinator("assumed-owner").coordinator,
     now: createClock(),
     openMoments: async () => ({ ok: true, pid: 1, hWnd: 2 }),
@@ -531,6 +535,12 @@ async function main() {
   const assumedPlan = await assumedController.prepareWorkflowTask(assumedTaskId, { selectionId: assumedChosen.selection.selection_id, content: "挂机发布正文 ABC123" });
   assert.equal(assumedPlan.ok, true);
   const assumedTask = { id: assumedTaskId, payload: assumedPlan.payload, progress: { done: 0, total: 1 } };
+  const stoppedBeforePublish = await assumedController.runWorkflowStep(assumedTask, { isEnabled: () => true });
+  assert.equal(stoppedBeforePublish.status, "pending");
+  assert.equal(stoppedBeforePublish.reasonCode, "wechat_window_unresponsive");
+  assert.equal(stoppedBeforePublish.result.actionAttempted, false);
+  assert.equal(assumedDriverCalls, 0);
+  hangAfterOpening = false;
   const assumedFirst = await assumedController.runWorkflowStep(assumedTask, { isEnabled: () => true });
   assert.equal(assumedFirst.status, "completed", "an unreadable result is counted as published, not handed to the customer");
   assert.equal(assumedFirst.requiresGlobalAttention, undefined);

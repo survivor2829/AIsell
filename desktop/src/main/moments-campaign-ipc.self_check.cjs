@@ -2804,16 +2804,27 @@ async function main() {
   let observedBody = "b".repeat(64);
   let observedAvatar = "a".repeat(64);
   let observedFingerprint = "5".repeat(64);
+  let hungWindow = true, openCount = 0, responsePause;
+  let hangAfterMenu = true;
   const workflowPauseBetweenController = createMomentsCampaignController({
     baseDir: workflowPauseBetweenRoot,
     workflowManaged: true,
+    checkWechatResponse: require("./wechat-response-guard.cjs").createWechatResponseGuard({
+      probe: () => hungWindow ? "hung" : "ready",
+      pause: reason => { responsePause = betweenQueue.pause(reason); }
+    }),
     coordinator: { acquire: () => ({ ok: true, lock: { owner: "wf-pause-between-owner" } }), release: () => undefined },
     logger: { event: () => undefined },
-    openMoments: async () => STANDALONE_OPEN_RESULT,
+    openMoments: async () => { openCount++; return STANDALONE_OPEN_RESULT; },
     scrollMoments: async () => ({ ok: true, delta: -480 }),
     generateComment: async () => ({ comment: "comment that must not be sent after pause" }),
     runStep: async (args) => {
       if (args[0] === "moments-like") {
+        if (hangAfterMenu) {
+          hangAfterMenu = false;
+          hungWindow = true;
+          return { ok: false, status: "blocked", blocked_reason: "moments_menu_label_not_found", real_action_attempted: false, retry_locked: false };
+        }
         pauseBetweenLikes += 1;
         workflowPauseBetweenEnabled = false;
         return { ok: true, status: "verified", no_op: false, real_action_attempted: true };
@@ -2846,6 +2857,22 @@ async function main() {
   });
   const betweenPayload = { maxPosts: 1, likeEnabled: true, commentEnabled: true };
   const betweenTask = { ...(await betweenQueue.addTask({ type: "interact", payload: betweenPayload })).task, payload: betweenPayload };
+  await betweenQueue.start();
+  await betweenQueue.tick();
+  await responsePause;
+  assert.equal(betweenQueue.status().phase, "paused");
+  assert.equal(betweenQueue.status().tasks[0].status, "pending");
+  assert.equal(betweenQueue.status().error, "微信暂时没有响应，任务已暂停，已确认的内容不会重发");
+  assert.deepEqual([openCount, pauseBetweenLikes, pauseBetweenComments], [0, 0, 0]);
+  hungWindow = false;
+  await betweenQueue.start();
+  await betweenQueue.tick();
+  await responsePause;
+  assert.equal(betweenQueue.status().phase, "paused");
+  assert.equal(betweenQueue.status().tasks[0].status, "pending");
+  assert.equal(pauseBetweenComments, 0, "even a failed like must recheck before commenting");
+  assert.equal(openCount, 1);
+  hungWindow = false;
   const workflowPauseBetweenResult = await workflowPauseBetweenController.runWorkflowStep(
     betweenTask,
     { isEnabled: () => workflowPauseBetweenEnabled }
@@ -2863,6 +2890,13 @@ async function main() {
     await betweenQueue.tick();
     return betweenQueue.status().tasks[0];
   };
+  hungWindow = true;
+  const notReopened = await resumeBetween();
+  await responsePause;
+  assert.equal(notReopened.progress.pendingComment, true);
+  assert.equal(notReopened.progress.liked, 1);
+  assert.equal(openCount, 2, "a hung window cannot consume the saved comment");
+  hungWindow = false;
   observedBody = "d".repeat(64); // Same OCR and avatar, different photo.
   const moved = await resumeBetween();
   assert.equal(moved.error, "moments_pending_post_changed");

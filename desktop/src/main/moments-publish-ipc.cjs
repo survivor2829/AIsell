@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const { writeJsonAtomic: defaultWriteJsonAtomic } = require("./atomic-file.cjs");
+const { WECHAT_RESPONSE_PAUSES } = require("../shared/wechat-preparation.cjs");
 const { readWorkflowJson, workflowDirectory } = require("./moments-workflow-storage.cjs");
 const IMAGE_EXTENSIONS = new Set([".jpeg", ".jpg", ".png"]);
 const VIDEO_EXTENSIONS = new Set([".mov", ".mp4"]);
@@ -480,10 +481,10 @@ function createMomentsPublishController(options = {}) {
   const stagingRoot = path.join(baseDir, "publish_staging");
   const plannedMediaRoot = path.join(baseDir, "planned_media");
   const coordinator = options.coordinator;
-  const openMoments = options.openMoments || (async (openOptions) => {
+  const openMoments = require("./wechat-response-guard.cjs").guardMomentsOpen(options.openMoments || (async (openOptions) => {
     const { openWechatMoments } = require("../../rpa/active_touch/moments_navigation.dev.cjs");
     return openWechatMoments(openOptions);
-  });
+  }), options.checkWechatResponse);
   const publishDriver = options.publishDriver || (async (driverOptions) => {
     const { runMomentsPublish } = require("../../rpa/active_touch/moments_publish_driver.dev.cjs");
     return runMomentsPublish(driverOptions);
@@ -888,17 +889,18 @@ function createMomentsPublishController(options = {}) {
           return result("completed", "", { result: { verified: false, assumedPublished: true, diagnosticReason } });
         };
         if (attempted) return assumePublished("moments_publish_previous_outcome_unknown");
-        const response = await runDraft(saved, { isCurrent: isEnabled, workflowTaskId: String(taskRecord.id) });
+        const response = await runDraft(saved, { isCurrent: isEnabled, workflowTaskId: String(taskRecord.id), signal: runOptions.signal });
         if (response?.verified) {
           return result("completed", "", { result: { verified: true, attemptId: response.state?.attempt_id } });
         }
         const reason = response?.reason || "moments_publish_failed";
-        const pending = ["wechat_operation_busy", "workflow_paused"].includes(reason) && response?.actionAttempted !== true;
         const actionAttempted = response?.actionAttempted === true;
         const outcomeUnknown = response?.state?.outcome_unknown === true || actionAttempted;
-        if (!pending && outcomeUnknown) return assumePublished(reason);
-        return result(pending ? "pending" : "needs_attention", reason, {
-          reasonCode: pending ? reason : outcomeUnknown ? "moments_publish_outcome_unknown_requires_resolution" : "moments_publish_pre_action_failed",
+        if (outcomeUnknown) return assumePublished(reason);
+        const pending = ["wechat_operation_busy", "workflow_paused"].includes(reason)
+          || Object.hasOwn(WECHAT_RESPONSE_PAUSES, reason);
+        return result(pending ? "pending" : "needs_attention", pending && reason !== "wechat_operation_busy" ? "" : reason, {
+          reasonCode: pending ? reason : "moments_publish_pre_action_failed",
           diagnosticReason: reason,
           requiresGlobalAttention: outcomeUnknown,
           result: { actionAttempted, outcomeUnknown }
@@ -1033,12 +1035,12 @@ function createMomentsPublishController(options = {}) {
     return { ok: true, verified: true, actionAttempted: true, state: snapshot() };
   }
 
-  async function executeAttempt({ attemptId, markerName, lockOwner, signal, draft }) {
+  async function executeAttempt({ attemptId, markerName, lockOwner, signal, preparationSignal, draft }) {
     let driverResult = null;
     try {
       coordinator?.update?.(lockOwner, "moments:publish:open");
       const opened = await openMoments({
-        signal,
+        signal: preparationSignal,
         allowIntegrated: true,
         // The trusted confirmation click is expected user input. Do not feed
         // that same click into the background-idle gate and block the action
@@ -1056,6 +1058,7 @@ function createMomentsPublishController(options = {}) {
           : finishSafeFailure(attemptId, opened?.reason || "moments_publish_open_failed", openBreadcrumb);
       }
       if (signal.aborted) throw Object.assign(new Error("aborted"), { code: "moments_publish_aborted" });
+      if (preparationSignal.aborted) return finishSafeFailure(attemptId, "workflow_paused");
       coordinator?.update?.(lockOwner, "moments:publish:execute");
       driverResult = await publishDriver({
         expectedWindow: opened,
@@ -1085,6 +1088,9 @@ function createMomentsPublishController(options = {}) {
       const reason = driverResult?.reason
         || driverResult?.blocked_reason
         || (actionAttempted ? "moments_publish_outcome_unknown" : "moments_publish_failed_before_action");
+      if (!actionAttempted && reason === "wechat_window_unresponsive" && !preparationSignal.aborted) {
+        options.pauseForWechat?.(reason);
+      }
       const breadcrumb = {
         ...driverResult,
         failureKind: driverResult?.failureKind || driverResult?.failure_kind || "driver_result"
@@ -1249,6 +1255,8 @@ function createMomentsPublishController(options = {}) {
       markerName,
       lockOwner: lock.lock.owner,
       signal: activeAbortController.signal,
+      // A workflow pause cancels preparation, never a publish that may already have clicked.
+      preparationSignal: runOptions.signal ? AbortSignal.any([activeAbortController.signal, runOptions.signal]) : activeAbortController.signal,
       draft: stagedDraft
     });
     inFlight = execution;

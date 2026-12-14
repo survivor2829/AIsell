@@ -1,4 +1,5 @@
 const { AUTO_REPLY_TRANSITIONS, assertTransition, canMutateDeliveryState } = require("../shared/wechat-module-state.cjs");
+const { WECHAT_RESPONSE_PAUSES } = require("../shared/wechat-preparation.cjs");
 
 const crypto = require("node:crypto");
 const { diagnostics } = require("./diagnostics.cjs");
@@ -511,7 +512,11 @@ function createAutoReplyController(options = {}) {
     timer = null;
     pendingUnsentContexts.clear();
     clearTestContactScope();
-    if (state.pending_handoff && handoffConfirmationRequired) pauseForFailure("handoff_confirmation_required", "");
+    if (Object.hasOwn(WECHAT_RESPONSE_PAUSES, reason)) {
+      state.status = "paused";
+      state.last_event = reason;
+      state.last_error = WECHAT_RESPONSE_PAUSES[reason];
+    } else if (state.pending_handoff && handoffConfirmationRequired) pauseForFailure("handoff_confirmation_required", "");
     else {
       state.status = "paused";
       state.last_event = reason;
@@ -998,9 +1003,11 @@ function createAutoReplyController(options = {}) {
     }
     scanActive = true;
     const activeEpoch = runEpoch;
+    // Polling for cancellation must not rebuild the contact directory.
+    const isRunActive = () => state.status === "running" && runEpoch === activeEpoch
+      && (!workflowMode || workflowIsEnabled());
     const isCurrentRun = () => {
-      if (state.status !== "running" || runEpoch !== activeEpoch) return false;
-      if (workflowMode && !workflowIsEnabled()) return false;
+      if (!isRunActive()) return false;
       if (!contactScope.strict) return true;
       const refreshedScope = resolveContactScope();
       if (refreshedScope.ok && refreshedScope.scopeBinding === contactScope.scopeBinding) return true;
@@ -1579,6 +1586,7 @@ function createAutoReplyController(options = {}) {
         retryEntry,
         handoffDelivery,
         handoffRetryError,
+        isRunActive,
         isCurrentRun
       });
     } catch (error) {

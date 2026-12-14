@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { cleanupStaleSearchCaptures } = require("../../rpa/active_touch/wechat_window_driver.cjs");
-const { waitForPreparation } = require("../shared/wechat-preparation.cjs");
+const { waitForPreparation, WECHAT_RESPONSE_PAUSES } = require("../shared/wechat-preparation.cjs");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { generateFixedScriptFallback, generatePersonalizedDraft, validateTouchMessage, fillRespectfulTemplate, refreshGreeting } = require("./ai-draft.cjs");
 const { diagnostics } = require("./diagnostics.cjs");
@@ -1056,6 +1056,9 @@ function createTouchWorkflow(options = {}) {
           reportProgress({ ...partProgress, stage: "prepare_contact" });
           if (context.signal) await new Promise(setImmediate);
           if (!enabled()) return { ok: false, send_attempted: false, blocked_reason: "workflow_paused" };
+          const stopped = await options.checkWechatResponse?.({ signal: context.signal, isEnabled: enabled,
+            pid: sessionAnchor?.pid, hWnd: sessionAnchor?.hWnd });
+          if (stopped || !enabled()) return { ok: false, send_attempted: false, blocked_reason: stopped || "workflow_paused" };
           let handedWindow = null;
           const surfaceSettled = chatSurfaceSettled.taskId === id && Date.now() - chatSurfaceSettled.at < CHAT_SURFACE_TRUST_MS;
           chatSurfaceSettled = { taskId: "", at: 0 };  // Only a verified send below restores the trust.
@@ -1323,14 +1326,16 @@ function createTouchWorkflow(options = {}) {
         const failureReason = String(result?.blocked_reason || result?.state?.blocked_reason || "");
         // A search or paste can finish after Pause. Keep the unattempted
         // segment in place before any skip counters or retry budgets change.
+        const responsePaused = Object.hasOwn(WECHAT_RESPONSE_PAUSES, failureReason);
         if (failureReason !== "wechat_search_network_lookup_misclick"
-          && (!enabled() || failurePolicy.reasonCode === "batch_cancelled" || failurePolicy.reasonCode === "workflow_paused")) {
+          && (responsePaused || !enabled() || failurePolicy.reasonCode === "batch_cancelled" || failurePolicy.reasonCode === "workflow_paused")) {
           current.status = "generated";
           current.retry_blocked = false;
           current.send_attempted = false;
           current.updated_at = now().toISOString();
           persist();
-          return response("pending", { result: { deliveryStatus: "not_attempted" } });
+          return response("pending", { ...(responsePaused ? { reasonCode: failureReason } : {}),
+            result: { deliveryStatus: "not_attempted" } });
         }
         const searchDiagnostics = { ...(result?.state?.search_evidence || {}), ...(result?.diagnostics || {}) };
         const ruleId = String(searchDiagnostics.rule_id || result?.rule_id || result?.state?.search_evidence?.rule_id || "");
@@ -1608,6 +1613,7 @@ async function restoreWechatChatSurface() {
 }
 
 function createLiveTouchWorkflow({
+  checkWechatResponse,
   receipts,
   appVersion,
   dataDir,
@@ -1636,6 +1642,7 @@ function createLiveTouchWorkflow({
     return fn(...args);
   } : fn;
   return createTouchWorkflow({
+    checkWechatResponse,
     receipts,
     inspectSendPoint: require("../../rpa/active_touch/wechat_window_driver.cjs").inspectWechatSendPointAsync,
     appVersion,

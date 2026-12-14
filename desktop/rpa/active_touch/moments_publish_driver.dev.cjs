@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { runPowerShellAsync } = require("./wechat_window_driver.cjs");
+const { WECHAT_RESPONSE_CS } = require("../../src/shared/wechat-preparation.cjs");
 const { MOMENTS_VISUAL_READONLY_POWERSHELL } = require("./moments_visual_probe.dev.cjs");
 const {
   MOMENTS_INTEGRATED_SURFACE_EVIDENCE_POWERSHELL
@@ -118,6 +119,7 @@ using System;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class Win32WechatMomentsPublish {
+${WECHAT_RESPONSE_CS}
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
@@ -568,6 +570,9 @@ function Invoke-PublishOwnedClick(
   [scriptblock]$beforeIrreversibleClick = $null,
   [scriptblock]$afterMarkerValidation = $null
 ) {
+  if ($irreversible -and -not [Win32WechatMomentsPublish]::Responds($lock.hWnd)) {
+    return @{ ok = $false; reason = "wechat_window_unresponsive" }
+  }
   if ($expectedInputTick -ne [uint32]::MaxValue -and [Win32WechatMomentsPublish]::GetLastInputTick() -ne $expectedInputTick) {
     return @{ ok = $false; reason = "moments_publish_external_input_detected"; rule_id = (Write-XiaoxiFailure "wx4-r020" "moments_publish_external_input_detected") }
   }

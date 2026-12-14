@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
+const { WECHAT_RESPONSE_PAUSES } = require("../shared/wechat-preparation.cjs");
 const { classifyWechatFailureReason, normalizeFailureReasonCode } = require("../shared/wechat-failure-policy.cjs");
 const { createClassificationQualityLedger, THRESHOLD: UNKNOWN_REASON_TASK_THRESHOLD } = require("./classification-quality-ledger.cjs");
 
@@ -1148,6 +1149,7 @@ function createWechatWorkflowController(options) {
     }, { trace: true });
     try {
       enabled = false; clearTimeout(timer);
+      if (Object.hasOwn(WECHAT_RESPONSE_PAUSES, trigger)) error = WECHAT_RESPONSE_PAUSES[trigger];
       stepAbort?.abort();
       currentExecution = null;
       // An internal handoff from idle reception can still be superseded by

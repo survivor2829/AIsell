@@ -1,4 +1,5 @@
 const { FAILURE_SCREEN_SCRIPT } = require("./failure-evidence.cjs");
+const { WECHAT_RESPONSE_CS } = require("../../src/shared/wechat-preparation.cjs");
 const { WECHAT_SCREEN_PIXELS_POWERSHELL } = require("./wechat_screen_pixels.cjs");
 const {
   runPowerShell,
@@ -41,6 +42,7 @@ using System;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class Win32WechatSendMessage {
+${WECHAT_RESPONSE_CS}
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public UIntPtr extraInfo; }
@@ -603,6 +605,10 @@ try {
       @{ ok = $false; reason = "incoming_message_changed"; rule_id = (Write-XiaoxiFailure "wx2-r018" "incoming_message_changed"); conversationVerified = $conversationVerified; draftVerified = $draftVerified; composerCleared = $composerCleared; sendAttempted = $false } | ConvertTo-Json -Compress
       exit
     }
+  }
+  if (-not [Win32WechatSendMessage]::Responds([IntPtr][long]$matched.hWnd)) {
+    @{ ok = $false; reason = "wechat_window_unresponsive"; sendAttempted = $false } | ConvertTo-Json -Compress
+    exit
   }
   if (-not (Enter-XiaoxiClick)) {
     $composerCleared = Clear-WechatComposerBeforeAbort
