@@ -1,4 +1,3 @@
-const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
@@ -22,7 +21,7 @@ const {
 } = require("./wechat_window_driver.cjs");
 const { captureWechatTitleStrip, discardTitleCapture, sameTitleStrip, titleCaptureSha256, visionTitleBand } = require("./wechat_title_strip.cjs");
 const { appendLog, block, blockMessageBubble, blockSendGate, loadState, openedConversationState, output, readContacts, saveState, wechatWindowBlockText } = require("./state_machine.cjs");
-const { contactIdentityError, identityKey } = require("./touch_task_state.cjs");
+const { contactIdentityError, identityKey, textAttemptKey } = require("./touch_task_state.cjs");
 
 const POST_SEND_CONFIRMATION_ATTEMPTS = 2;
 // A session verified this recently, in the same window, is not checked again right before the send.
@@ -154,7 +153,7 @@ const WINDOW_PREFLIGHT_FAILED = "wechat_window_preflight_failed";
 function attemptKey(state, message, attemptId = "") {
   const taskId = String(attemptId || state.task_context?.task_id || "single-contact");
   const contactId = String(state.selected_customer?.id ?? "");
-  return crypto.createHash("sha256").update(`${taskId}\n${contactId}\n${message}`).digest("hex");
+  return textAttemptKey(taskId, contactId, message);
 }
 
 function singleContactIdentityError(state, contactsDir) {
@@ -1006,7 +1005,9 @@ async function executeVerifiedContactSendCore(options = {}) {
     }
     openedConversation = await visionRescueSearch(options, baseDir, openedConversation, searchWindowArgs);
     openedConversation = await visionRescueTitle(options, baseDir, openedConversation, searchWindowArgs);
-    if (!(await executionMayContinue(options))) {
+    // Pause revokes future input, but cannot erase an already observed wrong landing.
+    const misclick = (openedConversation?.blocked_reason || openedConversation?.state?.blocked_reason) === "wechat_search_network_lookup_misclick";
+    if (!(await executionMayContinue(options)) && !misclick) {
       discardSearchCapture(openedConversation);
       discardTitleCapture(openedConversation?.diagnostics?.title_capture_file);
       return withSendAttempted(cancelVerifiedContactSend(baseDir));
@@ -1034,7 +1035,7 @@ async function executeVerifiedContactSendCore(options = {}) {
     const imageSender = options.imageSender || require("./wechat_image_send.dev.cjs").sendWechatImage;
     const imageOutcome = await observeSendStage(options, "image_send", () => imageSender({
       baseDir, attemptId: options.attemptId,
-      image: options.image, onTransition: options.onTransition, isExecutionAllowed: options.isExecutionAllowed,
+      image: options.image, onTransition: options.onTransition, isExecutionAllowed: options.isExecutionAllowed, signal: options.signal,
       onDiagnostic: options.onDiagnostic,
       context: { pid: state.window_pid, hWnd: state.window_handle, expectedConversation: state.selected_customer?.name,
         expectedConversationMode: state.conversation_verification_mode, expectedConversationToken: state.conversation_token, titleBand: state.vision_title_band,

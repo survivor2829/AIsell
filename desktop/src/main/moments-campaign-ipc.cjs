@@ -6,6 +6,8 @@ const { readWorkflowJson, workflowDirectory } = require("./moments-workflow-stor
 const { floatingProgressPosition } = require("./floating-progress-window.cjs");
 const { diagnostics } = require("./diagnostics.cjs");
 const { runActiveTouchDev } = require("./active-touch-ipc.cjs");
+const { waitForPreparation } = require("../shared/wechat-preparation.cjs");
+const { createClickPermit } = require("../../rpa/active_touch/wechat_click_permit.cjs");
 const {
   createMomentsDailyAutomation,
   localDayKey,
@@ -36,6 +38,10 @@ const AUTOMATED_WINDOW_IDLE_MS = 15_000;
 const MOMENTS_PRE_ACTION_SURFACE_RETRY_MS = 350;
 const MOMENTS_EMPTY_SCAN_RETRY_MS = 30 * 60_000;
 const CONSECUTIVE_COMMENT_AI_FAILURE_LIMIT = 3;
+// Both actions depend on the same observed post and popup. Failures of the like label
+// alone (or an already verified like) do not invalidate an otherwise usable comment.
+const UNTRUSTED_INTERACTION_TARGET = /^(?:moments_(?:menu_(?!label_)|window_|observation_|target_lock_|integrated_surface_|post_)|(?:moments|wechat)_external_input_detected)/u;
+const RESCANNABLE_MENU = new Set(["moments_menu_surface_ambiguous", "moments_menu_ambiguous", "moments_menu_not_found", "moments_menu_changed", "moments_post_changed"]);
 const MAX_PROCESSED_POSTS_MULTIPLIER = 5;
 const MIN_MAX_PROCESSED_POSTS = 20;
 const MAX_SCROLL_SCREENS_MULTIPLIER = 6;
@@ -397,8 +403,19 @@ function campaignPostMarker(snapshot) {
     source: String(snapshot?.source || ""),
     identityText: String(snapshot?.identity_text || ""),
     stableAnchorText: String(snapshot?.stable_anchor_text || ""),
+    ...(snapshot?.body_hash ? { bodyHash: snapshot.body_hash } : {}),
     avatarHash: String(snapshot?.avatar_hash || "")
   };
+}
+
+function matchesPendingComment(marker, snapshot) {
+  if (marker.avatarHash && marker.avatarHash !== snapshot.avatar_hash) return false;
+  // Earlier checkpoints lack a body hash. Never upgrade a partial text match
+  // into permission to comment, or ignore contradicting pixels on a new one.
+  if (!marker.bodyHash) return marker.fingerprint === snapshot.post_fingerprint;
+  return snapshot.structure_verified === true && marker.source === snapshot.source
+    && /^[0-9a-f]{64}$/u.test(marker.avatarHash) && /^[0-9a-f]{64}$/u.test(marker.bodyHash)
+    && marker.bodyHash === snapshot.body_hash;
 }
 
 function findProcessedPostMatch(markers, snapshot) {
@@ -432,17 +449,6 @@ function createMomentsCampaignController(options = {}) {
   const runStep = options.runStep || ((args, runOptions) => runActiveTouchDev(args, runOptions));
   const openMoments = options.openMoments || openWechatMoments;
   const scrollMoments = options.scrollMoments || scrollWechatMomentsFeed;
-  const loadTimelinePosts = typeof options.loadTimelinePosts === "function"
-    ? options.loadTimelinePosts
-    : () => {
-      try {
-        return require("../../rpa/wechat_db/wechat-db.cjs")
-          .receiptsForDataRoot(path.join(baseDir, ".."))
-          ?.momentsTimelinePosts({ limit: 120 }) || null;
-      } catch {
-        return null;
-      }
-    };
   const generateComment = options.generateComment
     || (typeof options.deepSeekClient?.momentsComment === "function"
       ? (input) => options.deepSeekClient.momentsComment(input)
@@ -459,6 +465,7 @@ function createMomentsCampaignController(options = {}) {
   let stopRequested = false;
   let loopPromise = null;
   let workflowContext = null;
+  let preparation = null;
   const workflowManaged = options.workflowManaged === true;
   let dailyAutomation = null;
   const initialRoot = readJson(stateFile);
@@ -676,9 +683,26 @@ function createMomentsCampaignController(options = {}) {
   }
 
   async function executeLoop(lockOwner) {
+    preparation = new AbortController();
+    const signal = workflowContext?.signal
+      ? AbortSignal.any([preparation.signal, workflowContext.signal])
+      : preparation.signal;
+    const runAction = async (args, options) => {
+      const permit = createClickPermit(baseDir, signal);
+      try {
+        if (permit.signal.aborted) return { ok: false, status: "blocked", blocked_reason: "workflow_paused", real_action_attempted: false, retry_locked: false };
+        // Do not kill an action child. It must close its menu or finish its receipt.
+        return await runStep(args, { ...options, clickPermit: permit.file });
+      } finally { permit.close(); }
+    };
+    const reportStage = (stage) => {
+      try { workflowContext?.onProgress?.({ stage }); } catch { /* Display only. */ }
+    };
     try {
+      reportStage("starting");
       record("campaign.open_started");
       const opened = await openMoments({
+        signal,
         allowIntegrated: true,
         minIdleMs: state.automated_run ? AUTOMATED_WINDOW_IDLE_MS : 0
       });
@@ -687,6 +711,7 @@ function createMomentsCampaignController(options = {}) {
         reason: opened?.reason || opened?.blocked_reason || "",
         ...require("../shared/wechat-window-diagnostics.cjs").sanitizeWechatWindowDiagnostics(opened?.diagnostics)
       }, opened?.ok ? "info" : "warn");
+      if (shouldStop()) return;
       if (!opened?.ok) {
         finish("paused", opened?.reason || "moments_open_failed");
         return;
@@ -713,6 +738,7 @@ function createMomentsCampaignController(options = {}) {
         // sidebar. Without this, a chat switched away from 朋友圈 was reopened by clicking WeChat 3's fixed
         // sidebar spot (26, 248 dp), which on WeChat 4 is beside the icon (dev PC 2026-11-22: open timed out).
         const recovered = await openMoments({
+          signal,
           expectedWindow: opened,
           allowIntegrated: true,
           minIdleMs: 0
@@ -748,23 +774,26 @@ function createMomentsCampaignController(options = {}) {
       let repeatedFingerprintScans = 0;
       let lastRepeatedPostMarker = null;
       let noProgressScreens = 0;
+      let menuRecoveryReason = "";
+      let retryComment = null;
       let pendingSnapshots = [];
       let pendingObservation = null;
       let successfulCountAtScreenStart = 0;
       let processedCountAtScreenStart = 0;
       let cachedTimelinePosts = null;
       let cachedTimelineLoadedAt = 0;
-      const getTimelinePosts = () => {
+      const getTimelinePosts = async () => {
         const currentMs = Date.now();
         if (cachedTimelineLoadedAt > 0 && currentMs - cachedTimelineLoadedAt < SNS_TIMELINE_CACHE_TTL_MS) {
           return cachedTimelinePosts;
         }
         try {
-          cachedTimelinePosts = loadTimelinePosts();
+          if (options.loadTimelinePosts) reportStage("checking_interactions");
+          cachedTimelinePosts = await waitForPreparation(options.loadTimelinePosts?.(), signal) ?? null;
         } catch {
           cachedTimelinePosts = null;
         }
-        cachedTimelineLoadedAt = currentMs;
+        cachedTimelineLoadedAt = Date.now();
         return cachedTimelinePosts;
       };
 
@@ -801,19 +830,22 @@ function createMomentsCampaignController(options = {}) {
         if (state.comment_enabled) {
           observationArgs.push("--comment-enabled", "--comment-intent-only", "--allow-body-only");
         }
-        const runObservation = (extraArgs = []) => runStep(
-          withExpectedSurface([...observationArgs, ...extraArgs]), {
+        const runObservation = (extraArgs = []) => {
+          reportStage("observing_post");
+          return runStep(withExpectedSurface([...observationArgs, ...extraArgs]), {
             cliName: "moments_dry_run_cli.dev.cjs",
             dataDir: baseDir,
             owner: lockOwner,
             phase: "moments:observe",
+            signal,
             timeoutMs: 45_000
-          }
-        );
+          });
+        };
         const observationStartedAt = Date.now();
         let observed = usingPendingSnapshot
           ? { ...pendingObservation, post_snapshot: pendingSnapshots.shift() }
           : await runObservation();
+        if (shouldStop()) return;
         const initialObservationReason = String(
           observed?.blocked_reason || observed?.reason || ""
         );
@@ -827,13 +859,16 @@ function createMomentsCampaignController(options = {}) {
           await new Promise((resolve) => setTimeout(resolve, MOMENTS_PRE_ACTION_SURFACE_RETRY_MS));
           if (shouldStop()) return;
           observed = await runObservation();
+          if (shouldStop()) return;
           surfaceRetryCount = 1;
         }
         if (!observed?.ok && initialObservationReason === "moments_window_not_foreground") {
           const recovered = await recoverLockedSurfaceForeground(initialObservationReason);
+          if (shouldStop()) return;
           observed = recovered.ok
             ? await runObservation()
             : { ok: false, reason: recovered.reason };
+          if (shouldStop()) return;
         }
         // Reading-only observations are not executable. Keep this post while
         // bringing its footer into view; never count it as an attempted action.
@@ -868,7 +903,9 @@ function createMomentsCampaignController(options = {}) {
           if (shouldStop()) return;
           const reading = observed.post_snapshot;
           persist({ last_reason: "locating_interaction_menu" });
+          reportStage("locating_interaction_menu");
           const scrolled = await scrollMoments({
+            signal,
             expectedWindow: observed.window,
             feedContentBounds: reading.bounds,
             scrollMode: "seek_post_menu_down",
@@ -888,6 +925,7 @@ function createMomentsCampaignController(options = {}) {
             "--target-post-base64",
             Buffer.from(JSON.stringify(target), "utf8").toString("base64")
           ]);
+          if (shouldStop()) return;
           record("campaign.reading_menu_resolved", {
             ok: observed?.ok === true && observed.post_snapshot?.body_only !== true,
             reason: observed?.reason || observed?.blocked_reason || "",
@@ -906,6 +944,7 @@ function createMomentsCampaignController(options = {}) {
                 menu_scrolls: menuScrolls
               }, "warn");
               observed = await runObservation();
+              if (shouldStop()) return;
               continue;
             }
             finish("paused", resolveReason);
@@ -967,6 +1006,10 @@ function createMomentsCampaignController(options = {}) {
 
         if (!observed?.ok) {
           const reason = String(observed?.blocked_reason || observed?.reason || "moments_observation_failed");
+          if (menuRecoveryReason && ["moments_post_not_found", "moments_menu_not_found"].includes(reason)) {
+            finish("paused", menuRecoveryReason);
+            return;
+          }
           if (reason === "moments_post_position_unsafe") {
             emptyScans = 0;
             persist({ last_reason: reason });
@@ -994,7 +1037,16 @@ function createMomentsCampaignController(options = {}) {
           if (processedMatch.mode === "handled_menu_position") {
             record("campaign.duplicate_prevented", { post_fingerprint: fingerprint, scroll_count: state.scroll_count }, "error", "moments_duplicate_prevented");
           }
-          if (!processedMatch.matched) {
+          const resumeIndex = processedPostMarkers.findIndex(marker => marker.pending_comment);
+          const resumeComment = resumeIndex >= 0;
+          if (resumeComment && (!state.comment_enabled
+            || !matchesPendingComment(processedPostMarkers[resumeIndex], observed.post_snapshot))) {
+            // Do not spend a paused comment on a different post after a feed refresh.
+            finish("paused", "moments_pending_post_changed");
+            return;
+          }
+          if (!processedMatch.matched || resumeComment) {
+            if (resumeComment) processedPostMarkers.splice(resumeIndex, 1);
             repeatedFingerprintScans = 0;
             const recordPreActionSkip = (reason, extraFields = {}) => {
               processedPostMarkers.push(campaignPostMarker(observed.post_snapshot));
@@ -1021,7 +1073,8 @@ function createMomentsCampaignController(options = {}) {
             const isAdPost = isMomentsAdPost(observed.post_snapshot);
             const snsMatch = isAdPost
               ? null
-              : matchSnsTimelinePost(observed.post_snapshot, getTimelinePosts());
+              : matchSnsTimelinePost(observed.post_snapshot, await getTimelinePosts());
+            if (shouldStop()) return;
             const snsAlreadyDone = Boolean(
               snsMatch
               && !snsMatch.isOwn
@@ -1073,11 +1126,15 @@ function createMomentsCampaignController(options = {}) {
                 }, "info");
               } else {
                 persist({ last_reason: "generating_comment" });
+                reportStage("generating_comment");
                 try {
-                  const generated = await generateComment({
-                    postText: commentSource.text,
-                    guidance: state.comment_guidance
-                  });
+                  const generated = retryComment?.fingerprint === fingerprint && retryComment.text === commentSource.text
+                    ? retryComment
+                    : await waitForPreparation(generateComment({
+                      postText: commentSource.text,
+                      guidance: state.comment_guidance
+                    }), signal);
+                  if (shouldStop()) return;
                   commentText = String(generated?.comment || "").trim();
                   if (!commentText) {
                     commentSkipped = true;
@@ -1090,6 +1147,7 @@ function createMomentsCampaignController(options = {}) {
                     }, "error");
                   } else {
                     consecutiveCommentAiFailures = 0;
+                    retryComment = { fingerprint, text: commentSource.text, comment: commentText };
                     if (isUnusableMetaMomentsComment(commentText)) {
                       commentText = selectFallbackMomentsComment(fingerprint, state.processed_count);
                       record("campaign.comment_fallback_used", {
@@ -1099,6 +1157,7 @@ function createMomentsCampaignController(options = {}) {
                     }
                   }
                 } catch (error) {
+                  if (shouldStop()) return;
                   commentSkipped = true;
                   lastReason = String(error?.code || "moments_comment_ai_failed");
                   consecutiveCommentAiFailures += 1;
@@ -1137,10 +1196,11 @@ function createMomentsCampaignController(options = {}) {
                 last_reason: "post_started"
               });
             }
-            if (state.like_enabled && preparedObservationId && !likeBudgetExhausted()) {
+            if (!resumeComment && state.like_enabled && preparedObservationId && !likeBudgetExhausted()) {
               persist({ last_reason: "executing_like" });
+              reportStage("executing_like");
               const likeStartedAt = Date.now();
-              const liked = await runStep(
+              const liked = await runAction(
                 ["moments-like", "--observation-id", preparedObservationId],
                 {
                   cliName: "moments_action_cli.dev.cjs",
@@ -1187,9 +1247,35 @@ function createMomentsCampaignController(options = {}) {
                 finish("paused", "moments_like_outcome_unknown", { outcomeUnknown: true });
                 return;
               } else if (!liked?.ok || liked.status !== "verified") {
-                if (liked?.real_action_attempted === false) {
+                if (liked?.real_action_attempted === false && liked.status !== "outcome_unknown" && liked.retry_locked !== true) {
+                  if (workflowContext && !canContinueExecution()) {
+                    saveWorkflowProgress({ in_flight: null, last_reason: "workflow_yielded" });
+                    shouldStop();
+                    return;
+                  }
                   itemSkipped = 1;
-                  lastReason = String(liked?.blocked_reason || liked?.reason || "moments_like_skipped");
+                  lastReason = likePrimaryReason || "moments_like_skipped";
+                  if (UNTRUSTED_INTERACTION_TARGET.test(lastReason) || UNTRUSTED_INTERACTION_TARGET.test(liked.blocked_reason) || liked.cleanup_reason) {
+                    commentText = "";
+                    commentSkipped = state.comment_enabled;
+                    // A failed pre-click menu is not a processed post. Only a confirmed unlocked
+                    // attempt may be re-observed once. Never use the old observation for a comment.
+                    if (workflowContext) {
+                      saveWorkflowProgress({ in_flight: null, last_reason: lastReason });
+                      if (shouldStop()) return;
+                      if (liked.status !== "blocked" || liked.retry_locked !== false || liked.cleanup_reason
+                        || !RESCANNABLE_MENU.has(lastReason) || menuRecoveryReason) {
+                        finish("paused", lastReason);
+                        return;
+                      }
+                      menuRecoveryReason = lastReason;
+                      pendingSnapshots = [];
+                      pendingObservation = null;
+                      persist({ last_reason: "stabilizing_moments_surface" });
+                      record("campaign.observation_retry", { reason: lastReason, retry_count: 1 });
+                      continue;
+                    }
+                  }
                 } else {
                   finish(
                     "paused",
@@ -1218,14 +1304,22 @@ function createMomentsCampaignController(options = {}) {
             // comment fails. Publish and persist it before opening the editor.
             persist({ liked_count: state.liked_count + likedCount,
               already_liked_count: state.already_liked_count + alreadyLikedCount });
+            const likeConfirmed = resumeComment || likedCount + alreadyLikedCount > 0;
+            const deferComment = () => {
+              if (likeConfirmed) processedPostMarkers.push({ ...campaignPostMarker(observed.post_snapshot), pending_comment: true });
+              saveWorkflowProgress({ processed_posts: processedPostMarkers, in_flight: null, last_reason: "workflow_yielded" });
+              shouldStop();
+            };
             const stoppedBeforeComment = !canContinueExecution();
+            if (workflowContext && stoppedBeforeComment && state.comment_enabled && commentText) return deferComment();
             if (!stoppedBeforeComment && state.comment_enabled && commentText) {
+              reportStage("opening_comment_composer");
               persist({
                 last_reason: "opening_comment_composer",
                 last_comment_skip_reason: ""
               });
               const commentStartedAt = Date.now();
-              const commented = await runStep(
+              const commented = await runAction(
                 [
                   "moments-comment",
                   "--observation-id",
@@ -1270,17 +1364,14 @@ function createMomentsCampaignController(options = {}) {
               if (commented?.ok && commented.status === "verified") {
                 commentedCount = 1;
                 lastReason = "commented_verified";
-              } else if (
-                (commented?.blocked_reason === "moments_comment_text_already_attempted"
-                  || commented?.blocked_reason === "moments_comment_post_already_attempted")
-                && (commented?.previous_status === "clicked"
-                  || commented?.previous_status === "outcome_unknown")
-              ) {
+              } else if (["moments_comment_text_already_attempted", "moments_comment_post_already_attempted"].includes(commented?.blocked_reason)
+                && ["clicked", "outcome_unknown"].includes(commented?.previous_status)) {
                 finish("paused", "moments_comment_outcome_unknown", { outcomeUnknown: true });
                 return;
-              } else if (commented?.real_action_attempted === false) {
+              } else if (commented?.real_action_attempted === false && commented.status !== "outcome_unknown" && commented.retry_locked !== true) {
                 alreadyCommented = commented?.previous_status === "verified"
                   && ["moments_comment_text_already_attempted", "moments_comment_post_already_attempted"].includes(commentPrimaryReason);
+                if (workflowContext && !alreadyCommented && !canContinueExecution()) return deferComment();
                 commentSkipped = !alreadyCommented;
                 lastReason = commentPrimaryReason || "moments_comment_skipped";
               } else {
@@ -1293,12 +1384,14 @@ function createMomentsCampaignController(options = {}) {
               }
             }
 
+            retryComment = null;
+            if (likedCount > 0 || alreadyLikedCount > 0 || commentedCount > 0) menuRecoveryReason = "";
             if (likedCount > 0 || commentedCount > 0) {
               cachedTimelineLoadedAt = 0;
             }
             processedPostMarkers.push(campaignPostMarker(observed.post_snapshot));
             handledMenus = rememberHandledMenu(handledMenus, observed.post_snapshot);
-            const likeSucceededForPost = !state.like_enabled || likedCount + alreadyLikedCount > 0;
+            const likeSucceededForPost = !state.like_enabled || likeConfirmed;
             const completedPostCount = state.comment_enabled
               ? (commentedCount || (alreadyCommented && likeSucceededForPost ? 1 : 0))
               : (likeSucceededForPost ? 1 : 0);
@@ -1368,7 +1461,7 @@ function createMomentsCampaignController(options = {}) {
         if (pendingSnapshots.length > 0) continue;
         pendingObservation = null;
         const foundNextCommentCandidate = (
-          state.comment_enabled
+          (state.comment_enabled && !UNTRUSTED_INTERACTION_TARGET.test(state.last_reason))
           || state.last_reason === "moments_ad_post_skipped"
           || state.last_reason === "moments_own_post_skipped"
           || state.last_reason === "moments_already_interacted_db"
@@ -1383,8 +1476,8 @@ function createMomentsCampaignController(options = {}) {
             limit: 2,
             reason: String(observed?.blocked_reason || observed?.reason || state.last_reason || "")
           }, "warn");
-          if (noProgressScreens >= 2 && !workflowContext) {
-            finish("partial", "no_progress");
+          if (noProgressScreens >= 2 && (!workflowContext || menuRecoveryReason || state.last_reason === "moments_post_position_unsafe")) {
+            finish("partial", workflowContext ? menuRecoveryReason || state.last_reason : "no_progress");
             return;
           }
         }
@@ -1398,13 +1491,16 @@ function createMomentsCampaignController(options = {}) {
         for (let advanceScrolls = 0; advanceScrolls < 6 && !shouldStop(); advanceScrolls += 1) {
           const overhang = handledMenuOverhang(handledMenus, viewport, scale);
           const measured = overhang > 0;
+          reportStage("scrolling_feed");
           const scrolled = await scrollMoments({
+            signal,
             expectedWindow: observed?.window,
             ...(measured ? { scrollMode: "seek_post_menu_down", targetPixels: Math.round(overhang) } : {}),
             minIdleMs: state.automated_run ? AUTOMATED_WINDOW_IDLE_MS : 0,
             shouldContinue: canContinueExecution
           });
           record("campaign.scroll_finished", { result: scrolled, handled_menu_overhang: Math.round(overhang) }, scrolled?.ok ? "info" : "warn");
+          if (shouldStop()) return;
           if (
             !scrolled?.ok
             && !scrollForegroundRecovered
@@ -1413,6 +1509,7 @@ function createMomentsCampaignController(options = {}) {
           ) {
             scrollForegroundRecovered = true;
             const recovered = await recoverLockedSurfaceForeground(scrolled.reason);
+            if (shouldStop()) return;
             if (recovered.ok) {
               advanceScrolls -= 1;
               continue;
@@ -1442,11 +1539,13 @@ function createMomentsCampaignController(options = {}) {
         }
       }
     } catch (error) {
+      if (workflowContext && !workflowContext.progress.in_flight && signal.aborted && shouldStop()) return;
       record("campaign.failed", { error }, "error");
       finish("paused", error?.code || "moments_campaign_failed", {
         outcomeUnknown: Boolean(workflowContext?.progress?.in_flight)
       });
     } finally {
+      preparation = null;
       try {
         if (lockOwner) coordinator?.release?.(lockOwner);
       } catch {}
@@ -1550,6 +1649,7 @@ function createMomentsCampaignController(options = {}) {
     if (suppressDaily && !workflowManaged) dailyAutomation.suppressToday(reason);
     if (!loopPromise) return { ok: true, state: snapshot() };
     pendingPauseReason = String(reason || "paused_by_user");
+    preparation?.abort();
     persist({ last_reason: "pause_requested" });
     return { ok: true, state: snapshot() };
   }
@@ -1569,6 +1669,7 @@ function createMomentsCampaignController(options = {}) {
       return { ok: true, state: snapshot() };
     }
     stopRequested = true;
+    preparation?.abort();
     persist({ last_reason: "stop_requested" });
     return { ok: true, state: snapshot() };
   }
@@ -1601,6 +1702,7 @@ function createMomentsCampaignController(options = {}) {
       : readWorkflowJson(path.join(workflowDirectory(path.join(baseDir, "planned_runs"), task.id), `${date}.json`), {});
     const metrics = stored.metrics || {};
     return { done: Number(stored.done || 0), total: task.progress?.total || 1,
+      ...(stored.processed_posts?.some(marker => marker?.pending_comment) ? { pendingComment: true } : {}),
       liked: Number(metrics.liked_count || 0), alreadyLiked: Number(metrics.already_liked_count || 0),
       commented: Number(metrics.commented_count || 0), skipped: Number(metrics.comment_skipped_count || 0),
       scanned: Number(metrics.processed_count || 0), scrolled: Number(metrics.scroll_count || 0),
@@ -1627,10 +1729,25 @@ function createMomentsCampaignController(options = {}) {
     }
   }
 
+  function matchesDeferredComment(stored, progress, config) {
+    const pending = stored.processed_posts.filter(marker => marker?.pending_comment);
+    const metrics = stored.metrics;
+    return pending.length === 1 && pending[0].pending_comment === true
+      && /^[a-f0-9]{64}$/u.test(pending[0].fingerprint)
+      && config?.commentEnabled === true && config.likeEnabled !== false
+      && !stored.in_flight && !stored.outcome_unknown
+      && stored.done === progress.done && stored.done < progress.total && progress.total === config.maxPosts
+      && metrics?.liked_count === progress.liked && metrics?.already_liked_count === progress.alreadyLiked
+      && metrics?.commented_count === progress.commented
+      && progress.liked + progress.alreadyLiked > 0;
+  }
+
   async function runWorkflowStep(taskRecord, runOptions = {}) {
     const config = prepareWorkflowTask(taskRecord.id, taskRecord.payload);
-    const isEnabled = typeof runOptions.isEnabled === "function" ? runOptions.isEnabled : () => false;
-    let progress = { done: Number(taskRecord.progress?.done || 0), total: config.payload?.maxPosts || 1 };
+    const isEnabled = () => !runOptions.signal?.aborted && runOptions.isEnabled?.() === true;
+    // A failed ledger check must not erase the queue's evidence of a prior
+    // Like or Comment, even if no whole post was finished yet.
+    let progress = { ...taskRecord.progress, done: Number(taskRecord.progress?.done || 0), total: config.payload?.maxPosts || 1 };
     // Only controlled branches may set reasonCode. Executor and persisted free text
     // stay diagnostic-only so they can never choose local versus global stopping.
     const response = (status, error = "", extra = {}) => {
@@ -1661,6 +1778,17 @@ function createMomentsCampaignController(options = {}) {
       }
       const file = path.join(workflowDirectory(path.join(baseDir, "planned_runs"), taskRecord.id), `${date}.json`);
       const stored = readWorkflowJson(file, { done: 0, processed_posts: [], in_flight: null });
+      const invalidCount = (count, previous) => !Number.isSafeInteger(count) || count < (previous || 0)
+        || (!stored.in_flight && count > stored.processed_posts.length);
+      if (!Array.isArray(stored.processed_posts) || invalidCount(stored.done, progress.done)
+        || (progress.pendingComment && !matchesDeferredComment(stored, progress, config.payload))
+        || invalidCount(stored.metrics?.liked_count ?? 0, progress.liked)
+        || invalidCount(stored.metrics?.commented_count ?? 0, progress.commented)) {
+        return response("needs_attention", "互动记录与任务进度不一致，已暂停以避免重复操作。", {
+          reasonCode: "moments_interaction_outcome_unknown", diagnosticReason: "moments_workflow_state_unavailable",
+          requiresGlobalAttention: true
+        });
+      }
       progress = { ...workflowProgress(taskRecord), done: Math.max(0, Number(stored.done || 0)), total: config.payload.maxPosts };
       if (stored.in_flight || stored.outcome_unknown) {
         const diagnosticReason = String(stored.last_reason || (stored.in_flight ? "in_flight_record_present" : ""));
@@ -1675,6 +1803,8 @@ function createMomentsCampaignController(options = {}) {
         taskId: String(taskRecord.id),
         file,
         isEnabled,
+        signal: runOptions.signal,
+        onProgress: runOptions.onProgress,
         totalTarget: config.payload.maxPosts,
         progress: { ...stored, done: progress.done, processed_posts: Array.isArray(stored.processed_posts) ? stored.processed_posts : [] }
       };
@@ -1719,10 +1849,17 @@ function createMomentsCampaignController(options = {}) {
     }
   }
 
-  function canRetryWorkflowTask(task) {
+  function canRetryWorkflowTask(task, payload = task.payload) {
     if (!/^[a-f0-9-]{36}$/u.test(String(task.id)) || !/^(?:once|\d{4}-\d{2}-\d{2})$/u.test(String(task.occurrenceDate || "once"))) return false;
     const file = path.join(baseDir, "planned_runs", task.id, `${task.occurrenceDate || "once"}.json`);
     const stored = readWorkflowJson(file, null);
+    if (task.progress?.pendingComment) {
+      // Resume this occurrence only. The executor still has to match the original post.
+      return task.reasonCode === "moments_interaction_incomplete" && task.error === "moments_pending_post_changed"
+        && stored?.stage === "moments_pending_post_changed" && Array.isArray(stored.processed_posts)
+        && matchesDeferredComment(stored, task.progress, payload);
+    }
+    if (task.progress?.done || task.progress?.liked || task.progress?.commented || task.progress?.alreadyLiked) return false;
     // Require a persisted pre-action run, not merely a zero on the progress bar.
     return Boolean(stored && stored.metrics && Array.isArray(stored.processed_posts)
       && stored.processed_posts.length === 0 && !stored.in_flight && !stored.outcome_unknown

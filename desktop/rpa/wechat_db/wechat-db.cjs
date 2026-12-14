@@ -354,13 +354,20 @@ function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(
       return rows && rows.filter((row) => row.sender && row.sender !== username);
     }),
     // true: WeChat recorded this text (or an image) to the contact; false: it did not; null: unknown.
-    confirmSent: guarded((username, sinceSeconds, { kind = "text", text = "" } = {}) => {
+    confirmSent: guarded((username, sinceSeconds, { kind = "text", text = "", imageNumber = 1, wechatAccountId } = {}) => {
+      if (wechatAccountId && path.basename(accountDir) !== wechatAccountId) return null;
       const rows = messagesWith(username, sinceSeconds);
       if (!rows) return null;
+      const outgoing = (row) => row.sender && row.sender !== username;
+      if (kind === "image") {
+        // The timeline only identifies an image, not its hash. An earlier
+        // successful image in the same sequence cannot also prove this one.
+        return Number.isSafeInteger(imageNumber) && imageNumber > 0
+          && rows.filter(row => outgoing(row) && row.localType === 3).length >= imageNumber;
+      }
       const squash = (value) => String(value || "").replace(/\s+/gu, "");
       const wanted = squash(text);
-      return rows.some((row) => row.sender && row.sender !== username
-        && (kind === "image" ? row.localType === 3 : row.localType === 1 && Boolean(wanted) && squash(row.content) === wanted));
+      return Boolean(wanted) && rows.some(row => outgoing(row) && row.localType === 1 && squash(row.content) === wanted);
     }),
     // The logged-in account's own Moments posts since a moment (seconds): { tid, createTime, text }.
     myMoments: guarded((sinceSeconds = 0) => withOpen(path.join("sns", "sns.db"), (db) => (
@@ -462,14 +469,25 @@ function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(
     // Bounded read-only index of recent SnsTimeLine posts with self-authorship,
     // clean post text, and whether we already liked or commented.
     momentsTimelinePosts: guarded(({ limit = 100 } = {}) => withOpen(path.join("sns", "sns.db"), (db) => {
-      const maxRows = Math.max(1, Math.min(500, Number(limit) || 100));
+      const maxRows = Math.max(1, Math.min(500, Math.floor(Number(limit) || 100)));
       const field = (entry, tag) => new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "u").exec(entry)?.[1] ?? "";
-      const posts = [];
+      // Timeline order is not guaranteed. Bound retained XML and parse comments only
+      // for the newest rows; a large account can have years of older interactions.
+      const recent = [];
+      const newestFirst = (a, b) => b.createTime - a.createTime;
+      let cutoff = -1;
       for (const row of db.rows("SnsTimeLine")) {
         const xml = String(row.content || "");
-        const tid = String(row.tid || "");
-        const authorUsername = String(row.user_name || "");
         const createTime = Number(/<createTime>(\d+)<\/createTime>/u.exec(xml)?.[1] || 0);
+        if (createTime <= cutoff) continue;
+        recent.push({ tid: String(row.tid || ""), authorUsername: String(row.user_name || ""), xml, createTime });
+        if (recent.length >= 2 * maxRows) {
+          recent.sort(newestFirst);
+          recent.length = maxRows;
+          cutoff = recent[maxRows - 1].createTime;
+        }
+      }
+      return recent.sort(newestFirst).slice(0, maxRows).map(({ tid, authorUsername, xml, createTime }) => {
         const contentDesc = unescapeXml(/<contentDesc>([\s\S]*?)<\/contentDesc>/u.exec(xml)?.[1]).trim();
         const finderDesc = unescapeXml(/<finderFeed>[\s\S]*?<desc>([\s\S]*?)<\/desc>/u.exec(xml)?.[1]).trim();
         const cardTitle = unescapeXml(/<ContentObject>[\s\S]*?<title>([\s\S]*?)<\/title>/u.exec(xml)?.[1]).trim();
@@ -495,7 +513,7 @@ function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(
             }
           }
         }
-        posts.push({
+        return {
           tid,
           authorUsername,
           createTime,
@@ -505,10 +523,8 @@ function createWechatDb({ accountDir, contactSyncDir, loadKey = cachedKeyLoader(
           myLiked: myLikes.length > 0,
           myCommented: myCommentTexts.length > 0,
           myCommentTexts
-        });
-      }
-      posts.sort((left, right) => right.createTime - left.createTime);
-      return posts.slice(0, maxRows);
+        };
+      });
     }))
   };
 }

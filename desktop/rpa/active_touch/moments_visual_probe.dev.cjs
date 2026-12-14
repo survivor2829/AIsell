@@ -122,19 +122,13 @@ public static class Win32WechatMomentsVisualReadOnly {
     return peaks.ToArray();
   }
   public struct MenuComponent { public int Left, Right, Top, Bottom, Width, Height, Count; public double CenterX, CenterY; }
-  public static MenuComponent[] MenuComponents(byte[] bytes, int stride, int left, int top, int right, int bottom, int[] bands, double scale) {
+  public static MenuComponent[] MenuComponents(byte[] bytes, int stride, int left, int top, int right, int bottom, double scale) {
     int width = right - left, height = bottom - top;
     // At 200% the 4-DIP dots occupy 8x8 px. Small punctuation and sparse
     // strokes in the same gutter must not become interaction anchors.
     int minDot = Math.Max(3, (int)Math.Floor(3 * scale)), maxDot = Math.Max(7, (int)Math.Ceiling(4.5 * scale));
     var mask = new bool[width * height];
-    // The bands and four-neighbour connectivity match the original scan exactly.
     for (int x = 0; x < width; x++) {
-      bool inside = false;
-      for (int band = 0; band < bands.Length; band += 2) {
-        if (x + left >= bands[band] && x + left < bands[band + 1]) { inside = true; break; }
-      }
-      if (!inside) continue;
       for (int y = 0; y < height; y++) {
         int offset = (top + y) * stride + (left + x) * 4;
         int blue = bytes[offset], green = bytes[offset + 1], red = bytes[offset + 2];
@@ -554,14 +548,14 @@ function Find-MomentsMenuDotsDetailed($frame, $viewportBounds = $null, $avatarCa
       }
     }
   }
-  $xStart = [int][Math]::Max(
-    [double]$scanViewport.left,
-    [Math]::Floor(($scanBands | ForEach-Object { [double]$_.left } | Measure-Object -Minimum).Minimum)
-  )
-  $xEnd = [int][Math]::Min(
-    $viewportRight,
-    [Math]::Ceiling(($scanBands | ForEach-Object { [double]$_.right } | Measure-Object -Maximum).Maximum)
-  )
+  # The gutter constrains the centre of the button. Read whole dots at both
+  # edges so the band itself never cuts a valid dot into a text fragment.
+  $maxGap = [Math]::Max(8.0, [Math]::Ceiling(4.5 * $scanProfile.dpiScale))
+  $maxSpan = [Math]::Max(28.0, 3.0 * $maxGap)
+  $padding = [Math]::Ceiling($maxSpan / 2) + 1
+  $gutter = $scanBands[0]
+  $xStart = [int][Math]::Max([double]$scanViewport.left, $gutter.left - $padding)
+  $xEnd = [int][Math]::Min($viewportRight, $gutter.right + $padding)
   if (Test-MomentsVisualBoundsInside $localBounds $scanViewport) {
     $xStart = [int][Math]::Max($xStart, [Math]::Floor([double]$localBounds.left))
     $xEnd = [int][Math]::Min($xEnd, [Math]::Ceiling([double]$localBounds.left + [double]$localBounds.width))
@@ -583,9 +577,7 @@ function Find-MomentsMenuDotsDetailed($frame, $viewportBounds = $null, $avatarCa
   if ($gutterWidth -lt 12 -or $gutterHeight -lt 12) {
     return @{ menus = @(); diagnostics = @{ componentCount = 0; rawCandidateCount = 0; acceptedCandidateCount = 0; rejectedWhitespaceCount = 0; rejectedAvatarLaneCount = 0 } }
   }
-  $bands = [int[]]@($scanBands | ForEach-Object { [int][Math]::Floor([double]$_.left); [int][Math]::Ceiling([double]$_.right) })
-  $components = [Win32WechatMomentsVisualReadOnly]::MenuComponents($frame.bytes, $frame.stride, $xStart, $yStart, $xEnd, $yEnd, $bands, $scanProfile.dpiScale)
-  $maxGap = [Math]::Max(8.0, [Math]::Ceiling(4.5 * $scanProfile.dpiScale))
+  $components = [Win32WechatMomentsVisualReadOnly]::MenuComponents($frame.bytes, $frame.stride, $xStart, $yStart, $xEnd, $yEnd, $scanProfile.dpiScale)
   $ordered = @($components | Sort-Object { [double]$_.centerY }, { [double]$_.centerX })
   $menus = New-Object System.Collections.Generic.List[object]
   # A dot already in an accepted button belongs to that button. At 200% one 「··」 drew three
@@ -611,9 +603,10 @@ function Find-MomentsMenuDotsDetailed($frame, $viewportBounds = $null, $avatarCa
         [Math]::Abs($first.count - $second.count) -gt 12) { continue }
       $matched = @($first, $second)
       $centerX = [double](($matched | ForEach-Object { [double]$_.centerX } | Measure-Object -Average).Average)
+      if ($centerX -lt $gutter.left -or $centerX -ge $gutter.right) { continue }
       $centerY = [double](($matched | ForEach-Object { [double]$_.centerY } | Measure-Object -Average).Average)
       $span = [double]$matched[-1].right - [double]$matched[0].left + 1
-      if ($span -lt 5 -or $span -gt [Math]::Max(28.0, 3.0 * $maxGap)) { continue }
+      if ($span -lt 5 -or $span -gt $maxSpan) { continue }
       $lightRatio = Get-MomentsPatchLightRatio $frame ([int]($centerX - 18)) ([int]($centerY - 12)) ([int]($centerX + 19)) ([int]($centerY + 13))
       if ($lightRatio -lt 0.58) { continue }
       $rawCandidateCount += 1
@@ -1293,7 +1286,8 @@ function Get-MomentsVisualPostCandidates($frame, $viewportBounds, [bool]$include
     if ($postRight -le $postLeft -or $postBottom -le $postTop) { continue }
     $postRect = @{ left = $postLeft; top = $postTop; width = $postRight - $postLeft; height = $postBottom - $postTop }
     $menuHash = Get-MomentsPixelHash $frame $menu.bounds
-    $avatarHash = Get-MomentsAvatarHash $frame $avatar.bounds
+    $tightAvatar = Get-MomentsTightAvatarRect $frame $avatar.bounds
+    $avatarHash = Get-MomentsPixelHash $frame $tightAvatar
     if (-not $menuHash -or -not $avatarHash) { continue }
     [void]$interactionPosts.Add(@{
       text = ""
@@ -1318,6 +1312,16 @@ function Get-MomentsVisualPostCandidates($frame, $viewportBounds, [bool]$include
     if (-not $identityText -or $identityText.Length -gt 2000) { continue }
     $regionHash = Get-MomentsPixelHash $frame $postRect
     if (-not $regionHash) { continue }
+    # The footer can change immediately after a Like. Bind a paused comment
+    # to the exact author and body pixels above it, not the mutable OCR row.
+    $bodyHeight = [double]$menu.bounds.top - [double]$tightAvatar.top
+    $bodyHash = ""
+    if ($bodyHeight -ge [double]$tightAvatar.height) {
+      $bodyHash = Get-MomentsPixelHash $frame @{
+        left = $tightAvatar.left; top = $tightAvatar.top
+        width = $postRight - [double]$tightAvatar.left; height = $bodyHeight
+      }
+    }
     $hasTopRightAdBadge = @($ocr.lines | Where-Object {
       $_.bounds -ne $null -and
       [double]$_.bounds.top -le ([double]$avatar.bounds.height + 18.0) -and
@@ -1330,6 +1334,7 @@ function Get-MomentsVisualPostCandidates($frame, $viewportBounds, [bool]$include
       stableAnchorText = [string]$stableAnchorText
       isAd = [bool]$hasTopRightAdBadge
       regionHash = $regionHash
+      bodyHash = $bodyHash
       avatarHash = $avatarHash
       layoutHash = [string]$ocr.layoutHash
       bounds = $postRect

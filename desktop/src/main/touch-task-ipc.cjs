@@ -1116,7 +1116,7 @@ function buildRunnableTask(script, excludedContactIds = []) {
   };
 }
 
-function registerTouchTaskIpc({ getMainWindow, dataDir, coordinator, deepSeekClient: client, onPause, executionMode: mode, realSendExecutor: executor, wechatEyes: eyes, verifyRealSendSession: sessionVerifier, verifyMessageBubble: verifier, detectDeliveryNotice, waitForDelay: wait, passport, appVersion = "unknown", buildId = "", buildCommit = "unknown" } = {}) {
+function registerTouchTaskIpc({ getMainWindow, dataDir, coordinator, deepSeekClient: client, onPause, executionMode: mode, realSendExecutor: executor, wechatEyes: eyes, verifyRealSendSession: sessionVerifier, verifyMessageBubble: verifier, detectDeliveryNotice, waitForDelay: wait, passport, receipts, appVersion = "unknown", buildId = "", buildCommit = "unknown" } = {}) {
   getMainWindowRef = getMainWindow;
   runtimeDataDir = String(dataDir || "");
   runtimeCoordinator = coordinator;
@@ -1386,6 +1386,7 @@ function registerTouchTaskIpc({ getMainWindow, dataDir, coordinator, deepSeekCli
   });
 
   const workflow = createLiveTouchWorkflow({
+    receipts,
     appVersion: currentBuildVersion,
     dataDir: activeTouchDir(),
     mediaStore: require("./touch-media.cjs").createTouchMediaStore({ dataDir: activeTouchDir(), nativeImage: require("electron").nativeImage }),

@@ -1637,7 +1637,7 @@ async function scrollWechatMomentsFeed(options = {}) {
         "utf8"
       ).toString("base64")
     },
-    { ensure: false, sta: true, timeout: 10_000, diagnostics: true }
+    { ensure: false, sta: true, timeout: 10_000, diagnostics: true, signal: options.signal }
   );
 }
 

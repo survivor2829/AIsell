@@ -63,7 +63,7 @@ Module._load = function load(request, parent, isMain) {
 
 const modulePath = path.join(__dirname, "active-touch-ipc.cjs");
 delete require.cache[require.resolve(modulePath)];
-const { configureActiveTouchRuntime, parseExecutorOutput, runActiveTouchDev } = require(modulePath);
+const { configureActiveTouchRuntime, parseExecutorOutput, runActiveTouch, runActiveTouchDev } = require(modulePath);
 Module._load = originalLoad;
 
 assert.equal(typeof parseExecutorOutput, "function", "executor output parser must be testable");
@@ -233,12 +233,37 @@ assert.deepEqual(
   const timedOut = await runActiveTouchDev(["moments-dry-run", "--mode", "targeted", "--like"], { cliName: "moments_dry_run_cli.dev.cjs", timeoutMs: 5 });
   assert.equal(timedOut.blocked_reason, "executor_timeout");
   assert.equal(killedChildren, 1);
-  assert.deepEqual(releasedOwners, ["owner-1", "owner-2", "owner-3", "owner-4", "owner-5", "owner-6", "owner-7"]);
+  const stop = new AbortController();
+  hangNext = true;
+  const reading = runActiveTouchDev(["moments-dry-run"], {
+    cliName: "moments_dry_run_cli.dev.cjs", inProcess: false, signal: stop.signal, timeoutMs: 3000
+  });
+  stop.abort();
+  assert.equal((await reading).blocked_reason, "powershell_aborted");
+  assert.equal(killedChildren, 2, "pause also stops an isolated read worker");
+  assert.deepEqual(releasedOwners, Array.from({ length: 8 }, (_, i) => `owner-${i + 1}`), "timeout and pause both release the lock once");
 
   // --- Wave 3 Track 2: readContacts cache + in-process fast-path + 8,244-contact benchmark ---
   const stateMachine = require(path.resolve(__dirname, "..", "..", "rpa", "active_touch", "state_machine.cjs"));
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-wave3-ipc-"));
   try {
+    const pauseSearch = new AbortController();
+    const partDir = path.join(tempDir, "a".repeat(105), "b".repeat(105), "0");
+    fs.mkdirSync(partDir, { recursive: true });
+    const search = runActiveTouch(["click-search-result-dry-run"], { dataDir: partDir, signal: pauseSearch.signal });
+    const permit = spawnCalls.at(-1).options.env.XIAOXI_PREPARATION_PERMIT;
+    assert.ok(permit && fs.existsSync(permit));
+    if (process.platform === "win32") assert.ok(permit.startsWith("\\\\?\\"), "long multipart paths must work in Windows PowerShell");
+    pauseSearch.abort();
+    assert.equal(fs.existsSync(permit), false, "pause revokes the search before the worker returns");
+    assert.equal((await search).blocked_reason, "workflow_paused", "a late search cannot reopen the workflow");
+    const latePause = new AbortController();
+    nextStdout = JSON.stringify({ ok: false, blocked_reason: "wechat_search_network_lookup_misclick",
+      landing_recovered: false, poisoned_candidate: { fingerprint: "blocked" } });
+    const landing = runActiveTouch(["click-search-result-dry-run"], { dataDir: partDir, signal: latePause.signal });
+    latePause.abort();
+    assert.equal((await landing).poisoned_candidate.fingerprint, "blocked", "a pause cannot erase a wrong landing");
+    assert.equal(killedChildren, 2, "let the worker release any pressed key/button");
     const contactsFile = path.join(tempDir, "contacts.json");
     const largeContacts = Array.from({ length: 8244 }, (_, idx) => ({
       id: `c-${idx + 1}`,

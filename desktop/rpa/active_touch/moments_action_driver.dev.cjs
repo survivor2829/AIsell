@@ -1,11 +1,13 @@
 const { momentsPostIdentityPrefix } = require("./moments_dry_run.dev.cjs");
 const { runPowerShell } = require("./wechat_window_driver.cjs");
+const { CLICK_PERMIT_POWERSHELL } = require("./wechat_click_permit.cjs");
 
 function exactCommentText(value) {
   return String(value ?? "");
 }
 
 const MOMENTS_ACTION_SCRIPT = `
+${CLICK_PERMIT_POWERSHELL}
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient
@@ -470,6 +472,10 @@ function Invoke-VerifiedClick([int]$x, [int]$y, [int]$expectedPid, [IntPtr]$expe
     $script:lastVerifiedClickFailureReason = "moments_dry_run_expired"
     return $false
   }
+  if (-not (Enter-XiaoxiClick)) {
+    $script:lastVerifiedClickFailureReason = "workflow_paused"
+    return $false
+  }
   if (-not [Win32WechatMomentsAction]::SetCursorPos($x, $y)) { return $false }
   $finalRoot = [Win32WechatMomentsAction]::GetAncestor([Win32WechatMomentsAction]::WindowFromPoint($point), 2)
   if ($finalRoot -ne $expectedHWnd -or [Win32WechatMomentsAction]::GetForegroundWindow() -ne $expectedHWnd -or
@@ -631,6 +637,10 @@ function Invoke-VerifiedOwnedPopupClick($entry, $target, [bool]$enforceDeadline 
     -not (Test-MomentsPopupEntryPoint $entry $target)) { return $false }
   if ($enforceDeadline -and -not (Test-ActionDeadline)) {
     $script:lastVerifiedClickFailureReason = "moments_dry_run_expired"
+    return $false
+  }
+  if ($entry.name -eq "赞" -and -not (Enter-XiaoxiClick)) {
+    $script:lastVerifiedClickFailureReason = "workflow_paused"
     return $false
   }
   if (-not [Win32WechatMomentsAction]::SetCursorPos($x, $y)) { return $false }

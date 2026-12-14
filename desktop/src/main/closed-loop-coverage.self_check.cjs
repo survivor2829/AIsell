@@ -76,6 +76,12 @@ assert.equal(sanitized.event, "feature.outcome");
 assert.deepEqual(sanitized.details, {
   task_kind: "cleanup", outcome: "succeeded", scenario: "cleanup_symbol_confirm", complete: true, done: 5, total: 6
 });
+for (const status of ["unsupported", undefined, null]) {
+  assert.equal(reportFeatureOutcome(logger, { module: "moments", taskKind: "interact", status }), true);
+  const entry = reportEntry(reported.at(-1), { installId: "11111111-1111-4111-8111-111111111111" });
+  assert.equal(entry.details.outcome, "unknown");
+  assert.equal(entry.code, "unknown");
+}
 
 // 4. End-to-end linkage check: every mapped feedback page resolves its own module's failure capsule.
 const capsules = createFailureCapsules({ rootDir: root, logger, isEnabled: () => false });

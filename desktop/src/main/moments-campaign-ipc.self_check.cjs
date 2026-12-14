@@ -137,7 +137,96 @@ function expectedWindowFromArgs(args) {
   return JSON.parse(Buffer.from(args[flagIndex + 1], "base64").toString("utf8"));
 }
 
+async function checkPreActionRecovery() {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "moments-pre-action-"));
+  const commands = [];
+  let scans = 0, drafts = 0, mode = "blocked";
+  let stop = new AbortController();
+  let deadline;
+  const controller = createMomentsCampaignController({
+    baseDir, workflowManaged: true,
+    coordinator: { acquire: () => ({ ok: true, lock: { owner: "test" } }), release() {} },
+    openMoments: async () => INTEGRATED_OPEN_RESULT,
+    scrollMoments: async () => { throw new Error("unexpected_scroll"); },
+    loadTimelinePosts: async () => {
+      if (mode !== "pause") return [];
+      queueMicrotask(() => stop.abort());
+      return new Promise(() => {});
+    },
+    generateComment: async () => { drafts += 1; return { comment: "今天现场真热闹！" }; },
+    runStep: async ([command,, observation], options) => {
+      if (command === "moments-dry-run") {
+        assert.ok(options.signal instanceof AbortSignal);
+        scans += 1;
+        return { ok: true, window: INTEGRATED_OBSERVED_WINDOW, post_snapshot: {
+          ...firstReadingFrame, observation_id: "scan-" + scans, content_text: "今天开业现场来了很多新朋友"
+        } };
+      }
+      commands.push([command, observation]);
+      if (mode === "pauseAtLike") {
+        assert.ok(fs.existsSync(options.clickPermit));
+        stop.abort();
+        assert.equal(fs.existsSync(options.clickPermit), false, "Pause revokes the pending native tap");
+        return { ok: false, status: "blocked", blocked_reason: "workflow_paused", real_action_attempted: false, retry_locked: false };
+      }
+      if (mode !== "clear") return {
+        ok: false, status: mode === "uncertain" ? "outcome_unknown" : "blocked",
+        blocked_reason: mode === "user" ? "moments_external_input_detected" : "moments_menu_surface_ambiguous",
+        real_action_attempted: false, retry_locked: mode === "locked"
+      };
+      return { ok: true, status: "verified", real_action_attempted: true };
+    }
+  });
+  const task = () => ({ id: require("node:crypto").randomUUID(), payload: { maxPosts: 1, likeEnabled: true, commentEnabled: true } });
+  const record = task();
+  const run = (item) => controller.runWorkflowStep(item, { isEnabled: () => true, signal: stop.signal });
+  try {
+    const blocked = await run(record);
+    assert.equal(blocked.diagnosticReason, "moments_menu_surface_ambiguous");
+    assert.deepEqual(commands, [["moments-like", "scan-1"], ["moments-like", "scan-2"]]);
+    assert.equal(drafts, 1, "one fresh observation must not pay for the same draft twice");
+    assert.equal(controller.canRetryWorkflowTask(record), true, "a pre-click block is not a processed post");
+    const stale = await run({ ...record, progress: { done: 0, total: 1, liked: 1 } });
+    assert.equal(stale.reasonCode, "moments_interaction_outcome_unknown");
+    assert.equal(stale.progress.liked, 1);
+    assert.equal(controller.canRetryWorkflowTask({ ...record, progress: stale.progress }), false, "a regressed ledger cannot unlock another Like");
+    mode = "clear";
+    assert.equal((await run(record)).status, "completed");
+    assert.deepEqual(commands.slice(-2), [["moments-like", "scan-3"], ["moments-comment", "scan-3"]]);
+    for (mode of ["uncertain", "locked", "user"]) {
+      const stopped = task();
+      const before = commands.length;
+      const response = await run(stopped);
+      if (mode === "user") assert.equal(response.diagnosticReason, "moments_external_input_detected");
+      else {
+        assert.equal(response.reasonCode, "moments_interaction_outcome_unknown");
+        assert.equal(controller.canRetryWorkflowTask(stopped), false);
+      }
+      assert.equal(commands.length, before + 1, "no repeat or comment after uncertainty or user input");
+    }
+    mode = "pauseAtLike";
+    const untouched = task();
+    assert.equal((await run(untouched)).status, "pending");
+    assert.equal(controller.canRetryWorkflowTask(untouched), true, "pausing before the tap must not consume the post");
+    stop = new AbortController();
+    mode = "clear";
+    assert.equal((await run(untouched)).status, "completed");
+    mode = "pause";
+    const beforePause = commands.length;
+    const paused = await Promise.race([run(task()), new Promise((_, reject) => {
+      deadline = setTimeout(() => reject(new Error("pause still waiting for timeline")), 3000);
+    })]);
+    assert.equal(paused.status, "pending", "a pending timeline read must yield without waiting for its result");
+    assert.equal(commands.length, beforePause);
+  } finally {
+    clearTimeout(deadline);
+    controller.dispose();
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
+  await checkPreActionRecovery();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-"));
   const observations = ["a".repeat(64), "b".repeat(64)];
   let observationIndex = 0;
@@ -199,7 +288,9 @@ async function main() {
   assert.equal(scrolls, 1);
   assert.equal(releases, 1);
   assert.equal(events.includes("moments:campaign.completed"), true);
-  assert.deepEqual(openOptions, [{ allowIntegrated: true, minIdleMs: 0 }]);
+  const navigationSignal = openOptions[0].signal;
+  assert.ok(navigationSignal instanceof AbortSignal);
+  assert.deepEqual(openOptions, [{ allowIntegrated: true, minIdleMs: 0, signal: navigationSignal }]);
   // Every open, the recovery after a lost foreground included, finds WeChat 4's 朋友圈 entry by reading the
   // sidebar; none falls back to WeChat 3's fixed sidebar spot.
   const campaignSource = fs.readFileSync(path.join(__dirname, "moments-campaign-ipc.cjs"), "utf8");
@@ -210,7 +301,7 @@ async function main() {
   assert.equal(scrollOptions.length, 1);
   assert.deepEqual(
     { ...scrollOptions[0], shouldContinue: undefined },
-    { expectedWindow: INTEGRATED_OBSERVED_WINDOW, minIdleMs: 0, shouldContinue: undefined }
+    { expectedWindow: INTEGRATED_OBSERVED_WINDOW, minIdleMs: 0, shouldContinue: undefined, signal: navigationSignal }
   );
   assert.equal(typeof scrollOptions[0].shouldContinue, "function");
   assert.equal(await scrollOptions[0].shouldContinue(), true);
@@ -537,7 +628,7 @@ async function main() {
     baseDir: snsBrainRoot,
     coordinator: { acquire: () => ({ ok: true, lock: { owner: "sns-brain-owner" } }), release() {} },
     logger: { event: (module, event, details) => snsBrainEvents.push({ module, event, details }) },
-    loadTimelinePosts: () => snsBrainTimeline,
+    loadTimelinePosts: async () => snsBrainTimeline,
     openMoments: async () => INTEGRATED_OPEN_RESULT,
     scrollMoments: async () => ({ ok: true, delta: -240, observedDelta: -240 }),
     generateComment: async ({ postText }) => {
@@ -877,7 +968,8 @@ async function main() {
   );
   assert.equal(standaloneCompleted.processed_count, 1);
   assert.equal(standaloneCompleted.liked_count, 1);
-  assert.deepEqual(standaloneOpenOptions, [{ allowIntegrated: true, minIdleMs: 0 }]);
+  assert.ok(standaloneOpenOptions[0].signal instanceof AbortSignal);
+  assert.deepEqual(standaloneOpenOptions, [{ allowIntegrated: true, minIdleMs: 0, signal: standaloneOpenOptions[0].signal }]);
   assert.deepEqual(standaloneExpectedSurfaces, [STANDALONE_EXPECTED_SURFACE]);
 
   const invalidSurfaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "moments-campaign-invalid-surface-"));
@@ -2709,6 +2801,9 @@ async function main() {
   let workflowPauseBetweenEnabled = true;
   let pauseBetweenLikes = 0;
   let pauseBetweenComments = 0;
+  let observedBody = "b".repeat(64);
+  let observedAvatar = "a".repeat(64);
+  let observedFingerprint = "5".repeat(64);
   const workflowPauseBetweenController = createMomentsCampaignController({
     baseDir: workflowPauseBetweenRoot,
     workflowManaged: true,
@@ -2733,15 +2828,26 @@ async function main() {
         window: STANDALONE_OPEN_RESULT,
         post_snapshot: {
           observation_id: "5".repeat(64),
-          post_fingerprint: "5".repeat(64),
+          post_fingerprint: observedFingerprint,
+          source: "visual:windows_media_ocr",
+          structure_verified: true,
+          body_hash: observedBody,
+          avatar_hash: observedAvatar,
           identity_text: "post liked right as user pressed double space to pause"
         },
         plan: { visible_post_count: 1 }
       };
     }
   });
+  const betweenQueue = createWechatWorkflowController({
+    rootDir: workflowPauseBetweenRoot, momentsDir: workflowPauseBetweenRoot, autoSchedule: false,
+    autoReplyDir: path.join(workflowPauseBetweenRoot, "reply"), activeTouchDir: path.join(workflowPauseBetweenRoot, "touch"),
+    getAccount: () => "test-account", executors: { interact: workflowPauseBetweenController }
+  });
+  const betweenPayload = { maxPosts: 1, likeEnabled: true, commentEnabled: true };
+  const betweenTask = { ...(await betweenQueue.addTask({ type: "interact", payload: betweenPayload })).task, payload: betweenPayload };
   const workflowPauseBetweenResult = await workflowPauseBetweenController.runWorkflowStep(
-    { id: "workflow-pause-between-task", payload: { maxPosts: 2, likeEnabled: true, commentEnabled: true }, occurrenceDate: "2026-09-04" },
+    betweenTask,
     { isEnabled: () => workflowPauseBetweenEnabled }
   );
   assert.equal(pauseBetweenLikes, 1);
@@ -2751,6 +2857,35 @@ async function main() {
   assert.equal(workflowPauseBetweenController.status().state.outcome_unknown, false);
   assert.equal(workflowPauseBetweenController.status().state.liked_count, 1);
   assert.equal(workflowPauseBetweenController.status().state.commented_count, 0);
+  workflowPauseBetweenEnabled = true;
+  const resumeBetween = async () => {
+    await betweenQueue.start();
+    await betweenQueue.tick();
+    return betweenQueue.status().tasks[0];
+  };
+  observedBody = "d".repeat(64); // Same OCR and avatar, different photo.
+  const moved = await resumeBetween();
+  assert.equal(moved.error, "moments_pending_post_changed");
+  assert.equal(moved.canRetry, true);
+  await assert.rejects(betweenQueue.retryAll(), /没有可重新加入/);
+  await assert.rejects(betweenQueue.deleteTasks([moved.id], true), /重新选择/);
+  assert.equal(workflowPauseBetweenController.canRetryWorkflowTask({
+    ...moved, progress: { ...moved.progress, liked: 0 }
+  }, betweenPayload), false, "a retry must match the stored Like count");
+  await betweenQueue.retryTask(betweenTask.id);
+  await assert.rejects(betweenQueue.updateTask(moved), /待发评论/);
+  observedBody = "b".repeat(64);
+  observedAvatar = "e".repeat(64);
+  assert.equal((await resumeBetween()).error, "moments_pending_post_changed");
+  assert.deepEqual([pauseBetweenLikes, pauseBetweenComments], [1, 0]);
+  observedAvatar = "a".repeat(64);
+  observedFingerprint = "6".repeat(64); // The menu footer changed after Like.
+  await betweenQueue.retryTask(betweenTask.id);
+  const finished = await resumeBetween();
+  assert.equal(finished.status, "completed");
+  assert.deepEqual([pauseBetweenLikes, pauseBetweenComments, finished.progress.liked, finished.progress.commented], [1, 1, 1, 1],
+    "resuming on the same post finishes only the pending comment, without a second Like");
+  await betweenQueue.dispose();
 
   fs.rmSync(aiCircuitRoot, { recursive: true, force: true });
   fs.rmSync(emptyAiRoot, { recursive: true, force: true });

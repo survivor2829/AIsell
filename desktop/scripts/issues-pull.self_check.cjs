@@ -141,6 +141,12 @@ function detail(id, { code = "auto_mix_music_not_audible", module = "content_eng
   assert.match(report([], [], { now, apimartRoute: { state: "unchecked", checked_at: 0 } }), /还没完成第一次 APIMart 节点检查/);
   assert.match(report([], [], { now, apimartRoute: { state: "degraded", checked_at: at } }), /未知的节点状态 `degraded`/);
   assert.doesNotMatch(report([], [], { now }), /生图通道/, "callers that do not pass a route are unchanged");
+  const scenario = { installId: "test", channel: "test", version: "1.4.0", module: "moments", scenario: "open",
+    batches: 5, completeBatches: 5, succeeded: 5, failed: 0, unknown: 0, degraded: 0 };
+  const scenarioReport = (fields) => report([], [], { now, scenarioHealth: [{ ...scenario, ...fields }] });
+  assert.match(scenarioReport({}), /moments:open.*已验证.*降级 0/);
+  assert.match(scenarioReport({ batches: 6, degraded: 1 }), /moments:open.*待复验.*降级 1/);
+  assert.match(scenarioReport({ batches: 7, failed: 1, degraded: 1 }), /moments:open.*仍失败.*降级 1/);
   const confirmRows = [
     { installId: "verified", channel: "test", version: "1.3.99", currentProof: 1, passes: 5, passBatches: 2, recurrences: 0, inconclusive: 0, deleteUnknown: 5 },
     { installId: "recurred", channel: "test", version: "1.3.99", passes: 5, passBatches: 2, recurrences: 1, inconclusive: 0, deleteUnknown: 0 },

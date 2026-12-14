@@ -16,6 +16,7 @@ const {
   locateConversation,
   openConversationDryRun,
   queueDryRun,
+  readLogs,
   searchConversationDryRun,
   selectCustomer,
   saveState,
@@ -892,6 +893,42 @@ try {
     syncedAt: "2026-07-11T00:00:00.000Z",
     allowed: true
   }));
+  // A large task can still have a draft backup in flight when the pre-click barrier is saved.
+  {
+    const largeDir = path.join(dir, "large-checkpoint");
+    const rows = Array.from({ length: 250 }, (_, i) => ({ ...validContacts[0], id: `id${i}`, wxid: `wx${i}`, wechatId: `demo${i}` }));
+    let large = authorizeTask(createTask("隔离验证", rows, new Date().toISOString(), { executionMode: "real_send" }), new Date().toISOString());
+    large.status = "running";
+    large = saveTaskState(largeDir, large);
+    const write = fs.promises.writeFile;
+    let draftWrite;
+    try {
+      fs.promises.writeFile = (...args) => (draftWrite = write(...args));
+      large.results[0].status = "generated";
+      large = saveTaskState(largeDir, large);
+      assert.ok(draftWrite);
+      large.results[0].status = "prepared";
+      saveTaskState(largeDir, large);
+      await draftWrite;
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally { fs.promises.writeFile = write; }
+    fs.writeFileSync(path.join(largeDir, "touch_task.json"), "{truncated");
+    const restored = loadTaskState(largeDir);
+    assert.equal(restored.recovery_notice, "restored_from_backup");
+    assert.equal(restored.results[0].status, "prepared", "late draft backup must not roll back the pre-click checkpoint");
+    restored.status = "running";
+    Object.assign(restored.results[0], { status: "preparing", message_parts: [
+      { status: "sent_verified" }, { status: "prepared" }, { status: "pending" }
+    ] });
+    saveTaskState(largeDir, restored);
+    const parts = JSON.parse(fs.readFileSync(path.join(largeDir, "touch_task.json.bak"), "utf8")).results[0].message_parts;
+    assert.equal(parts[1].status, "prepared", "a part's click barrier must be in the backup before the executor continues");
+    restored.results[0].message_parts[1].status = "sent_verified";
+    saveTaskState(largeDir, restored, { checkpoint: true });
+    fs.writeFileSync(path.join(largeDir, "touch_task.json"), "{truncated");
+    assert.equal(loadTaskState(largeDir).results[0].message_parts[1].status, "sent_verified",
+      "a pause immediately after verification must not roll a large backup back to prepared");
+  }
   const classified = classifyContacts([
     ...validContacts,
     { ...validContacts[0], id: "duplicate-name", wxid: "duplicate-name", wechatId: "duplicate-name" },
@@ -1848,6 +1885,22 @@ try {
   assert.equal(clickExternalInputFailure.safety_diagnostics?.current_input_tick, 102);
   assert.equal(clickExternalInputFailure.send_attempted, false);
 
+  let pausedAtSearch = false;
+  const stoppedAtSearch = await executeVerifiedContactSend({
+    baseDir: sharedDir, contactId: sharedContact.id, message: "共享事务消息", authorized: true,
+    windowPreflight: async () => preparedWechatWindow(),
+    shouldContinue: () => !pausedAtSearch,
+    runStep: async command => {
+      if (command !== "click-search-result-dry-run") return { ok: true };
+      pausedAtSearch = true;
+      return { ok: false, blocked_reason: "wechat_search_network_lookup_misclick",
+        landing_recovered: false, poisoned_candidate: { fingerprint: "blocked" } };
+    }
+  });
+  assert.equal(stoppedAtSearch.blocked_reason, "wechat_search_network_lookup_misclick");
+  assert.equal(stoppedAtSearch.poisoned_candidate?.fingerprint, "blocked");
+  assert.equal(stoppedAtSearch.send_attempted, false);
+
   saveState(sharedDir, {
     ...loadState(sharedDir),
     real_send_status: "not_sent",
@@ -1919,6 +1972,17 @@ try {
     "--task-id", contextTask.id, "--contact-id", "context-a", "--current-index", "0"
   ]);
   assert.equal(selected.ok, true);
+  const rosterDir = path.join(dir, "full-roster");
+  fs.mkdirSync(rosterDir);
+  fs.writeFileSync(path.join(rosterDir, "contacts.json"), JSON.stringify([
+    { id: "context-a", name: "测试客户甲" }, { id: "context-b", name: "测试客户乙" }
+  ]));
+  const fromRoster = runActiveTouchCli([
+    "node", "active_touch_cli.cjs", "select-customer", "--data-dir", dir, "--id", "context-a",
+    "--task-id", contextTask.id, "--contact-id", "context-a", "--current-index", "0", "--contacts-dir", rosterDir
+  ]);
+  assert.deepEqual(fromRoster.state.title_near_names, ["测试客户乙"]);
+  assert.equal(fromRoster.contacts.length, 1, "the full roster is only used for identity checks");
   saveState(dir, {
     ...selected.state,
     selected_customer: { id: "context-b", name: "B" }
@@ -1929,7 +1993,10 @@ try {
   ]);
   assert.equal(executorMismatch.blocked_reason, "executor_contact_mismatch");
   clearCustomer(dir);
-  fs.writeFileSync(path.join(dir, "run_logs.jsonl"), `${Array.from({ length: 2000 }, (_, index) => JSON.stringify({ index, text: "x".repeat(300) })).join("\n")}\n`, "utf8");
+  fs.writeFileSync(path.join(dir, "run_logs.jsonl"), `${Array.from({ length: 2000 }, (_, index) => JSON.stringify({ index, text: "测".repeat(150) })).join("\r\n")}\r\n`, "utf8");
+  const recent = readLogs(dir);
+  assert.equal(recent.length, 50);
+  assert.deepEqual(recent.at(-1), { index: 1950, text: "测".repeat(150) });
   assert.equal(cleanupTaskCache(dir).logTrimmed, true);
   assert.ok(fs.readFileSync(path.join(dir, "run_logs.jsonl"), "utf8").split(/\r?\n/).length <= 502);
 
@@ -3344,7 +3411,7 @@ $r | ConvertTo-Json -Compress`, {}, { ensure: false, timeout: 10_000 });
   assert.equal(driverSource.includes("verifyWechatMessageBubble"), false);
   assert.match(driverSource, /function openWechatSearchResult[\s\S]*\}, \{ ensure: false \}\);/);
   assert.match(driverSource, /function inputWechatMessageDraft[\s\S]*\}, \{ ensure: false \}\);/);
-  assert.match(safeStateMachineSource, /inputDriver\(draft, \{\s*pid: state\.window_pid,\s*hWnd: state\.window_handle,\s*requireVisibleSendPoint: options\.requireVisibleSendPoint === true\s*\}\)/);
+  assert.match(safeStateMachineSource, /inputDriver\(draft, \{\s*pid: state\.window_pid,\s*hWnd: state\.window_handle,\s*expectedConversation: state\.selected_customer\?\.name,\s*requireVisibleSendPoint: options\.requireVisibleSendPoint === true\s*\}\)/);
   assert.match(messageDraftSource, /SendWait\("\^a"\)[\s\S]*Set-Clipboard -Value \$message[\s\S]*SendWait\("\^v"\)/);
   // 2026-11-17 (user decision, speed): no select-all/copy read-back of the input box; the
   // clipboard must still hold this message after the paste, or the draft is not used.
@@ -3699,11 +3766,18 @@ ${sendMessageSource.slice(sendAddTypeStart, sendAddTypeEnd)}
     { ok: false, reason: "powershell_output_invalid" }
   );
 
-  // Execute only the shared composer-point helper; no window or WeChat operation.
+  // Exercise the actual argument binder without loading any mouse or window code.
   const imageScript = require("./wechat_image_send.dev.cjs").IMAGE_SEND_SCRIPT;
+  const imageClickSignature = imageScript.match(/function Click-ImagePoint\([^\n]+?\)/u)[0];
   assert.match(imageScript, /\$clipAttempt = 0; \$clipAttempt -lt 5; \$clipAttempt\+\+/, "clipboard_backup must retry transient clipboard locks");
   const composerPointProbe = imageScript.match(/function Get-ComposerInputPoint[\s\S]*?(?=function Normalize-WechatDraftText)/u)[0];
   const composerPointResult = await runPowerShellAsync(`
+$ErrorActionPreference = 'Stop'
+${imageClickSignature} { if ($null -ne $send) { $send.Value = $true } }
+$attempt = $false
+Click-ImagePoint 1 2 ([IntPtr]::Zero)
+Click-ImagePoint 1 2 ([IntPtr]::Zero) ([ref]$attempt)
+if (-not $attempt) { throw 'image click receipt lost' }
 ${composerPointProbe}
 $inputXText = '0.65'; $inputYText = '0.88'; $rect = @{ Left = 20; Top = 30; Width = 1000; Height = 700 }
 $point = Get-ComposerInputPoint $rect

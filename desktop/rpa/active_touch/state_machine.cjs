@@ -93,17 +93,35 @@ function saveState(baseDir, state) {
 }
 
 function readLogs(baseDir = __dirname, limit = 50) {
+  let fd;
   try {
-    return fs
-      .readFileSync(logPath(baseDir), "utf8")
-      .trim()
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((line) => JSON.parse(line))
-      .slice(-limit)
-      .reverse();
+    // Every executor reply includes the log tail. Do not parse the entire batch for each step.
+    fd = fs.openSync(logPath(baseDir), "r");
+    let end = fs.fstatSync(fd).size;
+    const tail = [];
+    let carry = Buffer.alloc(0);
+    while (end > 0 && tail.length < limit) {
+      // Grow geometrically for a single long record instead of repeatedly copying its whole tail.
+      const size = Math.min(end, Math.max(16 * 1024, carry.length));
+      end -= size;
+      const block = Buffer.allocUnsafe(size);
+      const bytes = fs.readSync(fd, block, 0, size, end);
+      const data = Buffer.concat([block.subarray(0, bytes), carry]);
+      // Split on LF bytes before decoding so a multibyte character may straddle two reads.
+      const start = end === 0 ? 0 : data.indexOf(10) + 1;
+      if (end && !start) { carry = data; continue; }
+      carry = data.subarray(0, start);
+      const lines = data.toString("utf8", start).split(/\r?\n/u);
+      for (let i = lines.length - 1; i >= 0 && tail.length < limit; i--) {
+        if (!lines[i]) continue;
+        try { tail.push(JSON.parse(lines[i])); } catch { /* An interrupted log line is not a receipt. */ }
+      }
+    }
+    return tail;
   } catch {
     return [];
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -122,7 +140,7 @@ function readContactsEntry(baseDir = __dirname) {
     return null;
   }
   const cached = contactsCache.get(filePath);
-  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+  if (cached && cached.ino === stat.ino && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
     return cached;
   }
   const raw = readJson(filePath);
@@ -154,11 +172,14 @@ function readContactsEntry(baseDir = __dirname) {
     .map((row, index) => ({ ...row, id: row.id || String(index + 1) }));
 
   const entry = {
+    ino: stat.ino,
     size: stat.size,
     mtimeMs: stat.mtimeMs,
     rows: normalized,
     titleNearCache: new Map()
   };
+  // A multipart task creates a short-lived directory for each part.
+  if (!cached && contactsCache.size >= 12) contactsCache.delete(contactsCache.keys().next().value);
   contactsCache.set(filePath, entry);
   return entry;
 }
@@ -376,6 +397,7 @@ function clearConversationState(state, reason, extra = {}) {
 function wechatWindowReason(result) {
   const reason = String(result?.reason || "");
   if ([
+    "workflow_paused",
     "wechat_login_required",
     "wechat_focus_failed",
     "wechat_window_not_foreground",
@@ -823,6 +845,7 @@ function clickSearchResultDryRun(
   // 10 computers) is also tried by name before the person is skipped; the opened chat title decides.
   const idUnverified = !inputResult?.ok && inputResult?.reason === "search_result_identity_unverified";
   if (((!inputResult?.ok && inputResult?.reason === "exact_search_result_not_found") || idUnverified || nearMismatch)
+    && !["search-uia-group", "search-uia-title"].includes(inputResult?.rule_id)
     && searchPlan.queryType === "wechat_id"
     && searchPlan.fallbackQuery && searchPlan.fallbackQuery !== searchQuery) {
     discardSearchCapture(inputResult);
@@ -920,7 +943,7 @@ function clickSearchResultDryRun(
       processName: inputResult.processName,
       pid: inputResult.pid,
       hWnd: inputResult.hWnd,
-      verificationMode: "exact_wechat_id_search"
+      verificationMode: uiaVerified ? "conversation_title" : "exact_wechat_id_search"
     };
   } else {
     const titleReadStartedAt = Date.now();
@@ -1067,6 +1090,7 @@ function inputMessageDryRun(baseDir = __dirname, message = "", inputDriver = inp
   const inputResult = inputDriver(draft, {
     pid: state.window_pid,
     hWnd: state.window_handle,
+    expectedConversation: state.selected_customer?.name,
     requireVisibleSendPoint: options.requireVisibleSendPoint === true
   });
   const timings = {
@@ -1226,7 +1250,7 @@ function queueDryRun(
       return block(baseDir, "小批量 dry-run 队列", clearConversationState(nextState, reason), reason, wechatWindowBlockText(reason));
     }
 
-    const inputResult = inputDriver(draft, exactWindow);
+    const inputResult = inputDriver(draft, { ...exactWindow, expectedConversation: customer.name });
     if (!inputResult.ok || inputResult.draftVerified !== true) {
       const blockedState = {
         ...nextState,

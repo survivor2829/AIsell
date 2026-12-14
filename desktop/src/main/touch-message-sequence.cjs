@@ -1,4 +1,4 @@
-const crypto = require("node:crypto");
+const { partSignature } = require("../../rpa/active_touch/touch_task_state.cjs");
 
 const UNKNOWN = new Set(["sending", "prepared", "clicked", "outcome_unknown"]);
 function messageParts(message, imageIds = [], link = "") {
@@ -8,19 +8,22 @@ function messageParts(message, imageIds = [], link = "") {
     ...(link ? [{ kind: "link", message: link }] : [])
   ];
 }
-function partSignature(part) {
-  return crypto.createHash("sha256").update(JSON.stringify(part)).digest("hex");
-}
 function canContinueSequence(row) {
   return Array.isArray(row?.message_parts) && row.message_parts.length > 0
     && row.message_parts.every((part) => ["pending", "not_attempted", "sent_verified"].includes(part.status));
 }
 function canContinueTouchResult(row, multipart) {
+  if (row?.poisoned) return false;
   if (multipart === true) return canContinueSequence(row);
   if (multipart !== false) return Array.isArray(row?.message_parts) && canContinueSequence(row);
   if (Object.prototype.hasOwnProperty.call(row || {}, "message_parts")) return false;
   return Boolean(row && ["pending", "generated"].includes(row.status)
     && row.retry_blocked === false && row.send_attempted === false);
+}
+
+function clearMessageSequence(row) {
+  delete row.message_parts;
+  delete row.message_part_count;
 }
 
 function unknownMessagePart(row) {
@@ -46,22 +49,21 @@ function resolveUnknownMessagePart(row, resolution, resolvedAt) {
 
 // `stopAfter(part, index)` may end the sequence after a confirmed part (2026-11-13: once the text
 // bounced off a contact who is no longer a friend, sending the images is pointless).
-async function executeMessageSequence({ row, parts, execute, persist, isEnabled, stopAfter }) {
+async function executeMessageSequence({ row, parts, execute, persist, isEnabled, stopAfter, now = () => new Date() }) {
   const signatures = parts.map(partSignature);
-  if (!row.message_parts) {
-    row.message_parts = parts.map((part, index) => ({ kind: part.kind, signature: signatures[index], status: "pending" }));
-    persist();
-  }
-  const changed = row.message_parts.length !== parts.length || row.message_parts.some((part, index) => part.signature !== signatures[index]);
+  const changed = row.message_parts && (row.message_parts.length !== parts.length
+    || row.message_parts.some((part, index) => part.signature !== signatures[index]));
   // The task was edited after this contact was skipped: nothing of the old content went out, so
   // the new content simply replaces it. Before, every such contact became "result unknown" in
   // seconds without a search, and the task showed as finished (field 2026-11-18/19, 116 contacts).
-  if (changed && row.message_parts.every((part) => ["pending", "not_attempted"].includes(part.status))) {
+  if (!row.message_parts || (changed && row.message_parts.every((part) => ["pending", "not_attempted"].includes(part.status)))) {
     row.message_parts = parts.map((part, index) => ({ kind: part.kind, signature: signatures[index], status: "pending" }));
-    persist();
   } else if (changed) {
     return { ok: false, send_attempted: null, blocked_reason: "touch_sequence_changed", error: "触达内容与已开始的记录不一致，已停止发送。" };
   }
+  // Written with the first preparation checkpoint. A shorter list cannot
+  // later be mistaken for a complete, verified sequence.
+  row.message_part_count = parts.length;
   for (let index = 0; index < parts.length; index += 1) {
     const part = row.message_parts[index];
     if (part.status === "sent_verified") continue;
@@ -78,32 +80,38 @@ async function executeMessageSequence({ row, parts, execute, persist, isEnabled,
     try {
       result = await execute(parts[index], index, (status) => {
         if (!["prepared", "clicked", "sent_verified", "not_attempted", "outcome_unknown"].includes(status)) return;
+        if (part.status === "sent_verified" || (["clicked", "outcome_unknown"].includes(part.status)
+          && !["sent_verified", "outcome_unknown"].includes(status))) return;
         part.status = status;
-        persist();
+        if (status === "sent_verified") part.completedAt = now().toISOString();
+        persist({ checkpoint: status === "sent_verified" });
       });
     } catch {
       // Still "preparing": the executor never reached its "prepared" mark (written right before
       // the click), so nothing of this part was sent and it can be tried again.
-      if (part.status === "preparing") {
+      if (part.status === "preparing" || part.status === "not_attempted") {
         part.status = "not_attempted";
         persist();
         return { ok: false, send_attempted: false, blocked_reason: "executor_exception", error: `${label}发送步骤异常中断，尚未发送。` };
       }
-      part.status = "outcome_unknown";
-      persist();
-      return { ok: false, send_attempted: null, blocked_reason: "touch_part_exception", error: `${label}执行中断，结果未确认；不会自动补发。` };
+      if (part.status !== "sent_verified") {
+        part.status = "outcome_unknown";
+        persist();
+        return { ok: false, send_attempted: null, blocked_reason: "touch_part_exception", error: `${label}执行中断，结果未确认；不会自动补发。` };
+      }
     }
-    if (result?.ok && result?.state?.real_send_status === "sent_verified") {
-      part.status = "sent_verified";
-      part.completedAt = new Date().toISOString();
-      persist();
-      if (index < parts.length - 1 && typeof stopAfter === "function" && await Promise.resolve(stopAfter(parts[index], index)).catch(() => false)) {
+    // A confirmed receipt wins over a late error or exception.
+    if (part.status === "sent_verified" || (result?.ok && result?.state?.real_send_status === "sent_verified")) {
+      if (part.status !== "sent_verified") {
+        part.status = "sent_verified";
+        part.completedAt = now().toISOString();
+        persist({ checkpoint: true });
+      }
+      if (index < parts.length - 1 && typeof stopAfter === "function" && await Promise.resolve().then(() => stopAfter(parts[index], index)).catch(() => false)) {
         return { ok: true, send_attempted: true, stopped_after_part: index, state: { real_send_status: "sent_verified" } };
       }
       continue;
     }
-    // A persisted confirmed receipt wins over a late failure after confirmation.
-    if (part.status === "sent_verified") continue;
     const notAttempted = result?.send_attempted === false && !["clicked", "outcome_unknown"].includes(part.status);
     part.status = notAttempted ? "not_attempted" : "outcome_unknown";
     persist();
@@ -113,4 +121,4 @@ async function executeMessageSequence({ row, parts, execute, persist, isEnabled,
   return { ok: true, send_attempted: true, state: { real_send_status: "sent_verified" } };
 }
 
-module.exports = { executeMessageSequence, messageParts, canContinueSequence, canContinueTouchResult, unknownMessagePart, resolveUnknownMessagePart };
+module.exports = { executeMessageSequence, messageParts, clearMessageSequence, canContinueSequence, canContinueTouchResult, unknownMessagePart, resolveUnknownMessagePart };

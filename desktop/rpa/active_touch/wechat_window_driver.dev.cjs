@@ -10,6 +10,7 @@ const { WECHAT_CHAT_EDGE_POWERSHELL } = require("./wechat_chat_edge.cjs");
 const { HEADER_BAND_POWERSHELL, headerBandEnvironment } = require("./wechat_title_strip.cjs");
 
 const { WECHAT_SEND_BUTTON_OFFSETS, sendPointPowerShell } = require("./wechat_send_point.cjs");
+const { createClickPermit, CLICK_PERMIT_POWERSHELL } = require("./wechat_click_permit.cjs");
 const CLIPBOARD_TEXT_RETRY_POWERSHELL = `
 function Set-XiaoxiClipboardTextWithRetry([string]$value) {
   $script:inputClipboardWriteAttempts = 0
@@ -148,15 +149,17 @@ function Get-ConversationObservation([IntPtr]$hWnd, [string]$expectedTitle, [str
   }
   $freshRoot = $null
   try { $freshRoot = [System.Windows.Automation.AutomationElement]::FromHandle($hWnd) } catch {}
+  $privateHeader = Get-XiaoxiChatHeader $freshRoot $expectedTitle
+  if ($privateHeader -in @("group", "mismatch")) { return @{ ok = $false; reason = "atomic_conversation_changed" } }
   # WeChat 4.1's left session list occupies roughly the first third of the window.
   # Keep the identity token wholly inside the chat header so a sidebar [Draft]
   # preview cannot change the active-conversation fingerprint.
   $headerLeft = $freshRect.Left + ($freshRect.Width * 0.36)
-  $titleVisible = $false
+  $titleVisible = $privateHeader -eq "match"
   try {
     if ($freshRoot -eq $null) { throw "uia_root_unavailable" }
-    $freshAll = $freshRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-    for ($index = 0; $index -lt $freshAll.Count; $index++) {
+    if (-not $titleVisible) { $freshAll = $freshRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) }
+    for ($index = 0; -not $titleVisible -and $index -lt $freshAll.Count; $index++) {
       $candidate = $freshAll.Item($index)
       if ((Get-ElementText $candidate) -cne $expectedTitle) { continue }
       try { $candidateRect = $candidate.Current.BoundingRectangle } catch { continue }
@@ -311,6 +314,7 @@ function Get-ComposerObservation([System.Windows.Automation.AutomationElement]$f
 }
 `;
 const SEND_MESSAGE_SCRIPT = `${WECHAT_SEND_OBSERVATION_SCRIPT}
+${CLICK_PERMIT_POWERSHELL}
 ${FAILURE_SCREEN_SCRIPT}
 ${sendPointPowerShell("Win32WechatSendMessage")}
 ${CLIPBOARD_TEXT_RETRY_POWERSHELL}
@@ -600,6 +604,11 @@ try {
       exit
     }
   }
+  if (-not (Enter-XiaoxiClick)) {
+    $composerCleared = Clear-WechatComposerBeforeAbort
+    @{ ok = $false; reason = "workflow_paused"; composerCleared = $composerCleared; sendAttempted = $false } | ConvertTo-Json -Compress
+    exit
+  }
   $finalPoint = New-Object Win32WechatSendMessage+POINT
   $finalCursorVerified = [Win32WechatSendMessage]::GetCursorPos([ref]$finalPoint) -and
     [Math]::Abs($finalPoint.X - $sendX) -le 1 -and [Math]::Abs($finalPoint.Y - $sendY) -le 1
@@ -691,6 +700,11 @@ $windowRect = [pscustomobject]@{
 }
 $root = $null
 try { $root = [System.Windows.Automation.AutomationElement]::FromHandle($expectedHWnd) } catch {}
+$privateHeader = Get-XiaoxiChatHeader $root $expectedConversation
+if ($privateHeader -in @("group", "mismatch")) {
+  @{ ok = $false; reason = "atomic_conversation_changed"; title = "" } | ConvertTo-Json -Compress
+  exit
+}
 function Get-ObservedElementText([System.Windows.Automation.AutomationElement]$element) {
   try {
     $name = [string]$element.Current.Name
@@ -703,11 +717,11 @@ function Get-ObservedElementText([System.Windows.Automation.AutomationElement]$e
 # Exclude the session-list preview from the conversation identity token. Typing a
 # draft updates that preview even though the active conversation has not changed.
 $headerLeft = $windowRect.Left + ($windowRect.Width * 0.36)
-$titleVisible = $false
+$titleVisible = $privateHeader -eq "match"
 try {
   if ($root -eq $null) { throw "uia_root_unavailable" }
-  $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-  for ($index = 0; $index -lt $all.Count; $index++) {
+  if (-not $titleVisible) { $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) }
+  for ($index = 0; -not $titleVisible -and $index -lt $all.Count; $index++) {
     $element = $all.Item($index)
     if ((Get-ObservedElementText $element) -cne $expectedConversation) { continue }
     try { $rect = $element.Current.BoundingRectangle } catch { continue }
@@ -834,7 +848,18 @@ function clickWechatSendButton(_sendKey = "{ENTER}", context = {}) {
 }
 
 async function clickWechatSendButtonAsync(_sendKey = "{ENTER}", context = {}) {
-  return normalizeAtomicSendResult(await runPowerShellAsync(SEND_MESSAGE_SCRIPT, sendMessageEnvironment(context), { ensure: false }));
+  const env = sendMessageEnvironment(context);
+  if (!context.signal) return normalizeAtomicSendResult(await runPowerShellAsync(SEND_MESSAGE_SCRIPT, env, { ensure: false }));
+  const stopped = (reason) => normalizeAtomicSendResult({ ok: false, reason, sendAttempted: false });
+  if (context.signal.aborted) return stopped("workflow_paused");
+  let permit;
+  try { permit = createClickPermit(context.baseDir, context.signal); }
+  catch { return stopped("prepared_task_persist_failed"); }
+  try {
+    env.XIAOXI_CLICK_PERMIT = permit.file;
+    const result = await runPowerShellAsync(SEND_MESSAGE_SCRIPT, env, { ensure: false });
+    return permit.signal.aborted && result?.sendAttempted !== true ? stopped("workflow_paused") : normalizeAtomicSendResult(result);
+  } finally { permit.close(); }
 }
 
 const DETECT_ACTIVE_ACCOUNT_SCRIPT = `

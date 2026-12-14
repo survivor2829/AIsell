@@ -121,16 +121,33 @@ async function checkDraftsWrittenAhead() {
   const root = trackedMkdtemp(path.join(os.tmpdir(), 'xiaoxi-draft-ahead-'));
   const people = ['张总', '李总', '王总', '赵总'].map((name, index) => ({ id:`ahead-${index}`, name, remark:name, wechatId:`ahead_${index}`, wechatAccountId:'ahead-account' }));
   const asked = [], sentWhileAsked = [];
+  const pause = new AbortController();
+  let finishFirstDraft;
   let clock = Date.parse('2026-12-02T02:00:00Z');
   const askedBefore = [];
   const touch = createTouchWorkflow({ dataDir:path.join(root,'touch'), readContacts:()=>people, now:()=>new Date(clock),
     coordinator:{acquire:()=>({ok:true,lock:{owner:'test'}}),release(){}},
     passport:{recordEvent(){},bindTrace(){},writeRunBill(){},recordFailure(){}},
-    client:{async draft({result}) { asked.push(result.greeting); await new Promise((resolve) => setTimeout(resolve, 200)); return {draft:result.greeting+'，润色好的话。'}; }},
+    client:{async draft({result}) {
+      asked.push(result.greeting);
+      if (asked.length === 1) {
+        queueMicrotask(() => pause.abort());
+        await new Promise((resolve) => { finishFirstDraft = resolve; });
+      }
+      return {draft:result.greeting+'，润色好的话。'};
+    }},
     execute:async input=>{ sentWhileAsked.push([input.message, asked.length]); return {ok:true,state:{real_send_status:'sent_verified'}}; }
   });
   const payload = touch.prepareWorkflowTask({ script:'您好，介绍一下我们的产品。', contactIds:people.map((person) => person.id), aiPolish:true });
-  for (let step = 0; step < people.length; step += 1) { askedBefore.push(asked.map((greeting) => people.findIndex((person) => greeting.includes(person.name)))); await touch.runWorkflowStep({ id:'ahead', payload }, { isEnabled:()=>true }); clock += 60_000; await new Promise((resolve) => setTimeout(resolve, 300)); }
+  const paused = await touch.runWorkflowStep({ id:'ahead', payload }, { isEnabled:()=>true, signal:pause.signal });
+  assert.equal(paused.status, "pending", "pause releases the executor before a draft is ready");
+  assert.equal(sentWhileAsked.length, 0);
+  finishFirstDraft();
+  for (let step = 0; step < people.length; step += 1) {
+    askedBefore.push(asked.map((greeting) => people.findIndex((person) => greeting.includes(person.name))));
+    await touch.runWorkflowStep({ id:'ahead', payload }, { isEnabled:()=>true });
+    clock += 60_000;
+  }
   assert.equal(sentWhileAsked.length, 4, 'everyone is sent');
   // Order, not timing (review 2026-12-02): before each later contact's turn, their message had already been asked for.
   for (let step = 1; step < people.length; step += 1) assert.ok(askedBefore[step].includes(step), `${people[step].name}'s message was written ahead`);
@@ -187,6 +204,7 @@ async function checkTouchCopyModes() {
   const legacy = loadTaskState(taskDir);
   legacy.status='running'; legacy.current_index=0; legacy.next_send_not_before='';
   Object.assign(legacy.results[0],{status:'generated',message:'历史 AI 草稿',retry_blocked:false,send_attempted:false});
+  delete legacy.results[0].verified_at;
   saveTaskState(taskDir,legacy);
   const sentBefore = messages.length;
   // Since every touch is polished (2026-11-27), a legacy binding no longer stops the task: the kept draft goes out.
@@ -612,7 +630,9 @@ async function checkWechatWindowPause() {
     }));
     let clock = Date.parse("2026-11-13T00:00:00.000Z");
     let outcome = "window";
+    let pointChecks = 0;
     const workflow = createTouchWorkflow({
+      inspectSendPoint: async () => { pointChecks += 1; throw new Error("no window reading"); },
       dataDir: root, now: () => new Date(clock), random: () => 0, readContacts: () => contacts,
       coordinator: { acquire: () => ({ ok: true, lock: { owner: "test" } }), release() {} },
       execute: async () => outcome === "sent" ? { ok: true, state: { real_send_status: "sent_verified" } }
@@ -636,6 +656,7 @@ async function checkWechatWindowPause() {
     assert.equal(loadTaskState(taskDir).current_index, 1, "the obstruction wait must never advance to the next chat");
     assert.equal(loadTaskState(taskDir).results[1].send_attempted, false);
     const blocked = await step();
+    assert.equal(pointChecks, 1, "an unavailable probe cannot unlock the covered point");
     assert.equal(blocked.status, "needs_attention", "a persistent covered send point must stop the current run after the wait window");
     assert.equal(blocked.reasonCode, "wechat_send_point_obscured");
     assert.equal(blocked.progress.verifiedSent, 1);
@@ -940,6 +961,8 @@ async function checkR008PartialSend() {
       assert.equal(loadTaskState(taskDir).results[0].identity_recovery_attempts, [1, 2, 3][[2000, 8000, 20000].indexOf(delay)],
         "the successful text part resets recovery attempts before the image retry");
       if (delay === 2000) assert.equal(loadTaskState(taskDir).identity_skip_streak, undefined);
+      assert.deepEqual(workflow.describeSkippedWorkflowTask(record).resumeParts, { verified: 1, total: 2 },
+        "a paused card shows the text receipt without counting the contact as fully sent");
     }
     clock += 60 * 60 * 1000;
     result = await workflow.runWorkflowStep(record, { isEnabled: () => true });
@@ -951,6 +974,7 @@ async function checkR008PartialSend() {
     }
     assert.equal(result.status, "completed");
     assert.ok(imageReads >= 3, "the retry round tried the image again");
+    assert.equal(workflow.describeSkippedWorkflowTask(record).resumeParts, undefined);
     assert.equal(textSends, 1, "verified text must never be sent again");
     const taskDir = path.join(root, "workflow-tasks", require("node:crypto").createHash("sha256").update(record.id).digest("hex"));
     const row = loadTaskState(taskDir).results[0];
@@ -1055,12 +1079,13 @@ async function checkT5FourthReviewExits() {
       }
       if (kind === "snapshot") changed = true;
       if (kind === "unknown") {
-        // Unattended: an unconfirmable image counts as sent, the contact is done, nothing is resent.
+        // Move on without counting an unconfirmed image as a verified delivery.
         assert.equal(outcome.status, "completed", "an unknown result never waits for the customer");
         const row = loadTaskState(taskDir).results[0];
         assert.equal(row.send_attempted, null, "the uncertain send outcome is kept");
         assert.equal(row.needs_internal_review, true);
-        assert.match(row.reason, /按已发送处理/u);
+        assert.equal(outcome.progress.verifiedSent, 0);
+        assert.match(row.reason, /不会自动重发/u);
         assert.equal(bills.at(-1)[0].reasonCode, "outcome_unknown");
         await step();
         assert.equal(imageReads, 1, "the unconfirmed image is never sent again");
@@ -1932,7 +1957,7 @@ async function checkDiagnosticLoggerFailureIsolation() {
 
 async function checkRetryAndContinueIpc() {
   const click = () => require("node:crypto").randomUUID();
-  async function fixture(rows, { reply = false } = {}) {
+  async function fixture(rows, { reply = false, loading } = {}) {
     const rootDir = trackedMkdtemp(path.join(os.tmpdir(), "xiaoxi-retry-continue-"));
     const handlers = new Map(), windows = [], skippedCalls = [], skippedSelections = [], controlEvents = [];
     let mainHideCount = 0, mainShowCount = 0;
@@ -1947,7 +1972,7 @@ async function checkRetryAndContinueIpc() {
       }
       isDestroyed() { return this.destroyed; }
       isVisible() { return this.visible; }
-      setMenu() {} getPosition() { return this.position; } async loadFile() {}
+      setMenu() {} getPosition() { return this.position; } async loadFile() { if (loading) await loading; }
       showInactive() { this.visible = true; }
       hide() { this.visible = false; }
       destroy() { this.destroyed = true; this.emit("closed"); }
@@ -2006,6 +2031,23 @@ async function checkRetryAndContinueIpc() {
       mainHideCount: () => mainHideCount,
       mainShowCount: () => mainShowCount,
       close: async () => { await control.dispose(); fs.rmSync(rootDir, { recursive: true, force: true }); } };
+  }
+
+  for (const retry of [false, true]) {
+    let loaded;
+    const loading = new Promise((resolve) => { loaded = resolve; });
+    const delayed = await fixture([{ title: "loading", status: retry ? "needs_attention" : "pending", retryable: retry }], { loading });
+    try {
+      const starting = delayed.invoke(retry ? "retry-task" : "start", { id: delayed.rows[0].id, andStart: true, clickToken: click() });
+      await new Promise(setImmediate);
+      assert.equal(delayed.windows.length, 1);
+      await delayed.invoke("pause");
+      loaded();
+      assert.equal((await starting).started, false, "a slow start cannot override a later pause");
+      assert.equal(delayed.control.status().enabled, false);
+      assert.equal(delayed.mainHideCount(), 0);
+      assert.equal((await delayed.invoke("start", { clickToken: click() })).state.enabled, true, "explicit resume still works");
+    } finally { loaded(); await delayed.close(); }
   }
 
   let test = await fixture([{ title: "single", status: "needs_attention", retryable: true }]);
@@ -3097,6 +3139,7 @@ async function checkControlSnapshotAndPauseTrace() {
   assert.equal(fs.existsSync(stateFile) ? fs.readFileSync(stateFile, "utf8") : null, priorState,
     "controlSnapshot must not write workflow state");
   const snapshotRoot = path.join(rootDir, "snapshot-only");
+  let taskStamp = 1;
   const reads = { skipped: 0, unknown: 0, retry: 0, updates: 0 };
   const snapshotControl = createWechatWorkflowController({
     rootDir: snapshotRoot, autoReplyDir: path.join(snapshotRoot, "reply"), activeTouchDir: path.join(snapshotRoot, "touch"),
@@ -3104,6 +3147,7 @@ async function checkControlSnapshotAndPauseTrace() {
     onUpdate: () => { reads.updates += 1; },
     executors: { touch: {
       prepareWorkflowTask: () => ({ contacts: [{ id: "private-customer" }], script: "private-script" }),
+      workflowTaskStamp: () => taskStamp,
       describeSkippedWorkflowTask: () => { reads.skipped += 1; return {}; },
       describeUnknownWorkflowTask: () => { reads.unknown += 1; return {}; },
       canRetryWorkflowTask: () => { reads.retry += 1; return false; }
@@ -3115,6 +3159,11 @@ async function checkControlSnapshotAndPauseTrace() {
   snapshotControl.controlSnapshot();
   assert.deepEqual(reads, priorReads, "controlSnapshot must not inspect task executors or broadcast");
   assert.equal(fs.readFileSync(path.join(snapshotRoot, "wechat_workflow", "state.json"), "utf8"), snapshotState);
+  await snapshotControl.setReplyEnabled(true);
+  assert.equal(reads.skipped, priorReads.skipped, "an unrelated queue write must not reload historical contact lists");
+  taskStamp += 1;
+  await snapshotControl.setReplyEnabled(false);
+  assert.equal(reads.skipped, priorReads.skipped + 1, "a changed checkpoint still invalidates the view");
   await snapshotControl.dispose();
   await controller.start();
   const ticking = controller.tick();
@@ -3144,9 +3193,16 @@ async function checkTransientOcclusionSelfRecoveryAndDraftStreak() {
     // Part 1: Transient send-point obstruction clears within the 90s wait window and resumes automatically.
     {
       let clock = Date.parse("2026-12-08T04:00:00.000Z");
-      let contact2Plan = ["obscured", "obscured", "sent"];
+      const contact2Plan = ["obscured", "sent"];
+      let probes = 0;
+      let enabled = true;
       const workflow = createTouchWorkflow({
         dataDir: root, now: () => new Date(clock), random: () => 0, readContacts: () => contacts.slice(0, 3),
+        inspectSendPoint: async () => {
+          probes += 1;
+          if (probes === 2) enabled = false;
+          return probes > 1;
+        },
         coordinator: { acquire: () => ({ ok: true, lock: { owner: "test" } }), release() {} },
         execute: async ({ contactId }) => {
           if (contactId === "contact-2") {
@@ -3172,10 +3228,18 @@ async function checkTransientOcclusionSelfRecoveryAndDraftStreak() {
       assert.equal(w2.status, "pending");
       assert.equal(w2.waitingReason, "wechat_send_point_obscured_wait");
       assert.equal(w2.retryAfterMs, 5000);
+      assert.equal(probes, 1);
+      assert.deepEqual(contact2Plan, ["sent"], "a popup must not trigger another contact search or input");
+      const paused = await workflow.runWorkflowStep(record, { isEnabled: () => enabled });
+      assert.equal(paused.status, "pending");
+      assert.deepEqual(contact2Plan, ["sent"], "pause during a visibility check wins over a clear point");
+      assert.equal(loadTaskState(taskDir).current_index, 1);
+      enabled = true;
       const recovered = await stepAfter(5_000);
       assert.equal(recovered.status, "pending");
       assert.equal(loadTaskState(taskDir).results[1].status, "sent_verified", "same contact completes automatically once popup clears");
       assert.equal(loadTaskState(taskDir).results[1].send_point_obscured_started_at, undefined);
+      assert.equal(loadTaskState(taskDir).results[1].send_point_wait_evidence, undefined);
       const done = await stepAfter(10 * 60_000);
       assert.equal(done.status, "completed");
       assert.equal(loadTaskState(taskDir).results[2].status, "sent_verified");

@@ -6,7 +6,7 @@ const path = require("node:path");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { fillRespectfulTemplate, validateTouchMessage } = require("./ai-draft.cjs");
 const { normalizeTouchLink } = require("./touch-media.cjs");
-const { canContinueTouchResult, unknownMessagePart, resolveUnknownMessagePart } = require("./touch-message-sequence.cjs");
+const { canContinueTouchResult, clearMessageSequence, unknownMessagePart, resolveUnknownMessagePart } = require("./touch-message-sequence.cjs");
 const { UNCERTAIN_SEND_STATES } = require("../shared/wechat-module-state.cjs");
 const {
   authorizeTask,
@@ -15,14 +15,18 @@ const {
   retrySkippedResults,
   saveTaskState,
   sendDelayMs,
+  skippedRetryBlockedReason,
   skippedTaskSummary,
   taskSnapshotHash
 } = require("../../rpa/active_touch/touch_task_state.cjs");
 const {
   COMPLETED_ROW_STATES,
+  completedTouchCount,
   MANUAL_RESOLUTION_REASONS,
   resumableFreshEdit,
   setTouchTaskStatus,
+  verifiedPart,
+  verifiedTouchProgress,
   workflowSignature
 } = require("./touch-workflow-policy.cjs");
 const { applyManualUnknownResolution } = require("./touch-task-shared.cjs");
@@ -36,13 +40,13 @@ function createTouchWorkflowOps({
   isActiveStep
 }) {
   function canRetryWorkflowTask(record, payload) {
-    const task = loadWorkflowTask(record.id);
+    const task = loadWorkflowTask(record.id, record.progress, payload);
     const current = task.results[task.current_index];
     const media = current?.delivery_media || payload;
     const multipart = media ? (Array.isArray(media.imageIds) && media.imageIds.length > 0 || Boolean(media.link)) : undefined;
     const resumableStatus = task.status === "paused"
       || (record?.status === "cancelled" && task.status === "running" && task.current_index < task.total);
-    return !task.integrity_error && resumableStatus
+    return !task.integrity_error && resumableStatus && (!current?.poisoned || COMPLETED_ROW_STATES.has(current.status))
       && (COMPLETED_ROW_STATES.has(current?.status)
         || resumableFreshEdit(task, multipart) || canContinueTouchResult(current, multipart)
         || (record?.status === "cancelled" && Boolean(current
@@ -77,7 +81,7 @@ function createTouchWorkflowOps({
     const id = String(record?.id || record || "").trim();
     if (!id || !["sent", "not_sent", "skip"].includes(resolution) || !/^[a-f0-9-]{36}$/u.test(String(resolutionId))) throw new Error("请选择有效的发送结果。");
     const taskDir = workflowDirectory(id);
-    const task = loadWorkflowTask(id);
+    const task = loadWorkflowTask(id, record?.progress);
     if (task.manual_resolution_pending?.resolutionId === resolutionId) return task.manual_resolution_pending;
     const current = task.results?.[task.current_index];
     if (task.integrity_error) throw new Error("触达任务进度校验失败，暂不能处理。");
@@ -117,7 +121,7 @@ function createTouchWorkflowOps({
     if (task.status === "completed") task.completed_at = resolvedAt;
     const outcome = {
       resolution, resolutionId, resolvedAt, completed: task.status === "completed",
-      progress: { done: task.current_index, total: task.total },
+      progress: { done: completedTouchCount(task.results), total: task.total, ...verifiedTouchProgress(task.results) },
       partKind: unknown ? String(unknown.part.kind || "") : "text",
       partIndex: unknown ? unknown.index : null,
       identityRotated: resolution === "not_sent"
@@ -139,13 +143,13 @@ function createTouchWorkflowOps({
     return true;
   }
 
-  function updateWorkflowTask(id, payload = {}, previousPayload = payload) {
+  function updateWorkflowTask(id, payload = {}, previousPayload = payload, queueProgress) {
     if (isActiveStep()) throw new Error("正在暂停触达，请等待当前操作结束后再保存。");
     const taskId = String(id || "").trim();
     const taskDir = workflowDirectory(taskId);
     const bindingFile = path.join(taskDir, "workflow-binding.json");
     if (!taskId || !fs.existsSync(bindingFile)) throw new Error("触达任务尚未建立可编辑的执行记录，请先暂停后重试。");
-    let task = loadWorkflowTask(taskId);
+    let task = loadWorkflowTask(taskId, queueProgress, previousPayload);
     const current = task.results[task.current_index];
     if (task.integrity_error) throw new Error("触达任务进度校验失败，暂不能编辑。");
     if (task.current_index >= task.total || ["completed", "stopped"].includes(task.status)) throw new Error("这项触达任务已经结束，不能继续编辑。");
@@ -170,7 +174,10 @@ function createTouchWorkflowOps({
       throw new Error("触达任务内容与执行记录不一致，请重新打开任务后再编辑。");
     }
     for (const [index, result] of task.results.entries()) {
-      if (index < task.current_index || COMPLETED_ROW_STATES.has(result?.status)) continue;
+      // A retry can revisit a skipped row behind the cursor. Seal its old
+      // receipts before replacing the task's media, even on the first edit.
+      const finished = index < task.current_index || COMPLETED_ROW_STATES.has(result?.status);
+      if (finished && (skippedRetryBlockedReason(result) || !result.message_parts?.some(verifiedPart))) continue;
       if (result?.message_parts?.some((part) => part.status === "sent_verified") && canContinueTouchResult(result, true)) {
         const fullySent = result.message_parts.every((part) => part.status === "sent_verified");
         result.status = fullySent ? "sent_verified" : "partial_sent_skipped";
@@ -203,7 +210,7 @@ function createTouchWorkflowOps({
       result.awaiting_resolution = false;
       result.retry_blocked = false;
       result.send_attempted = false;
-      delete result.message_parts;
+      clearMessageSequence(result);
       delete result.delivery_media;
       result.updated_at = now().toISOString();
     }
@@ -240,6 +247,12 @@ function createTouchWorkflowOps({
     const task = started ? readWorkflowTask(id) : null;
     if (started && (!task || task.integrity_error)) return null;
     const summary = task ? skippedTaskSummary(task) : { breakdown: {}, records: [] };
+    // Pausing clears live execution details. Count confirmed parts of this
+    // contact only. The queue's protected count also includes uncertain sends.
+    const current = task?.results[task.current_index];
+    const parts = current?.status === "generated" && !current.needs_internal_review && canContinueTouchResult(current, true)
+      ? current.message_parts : [];
+    const verified = parts.filter(verifiedPart).length;
     const unreachableSummary = { blocked: [], deleted: [] };
     for (const row of summary.records) {
       if (row.unreachable_kind) unreachableSummary[row.unreachable_kind].push({ name: String(row.displayName || ""), found: "this_task" });
@@ -251,6 +264,8 @@ function createTouchWorkflowOps({
     if (!task && !unreachableSummary.blocked.length && !unreachableSummary.deleted.length) return null;
     return {
       ...(task ? { skipped_breakdown: summary.breakdown, skipped_records: summary.records } : {}),
+      ...(verified && verified < parts.length && parts.every(part => !part.manual_resolution || part.db_confirmed)
+        ? { resumeParts: { verified, total: parts.length } } : {}),
       unreachable_summary: {
         blocked_count: unreachableSummary.blocked.length,
         deleted_count: unreachableSummary.deleted.length,
@@ -266,7 +281,9 @@ function createTouchWorkflowOps({
     if (!id || !fs.existsSync(path.join(taskDir, "touch_task.json"))) {
       return { ok: false, blocked_reason: "retry_skipped_task_mismatch", error: "所选任务已变化，请刷新后重试" };
     }
-    const retried = retrySkippedResults(loadWorkflowTask(id), contactIds, now().toISOString());
+    const task = loadWorkflowTask(id, record?.progress);
+    if (task.integrity_error) return { ok: false, blocked_reason: task.integrity_error, error: task.pause_reason };
+    const retried = retrySkippedResults(task, contactIds, now().toISOString());
     if (!retried.ok) return retried;
     delete retried.task.identity_skip_streak;
     delete retried.task.pre_send_skip_streak;
@@ -281,6 +298,7 @@ function createTouchWorkflowOps({
     return {
       ok: true,
       task: saved,
+      done: completedTouchCount(saved.results),
       retriedCount: retried.retriedCount,
       excludedCount: retried.excludedCount,
       excludedReasons: retried.excludedReasons

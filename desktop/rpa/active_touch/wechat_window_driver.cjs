@@ -5,7 +5,7 @@ const { WECHAT_SCREEN_OCR_POWERSHELL, WECHAT_SEARCH_OCR_ROWS_POWERSHELL } = requ
 const { WECHAT_CLIPBOARD_POWERSHELL } = require("./wechat_clipboard.cjs");
 const { FAILURE_EVIDENCE_SCRIPT, FAILURE_SCREEN_SCRIPT, evidenceEnvironment } = require("./failure-evidence.cjs");
 const { WECHAT_RENDER_SURFACE_POWERSHELL } = require("./wechat_render_surface.cjs");
-const { WECHAT_HEADER_TITLE_POWERSHELL, WECHAT_TITLE_CHROME_POWERSHELL, titleNearNamesEnvironment } = require("./wechat_header_title.cjs");
+const { WECHAT_HEADER_TITLE_POWERSHELL, WECHAT_PRIVATE_HEADER_POWERSHELL, WECHAT_TITLE_CHROME_POWERSHELL, titleNearNamesEnvironment } = require("./wechat_header_title.cjs");
 const { spawn, spawnSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -20,6 +20,7 @@ const { WECHAT_MAIN_WINDOW_VISUAL_SCRIPT } = require("./wechat_window_visual.cjs
 const { decodePng, sameRegion } = require("./png_pixels.cjs");
 const { NETWORK_SEARCH_LABELS, firstLocalRowFallback, resolveWechatSearchResultObservation, searchObservationEvidence } = require("./wechat_search_result_resolver.cjs");
 const { WECHAT_SEARCH_INPUT_GUARD_CSHARP } = require("./wechat_search_input.cjs");
+const { PREPARATION_PERMIT_POWERSHELL } = require("./wechat_click_permit.cjs");
 
 let cachedWechatExecutable = "";
 let cachedWechatExecutableAt = 0;
@@ -528,6 +529,7 @@ function workerEvidence(value, { evidence, script, stdout, stderr, elapsedMs, ex
 }
 
 function runPowerShell(script, env = {}, options = {}) {
+  if (process.env.XIAOXI_PREPARATION_PERMIT && !fs.existsSync(process.env.XIAOXI_PREPARATION_PERMIT)) return { ok: false, reason: "workflow_paused" };
   const startedAt = Date.now();
   const monotonicStart = performance.now();
   const evidence = evidenceEnvironment();
@@ -703,6 +705,8 @@ public static class Win32WechatWindow {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT placement);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int maxCount);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder text, int maxCount);
@@ -1292,6 +1296,13 @@ if ($inspectOnly) {
   $inspectionUsable = $inspectionRectAvailable -and [Win32WechatWindow]::IsWindowVisible($hWnd) -and
     -not [Win32WechatWindow]::IsIconic($hWnd) -and
     ($inspectionRect.Right - $inspectionRect.Left) -ge 600 -and ($inspectionRect.Bottom - $inspectionRect.Top) -ge 500
+  if ([Environment]::GetEnvironmentVariable("XIAOXI_INSPECT_SEND_POINT") -ceq "1") {
+    ${sendPointPowerShell("Win32WechatWindow")}
+    $point = if ($inspectionUsable) { Get-WechatSendPoint $inspectionRect $hWnd ([uint32]$matched.pid) }
+    $visible = $null -ne $point -and (Test-WechatSendPointOwner $point $hWnd ([uint32]$matched.pid))
+    @{ ok = $true; sendPointVisible = $visible } | ConvertTo-Json -Compress
+    exit
+  }
   if (-not $inspectionUsable) {
     @{ ok = $false; reason = "wechat_window_not_ready"; rule_id = (Write-XiaoxiFailure "wx1-r007" "wechat_window_not_ready"); pid = $matched.pid; hWnd = $hWnd.ToInt64() } | ConvertTo-Json -Compress
     exit
@@ -1834,6 +1845,14 @@ function inspectForegroundWechatMainWindow(context = {}, runner = runPowerShell)
   }, { ensure: false, timeout: WECHAT_WINDOW_PREPARE_TIMEOUT_MS, windowDiagnostics: true, signal: context.signal });
 }
 
+// A visibility hint only. Do not restore/focus WeChat or repeat the contact search while covered.
+async function inspectWechatSendPointAsync({ signal } = {}, runner = runPowerShellAsync) {
+  const result = await runner(NORMALIZE_WECHAT_WINDOW_SCRIPT, {
+    XIAOXI_WECHAT_INSPECT_ONLY: "1", XIAOXI_INSPECT_SEND_POINT: "1"
+  }, { ensure: false, hosted: true, timeout: 4000, signal });
+  return result?.ok === true && result.sendPointVisible === true;
+}
+
 function inspectForegroundWechatRpaSurface(context = {}, runner = runPowerShell) {
   const expectedPid = Number(context.expectedPid ?? context.pid);
   const expectedHWnd = String(context.expectedHWnd ?? context.hWnd ?? "").trim();
@@ -1951,6 +1970,7 @@ function focusWechatWindowAsync(context = {}, runner = runPowerShellAsync) {
 }
 
 const SEARCH_SCRIPT = `
+${PREPARATION_PERMIT_POWERSHELL}
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName UIAutomationClient
@@ -2083,6 +2103,7 @@ function Stop-SearchForTargetChanged {
   exit
 }
 function Assert-ExactSearchForeground {
+  Assert-XiaoxiPreparationActive
   if (-not $exactWindowBinding) { return }
   if ([Win32WechatWindowSearch]::GetForegroundWindow() -ne [IntPtr]$matched.hWnd) {
     Stop-SearchForWindowNotForeground
@@ -2209,6 +2230,7 @@ if ($parkCursorPid -ne 0 -and [int]$parkCursorPid -eq [int]$matched.pid) {
   $parkNeeded = [Math]::Abs($parkPoint.X - $parkTarget.X) -gt 2 -or [Math]::Abs($parkPoint.Y - $parkTarget.Y) -gt 2
   if ($parkNeeded -and [Win32WechatWindowSearch]::GetAncestor([Win32WechatWindowSearch]::WindowFromPoint($parkTarget), 2).ToInt64() -eq [int64]$matched.hWnd) {
     $preParkTick = [Win32WechatWindowSearch]::GetLastInputTick()
+    Assert-XiaoxiPreparationActive
     $script:searchCursorParked = [Win32WechatWindowSearch]::SetCursorPos($parkTarget.X, $parkTarget.Y)
     # Take the baseline only once Windows has stamped this move, however slow the PC
     # (unattended runs report a fixed tick, so there is nothing to wait for).
@@ -2459,6 +2481,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     if ($item -ne $null -and -not $item.Current.IsOffscreen) {
       $itemRect = $item.Current.BoundingRectangle
       $clickX = [int]($itemRect.Left + ($itemRect.Width / 2)); $clickY = [int]($itemRect.Top + ($itemRect.Height / 2))
+      Assert-XiaoxiPreparationActive
       [void][Win32WechatWindowSearch]::SetCursorPos($clickX, $clickY); [Win32WechatWindowSearch]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero); [Win32WechatWindowSearch]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero)
       $resultOpened = $true; Start-Sleep -Milliseconds 500
     }
@@ -2477,6 +2500,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
 `;
 
 const CLICK_SEARCH_RESULT_SCRIPT = `
+${PREPARATION_PERMIT_POWERSHELL}
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName System.Drawing
@@ -2646,12 +2670,14 @@ $rowHashBefore = Get-SearchRowHash
 # the chat nor closed the dropdown. A press that arrives the instant the cursor jumps onto the row can
 # be dropped by WeChat's popup, so the cursor rests on the row (a real move event) before the press.
 function Invoke-SearchResultPress([bool]$onlyOverSameDropdown = $false) {
+  Assert-XiaoxiPreparationActive
   [void][Win32WechatSearchResultClick]::SetCursorPos($clickX,$clickY)
   [Win32WechatSearchResultClick]::mouse_event(0x0001,0,0,0,[UIntPtr]::Zero)
   Start-Sleep -Milliseconds 90
   # A late first click may close the dropdown during the rest: then the point is over the chat list
   # and nothing is pressed.
   if ($onlyOverSameDropdown -and -not (Test-SearchDropdownStillUnderClick)) { return $false }
+  Assert-XiaoxiPreparationActive
   [Win32WechatSearchResultClick]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero)
   Start-Sleep -Milliseconds 40
   [Win32WechatSearchResultClick]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero)
@@ -2688,6 +2714,7 @@ if ([uint64][Win32WechatSearchResultClick]::GetLastInputTick() -eq $clickInputTi
   $parkPoint.Y = [int]($parkRect.Top + [Math]::Round(8 * $parkDpi / 96.0))
   $parkHit = [Win32WechatSearchResultClick]::WindowFromPoint($parkPoint)
   if ($parkHit -ne [IntPtr]::Zero -and [Win32WechatSearchResultClick]::GetAncestor($parkHit, 2).ToInt64() -eq $expectedHWnd) {
+    Assert-XiaoxiPreparationActive
     $clickParked = [Win32WechatSearchResultClick]::SetCursorPos($parkPoint.X, $parkPoint.Y)
     $parkCanWait = [Environment]::GetEnvironmentVariable("XIAOXI_UNATTENDED_INPUT") -ne "1"
     for ($parkWait = 0; $parkCanWait -and $clickParked -and $parkWait -lt 25 -and [uint64][Win32WechatSearchResultClick]::GetLastInputTick() -eq $clickInputTick; $parkWait++) {
@@ -2709,6 +2736,7 @@ if ($clickEvidence.retry -eq "attempted") {
   $resultClickRetried = [bool](Invoke-SearchResultPress $true)
   Start-Sleep -Milliseconds 150
   $retryInputTick = [uint64][Win32WechatSearchResultClick]::GetLastInputTick()
+  Assert-XiaoxiPreparationActive
   if ($clickParked -and [Win32WechatSearchResultClick]::SetCursorPos($parkPoint.X, $parkPoint.Y)) {
     # Same as the first park: the move is ours only once Windows has stamped it.
     for ($parkWait = 0; [Environment]::GetEnvironmentVariable("XIAOXI_UNATTENDED_INPUT") -ne "1" -and $parkWait -lt 25 -and [uint64][Win32WechatSearchResultClick]::GetLastInputTick() -eq $retryInputTick; $parkWait++) { Start-Sleep -Milliseconds 20 }
@@ -2832,7 +2860,7 @@ function runPowerShellAsync(script, env = {}, options = {}) {
   const ensureResult = options._ensureResult || {};
   // Read-only observations may run in the long-lived host (powershell_host.cjs): about 0.9 s
   // less per call. Whatever goes wrong there before the script ran falls back to a new process.
-  if (options.hosted === true && !options.spawnProcess && !options.signal) {
+  if (options.hosted === true && !options.spawnProcess) {
     const host = require("./powershell_host.cjs").powerShellHost();
     if (host) {
       const hostedStart = performance.now();
@@ -2844,7 +2872,8 @@ function runPowerShellAsync(script, env = {}, options = {}) {
         XIAOXI_PARENT_PID: String(process.pid)
       };
       const hostedTimeout = options.timeout === false ? 15000 : (Number(options.timeout) > 0 ? Number(options.timeout) : 15000);
-      return host.run(`${DPI_AWARE_POWERSHELL}\n${FAILURE_EVIDENCE_SCRIPT}\n${script}`, hostedEnv, hostedTimeout).then((answer) => {
+      return host.run(`${DPI_AWARE_POWERSHELL}\n${FAILURE_EVIDENCE_SCRIPT}\n${script}`, hostedEnv, hostedTimeout, options.signal).then((answer) => {
+        if (answer?.aborted || options.signal?.aborted) return { ok: false, reason: "powershell_aborted" };
         if (answer?.hostUnavailable) return runPowerShellAsync(script, env, { ...options, hosted: false, ensure: false, _ensureResult: ensureResult });
         const stderr = String(answer?.stderr || "");
         const elapsedMs = Math.round(performance.now() - hostedStart);
@@ -3241,11 +3270,13 @@ function openWechatSearchResult(query, context = {}) {
   if (!String(query ?? "").trim()) return { ok: false };
   const fast = openWechatSearchResultByUia(query, context);
   if (fast?.ok) return fast;
+  if (fast?.fellBack === "workflow_paused") return { ok: false, reason: fast.fellBack };
   // A group of this name opened: not a friend, and the screenshot reading could open the same group again.
-  if (fast?.fellBack === "search_result_is_group") {
+  if (fast?.fellBack === "search_result_is_group" || fast?.fellBack === "search_result_title_mismatch") {
     // Skipped as an identity not confirmed (the reason touch already explains and retries); the detail says why.
     // With a rule id, so it is counted, retried and reported like every other identity skip (review 2026-12-03).
-    return { ok: false, reason: "search_result_identity_unverified", rule_id: "search-uia-group", diagnostics: { uia_fallback_reason: fast.fellBack, uia_ms: fast.ms, rule_id: "search-uia-group" },
+    const rule = fast.fellBack === "search_result_is_group" ? "search-uia-group" : "search-uia-title";
+    return { ok: false, reason: "search_result_identity_unverified", rule_id: rule, diagnostics: { uia_fallback_reason: fast.fellBack, uia_ms: fast.ms, rule_id: rule },
       searchQueryType: String(context.searchQueryType || "unknown"), searchFallbackReason: String(context.searchFallbackReason || "") };
   }
   // Why the fast way was not taken, and what it cost, goes with whatever the screenshot reading returns.
@@ -3417,6 +3448,11 @@ if ($root -eq $null) {
   exit
 }
 $windowRect = $matched.rect
+$privateHeader = Get-XiaoxiChatHeader $root $expected
+if ($privateHeader -in @("group", "mismatch")) {
+  @{ ok = $false; reason = "search_result_identity_unverified"; title = ""; pid = $matched.pid; hWnd = $matched.hWnd.ToInt64() } | ConvertTo-Json -Compress
+  exit
+}
 $titleDpi = [int][Win32WechatConversationTitle]::GetDpiForWindow($matched.hWnd)
 if ($titleDpi -le 0) { $titleDpi = 96 }
 $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
@@ -3505,6 +3541,8 @@ function verifyWechatCurrentConversationAsync(expectedTitle, context = {}) {
 }
 
 const MESSAGE_DRAFT_SCRIPT = `
+${PREPARATION_PERMIT_POWERSHELL}
+${WECHAT_PRIVATE_HEADER_POWERSHELL}
 ${FAILURE_SCREEN_SCRIPT}
 ${sendPointPowerShell("Win32WechatMessageDraft")}
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -3572,6 +3610,20 @@ public static class Win32WechatMessageDraft {
 $MOUSEEVENTF_LEFTDOWN = 0x0002
 $MOUSEEVENTF_LEFTUP = 0x0004
 $message = [Environment]::GetEnvironmentVariable("XIAOXI_MESSAGE_DRAFT")
+$draftTitle = [Environment]::GetEnvironmentVariable("XIAOXI_EXPECTED_CONVERSATION")
+function Assert-DraftChat {
+  if (-not $draftTitle) { return }
+  try {
+    Add-Type -AssemblyName UIAutomationClient
+    $chatRoot = [System.Windows.Automation.AutomationElement]::FromHandle($matched.hWnd)
+    $header = Get-XiaoxiChatHeader $chatRoot $draftTitle
+  } catch { $header = "mismatch" }
+  if ($header -in @("group", "mismatch")) {
+    Restore-DraftClipboardIfOwned
+    @{ ok = $false; reason = "atomic_conversation_changed"; draftVerified = $false } | ConvertTo-Json -Compress
+    exit
+  }
+}
 $expectedPid = [Environment]::GetEnvironmentVariable("XIAOXI_EXPECTED_PID")
 $expectedHwnd = [Environment]::GetEnvironmentVariable("XIAOXI_EXPECTED_HWND")
 $exactWindowBinding = -not [string]::IsNullOrWhiteSpace($expectedPid) -and -not [string]::IsNullOrWhiteSpace($expectedHwnd)
@@ -3628,6 +3680,7 @@ function Stop-DraftForActiveUser {
 }
 
 function Assert-ExactDraftLease {
+  Assert-XiaoxiPreparationActive { Restore-DraftClipboardIfOwned }
   if ($exactWindowBinding -and (
       [Win32WechatMessageDraft]::GetForegroundWindow() -ne $matched.hWnd -or
       ($script:draftInputLeaseActive -and [Win32WechatMessageDraft]::GetLastInputTick() -ne $script:draftInputLeaseTick))) {
@@ -3819,6 +3872,7 @@ for ($attempt = 1; $attempt -le $inputPoints.Count; $attempt++) {
   Set-DraftInputPhase "pre_input"
   $point = $inputPoints[$attempt - 1]
   Start-Sleep -Milliseconds (200 + (150 * $attempt))
+  Assert-DraftChat
   Assert-ExactDraftLease
   if ([Win32WechatMessageDraft]::GetForegroundWindow() -ne $matched.hWnd) {
     $draftCheck = "wechat_window_not_foreground"
@@ -3874,6 +3928,7 @@ for ($attempt = 1; $attempt -le $inputPoints.Count; $attempt++) {
   }
   try {
     Set-DraftInputPhase "typing"
+    Assert-DraftChat
     Assert-ExactDraftLease
     [System.Windows.Forms.SendKeys]::SendWait("^a")
     Rebase-ExactDraftInputLease
@@ -3914,6 +3969,8 @@ for ($attempt = 1; $attempt -le $inputPoints.Count; $attempt++) {
         if ([Win32WechatMessageDraft]::GetForegroundWindow() -eq $matched.hWnd) {
           $pasteFallbackUsed = $true
           Set-DraftInputPhase "typing_sendinput_fallback"
+          Assert-DraftChat
+          Assert-ExactDraftLease
           if (-not [Win32WechatMessageDraft]::SendControlChord(0x41)) { $draftVerified = $false; $draftCheck = "clipboard_write_or_paste_failed" }
           else {
             Rebase-ExactDraftInputLease
@@ -3957,6 +4014,7 @@ function inputWechatMessageDraft(message, context = {}) {
   if (!String(message ?? "").trim()) return { ok: false };
   return runPowerShell(MESSAGE_DRAFT_SCRIPT, {
     XIAOXI_MESSAGE_DRAFT: String(message),
+    XIAOXI_EXPECTED_CONVERSATION: String(context.expectedConversation || ""),
     XIAOXI_REQUIRE_VISIBLE_SEND_POINT: context.requireVisibleSendPoint === true ? "1" : "",
     XIAOXI_EXPECTED_PID: String(context.pid ?? ""),
     XIAOXI_EXPECTED_HWND: String(context.hWnd ?? "")
@@ -3967,6 +4025,7 @@ function inputWechatMessageDraftAsync(message, context = {}) {
   if (!String(message ?? "").trim()) return Promise.resolve({ ok: false });
   return runPowerShellAsync(MESSAGE_DRAFT_SCRIPT, {
     XIAOXI_MESSAGE_DRAFT: String(message),
+    XIAOXI_EXPECTED_CONVERSATION: String(context.expectedConversation || ""),
     XIAOXI_EXPECTED_PID: String(context.pid ?? ""),
     XIAOXI_EXPECTED_HWND: String(context.hWnd ?? "")
   }, { ensure: false });
@@ -3985,6 +4044,7 @@ module.exports = {
   focusWechatWindowAsync,
   focusExactWechatRpaSurfaceAsync,
   inspectForegroundWechatMainWindow,
+  inspectWechatSendPointAsync,
   inspectForegroundWechatRpaSurface,
   inputWechatMessageDraft,
   inputWechatMessageDraftAsync,

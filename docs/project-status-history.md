@@ -2,6 +2,8 @@
 
 按版本的修改记录，新的在上。当前能力与验证状态见 [PROJECT_STATUS.md](../PROJECT_STATUS.md)。2026-11-10 从 PROJECT_STATUS.md 原样移入，内容未删改；文中链接已改为相对 docs/ 目录。
 
+- 1.4.31（2026-12-14）精准触达按分段确认结果续发，允许分批重试已跳过的联系人，结果不明项不自动重发。加强单聊核对、搜索取消和朋友圈点赞后的恢复保护，减少大名单操作卡顿。修正未识别结果误计成功和降级场景误标已验证。开发机小名单真机与 100% 缩放点赞暂停已核对，200% 打开朋友圈仍有微信挂起风险，大名单长时效果待观察。
+
 - 1.4.30（2026-12-14）支持拖入或粘贴替换产品主图，改进 200% 显示缩放下的朋友圈点赞菜单识别。加强更新助手文件校验，启动更新连续失败 3 次或总等待达到 3 分钟时放行当前版本。修复无效下载断点反复续传，延后启动清理，保护待安装组件和备份可恢复的任务分段。已完成本轮功能验收和本地故障回归。旧版启动受阻的电脑需成功安装新版后才能获得保护。
 
 - 1.4.29（2026-12-11）：系统性加固三类微信 RPA 底座并显性化外部环境干扰。①`wechat_image_send.dev.cjs` 与 `wechat_auto_reply_visual_send.dev.cjs` 补齐 Win32 底层 `SendInput`（`SendControlChord` / `SendVirtualKey`）优先发送 `Ctrl+V`/`Ctrl+A`/`Ctrl+C`/`Backspace` 并保留 `SendKeys::SendWait` 兜底，解决 360/输入法吞键导致的 `image_paste_not_accepted` 与 22 秒空等；②`touch-workflow-evidence.cjs` 新增 `describeInterferingProcess` 映射常见安全软件/输入法/弹窗进程，`touch-workflow.cjs` 在外部遮挡暂停、跳过及图片粘贴失败时直接中文点名提示干扰程序；③`wechat_delete_contact_visual.cjs` 与 `wechat_screen_ocr.cjs` 补齐资料卡名称多行/小性别图标过滤、PP-OCRv4 二倍放大复核以及搜索绿字读取预算重置。已通过 59 项 `check:affected` 与 `build:test`。

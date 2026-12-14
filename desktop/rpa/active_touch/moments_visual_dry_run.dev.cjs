@@ -548,6 +548,7 @@ foreach ($post in $posts) {
     stableAnchorText = [string]$post.stableAnchorText
     structureVerified = $true
     regionHash = [string]$post.regionHash
+    bodyHash = [string]$post.bodyHash
     avatarHash = [string]$post.avatarHash
     avatarAnchorHashes = @($post.avatarAnchorHashes)
     layoutHash = [string]$post.layoutHash
@@ -606,7 +607,7 @@ function probeVisualWechatMomentsWindowAsync(expectedWindow, options = {}) {
   return runPowerShellAsync(
     MOMENTS_VISUAL_WINDOW_PROBE_SCRIPT,
     visualProbeEnv(expectedWindow, options),
-    { ensure: false, sta: true, timeout: 30000, diagnostics: true, hosted: true }
+    { ensure: false, sta: true, timeout: 30000, diagnostics: true, hosted: true, signal: options.signal }
   );
 }
 

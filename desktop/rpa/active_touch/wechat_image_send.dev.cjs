@@ -3,6 +3,9 @@ const fs = require("node:fs");
 const crypto = require("node:crypto");
 const path = require("node:path");
 const { writeJsonAtomic } = require("../../src/main/atomic-file.cjs");
+const { waitForPreparation } = require("../../src/shared/wechat-preparation.cjs");
+const { imageReceiptBinding } = require("./touch_task_state.cjs");
+const { createClickPermit, CLICK_PERMIT_POWERSHELL } = require("./wechat_click_permit.cjs");
 const { runPowerShellAsync } = require("./wechat_window_driver.cjs");
 const { WECHAT_SEND_OBSERVATION_SCRIPT, WECHAT_SEND_BUTTON_OFFSETS, sendMessageEnvironment } = require("./wechat_window_driver.dev.cjs");
 const { sanitizeImageProgress, sanitizeImageObservation } = require("../../src/shared/failure-diagnostics.cjs");
@@ -22,6 +25,7 @@ function Get-UptimeMs {
 [Console]::Error.WriteLine("image_send_stage:script_started")
 [Console]::Error.WriteLine("image_preload:observation_start")
 ${WECHAT_SEND_OBSERVATION_SCRIPT}
+${CLICK_PERMIT_POWERSHELL}
 [Console]::Error.WriteLine("image_preload:observation_finish elapsed_ms=" + (Get-UptimeMs - $script:imageScriptStartedAt))
 [Console]::Error.WriteLine("image_preload:image_add_type_start")
 Add-Type @"
@@ -151,6 +155,7 @@ function Assert-ImageLease {
   if ([Win32WechatImage]::InputTick() -ne $script:inputTick) { throw "wechat_external_input_detected" }
 }
 function Assert-ImageWindowIdentity([IntPtr]$window) {
+  if (-not $sendAttempted -and -not [IO.File]::Exists($env:XIAOXI_CLICK_PERMIT)) { throw "workflow_paused" }
   [uint32]$ownerPid = 0
   [void][Win32WechatSendMessage]::GetWindowThreadProcessId($window, [ref]$ownerPid)
   if (-not [Win32WechatSendMessage]::IsWindowVisible($window) -or [string]$ownerPid -ne $expectedPid) { throw "image_window_changed" }
@@ -172,7 +177,9 @@ function Set-ImageClipboardOwned {
   [void]($script:clipboardOwned = $true)
   [void]($script:clipboardSequence = [Win32WechatImage]::GetClipboardSequenceNumber())
 }
-function Click-ImagePoint([int]$x, [int]$y, [IntPtr]$window) {
+# PowerShell rejects an explicit null default for [ref]. Composer clicks
+# omit it, only the final send supplies a reference to the receipt flag.
+function Click-ImagePoint([int]$x, [int]$y, [IntPtr]$window, [ref]$send) {
   Assert-ImageWindow $window
   [void][Win32WechatSendMessage]::SetCursorPos($x, $y)
   Settle-ImageInputLease
@@ -183,6 +190,10 @@ function Click-ImagePoint([int]$x, [int]$y, [IntPtr]$window) {
   [void][Win32WechatSendMessage]::GetWindowThreadProcessId($pointWindow, [ref]$pointPid)
   if ([string]$pointPid -ne $expectedPid -or [Win32WechatSendMessage]::GetAncestor($pointWindow, 2) -ne $window) { throw "image_click_point_obscured" }
   Assert-ImageWindow $window
+  if ($null -ne $send) {
+    if (-not (Enter-XiaoxiClick)) { throw "workflow_paused" }
+    $send.Value = $true
+  }
   [Win32WechatSendMessage]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
   [Win32WechatSendMessage]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
   $script:inputTick = [Win32WechatImage]::InputTick()
@@ -431,10 +442,7 @@ try {
     $verificationMode = "send_button_cleared"
   }
   Set-ImageStage "click_send"
-  Assert-ImageWindow $sendWindow
-  # Mark uncertainty before entering the only irreversible click.
-  $sendAttempted = $true
-  Click-ImagePoint $sendX $sendY $sendWindow
+  Click-ImagePoint $sendX $sendY $sendWindow ([ref]$sendAttempted)
   Set-ImageStage "post_confirm"
   $confirmed = $false
   for ($i = 0; $i -lt 15 -and -not $confirmed; $i++) {
@@ -469,7 +477,7 @@ try {
     "post_confirm" { "image-r012" }
     default { "image-r099" }
   }
-  [void](Write-XiaoxiFailure $ruleId $reason)
+  if ($reason -ne "workflow_paused") { [void](Write-XiaoxiFailure $ruleId $reason) }
   $errorId = ([string]$imageError.FullyQualifiedErrorId -split ",")[0]
   if ($errorId -notmatch "^[A-Za-z0-9_.-]{1,120}$") { $errorId = "unknown" }
   $errorType = [string]$imageError.Exception.GetType().FullName
@@ -491,15 +499,15 @@ try {
 }
 `;
 
-async function sendWechatImage({ baseDir, attemptId, image, context, onTransition, onDiagnostic, isExecutionAllowed,
+async function sendWechatImage({ baseDir, attemptId, image, context, onTransition, onDiagnostic, isExecutionAllowed, signal,
   runner = runPowerShellAsync, now = () => performance.now(), wait = (ms) => new Promise(resolve => setTimeout(resolve, ms)) }) {
-  const allowed = async () => !isExecutionAllowed || await isExecutionAllowed() === true;
+  const allowed = async () => !signal?.aborted && (!isExecutionAllowed || await isExecutionAllowed() === true);
   const failure = (reason, attempted = false, detail = {}) => ({ ok: false, blocked_reason: reason, send_attempted: attempted,
     ...detail,
     error: attempted === false ? "图片尚未发送，请检查微信中的草稿或图片预览。" : "图片发送结果无法确认，请查看微信；不会自动补发。" });
   if (!baseDir || !attemptId) return failure("image_attempt_context_missing");
   const receiptFile = path.join(baseDir, "image-send.json");
-  const binding = crypto.createHash("sha256").update(JSON.stringify([attemptId, image?.sha256])).digest("hex");
+  const binding = imageReceiptBinding(attemptId, image?.sha256);
   const saveReceipt = (status, detail = {}) => writeJsonAtomic(receiptFile, { binding, status, updatedAt: new Date().toISOString(),
     ...(Number.isInteger(detail.errorLine) ? { errorLine: detail.errorLine } : {}),
     ...(/^[A-Za-z0-9_.-]{1,120}$/.test(detail.errorId || "") ? { errorId: detail.errorId } : {}) });
@@ -517,7 +525,11 @@ async function sendWechatImage({ baseDir, attemptId, image, context, onTransitio
   if (!await allowed()) return failure("workflow_paused");
   // The owning sequence persists prepared before the child can paste or click.
   saveReceipt("prepared");
-  onTransition?.("prepared");
+  try { onTransition?.("prepared"); }
+  catch {
+    saveReceipt("not_attempted");
+    return failure("prepared_task_persist_failed");
+  }
   const mergeAttemptDiagnostics = (attempts) => ({
     image_progress: attempts.flatMap(entry => Array.isArray(entry?.image_progress) ? entry.image_progress : []),
     retry_count: Math.max(0, attempts.length - 1),
@@ -528,21 +540,39 @@ async function sendWechatImage({ baseDir, attemptId, image, context, onTransitio
   const runAttempt = async (retryIndex) => {
     const remainingMs = Math.max(0, deadline - now());
     if (remainingMs <= 0) return null;
-    const controller = new AbortController();
-    const monitor = setInterval(() => { allowed().then(ok => { if (!ok) controller.abort(); }).catch(() => controller.abort()); }, 100);
+    // Stderr progress can lag the native click. Only a successfully revoked
+    // permit proves cancellation was early enough to retry this image.
+    let permit;
+    try { permit = createClickPermit(baseDir, signal); }
+    catch { return { ok: false, reason: "image_receipt_unavailable", sendAttempted: false }; }
+    const monitor = !signal && isExecutionAllowed
+      ? setInterval(() => { allowed().then(ok => { if (!ok) permit.revoke(); }).catch(permit.revoke); }, 100) : null;
     try {
-      return await runner(IMAGE_SEND_SCRIPT, {
+      if (signal?.aborted) return { ok: false, reason: "workflow_paused", sendAttempted: false };
+      // Cooperative cancellation lets PowerShell restore its clipboard in finally.
+      const result = await runner(IMAGE_SEND_SCRIPT, {
         ...sendMessageEnvironment(context), XIAOXI_IMAGE_PATH: image.path, XIAOXI_IMAGE_SHA256: image.sha256,
+        XIAOXI_CLICK_PERMIT: permit.file,
         XIAOXI_IMAGE_RETRY_INDEX: String(retryIndex)
-      }, { ensure: false, sta: true, timeout: remainingMs, signal: controller.signal, diagnostics: true,
+      }, { ensure: false, sta: true, timeout: remainingMs, diagnostics: true,
         onImageProgress: (entry) => {
           const progress = sanitizeImageProgress(entry);
           if (!progress) return;
           try { onDiagnostic?.({ ...progress, phase: progress.status }); } catch { /* Progress cannot change a send decision. */ }
         }
       });
+      if (permit.signal.aborted && result?.sendAttempted !== true) {
+        return { ...result, reason: "workflow_paused", sendAttempted: false };
+      }
+      if (result?.reason === "powershell_timeout" && (!permit.revoke() || result.diagnostics?.image_send_attempted === true)) {
+        return { ...result, sendAttempted: null, diagnostics: { ...result.diagnostics, image_send_attempted: true } };
+      }
+      return result;
     } catch (error) { return { ok: false, reason: "image_driver_exception", diagnostics: { image_progress_lost: true, raw_exception: error } }; }
-    finally { clearInterval(monitor); }
+    finally {
+      clearInterval(monitor);
+      permit.close();
+    }
   };
   const isTrustedPreClickTimeout = (candidate, retryIndex) => {
     if (candidate?.reason !== "powershell_timeout" || candidate?.diagnostics?.image_send_attempted === true) return false;
@@ -568,7 +598,7 @@ async function sendWechatImage({ baseDir, attemptId, image, context, onTransitio
     if (!await allowed()) return finishPreClick("workflow_paused");
     if (deadline - now() <= 5_000) return finishPreClick();
     try { onDiagnostic?.({ stage: "image_retry_wait", phase: "start", retry_index: 1, wait_until: Date.now() + 5_000 }); } catch { /* Progress cannot change a send decision. */ }
-    await wait(5_000);
+    await waitForPreparation(wait(5_000), signal);
     if (!await allowed()) return finishPreClick("workflow_paused");
     const retry = await runAttempt(1);
     if (!retry) return finishPreClick();
@@ -581,6 +611,7 @@ async function sendWechatImage({ baseDir, attemptId, image, context, onTransitio
   if (diagnosticAttempts.length > 1) result = { ...result, diagnostics: { ...(result?.diagnostics || {}), ...mergeAttemptDiagnostics(diagnosticAttempts) } };
   if (result?.ok !== true || result.sendAttempted !== true || result.draftVerified !== true || result.conversationVerified !== true) {
     saveReceipt(result?.sendAttempted === false ? "not_attempted" : "outcome_unknown", result);
+    if (result?.sendAttempted === false) onTransition?.("not_attempted");
     return failure(result?.reason || "image_send_not_confirmed", result?.sendAttempted === false ? false : null, {
       ...(result?.sendAttempted === false && ["image_paste_not_accepted", "image_send_pre_click_timeout"].includes(result?.reason) ? { pre_send_retry_exhausted: true } : {}),
       ...sanitizeImageObservation(result),

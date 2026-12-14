@@ -8,7 +8,7 @@ const { canContinueTouchResult, executeMessageSequence, messageParts } = require
 const { normalizeTouchLink } = require("./touch-media.cjs");
 const { IMAGE_SEND_SCRIPT, sendWechatImage } = require("../../rpa/active_touch/wechat_image_send.dev.cjs");
 const { main: runCli } = require("../../rpa/active_touch/active_touch_cli.cjs");
-const { retrySkippedResults, skippedTaskSummary } = require("../../rpa/active_touch/touch_task_state.cjs");
+const { retrySkippedResults, skippedTaskSummary, textAttemptKey } = require("../../rpa/active_touch/touch_task_state.cjs");
 const { classifyWechatFailureReason } = require("../shared/wechat-failure-policy.cjs");
 const { createTaskPassportStore } = require("./task-passport.cjs");
 
@@ -255,12 +255,144 @@ $dialogAccepted = Wait-PasteAccepted 1000
   assert.equal(result.status, "completed");
   assert.deepEqual(calls.slice(beforeTwo).map(call => call.kind), ["text", "image", "text", "image"], "the unconfirmed image is not resent and the second contact still runs");
 
+  const taskFile = (id) => path.join(root, "workflow-tasks", crypto.createHash("sha256").update(id).digest("hex"), "touch_task.json");
+  {
+    const item = { ...record, id: crypto.randomUUID(), payload: workflow.prepareWorkflowTask({
+      script: "断点回放", contactIds: [contact.id, secondContact.id] }) };
+    const file = taskFile(item.id);
+    let tick = clock.getTime(), firstSearch = true, pause = new AbortController();
+    const sent = [];
+    const step = async () => {
+      tick += 120_000;
+      const outcome = await createTouchWorkflow({ ...config, now: () => new Date(tick), execute: async input => {
+        if (firstSearch) {
+          firstSearch = false;
+          pause.abort();
+          return { ok: false, send_attempted: false, blocked_reason: "exact_search_result_not_found" };
+        }
+        sent.push(input.contactId);
+        input.onTransition("sent_verified");
+        throw new Error("late error after verified receipt");
+      } }).runWorkflowStep(item, { ...context, signal: pause.signal });
+      item.progress = outcome.progress;
+      return outcome;
+    };
+    setImmediate(() => pause.abort());
+    assert.equal((await step()).progress.done, 0);
+    assert.equal(firstSearch, true, "a queued pause must run before the next contact search");
+    pause = new AbortController();
+    assert.equal((await step()).progress.done, 0, "a late search failure cannot turn Pause into a skip");
+    pause = new AbortController();
+    assert.equal((await step()).progress.verifiedSent, 1);
+    assert.equal((await step()).progress.verifiedSent, 2);
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    Object.assign(saved, { status: "running", current_index: 0, auto_retry_round_done: true });
+    Object.assign(saved.results[0], { status: "outcome_unknown", send_attempted: null, retry_blocked: true });
+    delete saved.results[0].verified_at;
+    fs.writeFileSync(file, JSON.stringify(saved));
+    item.progress = { done: 1, total: 2, verifiedSent: 1 };
+    await step();
+    assert.equal((await step()).status, "completed");
+    assert.equal(item.progress.verifiedSent, 1, "the unknown row stays outside verified totals");
+    assert.equal(item.progress.protectedParts, 2, "the unknown click still counts for backup safety");
+    Object.assign(saved.results[0], { status: "generated", send_attempted: false, retry_blocked: false });
+    fs.writeFileSync(file + ".bak", JSON.stringify(saved));
+    fs.writeFileSync(file, "{truncated");
+    assert.equal((await step()).status, "needs_attention", "a backup predating the unknown click cannot replay it");
+    saved.current_index = saved.total;
+    saved.results[0].status = "pending";
+    fs.writeFileSync(file, JSON.stringify(saved));
+    item.progress = { done: 1, total: 2, verifiedSent: 1 };
+    assert.equal((await step()).status, "needs_attention", "the cursor cannot silently discard an unsent row");
+    assert.deepEqual(sent, [contact.id, secondContact.id], "a rewound unknown cannot fall through and resend its verified neighbour");
+    saved.status = "completed";
+    saved.results = saved.results.map(({ id }) => ({ id, status: "pre_send_skipped", send_attempted: false }));
+    const nextAt = saved.next_send_not_before = new Date(tick + 30_000).toISOString();
+    for (const row of saved.results) assert.ok(retrySkippedResults(saved, [row.id]).ok);
+    assert.equal(saved.current_index, 0, "two selections before continuing must keep the first one");
+    assert.equal(saved.next_send_not_before, nextAt);
+  }
+  for (const receipt of ["not_attempted", "sent_verified", "mismatched"]) {
+    const item = { ...record, id: crypto.randomUUID() };
+    const file = taskFile(item.id);
+    let checkpoint, worker;
+    await createTouchWorkflow({ ...config, execute: async input => {
+      if (!input.image) return config.execute(input);
+      input.onTransition("prepared");
+      checkpoint = fs.readFileSync(file);
+      worker = input;
+      return { ok: false, send_attempted: false, blocked_reason: "workflow_paused" };
+    } }).runWorkflowStep(item, context);
+    // The worker wrote the receipt, then the app stopped before its callback.
+    const binding = crypto.createHash("sha256").update(JSON.stringify([receipt === "mismatched" ? "other" : worker.attemptId, imageId])).digest("hex");
+    fs.writeFileSync(path.join(worker.baseDir, "image-send.json"), JSON.stringify({ binding, status: receipt === "sent_verified" ? receipt : "not_attempted" }));
+    fs.writeFileSync(file, checkpoint);
+    const before = calls.length;
+    const resumed = await createTouchWorkflow(config).runWorkflowStep(item, context);
+    assert.deepEqual(calls.slice(before).map(call => call.kind), receipt === "not_attempted" ? ["image", "link"] : ["link"]);
+    assert.equal(resumed.progress.verifiedSent, receipt === "mismatched" ? 0 : 1);
+    if (receipt === "mismatched") assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).results[0].status, "outcome_unknown_skipped");
+  }
+  // A legacy async backup can still say "generated" after the queue recorded a
+  // verified send. Only a matching ledger can safely reconcile that difference.
+  for (const match of ["other_contact", "other_message", "exact"]) {
+    const item = { ...record, id: crypto.randomUUID(), payload: workflow.prepareWorkflowTask({ script: "备份恢复", contactIds: [contact.id] }) };
+    const file = taskFile(item.id);
+    let attempts = 0, backup;
+    const mock = { ...config, execute: async () => {
+      attempts++;
+      const old = JSON.parse(fs.readFileSync(file, "utf8"));
+      Object.assign(old.results[0], { status: "generated", retry_blocked: false, send_attempted: false });
+      backup = JSON.stringify(old);
+      return { ok: true, state: { real_send_status: "sent_verified" } };
+    } };
+    item.progress = (await createTouchWorkflow(mock).runWorkflowStep(item, context)).progress;
+    assert.equal(item.progress.verifiedSent, 1);
+    fs.writeFileSync(file + ".bak", backup);
+    fs.writeFileSync(file, "{truncated");
+    const row = JSON.parse(backup).results[0];
+    if (match === "other_message") {
+      fs.writeFileSync(file, backup);
+      item.progress = { done: 0, total: 1 };
+    }
+    const key = textAttemptKey(row.request_id, row.id, match === "other_message" ? "旧文案" : row.message);
+    fs.writeFileSync(path.join(path.dirname(file), "state.json"), JSON.stringify({ real_send_status: "sent_verified",
+      real_send_attempt_key: key, real_send_attempts: { [key]: "sent_verified" },
+      task_context: { task_id: item.id, contact_id: match === "other_contact" ? secondContact.id : contact.id, current_index: 0 } }));
+    const restored = createTouchWorkflow(mock);
+    const outcome = await restored.runWorkflowStep(item, context);
+    assert.equal(outcome.status, match === "exact" ? "completed" : "needs_attention");
+    if (match === "other_message") {
+      assert.equal((await restored.runWorkflowStep(item, context)).status, "needs_attention", "a second continue cannot bypass a mismatched receipt");
+    } else assert.equal(outcome.progress.verifiedSent, 1);
+    if (match !== "exact") assert.equal(restored.canRetryWorkflowTask(item, item.payload), false);
+    assert.equal(attempts, 1);
+  }
+  {
+    // Restore the exact instant after the image result became uncertain, before
+    // the row-level result was written. Only the untouched link may go out.
+    const item = { ...record, id: crypto.randomUUID() };
+    const file = taskFile(item.id);
+    let checkpoint;
+    await createTouchWorkflow({ ...config, execute: async (input) => {
+      if (!input.image) return config.execute(input);
+      input.onTransition("outcome_unknown");
+      checkpoint = fs.readFileSync(file + ".bak");
+      return { ok: false, send_attempted: true };
+    } }).runWorkflowStep(item, context);
+    fs.writeFileSync(file + ".bak", checkpoint);
+    fs.writeFileSync(file, "{truncated");
+    const before = calls.length;
+    const resumed = await createTouchWorkflow(config).runWorkflowStep(item, context);
+    assert.deepEqual(calls.slice(before).map((call) => call.kind), ["link"]);
+    assert.equal(resumed.status, "completed");
+    assert.equal(resumed.progress.verifiedSent, 0, "an unconfirmed image must not inflate verified delivery");
+  }
   // WeChat's message database settles an unconfirmed segment: on record means verified (no
   // internal review); not on record is still never resent, only flagged for our review.
-  const taskFile = (id) => path.join(root, "workflow-tasks", crypto.createHash("sha256").update(id).digest("hex"), "touch_task.json");
   for (const onRecord of [true, false]) {
     const asked = [];
-    const dbConfig = { ...config, receipts: { confirmSent: (username, sinceSeconds, part) => { asked.push({ username, kind: part.kind, since: Number.isFinite(sinceSeconds) }); return onRecord; } } };
+    const dbConfig = { ...config, receipts: { confirmSent: async (username, sinceSeconds, part) => { asked.push({ username, kind: part.kind, since: Number.isFinite(sinceSeconds) }); return onRecord; } } };
     const dbRecord = { ...record, id: crypto.randomUUID() };
     failImage = true; unknown = true;
     result = await createTouchWorkflow(dbConfig).runWorkflowStep(dbRecord, context);
@@ -396,6 +528,95 @@ $dialogAccepted = Wait-PasteAccepted 1000
   assert.equal(result.waitingReason, "touch_safety_interval");
   assert.equal(result.result.nextEligibleAt, new Date(clock.getTime() + 5000).toISOString());
 
+  const verifiedResult = { ok: true, state: { real_send_status: "sent_verified" } };
+  const missingSearch = { ok: false, send_attempted: false, blocked_reason: "exact_search_result_not_found" };
+  const lostReceipt = { ok: false, send_attempted: true, blocked_reason: "send_not_verified" };
+  {
+    const sent = [];
+    const edited = { ...intervalRecord, id: crypto.randomUUID(), payload: { ...intervalPayload, imageIds: [imageId] } };
+    const editWorkflow = createTouchWorkflow({ ...config, execute: async input => {
+      if (input.image) return missingSearch;
+      sent.push(input.contactId);
+      return verifiedResult;
+    } });
+    const initial = await editWorkflow.runWorkflowStep(edited, context);
+    assert.equal(initial.progress.done, 1);
+    edited.payload = editWorkflow.updateWorkflowTask(edited.id, intervalPayload, edited.payload, initial.progress);
+    assert.equal((await editWorkflow.runWorkflowStep(edited, context)).status, "completed");
+    assert.deepEqual(sent, [contact.id, secondContact.id], "editing out media must not replay the first text");
+    assert.equal(editWorkflow.retrySkippedWorkflowTask(edited, [contact.id]).blocked_reason, "retry_skipped_partial_sent_forbidden");
+  }
+  for (const confirmed of [true, null]) {
+    let attempts = 0;
+    const item = { ...intervalRecord, id: crypto.randomUUID() };
+    const runner = createTouchWorkflow({ ...config, receipts: { confirmSent: () => confirmed }, execute: async () =>
+      ++attempts === 1 ? missingSearch : lostReceipt });
+    await runner.runWorkflowStep(item, context);
+    const retried = await runner.runWorkflowStep(item, context);
+    assert.equal(retried.result.autoRetryQueued, 1);
+    assert.equal(retried.retryAfterMs, 5000);
+    assert.equal((await runner.runWorkflowStep(item, context)).waitingReason, "touch_safety_interval");
+    assert.equal(attempts, 2, "an end-of-list recheck cannot bypass spacing");
+  }
+  {
+    const item = { ...intervalRecord, id: crypto.randomUUID(), payload: { ...intervalPayload, imageIds: [imageId] } };
+    let checkpoint;
+    const runner = createTouchWorkflow({ ...config, execute: async input => {
+      input.onTransition("sent_verified");
+      if (input.image) checkpoint = fs.readFileSync(taskFile(item.id));
+      return verifiedResult;
+    } });
+    await runner.runWorkflowStep(item, context);
+    fs.writeFileSync(taskFile(item.id), checkpoint);
+    const resumed = await createTouchWorkflow(config).runWorkflowStep(item, context);
+    assert.equal(resumed.progress.verifiedSent, 1);
+    assert.equal(resumed.retryAfterMs, 5000, "the last part and the next deadline survive a crash together");
+  }
+  for (const elapsed of [0, 2_000, 10_000]) {
+    const item = { ...record, id: crypto.randomUUID(), payload: { ...payload, imageIds: [imageId, "b".repeat(64)], link: "" } };
+    let tick = clock.getTime(), running = true, images = 0;
+    const observed = [];
+    const resumeOptions = { ...config, now: () => new Date(tick),
+      receipts: { confirmSent: (_, since, part) => { observed.push([since, part.imageNumber]); return part.imageNumber === 1; } },
+      execute: async input => {
+        if (!input.image) return verifiedResult;
+        if (++images === 1) { running = false; return verifiedResult; }
+        input.onTransition("prepared");
+        return lostReceipt;
+      } };
+    await createTouchWorkflow(resumeOptions).runWorkflowStep(item, { isEnabled: () => running });
+    tick += elapsed;
+    const final = await createTouchWorkflow(resumeOptions).runWorkflowStep(item, context);
+    assert.deepEqual(observed, [[Math.floor(tick / 1000), elapsed ? 1 : 2]], "one image receipt cannot confirm two attempts inside the same second");
+    assert.equal(final.progress.verifiedSent, elapsed ? 1 : 0);
+    assert.equal(images, 2);
+  }
+  {
+    const item = { ...record, id: crypto.randomUUID() };
+    let attempts = 0;
+    const isolated = createTouchWorkflow({ ...config, execute: async () => {
+      attempts++;
+      return { ok: false, send_attempted: false, blocked_reason: "wechat_search_network_lookup_misclick", landing_recovered: false };
+    } });
+    assert.equal((await isolated.runWorkflowStep(item, context)).status, "needs_attention");
+    assert.equal(isolated.canRetryWorkflowTask(item, item.payload), false);
+    assert.equal((await isolated.runWorkflowStep(item, context)).status, "needs_attention");
+    assert.equal(attempts, 1, "a paused multipart task cannot retry a quarantined search");
+  }
+  {
+    const item = { ...record, id: crypto.randomUUID() };
+    const runner = createTouchWorkflow({ ...config, execute: async input => {
+      if (input.image) return { ok: false, send_attempted: false, blocked_reason: "wechat_send_point_obscured" };
+      input.onTransition("prepared");
+      return lostReceipt;
+    } });
+    const stages = [];
+    await runner.runWorkflowStep(item, context);
+    const waiting = await runner.runWorkflowStep(item, { ...context, onProgress: p => stages.push(p) });
+    assert.equal(waiting.recovery.textSent, false, "an assumed send is protected but not verified");
+    assert.ok(stages.some(p => p.partKind === "image" && !p.textSent && !p.verifiedParts));
+  }
+
   loginRequired = true;
   const textWorkflow = createTouchWorkflow(config);
   const textPayload = textWorkflow.prepareWorkflowTask({ script: "纯文字登录恢复测试", contactIds: [contact.id] });
@@ -520,6 +741,9 @@ $dialogAccepted = Wait-PasteAccepted 1000
   assert.equal(poisonedRetry.blocked_reason, "retry_skipped_poisoned_forbidden");
   const mixedRetryTask = JSON.parse(fs.readFileSync(path.join(poisonedTaskDir, "touch_task.json"), "utf8"));
   mixedRetryTask.results[1].status = "identity_skipped";
+  assert.equal(retrySkippedResults(mixedRetryTask, [secondContact.id]).ok, false, "a skip label cannot override a verified send");
+  const safeSkip = { id: secondContact.id, status: "identity_skipped", send_attempted: false };
+  mixedRetryTask.results[1] = { ...safeSkip };
   mixedRetryTask.results[1].skip_record = { contactId: mixedRetryTask.results[1].id, displayName: "安全跳过", index: 1, reasonCode: "search_result_identity_unverified" };
   mixedRetryTask.status = "completed";
   const mixedSummary = skippedTaskSummary(mixedRetryTask);
@@ -537,7 +761,7 @@ $dialogAccepted = Wait-PasteAccepted 1000
   // 识别方式更新后（旧记录）照常加入；手动单独勾选的仍可重试。
   const { IDENTITY_LOGIC_VERSION } = require("../../rpa/active_touch/touch_task_state.cjs");
   const unchangedTask = JSON.parse(fs.readFileSync(path.join(poisonedTaskDir, "touch_task.json"), "utf8"));
-  unchangedTask.results[1].status = "identity_skipped";
+  unchangedTask.results[1] = { ...safeSkip };
   unchangedTask.results[1].skip_record = { contactId: unchangedTask.results[1].id, displayName: "认不准", index: 1,
     reasonCode: "search_result_not_opened", identityLogic: IDENTITY_LOGIC_VERSION };
   unchangedTask.status = "completed";
@@ -895,7 +1119,16 @@ $dialogAccepted = Wait-PasteAccepted 1000
       assert.equal(registry.kindOf(contact), kind, "the contact is remembered for its WeChat account");
       assert.equal(registry.kindOf({ ...contact, wechatAccountId: "another_account" }), "", "never for another account");
       // A later task skips the contact from the start and says why; the summary names them.
-      const laterPayload = kindWorkflow.prepareWorkflowTask({ script: "下一次触达", contactIds: [contact.id, secondContact.id] });
+      const readFileSync = fs.readFileSync;
+      let reads = 0, laterPayload;
+      try {
+        fs.readFileSync = (file, ...args) => {
+          if (file === registry.file) reads += 1;
+          return readFileSync(file, ...args);
+        };
+        laterPayload = kindWorkflow.prepareWorkflowTask({ script: "下一次触达", contactIds: [contact.id, secondContact.id] });
+      } finally { fs.readFileSync = readFileSync; }
+      assert.equal(reads, 1, "load exclusions once per batch, never per contact");
       assert.deepEqual(laterPayload.contacts.map((item) => item.id), [secondContact.id], "a blocked or deleted contact is not touched again");
       assert.equal(laterPayload.excluded.find((entry) => entry.contact.id === contact.id)?.reason_code, expectedCode);
       const laterRecord = { id: crypto.randomUUID(), payload: laterPayload, progress: { done: 0 }, status: "running" };
@@ -1302,6 +1535,24 @@ $dialogAccepted = Wait-PasteAccepted 1000
   assert.equal((await sendWechatImage(imageOptions)).ok, true);
   assert.equal((await sendWechatImage(imageOptions)).ok, true);
   assert.equal(clicks, 1, "An image receipt prevents a second native send");
+  for (const claimed of [false, true]) {
+    const stop = new AbortController();
+    let attempts = 0;
+    const input = { ...imageOptions, baseDir: path.join(root, "pause-image-" + claimed), runner: async (_script, env) => {
+      attempts++;
+      const file = env.XIAOXI_CLICK_PERMIT;
+      if (claimed || attempts > 1) fs.renameSync(file, file + ".claimed");
+      if (attempts === 1) stop.abort();
+      return fs.existsSync(file + ".claimed")
+        ? { ok: true, sendAttempted: true, draftVerified: true, conversationVerified: true }
+        : { ok: false, reason: "workflow_paused", sendAttempted: false };
+    } };
+    const paused = await sendWechatImage({ ...input, signal: stop.signal });
+    assert.equal(paused.send_attempted, claimed);
+    assert.equal((await sendWechatImage(input)).ok, true);
+    assert.equal(attempts, claimed ? 1 : 2, "only a pre-click pause can re-enter the image driver");
+    assert.deepEqual(fs.readdirSync(input.baseDir), ["image-send.json"]);
+  }
   const uncertainImage = { ...imageOptions, baseDir: path.join(root, "uncertain-receipt"), runner: async (_script, _env, options) => {
     clicks++;
     assert.equal(options.diagnostics, true, "image send must request fixed-token timeout diagnostics");
@@ -1377,6 +1628,14 @@ $dialogAccepted = Wait-PasteAccepted 1000
     runner: async () => ({ ok: false, reason: "powershell_timeout", diagnostics: { image_send_attempted: true,
       image_progress: [{ stage: "paste", status: "start", retry_index: 0 }] } }) });
   assert.equal(trimmedClickResult.send_attempted, null, "a retained click latch must outweigh a truncated pre-click-looking history");
+  const claimedTimeout = { ...postClickTimeout, baseDir: path.join(root, "claimed-timeout"),
+    runner: async (_script, env) => {
+      fs.renameSync(env.XIAOXI_CLICK_PERMIT, env.XIAOXI_CLICK_PERMIT + ".claimed");
+      return { ok: false, reason: "powershell_timeout", sendAttempted: false,
+        diagnostics: { image_progress: [{ stage: "paste", retry_index: 0 }] } };
+    } };
+  assert.equal((await sendWechatImage(claimedTimeout)).send_attempted, null, "a claimed click overrides delayed pre-click diagnostics");
+  assert.equal((await sendWechatImage(claimedTimeout)).blocked_reason, "image_previous_outcome_unknown");
   const diagnosedImage = { ...imageOptions, baseDir: path.join(root, "diagnosed-image"), runner: async () => ({
     ok: false, reason: "image_driver_failed", sendAttempted: false, ruleId: "image-r007",
     driverStage: "clipboard_image_write", errorLine: 167, errorId: "SetImage", errorType: "System.Runtime.InteropServices.ExternalException",

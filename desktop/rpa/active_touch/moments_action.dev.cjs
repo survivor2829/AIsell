@@ -650,6 +650,7 @@ function expectedObservationId(window, snapshot) {
       ocrProvider: String(snapshot.ocr_provider ?? ""),
       ocrLanguage: String(snapshot.ocr_language ?? ""),
       regionHash: String(snapshot.region_hash ?? ""),
+      ...(snapshot.body_hash ? { bodyHash: String(snapshot.body_hash) } : {}),
       avatarHash: String(snapshot.avatar_hash ?? ""),
       layoutHash: String(snapshot.layout_hash ?? ""),
       ...(interactionAnchor ? { menuHash: String(snapshot.menu_hash ?? "") } : {}),
@@ -779,6 +780,7 @@ function loadLockedContext(baseDir, suppliedObservationId) {
       : snapshot.ocr_provider === "windows_media_ocr" && snapshot.ocr_language === "zh-Hans-CN")
     && typeof snapshot.region_hash === "string"
     && OBSERVATION_ID_PATTERN.test(snapshot.region_hash)
+    && (snapshot.body_hash === undefined || (typeof snapshot.body_hash === "string" && OBSERVATION_ID_PATTERN.test(snapshot.body_hash)))
     && typeof snapshot.layout_hash === "string"
     && OBSERVATION_ID_PATTERN.test(snapshot.layout_hash)
     && typeof snapshot.label === "string"
@@ -1513,7 +1515,7 @@ async function executeMomentsLikeOnScreen(options = {}) {
     const reason = safeDriverReason(result) || "moments_like_blocked_before_click";
     // With no separate look, the like itself meets what the look used to stop at (menu unclear, the user moving the
     // mouse): it stopped before any tap, so the post stays open for a later try, as a failed look left it.
-    const status = readsMenuFirst ? "blocked_before_tap" : "prepared";
+    const status = readsMenuFirst || reason === "workflow_paused" ? "blocked_before_tap" : "prepared";
     try {
       persistAttempt(baseDir, persistedState, details, status, {
         reason,
@@ -1529,7 +1531,7 @@ async function executeMomentsLikeOnScreen(options = {}) {
       observation_id: context.observationId,
       attempt_key: attemptKey,
       previous_status: status,
-      retry_locked: !readsMenuFirst,
+      retry_locked: status !== "blocked_before_tap",
       primary_reason: reason,
       ...(cleanupReason ? { cleanup_reason: cleanupReason } : {}),
       ...(likeDiagnostics ? { diagnostics: likeDiagnostics } : {})

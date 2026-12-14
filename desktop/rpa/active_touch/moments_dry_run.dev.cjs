@@ -465,11 +465,12 @@ function probeWechatMomentsWindow(expectedWindow) {
   });
 }
 
-function probeWechatMomentsWindowAsync(expectedWindow) {
+function probeWechatMomentsWindowAsync(expectedWindow, { signal } = {}) {
   return runPowerShellAsync(MOMENTS_WINDOW_PROBE_SCRIPT, structuralProbeEnv(expectedWindow), {
     ensure: false,
     sta: true,
     timeout: MOMENTS_STRUCTURAL_PROBE_TIMEOUT_MS,
+    signal,
     hosted: true
   });
 }
@@ -1044,6 +1045,7 @@ function visualMomentsPostSnapshot(windowResult, verifiedWindow, options = {}) {
   const stableAnchorText = String(post.stableAnchorText ?? "").normalize("NFKC").replace(/\s+/gu, " ").trim();
   const postFingerprint = momentsPostFingerprint(identityText);
   const regionHash = String(post.regionHash ?? "").trim();
+  const bodyHash = !interactionOnly && /^[0-9a-f]{64}$/u.test(post.bodyHash) ? post.bodyHash : "";
   const avatarHash = String(post.avatarHash ?? "").trim();
   const layoutHash = String(post.layoutHash ?? "").trim();
   const menuHash = String(post.menuHash ?? regionHash).trim();
@@ -1094,6 +1096,7 @@ function visualMomentsPostSnapshot(windowResult, verifiedWindow, options = {}) {
     ocrProvider: interactionOnly ? "" : "windows_media_ocr",
     ocrLanguage: interactionOnly ? "" : "zh-Hans-CN",
     regionHash,
+    ...(bodyHash ? { bodyHash } : {}),
     avatarHash,
     layoutHash,
     ...(interactionOnly ? { menuHash } : {}),
@@ -1134,6 +1137,7 @@ function visualMomentsPostSnapshot(windowResult, verifiedWindow, options = {}) {
       ocr_provider: interactionOnly ? "" : "windows_media_ocr",
       ocr_language: interactionOnly ? "" : "zh-Hans-CN",
       region_hash: regionHash,
+      ...(bodyHash ? { body_hash: bodyHash } : {}),
       avatar_hash: avatarHash,
       avatar_anchor_hashes: post.avatarAnchorHashes ?? [],
       layout_hash: layoutHash,
@@ -1436,12 +1440,17 @@ async function prepareMomentsDryRunAsync(
   const ctx = validateMomentsDryRunContext(baseDir, payload);
   if (ctx.blocked) return ctx.blocked;
   const { expectedSurface, visualProbeOptions } = ctx;
+  const cancelled = { ok: false, reason: "powershell_aborted", blocked_reason: "powershell_aborted" };
+  if (payload.signal?.aborted) return cancelled;
+  const probeOptions = payload.signal ? { ...visualProbeOptions, signal: payload.signal } : visualProbeOptions;
   let windowResult = driver === probeWechatMomentsWindowAsync && expectedSurface?.surfaceMode === "integrated"
-    ? await visualDriver(expectedSurface, visualProbeOptions)
-    : await driver(expectedSurface);
+    ? await visualDriver(expectedSurface, probeOptions)
+    : await driver(expectedSurface, probeOptions);
+  if (payload.signal?.aborted) return cancelled;
   if (driver === probeWechatMomentsWindowAsync && shouldFallbackToVisualMomentsProbe(windowResult, expectedSurface)) {
-    windowResult = await visualDriver(expectedSurface, visualProbeOptions);
+    windowResult = await visualDriver(expectedSurface, probeOptions);
   }
+  if (payload.signal?.aborted) return cancelled;
   return finalizeMomentsDryRun(baseDir, ctx, windowResult);
 }
 

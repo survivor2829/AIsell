@@ -52,9 +52,9 @@ function main(argv) {
   return prepareMomentsDryRun(baseDir, payload);
 }
 
-async function mainAsync(argv) {
+async function mainAsync(argv, signal) {
   const { baseDir, payload } = parseCliPayload(argv);
-  return prepareMomentsDryRunAsync(baseDir, payload);
+  return prepareMomentsDryRunAsync(baseDir, { ...payload, signal });
 }
 
 if (require.main === module) {

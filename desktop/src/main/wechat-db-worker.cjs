@@ -104,6 +104,12 @@ function handleMomentsScan(payload = {}) {
 }
 
 const HANDLERS = {
+  momentsTimelinePosts: ({ dataRoot }) => {
+    const posts = receiptsForDataRoot(dataRoot)?.momentsTimelinePosts({ limit: 120 });
+    return posts?.map(({ tid, text, isOwn, myLiked, myCommented }) => ({ tid, text, isOwn, myLiked, myCommented })) ?? null;
+  },
+  confirmSent: ({ dataRoot, username, sinceSeconds, part }) =>
+    receiptsForDataRoot(dataRoot)?.confirmSent(username, sinceSeconds, part) ?? null,
   touchScan: handleTouchScan,
   autoReplyScan: handleAutoReplyScan,
   momentsScan: handleMomentsScan

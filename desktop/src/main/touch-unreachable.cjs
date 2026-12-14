@@ -25,13 +25,21 @@ function createUnreachableRegistry(directory) {
   };
   const key = (contact) => String(contact?.wxid || contact?.id || "").trim();
   const account = (contact) => String(contact?.wechatAccountId || "").trim();
+  function lookup(accounts, contact) {
+    const entry = accounts[account(contact)]?.[key(contact)];
+    return entry && KINDS.has(entry.kind) ? entry.kind : "";
+  }
 
   return {
     file,
+    // One consistent read per roster pass. A later pass must see releases and new exclusions.
+    snapshotLookup() {
+      const { accounts } = read();
+      return (contact) => lookup(accounts, contact);
+    },
     // "blocked", "deleted" or "" for this contact of its own WeChat account.
     kindOf(contact) {
-      const entry = read().accounts[account(contact)]?.[key(contact)];
-      return entry && KINDS.has(entry.kind) ? entry.kind : "";
+      return lookup(read().accounts, contact);
     },
     record(contact, kind, at = new Date().toISOString()) {
       if (!KINDS.has(kind) || !account(contact) || !key(contact)) return false;

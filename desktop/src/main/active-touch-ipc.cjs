@@ -6,6 +6,7 @@ const { diagnostics } = require("./diagnostics.cjs");
 const { scrubSecretText } = require("../shared/internal-diagnostics.cjs");
 const { applicationPath } = require("./component-paths.cjs");
 const { summarizeSendResult } = require("../shared/wechat-send-diagnostics.cjs");
+const { createClickPermit } = require("../../rpa/active_touch/wechat_click_permit.cjs");
 
 let runtimeDataDir = "";
 let runtimeFailureEvidenceDir = "";
@@ -108,7 +109,7 @@ async function executeActiveTouchInProcess(executable, args, childArgs, options,
     try {
       const cli = require(executable);
       const rawResult = options.cliName === "moments_dry_run_cli.dev.cjs"
-        ? await cli.mainAsync(["node", executable, ...childArgs])
+        ? await cli.mainAsync(["node", executable, ...childArgs], options.signal)
         : cli.main(["node", executable, ...childArgs]);
       return normalizeInProcessResult(command, rawResult);
     } catch (error) {
@@ -187,11 +188,24 @@ function executeActiveTouch(args, options = {}) {
   if (canExecuteInProcess(executable, command, args, options)) {
     return executeActiveTouchInProcess(executable, args, childArgs, options, development, timeoutMs, selectedFailureEvidenceDir);
   }
+  // Only the observation child may be interrupted. Never kill a like, comment
+  // or message executor while it may still be recording a receipt.
+  const signal = options.cliName === "moments_dry_run_cli.dev.cjs" ? options.signal : null;
+  const cancelled = () => executorFailure(command, "powershell_aborted", "已停止识别朋友圈");
+  if (signal?.aborted) return Promise.resolve(cancelled());
+  // Search and draft preparation each own a synchronous PowerShell session. Revoke further
+  // input on pause and wait for it to exit, including any key/mouse release.
+  const preparationSignal = !options.cliName && ["click-search-result-dry-run", "input-message-dry-run"].includes(command) ? options.signal : null;
+  const paused = () => ({ ...executorFailure(command, "workflow_paused", "已暂停发送准备"), send_attempted: false });
+  if (preparationSignal?.aborted) return Promise.resolve(paused());
+  const preparationPermit = preparationSignal && selectedDataDir ? createClickPermit(selectedDataDir, preparationSignal) : null;
   return new Promise((resolve) => {
     const operation = beginExecutorOperation(args, options, development, timeoutMs);
     const child = spawn(process.execPath, [executable, ...childArgs], {
       cwd: path.dirname(executable),
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1",
+        XIAOXI_CLICK_PERMIT: options.clickPermit || "",
+        XIAOXI_PREPARATION_PERMIT: preparationPermit?.file || "",
         XIAOXI_FAILURE_TRACE: operation.traceId,
         XIAOXI_FAILURE_DIR: selectedFailureEvidenceDir },
       windowsHide: true
@@ -205,6 +219,9 @@ function executeActiveTouch(args, options = {}) {
     const settle = (result) => {
       if (settled) return;
       settled = true;
+      const reason = result?.blocked_reason || result?.state?.blocked_reason;
+      if (preparationSignal?.aborted && reason !== "wechat_search_network_lookup_misclick") result = paused();
+      signal?.removeEventListener("abort", abort);
       if (timeout) clearTimeout(timeout);
       if (exitDrain) clearTimeout(exitDrain);
       endExecutorOperation(operation, args, result, { processPid: child.pid || 0, stdout, stderr });
@@ -213,6 +230,11 @@ function executeActiveTouch(args, options = {}) {
     const settleFromOutput = (status) => {
       settle(parseExecutorOutput({ action: args[0] ?? "status", status, stdout, stderr }));
     };
+    const abort = () => {
+      settle(cancelled());
+      try { child.kill(); } catch {}
+    };
+    signal?.addEventListener("abort", abort, { once: true });
 
     // Decode as UTF-8 on the stream: a Chinese character split between two chunks must not turn into garbage (2026-11-19).
     child.stdout.setEncoding?.("utf8");
@@ -244,7 +266,7 @@ function executeActiveTouch(args, options = {}) {
         } catch {}
       }, timeoutMs);
     }
-  });
+  }).finally(() => preparationPermit?.close());
 }
 
 async function runActiveTouch(args, options = {}) {

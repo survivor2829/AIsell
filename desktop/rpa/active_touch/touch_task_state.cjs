@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { fillRespectfulTemplate } = require("../../src/main/ai-draft.cjs");
+const { isUncertainDeliveryState } = require("../../src/shared/wechat-module-state.cjs");
 const { foldTitle } = require("./wechat_header_title.cjs");
 
 const TASK_FILE = "touch_task.json";
@@ -179,13 +180,13 @@ function classifyContacts(contacts = [], options = {}) {
   const unreachableKind = typeof options.unreachableKind === "function" ? options.unreachableKind : () => "";
   const identityIndex = contactIdentityIndex(rows);
   for (const contact of rows) {
-    const reasonCode = contactIdentityError(rows, contact, identityIndex, { requireUniqueName: false });
-    if (reasonCode) excluded.push({ contact: publicContact(contact), reason_code: reasonCode, reason: labels[reasonCode] || reasonCode });
-    else if (userExcludedIds.has(String(contact?.id ?? "").trim())) excluded.push({ contact: publicContact(contact), reason_code: "user_excluded", reason: labels.user_excluded });
-    else if (["blocked", "deleted"].includes(unreachableKind(contact))) {
-      const code = unreachableKind(contact) === "blocked" ? "recipient_blocked_before" : "recipient_deleted_before";
-      excluded.push({ contact: publicContact(contact), reason_code: code, reason: labels[code] });
+    let reasonCode = contactIdentityError(rows, contact, identityIndex, { requireUniqueName: false });
+    if (!reasonCode && userExcludedIds.has(String(contact?.id ?? "").trim())) reasonCode = "user_excluded";
+    if (!reasonCode) {
+      const kind = unreachableKind(contact);
+      if (kind === "blocked" || kind === "deleted") reasonCode = `recipient_${kind}_before`;
     }
+    if (reasonCode) excluded.push({ contact: publicContact(contact), reason_code: reasonCode, reason: labels[reasonCode] || reasonCode });
     else eligible.push(contact);
   }
   const reasonCounts = excluded.reduce((counts, entry) => {
@@ -271,7 +272,21 @@ function poisonedSearchCandidate(result, at = nowIso()) {
 function skippedRetryBlockedReason(result) {
   if (result?.poisoned && typeof result.poisoned === "object") return "retry_skipped_poisoned_forbidden";
   const status = String(result?.status || "");
-  if (RETRYABLE_SKIPPED_STATUSES.has(status)) return "";
+  if (status === "sent_verified") return "retry_skipped_sent_verified_forbidden";
+  if (RETRYABLE_SKIPPED_STATUSES.has(status)) {
+    if (result.verified_at || result.db_confirmed) return "retry_skipped_sent_verified_forbidden";
+    if (result.needs_internal_review) return "retry_skipped_outcome_unknown_forbidden";
+    const parts = result.message_parts;
+    if (parts !== undefined) {
+      if (!Array.isArray(parts) || !parts.length || parts.some(p => !["pending", "not_attempted", "sent_verified"].includes(p?.status)
+        || (p.manual_resolution === "sent" && !p.db_confirmed))) {
+        return "retry_skipped_outcome_unknown_forbidden";
+      }
+      if (parts.every(p => p.status === "sent_verified")) return "retry_skipped_sent_verified_forbidden";
+      if (parts.some(p => p.status === "sent_verified")) return "";
+    }
+    return result.send_attempted === false ? "" : "retry_skipped_outcome_unknown_forbidden";
+  }
   if (["outcome_unknown", "outcome_unknown_skipped"].includes(status)) return "retry_skipped_outcome_unknown_forbidden";
   if (status === "partial_sent_skipped") return "retry_skipped_partial_sent_forbidden";
   // The message was sent; repeating it only repeats the notice.
@@ -297,6 +312,8 @@ function skippedTaskSummary(task) {
     records.push({
       ...record,
       status: result.status,
+      ...(result.needs_internal_review ? { needs_internal_review: true }
+        : result.message_parts?.some(part => part.status === "sent_verified") ? { partial_sent: true } : {}),
       ...(["blocked", "deleted"].includes(result?.unreachable_kind) ? { unreachable_kind: result.unreachable_kind } : {}),
       retryable: !retryBlockedReason,
       retry_blocked_reason: retryBlockedReason,
@@ -323,29 +340,24 @@ function retrySkippedResults(task, contactIds, retriedAt = nowIso()) {
   if (requested && requestedRows.length !== requested.size) {
     return { ok: false, blocked_reason: "retry_skipped_selection_invalid", error: "所选联系人不在当前任务中" };
   }
-  if (requested && requestedRows.some(({ result }) => ["outcome_unknown", "outcome_unknown_skipped"].includes(String(result?.status || "")))) {
-    return { ok: false, blocked_reason: "retry_skipped_outcome_unknown_forbidden", error: "发送结果未知的联系人只能先人工确认，不能直接重试" };
-  }
-  if (requested && requestedRows.some(({ result }) => String(result?.status || "") === "sent_verified")) {
-    return { ok: false, blocked_reason: "retry_skipped_sent_verified_forbidden", error: "已核验发送的联系人不能重试" };
-  }
-  if (requested && requestedRows.some(({ result }) => result?.poisoned && typeof result.poisoned === "object")) {
-    return { ok: false, blocked_reason: "retry_skipped_poisoned_forbidden", error: "该联系人命中过误点止损，当前任务内禁止重试" };
-  }
-  if (requested && requestedRows.some(({ result }) => !RETRYABLE_SKIPPED_STATUSES.has(String(result?.status || "")))) {
-    return { ok: false, blocked_reason: "retry_skipped_status_forbidden", error: "只能重试明确未发送的跳过联系人" };
-  }
-
   const blockedReason = requested ? skippedRetryBlockedReason : bulkRetryBlockedReason;
-  const selected = requestedRows.filter(({ result }) => !blockedReason(result));
+  const selected = [];
   const excludedReasons = {};
-  if (!requested) {
-    for (const { result } of requestedRows) {
-      const reason = blockedReason(result);
-      if (reason) excludedReasons[reason] = Number(excludedReasons[reason] || 0) + 1;
+  for (const row of requestedRows) {
+    const reason = blockedReason(row.result);
+    if (!reason) selected.push(row);
+    else if (requested) {
+      const error = {
+        retry_skipped_sent_verified_forbidden: "已核验发送的联系人不能重试",
+        retry_skipped_poisoned_forbidden: "该联系人命中过误点止损，当前任务内禁止重试",
+        retry_skipped_outcome_unknown_forbidden: "发送结果未知的联系人只能先人工确认，不能直接重试"
+      }[reason] || "只能重试明确未发送的跳过联系人";
+      return { ok: false, blocked_reason: reason, error };
+    } else {
+      excludedReasons[reason] = (excludedReasons[reason] || 0) + 1;
     }
   }
-  const excludedCount = Object.values(excludedReasons).reduce((sum, count) => sum + Number(count), 0);
+  const excludedCount = requestedRows.length - selected.length;
   if (!selected.length) return {
     ok: false,
     blocked_reason: "retry_skipped_empty",
@@ -369,12 +381,13 @@ function retrySkippedResults(task, contactIds, retriedAt = nowIso()) {
     delete result.blocked_reason;
     delete result.last_failure_context;
   }
-  task.current_index = Math.min(...selected.map(({ index }) => index));
+  // A second selection before Start must not leap over the first one, or
+  // clear the spacing left by the last send.
+  task.current_index = Math.min(task.current_index ?? results.length, selected[0].index);
   task.status = "paused";
   task.phase = "preparing_batch";
   task.pause_reason = "跳过联系人已重新加入，点击继续任务后处理";
   task.completed_at = "";
-  task.next_send_not_before = "";
   alignBatchWindow(task);
   return {
     ok: true,
@@ -573,11 +586,84 @@ function readExecutionState(baseDir) {
   }
 }
 
+function recipientPartsDirectory(taskDir, requestId) {
+  return path.join(taskDir, "message-parts", crypto.createHash("sha256").update(requestId).digest("hex"));
+}
+
+function imageReceiptBinding(attemptId, imageId) {
+  return crypto.createHash("sha256").update(JSON.stringify([attemptId, imageId])).digest("hex");
+}
+
+function textAttemptKey(attemptId, contactId, message) {
+  return crypto.createHash("sha256").update(`${attemptId}\n${contactId}\n${message.trim()}`).digest("hex");
+}
+
+function partSignature(part) {
+  return crypto.createHash("sha256").update(JSON.stringify(part)).digest("hex");
+}
+
+function matchesCurrentContact(task, state) {
+  const context = state?.task_context;
+  return context?.task_id === task.id && Number(context.current_index) === task.current_index
+    && String(context.contact_id) === task.results[task.current_index]?.id;
+}
+
+function confirmedNoTextClick(state, contactId, message) {
+  return state.real_send_status === "not_sent" && state.last_result === "send_not_attempted"
+    && state.real_send_clicked === false && !state.real_send_attempt_key
+    && state.selected_customer?.id === contactId && Boolean(message)
+    && String(state.message_draft || "").trim() === message.trim();
+}
+
+// A worker writes its own receipt before notifying the sequence. A crash
+// between those writes must neither lose an unattempted part nor replay a click.
+function reconcilePartReceipts(baseDir, task, row, parts) {
+  if (!parts?.length || parts.length !== row.message_parts.length
+    || parts.some((part, i) => part.kind !== row.message_parts[i]?.kind || partSignature(part) !== row.message_parts[i].signature)) return;
+  const dir = recipientPartsDirectory(baseDir, row.request_id);
+  for (const [i, saved] of row.message_parts.entries()) {
+    const part = parts[i];
+    if (!partMayHaveSent(saved) && saved.status !== "preparing") continue;
+    const attemptId = `${row.request_id}:${i}`;
+    const partDir = path.join(dir, String(i));
+    let receipt;
+    if (part.kind === "image") {
+      try {
+        const image = JSON.parse(fs.readFileSync(path.join(partDir, "image-send.json"), "utf8"));
+        if (image.binding === imageReceiptBinding(attemptId, part.imageId)) receipt = image.status;
+      } catch { /* Keep the checkpoint when the worker receipt is missing or incomplete. */ }
+    } else {
+      const state = readExecutionState(partDir);
+      if (!matchesCurrentContact(task, state)) continue;
+      const key = textAttemptKey(attemptId, row.id, part.message);
+      if (state.real_send_attempt_key === key) receipt = state.real_send_attempts?.[key];
+      else if (confirmedNoTextClick(state, row.id, part.message)) receipt = "not_attempted";
+    }
+    if (receipt === "sent_verified" || (receipt === "not_attempted" && ["prepared", "preparing"].includes(saved.status))) {
+      saved.status = receipt;
+    } else if (saved.status === "preparing" && isUncertainDeliveryState(receipt)) {
+      saved.status = "outcome_unknown";
+    }
+  }
+  if (row.message_parts.every(part => part.status === "sent_verified")) {
+    const uncertain = row.needs_internal_review || row.message_parts.some(part => part.manual_resolution === "sent" && !part.db_confirmed);
+    row.status = uncertain ? "outcome_unknown" : "sent_verified";
+    row.retry_blocked = true;
+    row.send_attempted = uncertain ? null : true;
+    row.updated_at = nowIso();
+  }
+}
+
 function reconcileRealSendAttempt(task, executionState) {
   if (task.version < 3 || task.execution_mode !== "real_send") return task;
   const current = task.results[task.current_index];
-  const context = executionState?.task_context;
-  if (!current || !context || context.task_id !== task.id || String(context.contact_id) !== String(current.id) || Number(context.current_index) !== task.current_index) return task;
+  if (!current || !matchesCurrentContact(task, executionState)) return task;
+  if (current.status === "prepared" && confirmedNoTextClick(executionState, current.id, current.message)) {
+    current.status = "generated";
+    current.send_attempted = false;
+    current.retry_blocked = false;
+    return task;
+  }
   // Selecting a contact resets the status to not_sent, and only a send attempt
   // for that selection (which first writes its own key) moves it on. Older
   // builds kept the previous contact's key across selection, so without an
@@ -586,6 +672,16 @@ function reconcileRealSendAttempt(task, executionState) {
   const key = String(executionState.real_send_attempt_key || current.attempt_key || "");
   const attemptStatus = String((key && executionState.real_send_attempts?.[key]) || executionState.real_send_status || "");
   if (attemptStatus === "sent_verified") {
+    // The standalone sender uses the task id. Workflow sends use a per-row
+    // request id. Neither can certify a different message or an older attempt.
+    if (current.message && ((current.attempt_key && current.attempt_key !== key)
+      || (key !== textAttemptKey(current.request_id, current.id, current.message)
+        && key !== textAttemptKey(task.id, current.id, current.message)))) {
+      task.status = "paused";
+      task.integrity_error = "task_state_corrupt";
+      task.pause_reason = "发送回执与本次消息不一致，已暂停任务，请先核对微信记录。";
+      return task;
+    }
     current.status = "sent_verified";
     current.reason = "崩溃恢复时已与发送账本核对成功";
     current.attempt_key = key;
@@ -628,7 +724,7 @@ function scheduleAsyncBackupWrite(backupFile, content) {
   const key = path.resolve(backupFile);
   let entry = pendingBackupWrites.get(key);
   if (!entry) {
-    entry = { inFlight: null, pendingContent: null };
+    entry = { inFlight: null, pendingContent: null, revision: 0 };
     pendingBackupWrites.set(key, entry);
   }
   entry.pendingContent = content;
@@ -636,11 +732,15 @@ function scheduleAsyncBackupWrite(backupFile, content) {
   const pump = async () => {
     while (entry.pendingContent !== null) {
       const nextContent = entry.pendingContent;
+      const revision = entry.revision;
       entry.pendingContent = null;
       const tmp = `${backupFile}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
       try {
         await fs.promises.writeFile(tmp, nextContent, "utf8");
-        await fs.promises.rename(tmp, backupFile);
+        // A synchronous pre-click/receipt checkpoint may have superseded this write.
+        // Commit without yielding between the check and the atomic rename.
+        if (entry.revision === revision) fs.renameSync(tmp, backupFile);
+        else await fs.promises.unlink(tmp);
       } catch {
         try { await fs.promises.unlink(tmp); } catch {}
       }
@@ -649,6 +749,17 @@ function scheduleAsyncBackupWrite(backupFile, content) {
     if (entry.pendingContent === null) pendingBackupWrites.delete(key);
   };
   entry.inFlight = pump();
+}
+
+function inconsistentDelivery(row) {
+  const parts = row.message_parts;
+  if (row.message_part_count !== undefined && row.message_part_count !== parts?.length) return true;
+  if (parts !== undefined && (!Array.isArray(parts) || !parts.length || parts.some(part => !part?.status))) return true;
+  // The standalone text sender keeps a one-item frozen draft, not a sequence.
+  if (row.status === "sent_verified" && parts?.length > 1 && parts.some(part => part.status !== "sent_verified")) return true;
+  return (row.status === "pending" || row.status === "generated")
+    && (row.verified_at || row.db_confirmed || ((row.send_attempted === true || row.needs_internal_review)
+      && !parts?.some(part => part.status === "sent_verified")));
 }
 
 function readTaskFile(file) {
@@ -663,6 +774,12 @@ function readTaskFile(file) {
     }
   }
   const task = normalizeTask(JSON.parse(fs.readFileSync(resolvedFile, "utf8").replace(/^\uFEFF/, "")));
+  if (!task.integrity_error && task.execution_mode === "real_send" && task.results.some(inconsistentDelivery)) {
+    task.status = "blocked";
+    task.phase = "paused";
+    task.pause_reason = "消息分段与发送记录不一致，已暂停任务，请先核对微信记录。";
+    task.integrity_error = "task_state_corrupt";
+  }
   if (!task.integrity_error && task.version >= 3 && task.execution_mode === "real_send" && task.snapshot_hash && taskSnapshotHash(task) !== task.snapshot_hash) {
     task.status = "blocked";
     task.phase = "paused";
@@ -731,7 +848,9 @@ function readTaskState(baseDir = __dirname) {
   }
 }
 
-function saveTaskState(baseDir = __dirname, task) {
+const partMayHaveSent = (part) => isUncertainDeliveryState(part?.status);
+
+function saveTaskState(baseDir = __dirname, task, { checkpoint = false } = {}) {
   const nextTask = normalizeTask({ ...task, updated_at: nowIso() });
   fs.mkdirSync(baseDir, { recursive: true });
   const content = JSON.stringify(nextTask);
@@ -739,14 +858,21 @@ function saveTaskState(baseDir = __dirname, task) {
   const backupFile = taskBackupPath(baseDir);
   taskReadCache.delete(path.resolve(file));
   taskReadCache.delete(path.resolve(backupFile));
-  const isLargeRunningStep = Array.isArray(nextTask.results)
-    && nextTask.results.length > 200
+  // During a sequence the row stays "preparing" even when a part has reached
+  // the click barrier. The backup must cross that same barrier before any tap.
+  const current = nextTask.results[nextTask.current_index];
+  const isLargeRunningStep = !checkpoint && nextTask.results.length > 200
     && nextTask.status === "running"
-    && !["prepared", "clicked", "outcome_unknown"].includes(nextTask.results[nextTask.current_index]?.status);
+    && current?.status !== "sent_verified"
+    && !isUncertainDeliveryState(current?.status)
+    && !(Array.isArray(current?.message_parts) && current.message_parts.some(partMayHaveSent));
   writeFileAtomically(file, content, { sync: !isLargeRunningStep });
   if (!isLargeRunningStep || !fs.existsSync(backupFile)) {
     const entry = pendingBackupWrites.get(path.resolve(backupFile));
-    if (entry) entry.pendingContent = null;
+    if (entry) {
+      entry.revision += 1;
+      entry.pendingContent = null;
+    }
     writeFileAtomically(backupFile, content, { sync: false });
   } else {
     scheduleAsyncBackupWrite(backupFile, content);
@@ -754,13 +880,16 @@ function saveTaskState(baseDir = __dirname, task) {
   return nextTask;
 }
 
-function recoverInterruptedTask(baseDir = __dirname) {
+function recoverInterruptedTask(baseDir = __dirname, parts) {
   const task = loadTaskState(baseDir);
-  if (task.integrity_error === "unsupported_task_version") return task;
+  if (task.integrity_error) return task;
   if (task.status === "completed" || task.status === "stopped") return task;
   if (task.version >= 3 && task.execution_mode === "real_send") {
     const beforeIndex = task.current_index;
-    reconcileRealSendAttempt(task, readExecutionState(baseDir));
+    const row = task.results[beforeIndex];
+    if (Array.isArray(row?.message_parts)) reconcilePartReceipts(baseDir, task, row, parts);
+    else reconcileRealSendAttempt(task, readExecutionState(baseDir));
+    if (task.integrity_error) return task;
     const unresolved = task.results[task.current_index];
     // Interrupted while searching, opening or typing ("preparing", set until the executor writes
     // "prepared" just before the click): nothing was sent, so the contact is simply tried again.
@@ -769,8 +898,7 @@ function recoverInterruptedTask(baseDir = __dirname) {
       for (const part of Array.isArray(unresolved.message_parts) ? unresolved.message_parts : []) {
         if (part?.status === "preparing") part.status = "pending";
       }
-      const reachedSender = Array.isArray(unresolved.message_parts)
-        && unresolved.message_parts.some((part) => ["sending", "prepared", "clicked"].includes(part?.status));
+      const reachedSender = Array.isArray(unresolved.message_parts) && unresolved.message_parts.some(partMayHaveSent);
       if (reachedSender) unresolved.status = "sending";
       else {
         unresolved.status = "generated";
@@ -783,7 +911,7 @@ function recoverInterruptedTask(baseDir = __dirname) {
     if (["sending", "prepared", "clicked"].includes(unresolved?.status)) {
       const interruptedStatus = unresolved.status;
       const interruptedParts = Array.isArray(unresolved.message_parts)
-        ? unresolved.message_parts.filter((part) => ["sending", "prepared", "clicked"].includes(part?.status))
+        ? unresolved.message_parts.filter(partMayHaveSent)
         : null;
       // A multipart sequence whose parts are all still pending has not reached a
       // sender and can resume safely. Otherwise the persisted pre-send marker is
@@ -989,6 +1117,7 @@ module.exports = {
   loadTaskState,
   readTaskState,
   markPreviousBuildTask,
+  skippedRetryBlockedReason,
   identityKey,
   publicContact,
   publicTaskState,
@@ -996,6 +1125,10 @@ module.exports = {
   recordSkippedResult,
   recoverInterruptedTask,
   reconcileRealSendAttempt,
+  recipientPartsDirectory,
+  imageReceiptBinding,
+  textAttemptKey,
+  partSignature,
   retrySkippedResults,
   saveTaskState,
   sendDelayMs,

@@ -25,12 +25,12 @@ const VALID_OUTCOMES = new Set(["succeeded", "failed", "unknown", "degraded"]);
 const SAFE_TOKEN = /^[a-z0-9][a-z0-9_.:-]{0,63}$/i;
 const SAFE_SCENARIO = /^[a-z0-9_.-]{1,64}$/i;
 
-function reportFeatureOutcome(logger, { module, taskKind, status = "succeeded", scenario = "", complete = true, done, total, code, traceId = "" } = {}) {
+function reportFeatureOutcome(logger, { module, taskKind, status, scenario = "", complete = true, done, total, code, traceId = "" } = {}) {
   try {
     if (!logger || typeof logger.event !== "function") return false;
     const mod = typeof module === "string" && SAFE_TOKEN.test(module) ? module : "";
     const kind = typeof taskKind === "string" && SAFE_TOKEN.test(taskKind) ? taskKind : "";
-    const outcome = VALID_OUTCOMES.has(status) ? status : "succeeded";
+    const outcome = VALID_OUTCOMES.has(status) ? status : "unknown";
     if (!mod || !kind) return false;
     const details = {
       task_kind: kind,
