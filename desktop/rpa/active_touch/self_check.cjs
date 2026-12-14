@@ -1823,7 +1823,7 @@ try {
     real_send_armed: false
   });
   const guardedSteps = [];
-  const guardedSend = await executeVerifiedContactSend({
+  const guardedOptions = {
     baseDir: sharedDir,
     contactId: sharedContact.id,
     message: "共享事务消息",
@@ -1835,11 +1835,18 @@ try {
       return { ok: true, state: { selected_customer: sharedContact } };
     },
     sessionDriver: () => ({ ok: true, pid: 81, hWnd: "91", processName: "Weixin", title: sharedContact.name, accountId: "account-a", accountVerified: true }),
-    beforeDraft: () => false,
     sendDriver: () => ({ ok: true }),
     bubbleVerifier: () => ({ ok: true, snapshot: "before" })
-  });
+  };
+  const guardedSend = await executeVerifiedContactSend({ ...guardedOptions, beforeDraft: () => false });
   assert.equal(guardedSend.blocked_reason, "incoming_message_changed");
+  assert.deepEqual(guardedSteps, ["select-customer", "calibrate", "click-search-result-dry-run"]);
+  guardedSteps.length = 0;
+  const hungAfterSearch = await executeVerifiedContactSend({ ...guardedOptions,
+    checkWechatResponse: async () => guardedSteps.includes("click-search-result-dry-run") ? "wechat_window_unresponsive" : ""
+  });
+  assert.equal(hungAfterSearch.blocked_reason, "wechat_window_unresponsive");
+  assert.equal(hungAfterSearch.send_attempted, false);
   assert.deepEqual(guardedSteps, ["select-customer", "calibrate", "click-search-result-dry-run"]);
 
   let preflightFailureSteps = 0;
@@ -2957,6 +2964,21 @@ try {
   assert.equal(setRealSendArm(retryDir, true).state.real_send_armed, true);
   let retryDriverCalls = 0;
   const attemptsBeforeRetry = { ...loadState(retryDir).real_send_attempts };
+  const hungBeforeClick = await sendReal(retryDir, {
+    message: "retry", attemptId: "same-retry-attempt", allowRealSend: true, userConfirmed: true,
+    checkWechatResponse: async ({ pid, hWnd }) => {
+      assert.deepEqual([pid, String(hWnd)], [31, "41"]);
+      return "wechat_window_unresponsive";
+    }
+  }, () => { retryDriverCalls += 1; }, retrySession, () => ({ ok: true, snapshot: { lastMessageId: "before" } }));
+  assert.equal(hungBeforeClick.blocked_reason, "wechat_window_unresponsive");
+  assert.equal(hungBeforeClick.send_attempted, false);
+  assert.equal(retryDriverCalls, 0);
+  assert.deepEqual(loadState(retryDir).real_send_attempts, attemptsBeforeRetry);
+  assert.equal(setRealSendArm(retryDir, true).state.real_send_armed, false, "a hung window invalidates the old send gate");
+  assert.equal(send(retryDir, { dryRun: true, message: "retry" }).state.send_gate_status, "dry_run_passed");
+  verifyRealSendSession(retryDir, retrySession);
+  assert.equal(setRealSendArm(retryDir, true).state.real_send_armed, true);
   const preClick = await sendReal(
     retryDir,
     { message: "retry", attemptId: "same-retry-attempt", allowRealSend: true, userConfirmed: true },

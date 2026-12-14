@@ -4,6 +4,7 @@ const { runPowerShellAsync } = require("./wechat_window_driver.cjs");
 const { createHash } = require("node:crypto");
 const { scrubInternalDetails } = require("../../src/shared/internal-diagnostics.cjs");
 const { sanitizeVisualSendReceipt } = require("../../src/shared/visual-send-receipt.cjs");
+const { WECHAT_RESPONSE_CS } = require("../../src/shared/wechat-preparation.cjs");
 
 const WECHAT_VISUAL_AUTO_REPLY_POWERSHELL = String.raw`
 $OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -13,6 +14,7 @@ using System;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class Win32WechatVisualAutoReply {
+${WECHAT_RESPONSE_CS}
   [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
@@ -1161,6 +1163,10 @@ function Invoke-VisualSendComposerClick($lock, [int]$relativeX, [int]$relativeY)
 }
 
 function Invoke-VisualSendKeys($lock, [int]$relativeX, [int]$relativeY, [string]$keys) {
+  # Ctrl+A/C also serve the post-click receipt. Never call it unsent from that path.
+  if ($keys -in @("^v", "{BACKSPACE}") -and -not [Win32WechatVisualAutoReply]::Responds($lock.hWnd)) {
+    Write-VisualSendResult @{ ok = $false; reason = "wechat_window_unresponsive"; sendAttempted = $false }
+  }
   if (-not (Test-VisualSendInputLease) -or
       [Win32WechatVisualAutoReply]::GetForegroundWindow() -ne $lock.hWnd -or
       -not (Test-VisualSendOwnedPoint $lock $relativeX $relativeY)) { return $false }
@@ -1502,6 +1508,9 @@ if ([Win32WechatVisualAutoReply]::GetForegroundWindow() -ne $lock.hWnd -or
   -not (Test-VisualSendPointInWindow $lock ([int]$button.point.x) ([int]$button.point.y))) {
   [void](Clear-VisualSendDraft $lock)
   Write-VisualSendResult @{ ok = $false; reason = "visual_send_button_not_owned"; sendAttempted = $false; conversationVerified = $true; draftVerified = $true; pid = $lock.pid; hWnd = $lock.hWnd.ToInt64() }
+}
+if (-not [Win32WechatVisualAutoReply]::Responds($lock.hWnd)) {
+  Write-VisualSendResult @{ ok = $false; reason = "wechat_window_unresponsive"; sendAttempted = $false; draftVerified = $true }
 }
 $screenX = [int]($lock.rect.Left + [int]$button.point.x)
 $screenY = [int]($lock.rect.Top + [int]$button.point.y)

@@ -145,6 +145,7 @@ function createHandoffManager(ctx) {
     save();
     const result = await sendHandoff({
       authorized: true,
+      isExecutionAllowed: isCurrentRun,
       message: payload.message,
       expectedPid: payload.expectedPid,
       sourceWindowHandle: payload.sourceWindowHandle

@@ -1,6 +1,7 @@
 const { momentsPostIdentityPrefix } = require("./moments_dry_run.dev.cjs");
 const { runPowerShell } = require("./wechat_window_driver.cjs");
 const { CLICK_PERMIT_POWERSHELL } = require("./wechat_click_permit.cjs");
+const { WECHAT_RESPONSE_CS } = require("../../src/shared/wechat-preparation.cjs");
 
 function exactCommentText(value) {
   return String(value ?? "");
@@ -18,6 +19,7 @@ using System;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class Win32WechatMomentsAction {
+${WECHAT_RESPONSE_CS}
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -459,6 +461,9 @@ function Invoke-VerifiedClick([int]$x, [int]$y, [int]$expectedPid, [IntPtr]$expe
   [uint32]$hitPid = 0
   [void][Win32WechatMomentsAction]::GetWindowThreadProcessId($hitRoot, [ref]$hitPid)
   if ($hitPid -ne $expectedPid) { return $false }
+  if (-not [Win32WechatMomentsAction]::Responds($expectedHWnd)) {
+    Write-Result @{ ok = $false; status = "blocked"; reason = "wechat_window_unresponsive"; actionAttempted = $false }
+  }
   if (-not [Win32WechatMomentsAction]::SetCursorPos($x, $y)) { return $false }
   Start-Sleep -Milliseconds 20
   $confirmedHit = [Win32WechatMomentsAction]::WindowFromPoint($point)
@@ -773,6 +778,9 @@ function Open-MomentsMenu($target) {
 }
 
 function Invoke-MenuEntry($entry, $target, [bool]$enforceDeadline = $false) {
+  if (-not [Win32WechatMomentsAction]::Responds($target.hWnd)) {
+    Write-Result @{ ok = $false; status = "blocked"; reason = "wechat_window_unresponsive"; actionAttempted = $false }
+  }
   return Invoke-VerifiedOwnedPopupClick $entry $target $enforceDeadline
 }
 

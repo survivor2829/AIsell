@@ -447,7 +447,8 @@ function createMomentsCampaignController(options = {}) {
   const stateFile = path.join(baseDir, "state.json");
   const coordinator = options.coordinator;
   const runStep = options.runStep || ((args, runOptions) => runActiveTouchDev(args, runOptions));
-  const openMoments = options.openMoments || openWechatMoments;
+  const openMoments = require("./wechat-response-guard.cjs").guardMomentsOpen(
+    options.openMoments || openWechatMoments, options.checkWechatResponse);
   const scrollMoments = options.scrollMoments || scrollWechatMomentsFeed;
   const generateComment = options.generateComment
     || (typeof options.deepSeekClient?.momentsComment === "function"
@@ -687,12 +688,19 @@ function createMomentsCampaignController(options = {}) {
     const signal = workflowContext?.signal
       ? AbortSignal.any([preparation.signal, workflowContext.signal])
       : preparation.signal;
-    const runAction = async (args, options) => {
+    const runAction = async (args, actionOptions) => {
       const permit = createClickPermit(baseDir, signal);
       try {
         if (permit.signal.aborted) return { ok: false, status: "blocked", blocked_reason: "workflow_paused", real_action_attempted: false, retry_locked: false };
         // Do not kill an action child. It must close its menu or finish its receipt.
-        return await runStep(args, { ...options, clickPermit: permit.file });
+        const action = await runStep(args, { ...actionOptions, clickPermit: permit.file });
+        const reason = action?.primary_reason || action?.blocked_reason || action?.reason;
+        if (reason === "wechat_window_unresponsive" && action.real_action_attempted === false
+          && action.retry_locked !== true && action.status !== "outcome_unknown" && canContinueExecution()) {
+          pendingPauseReason = reason;
+          options.pauseForWechat?.(reason);
+        }
+        return action;
       } finally { permit.close(); }
     };
     const reportStage = (stage) => {
@@ -722,6 +730,12 @@ function createMomentsCampaignController(options = {}) {
         return;
       }
       const expectedSurfaceBase64 = Buffer.from(JSON.stringify(openedSurface), "utf8").toString("base64");
+      const checkSurface = async () => {
+        if (!canContinueExecution()) return;
+        const reason = await options.checkWechatResponse?.({ pid: openedSurface.pid, hWnd: openedSurface.hWnd,
+          signal, isEnabled: canContinueExecution });
+        if (reason && !pendingPauseReason) pendingPauseReason = reason;
+      };
       const withExpectedSurface = (args) => [
         ...args,
         "--expected-window-base64",
@@ -1187,6 +1201,7 @@ function createMomentsCampaignController(options = {}) {
             let alreadyLikedCount = 0;
             let itemSkipped = 0;
             const menuOnlyTarget = observed.post_snapshot?.menu_only === true;
+            await checkSurface();
             if (shouldStop()) return;
             if (workflowContext) {
               // Write before the first possible external action. On restart an
@@ -1196,7 +1211,8 @@ function createMomentsCampaignController(options = {}) {
                 last_reason: "post_started"
               });
             }
-            if (!resumeComment && state.like_enabled && preparedObservationId && !likeBudgetExhausted()) {
+            const runLike = !resumeComment && state.like_enabled && preparedObservationId && !likeBudgetExhausted();
+            if (runLike) {
               persist({ last_reason: "executing_like" });
               reportStage("executing_like");
               const likeStartedAt = Date.now();
@@ -1310,6 +1326,9 @@ function createMomentsCampaignController(options = {}) {
               saveWorkflowProgress({ processed_posts: processedPostMarkers, in_flight: null, last_reason: "workflow_yielded" });
               shouldStop();
             };
+            // A failed menu lookup can still leave a valid comment, but it
+            // cannot vouch for the window after the like driver returns.
+            if (runLike && state.comment_enabled && commentText) await checkSurface();
             const stoppedBeforeComment = !canContinueExecution();
             if (workflowContext && stoppedBeforeComment && state.comment_enabled && commentText) return deferComment();
             if (!stoppedBeforeComment && state.comment_enabled && commentText) {

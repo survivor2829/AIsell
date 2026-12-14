@@ -73,7 +73,7 @@ async function checkTouchMessageSequence() {
     "a picture landing after the clear is deleted and the paste given up, so no second paste joins it");
   assert.match(IMAGE_SEND_SCRIPT, /function Wait-PasteAccepted[\s\S]*GetForegroundWindow\(\) -ne \$mainWindow\) \{ return "dialog" \}[\s\S]*Test-SendButtonActive\) \{ return "composer" \}/u,
     "a preview window opening late ends the wait like a green send button");
-  assert.match(IMAGE_SEND_SCRIPT, /\} catch \{\s*\$imageError = \$_\s*if \(-not \$sendAttempted -and -not \$dialog -and \[string\]\$imageError\.Exception\.Message -ceq "image_paste_not_accepted"\) \{\s*try \{ \[void\]\(Observe-ImageConversation\); Clear-ImageComposer -Force \} catch \{\}/u,
+  assert.match(IMAGE_SEND_SCRIPT, /\} catch \{\s*\$imageError = \$_\s*if \(-not \$sendAttempted -and -not \$dialog -and \[string\]\$imageError\.Exception\.Message -ceq "image_paste_not_accepted"\) \{\s*try \{ \[void\]\(Observe-ImageConversation\); Clear-ImageComposer -Force \} catch \{\s*if \(\$_\.Exception\.Message -ceq "wechat_window_unresponsive"\)/u,
     "only our own give-up is cleaned, and only while the same conversation is still open");
   {
     const number = (pattern) => Number((IMAGE_SEND_SCRIPT.match(pattern) || [])[1]);
@@ -94,11 +94,13 @@ $script:clock = 0
 function Get-UptimeMs { return $script:clock }
 function Start-Sleep { param([int]$Milliseconds) $script:clock += $Milliseconds }
 function Assert-ImageWindowIdentity([IntPtr]$window) {}
-function Click-ImagePoint([int]$x, [int]$y, [IntPtr]$window) {}
+function Assert-ImageLease {}
+${slice("function Assert-ImageWindow(", "function Settle-ImageInputLease")}
+function Click-ImagePoint([int]$x, [int]$y, [IntPtr]$window) { Assert-ImageWindow $window }
 function Image-Keys([string]$keys, [IntPtr]$window) { if ($keys -eq "{BACKSPACE}") { $script:deletes++ ; $script:green = $false } }
 # The send button turns green on its own at $script:lateAt (a picture landing late), unless deleted after.
 function Test-SendButtonActive { if ($script:lateAt -ge 0 -and $script:clock -ge $script:lateAt -and -not $script:lateDone) { $script:lateDone = $true; $script:green = $true }; return $script:green }
-Add-Type 'public static class Win32WechatSendMessage { public static System.IntPtr Front = System.IntPtr.Zero; public static System.IntPtr GetForegroundWindow() { return Front; } }'
+Add-Type 'public static class Win32WechatSendMessage { public static bool Hung; public static bool Responds(System.IntPtr win) { return !Hung; } public static System.IntPtr Front = new System.IntPtr(7); public static System.IntPtr GetForegroundWindow() { return Front; } }'
 $mainWindow = [IntPtr]7; $inputX = 1; $inputY = 1
 ${functions}
 function Run-Clear([int]$lateAt) {
@@ -108,15 +110,19 @@ function Run-Clear([int]$lateAt) {
 }
 $quiet = Run-Clear -1
 $late = Run-Clear 1700
+[Win32WechatSendMessage]::Hung = $true
+$blocked = Run-Clear -1
+[Win32WechatSendMessage]::Hung = $false
 $script:clock = 0; $script:green = $false; $script:lateAt = -1
 [Win32WechatSendMessage]::Front = [IntPtr]7
 $noneAccepted = Wait-PasteAccepted 1000
 [Win32WechatSendMessage]::Front = [IntPtr]9
 $dialogAccepted = Wait-PasteAccepted 1000
-@{ ok = $true; quiet = $quiet; late = $late; none = $noneAccepted; dialog = $dialogAccepted } | ConvertTo-Json -Compress -Depth 4
+@{ ok = $true; quiet = $quiet; late = $late; blocked = $blocked; none = $noneAccepted; dialog = $dialogAccepted } | ConvertTo-Json -Compress -Depth 4
 `, {}, { ensure: false, timeout: 60_000 });
     assert.equal(fixture.ok, true, JSON.stringify(fixture));
     assert.deepEqual(fixture.quiet, { outcome: "clean", deletes: 1 }, "an empty box after the delete lets the file paste go ahead");
+    assert.deepEqual(fixture.blocked, { outcome: "wechat_window_unresponsive", deletes: 0 }, "do not clear a draft in a hung window");
     assert.deepEqual(fixture.late, { outcome: "image_paste_not_accepted", deletes: 2 }, "a picture landing after the delete is deleted and the paste given up");
     assert.equal(fixture.none, "", "no green button and no preview: not accepted");
     assert.equal(fixture.dialog, "dialog", "a preview window ends the wait");
@@ -529,6 +535,68 @@ $dialogAccepted = Wait-PasteAccepted 1000
   assert.equal(result.result.nextEligibleAt, new Date(clock.getTime() + 5000).toISOString());
 
   const verifiedResult = { ok: true, state: { real_send_status: "sent_verified" } };
+  {
+    // The probe never finishes on image 1. An old success after resumption
+    // must not authorize a second send or apply to a different step.
+    const { createWechatResponseGuard } = require("./wechat-response-guard.cjs");
+    const sent = [];
+    let mode = "timeout", late, pause, blockedSignal, probing;
+    const checkWechatResponse = createWechatResponseGuard({
+      timeoutMs: 50, pause: reason => { pause = queue.pause(reason); },
+      probe: ({ signal }) => {
+        if (!sent.length || mode === "ready") return "ready";
+        blockedSignal = signal;
+        if (mode === "cancel") { probing(); return new Promise(() => {}); }
+        return new Promise(resolve => { late = resolve; });
+      }
+    });
+    const engine = createTouchWorkflow({ ...config, checkWechatResponse, execute: async input => {
+      sent.push(input.image ? "image" : input.message.startsWith("https") ? "link" : "text");
+      return verifiedResult;
+    } });
+    const dir = path.join(root, "guarded-queue");
+    const queue = require("./wechat-workflow.cjs").createWechatWorkflowController({
+      rootDir: dir, activeTouchDir: root, autoReplyDir: path.join(dir, "reply"), momentsDir: path.join(dir, "moments"),
+      autoSchedule: false, getAccount: () => contact.wechatAccountId, executors: { touch: {
+        prepareWorkflowTask: () => payload, runWorkflowStep: engine.runWorkflowStep
+      } }
+    });
+    const added = await queue.addTask({ type: "touch", payload });
+    await queue.start();
+    await queue.tick();
+    await pause;
+    const paused = queue.status();
+    assert.equal(paused.phase, "paused");
+    assert.equal(paused.error, "微信暂时没有响应，任务已暂停，已确认的内容不会重发");
+    assert.equal(paused.tasks[0].status, "pending");
+    assert.equal(blockedSignal.aborted, true);
+    const checkpoint = JSON.parse(fs.readFileSync(taskFile(added.task.id))).results[0];
+    assert.deepEqual(checkpoint.message_parts.map(p => p.status), ["sent_verified", "not_attempted", "pending"]);
+    await queue.tick();
+    assert.deepEqual(sent, ["text"]);
+    mode = "cancel";
+    const started = new Promise(resolve => { probing = resolve; });
+    await queue.start();
+    const waiting = queue.tick();
+    const watchdog = setTimeout(() => assert.fail("second probe never started"), 2000);
+    try { await started; } finally { clearTimeout(watchdog); }
+    late("ready");
+    await new Promise(setImmediate);
+    assert.equal(queue.status().enabled, true);
+    assert.equal(blockedSignal.aborted, false);
+    assert.deepEqual(sent, ["text"], "late success cannot advance the new run");
+    await queue.pause();
+    await waiting;
+    assert.equal(blockedSignal.aborted, true);
+    assert.equal(queue.status().error, "");
+    assert.deepEqual(sent, ["text"]);
+    mode = "ready";
+    await queue.start();
+    await queue.tick();
+    assert.deepEqual(sent, ["text", "image", "link"]);
+    assert.equal(queue.status().tasks[0].status, "completed");
+    await queue.dispose();
+  }
   const missingSearch = { ok: false, send_attempted: false, blocked_reason: "exact_search_result_not_found" };
   const lostReceipt = { ok: false, send_attempted: true, blocked_reason: "send_not_verified" };
   {
@@ -1599,6 +1667,12 @@ $dialogAccepted = Wait-PasteAccepted 1000
     isExecutionAllowed: () => allowImageRetry, wait: async () => { allowImageRetry = false; } };
   assert.equal((await sendWechatImage(pausedRetry)).blocked_reason, "workflow_paused");
   assert.equal(JSON.parse(fs.readFileSync(path.join(pausedRetry.baseDir, "image-send.json"), "utf8")).status, "not_attempted");
+  const beforeRetry = preClickTimeoutAttempts;
+  const hungRetry = { ...preClickTimeout, baseDir: path.join(root, "hung-image-retry"),
+    checkWechatResponse: async () => "wechat_window_unresponsive" };
+  assert.equal((await sendWechatImage(hungRetry)).blocked_reason, "wechat_window_unresponsive");
+  assert.equal(preClickTimeoutAttempts, beforeRetry + 1, "a hang during retry delay must block the second paste");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(hungRetry.baseDir, "image-send.json"), "utf8")).status, "not_attempted");
   const imageProgress = [];
   const pasteIgnored = { ...imageOptions, baseDir: path.join(root, "image-paste-ignored"),
     context: { inputPoint: { xRatio: 0.65, yRatio: 0.88 } },

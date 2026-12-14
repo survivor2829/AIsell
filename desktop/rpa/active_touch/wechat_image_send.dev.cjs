@@ -160,7 +160,14 @@ function Assert-ImageWindowIdentity([IntPtr]$window) {
   [void][Win32WechatSendMessage]::GetWindowThreadProcessId($window, [ref]$ownerPid)
   if (-not [Win32WechatSendMessage]::IsWindowVisible($window) -or [string]$ownerPid -ne $expectedPid) { throw "image_window_changed" }
 }
-function Assert-ImageWindow([IntPtr]$window) { Assert-ImageLease; Assert-ImageWindowIdentity $window; if ([Win32WechatSendMessage]::GetForegroundWindow() -ne $window) { throw "image_window_changed" } }
+function Assert-ImageWindow([IntPtr]$window) {
+  Assert-ImageWindowIdentity $window
+  if (-not [Win32WechatSendMessage]::Responds($window)) { throw "wechat_window_unresponsive" }
+  # A pause or foreground change during the probe still revokes the input.
+  Assert-ImageLease
+  Assert-ImageWindowIdentity $window
+  if ([Win32WechatSendMessage]::GetForegroundWindow() -ne $window) { throw "image_window_changed" }
+}
 function Settle-ImageInputLease {
   $started = Get-UptimeMs
   $last = [Win32WechatImage]::InputTick()
@@ -458,7 +465,9 @@ try {
 } catch {
   $imageError = $_
   if (-not $sendAttempted -and -not $dialog -and [string]$imageError.Exception.Message -ceq "image_paste_not_accepted") {
-    try { [void](Observe-ImageConversation); Clear-ImageComposer -Force } catch {}
+    try { [void](Observe-ImageConversation); Clear-ImageComposer -Force } catch {
+      if ($_.Exception.Message -ceq "wechat_window_unresponsive") { $imageError = $_ }
+    }
   }
   $reason = [string]$imageError.Exception.Message
   if ($reason -notmatch "^[a-z][a-z0-9_]{1,79}$") { $reason = "image_driver_failed" }
@@ -477,7 +486,7 @@ try {
     "post_confirm" { "image-r012" }
     default { "image-r099" }
   }
-  if ($reason -ne "workflow_paused") { [void](Write-XiaoxiFailure $ruleId $reason) }
+  if ($reason -notin @("workflow_paused", "wechat_window_unresponsive")) { [void](Write-XiaoxiFailure $ruleId $reason) }
   $errorId = ([string]$imageError.FullyQualifiedErrorId -split ",")[0]
   if ($errorId -notmatch "^[A-Za-z0-9_.-]{1,120}$") { $errorId = "unknown" }
   $errorType = [string]$imageError.Exception.GetType().FullName
@@ -499,7 +508,7 @@ try {
 }
 `;
 
-async function sendWechatImage({ baseDir, attemptId, image, context, onTransition, onDiagnostic, isExecutionAllowed, signal,
+async function sendWechatImage({ baseDir, attemptId, image, context, onTransition, onDiagnostic, isExecutionAllowed, signal, checkWechatResponse,
   runner = runPowerShellAsync, now = () => performance.now(), wait = (ms) => new Promise(resolve => setTimeout(resolve, ms)) }) {
   const allowed = async () => !signal?.aborted && (!isExecutionAllowed || await isExecutionAllowed() === true);
   const failure = (reason, attempted = false, detail = {}) => ({ ok: false, blocked_reason: reason, send_attempted: attempted,
@@ -538,6 +547,12 @@ async function sendWechatImage({ baseDir, attemptId, image, context, onTransitio
   });
   const deadline = now() + 180_000;
   const runAttempt = async (retryIndex) => {
+    // The first attempt was checked before its receipt. A retry follows a
+    // five-second wait and must recheck before creating a new click permit.
+    if (retryIndex && checkWechatResponse) {
+      const reason = await checkWechatResponse({ pid: context.pid, hWnd: context.hWnd, signal, isEnabled: isExecutionAllowed });
+      if (reason) return { ok: false, reason, sendAttempted: false };
+    }
     const remainingMs = Math.max(0, deadline - now());
     if (remainingMs <= 0) return null;
     // Stderr progress can lag the native click. Only a successfully revoked

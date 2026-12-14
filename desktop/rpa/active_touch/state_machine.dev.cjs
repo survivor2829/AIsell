@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { WECHAT_RESPONSE_PAUSES } = require("../../src/shared/wechat-preparation.cjs");
 const {
   clickWechatSendButtonAsync,
   verifyWechatCurrentConversation,
@@ -330,6 +331,17 @@ function withSendAttempted(result, sendAttempted = false) {
   return { ...result, send_attempted: sendAttempted, send_result: sendResult };
 }
 
+async function responseBlock(options, pid, hWnd) {
+  const reason = await options.checkWechatResponse?.({ pid, hWnd, signal: options.signal, isEnabled: options.isExecutionAllowed,
+    bindingLostReason: options.sourceWindowHandle ? "handoff_source_window_changed" : undefined });
+  if (!reason) return null;
+  if (reason === "handoff_source_window_changed") {
+    return withSendAttempted({ ok: false, action: "handoff", blocked_reason: reason, binding_valid: false,
+      error: "原微信窗口已失效，人工提醒未发送，请手动跟进。" });
+  }
+  return withSendAttempted({ ok: false, blocked_reason: reason, error: WECHAT_RESPONSE_PAUSES[reason] || "任务已暂停" });
+}
+
 function strictPreparedWechatWindow(result) {
   const pid = Number(result?.pid);
   const hWnd = Number(result?.hWnd);
@@ -589,6 +601,13 @@ async function sendReal(baseDir = __dirname, options = {}, sendDriver = clickWec
       send_diagnostics: summarizeSendResult(before, { stage: "before_send_snapshot" })
     });
   }
+  // Check the bound window before committing "prepared". A timeout here is
+  // definitely pre-click and must never be restored as an uncertain send.
+  const blocked = await responseBlock(options, windowContext.pid, windowContext.hWnd);
+  if (blocked) return withSendAttempted(blockSendGate(baseDir, state, blocked.blocked_reason, blocked.error));
+  if (options.beforeSend && !(await executionMayContinue({ isExecutionAllowed: options.beforeSend }))) {
+    return withSendAttempted(cancelVerifiedContactSend(baseDir));
+  }
   const prepared = {
     ...state,
     dry_run: false,
@@ -755,6 +774,8 @@ async function executeVerifiedContactSendCore(options = {}) {
   const message = String(options.message || "").trim();
   if (options.authorized !== true) return withSendAttempted({ ok: false, action: "send", blocked_reason: "batch_authorization_missing", error: "已阻断：缺少本批用户授权" });
   if (!contactId || !message) return withSendAttempted({ ok: false, action: "send", blocked_reason: "contact_or_message_missing", error: "已阻断：联系人或文案缺失" });
+  const stopped = await responseBlock(options, options.expectedPid, options.expectedHWnd);
+  if (stopped) return stopped;
 
   if (String(options.visualMode || "") === "visual_render_v1") {
     const pid = Number(options.expectedPid);
@@ -816,6 +837,8 @@ async function executeVerifiedContactSendCore(options = {}) {
         return withSendAttempted({ ok: false, action: "send", blocked_reason: "incoming_message_changed", error: "对方最新消息或当前会话已变化，本次回复已取消" });
       }
     }
+    const beforeVisualDraft = await responseBlock(options, pid, hWnd);
+    if (beforeVisualDraft) return beforeVisualDraft;
     if (!(await executionMayContinue(options))) return withSendAttempted(cancelVerifiedContactSend(baseDir));
     const visualSender = options.visualSendDriver || require("./wechat_auto_reply_visual_send.dev.cjs").sendVisualAutoReply;
     let result;
@@ -837,6 +860,7 @@ async function executeVerifiedContactSendCore(options = {}) {
         reply: message,
         expectedInputTick: inspectedInputTick,
         beforeSend: async () => {
+          if (await responseBlock(options, pid, hWnd)) return false;
           if (!(await executionMayContinue(options))) return false;
           return typeof options.beforeSend === "function" ? await options.beforeSend() : true;
         },
@@ -1032,10 +1056,13 @@ async function executeVerifiedContactSendCore(options = {}) {
   if (reusedSession && !(await executionMayContinue(options))) return withSendAttempted(cancelVerifiedContactSend(baseDir));
   if (options.image) {
     const state = loadState(baseDir);
+    const blocked = await responseBlock(options, state.window_pid, state.window_handle);
+    if (blocked) return blocked;
     const imageSender = options.imageSender || require("./wechat_image_send.dev.cjs").sendWechatImage;
     const imageOutcome = await observeSendStage(options, "image_send", () => imageSender({
       baseDir, attemptId: options.attemptId,
       image: options.image, onTransition: options.onTransition, isExecutionAllowed: options.isExecutionAllowed, signal: options.signal,
+      checkWechatResponse: options.checkWechatResponse,
       onDiagnostic: options.onDiagnostic,
       context: { pid: state.window_pid, hWnd: state.window_handle, expectedConversation: state.selected_customer?.name,
         expectedConversationMode: state.conversation_verification_mode, expectedConversationToken: state.conversation_token, titleBand: state.vision_title_band,
@@ -1053,6 +1080,13 @@ async function executeVerifiedContactSendCore(options = {}) {
       return withSendAttempted({ ok: false, action: "send", blocked_reason: "incoming_message_changed", error: "已取消：对方最新消息或当前会话已变化" });
     }
   }
+  // A long search or incoming-message check can outlive the first probe.
+  // "input-message-dry-run" already pastes into the real conversation.
+  if (options.checkWechatResponse) {
+    const state = loadState(baseDir);
+    const blocked = await responseBlock(options, state.window_pid, state.window_handle);
+    if (blocked) return blocked;
+  }
   let sendPointChecked = false;
   for (const [command, args] of [
     ["input-message-dry-run", ["--message", message, ...(options.requireVisibleSendPoint ? ["--require-visible-send-point"] : [])]],
@@ -1069,6 +1103,10 @@ async function executeVerifiedContactSendCore(options = {}) {
   if (!(await executionMayContinue(options))) return withSendAttempted(cancelVerifiedContactSend(baseDir));
   if (!armed.ok) return withSendAttempted(armed, sendAttemptedFromState(armed.state));
   const textOutcome = await sendReal(baseDir, {
+    checkWechatResponse: options.checkWechatResponse,
+    beforeSend: options.beforeSend,
+    isExecutionAllowed: options.isExecutionAllowed,
+    signal: options.signal,
     allowRealSend: true,
     userConfirmed: true,
     message,
@@ -1105,6 +1143,8 @@ async function executeVerifiedFileHelperSend(options = {}) {
   if (!expectedPid || !expectedHWnd) {
     return withSendAttempted({ ok: false, action: "handoff", blocked_reason: "handoff_source_window_missing", error: "无法绑定原客户会话所在的微信窗口", binding_valid: false });
   }
+  const stopped = await responseBlock(options, expectedPid, expectedHWnd);
+  if (stopped) return stopped;
 
   const requestedWindowIdleMs = Number(options.windowMinIdleMs);
   const windowMinIdleMs = Number.isFinite(requestedWindowIdleMs)
@@ -1161,6 +1201,8 @@ async function executeVerifiedFileHelperSend(options = {}) {
   if (!samePersonalWechatWindow(session, expectedPid, expectedHWnd) || String(session.title || "").trim() !== target) {
     return withSendAttempted({ ok: false, action: "handoff", blocked_reason: "handoff_conversation_not_verified", error: "文件传输助手会话未通过独立校验", binding_valid: personalWechatBindingValidity(session, expectedPid, expectedHWnd) });
   }
+  const beforeDraft = await responseBlock(options, expectedPid, expectedHWnd);
+  if (beforeDraft) return beforeDraft;
   const draft = await Promise.resolve(inputDraft(message, windowContext));
   if (!draft?.ok || draft.draftVerified !== true || !draft.draftPoint) {
     return withSendAttempted({ ok: false, action: "handoff", blocked_reason: "handoff_draft_not_verified", error: "人工提醒未能精确写入输入框" });
@@ -1181,6 +1223,8 @@ async function executeVerifiedFileHelperSend(options = {}) {
     return withSendAttempted({ ok: false, action: "handoff", blocked_reason: "handoff_snapshot_unavailable", error: "无法读取人工提醒发送前快照" });
   }
 
+  const blocked = await responseBlock(options, expectedPid, expectedHWnd);
+  if (blocked) return blocked;
   let clicked;
   try {
     clicked = await Promise.resolve(sendDriver("{ENTER}", context));

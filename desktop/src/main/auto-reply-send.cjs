@@ -68,6 +68,7 @@ async function executeCandidateSend(ctx, payload) {
     retryEntry,
     handoffDelivery,
     handoffRetryError,
+    isRunActive,
     isCurrentRun
   } = payload;
 
@@ -195,6 +196,7 @@ async function executeCandidateSend(ctx, payload) {
     },
     beforeDraft,
     shouldContinue,
+    isExecutionAllowed: isRunActive,
     runStep: (command, args) => runStep(command, args, lock.lock.owner)
   });
   const screenOutcomeUnknown = normalizeText(result?.send_result) === "outcome_unknown"

@@ -128,6 +128,8 @@ const workflowPolicies = Object.freeze({
   retry_skipped_poisoned_forbidden: { classification: "blocker", attentionScope: "task" },
   workflow_paused: { classification: "environment", attentionScope: "task" },
   powershell_aborted: { classification: "environment", attentionScope: "task" },
+  wechat_window_unresponsive: { classification: "environment", attentionScope: "global" },
+  wechat_response_check_failed: { classification: "environment", attentionScope: "global" },
   user_excluded: { classification: "blocker", attentionScope: "task" },
   // Do not allow further sends when the pre-click checkpoint cannot be persisted.
   prepared_task_persist_failed: { classification: "blocker", attentionScope: "global" },
