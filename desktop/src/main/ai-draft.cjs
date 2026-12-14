@@ -67,7 +67,7 @@ const SALUTATION_RETRY = new Set(["AI_RATE_LIMITED"]);
 const SALUTATION_RETRY_DELAYS_MS = [3000, 8000];
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function resolveSalutation(contact, client, onError = () => {}, { wait = pause, delays = SALUTATION_RETRY_DELAYS_MS } = {}) {
+async function resolveSalutation(contact, client, onError = () => {}, { wait = pause, delays = SALUTATION_RETRY_DELAYS_MS, beforeRequest } = {}) {
   const local = contactSalutation(contact);
   if (local.type === "title") return local;
   const remark = String(contact?.remark || "").trim(), nickname = String(contact?.nickname || "").trim();
@@ -75,6 +75,7 @@ async function resolveSalutation(contact, client, onError = () => {}, { wait = p
     const key = `${remark}\u0000${nickname}`;
     if (!aiSalutations.has(key)) {
       for (let attempt = 0; ; attempt++) {
+        beforeRequest?.();
         try {
           const { salutation } = await client.classifySalutation({ contact: { remark, nickname } });
           aiSalutations.set(key, checkedAiSalutation({ remark, nickname }, salutation));
@@ -170,9 +171,9 @@ function keepOwnEmoji(script, message, greeting) {
   try { return validateTouchMessage(`${greeting}${missing.join('')}${message.slice(greeting.length)}`) || message; } catch { return message; }
 }
 
-async function generatePersonalizedDraft({ client, task, result, onSalutationError, retry = {} }) {
+async function generatePersonalizedDraft({ client, task, result, onSalutationError, retry = {}, beforeRequest }) {
   const draftRetry = { wait: retry.wait || pause, delays: retry.delays || SALUTATION_RETRY_DELAYS_MS };
-  const salutation = await resolveSalutation(result.contact, client, onSalutationError);
+  const salutation = await resolveSalutation(result.contact, client, onSalutationError, { beforeRequest });
   result.salutation = salutation;
   const greeting = greetingForContact(result.contact, new Date(), salutation);
   if (task?.aiPolish !== true) {
@@ -182,6 +183,7 @@ async function generatePersonalizedDraft({ client, task, result, onSalutationErr
   // otherwise sends a whole batch unpolished, the complaint this fixes).
   let data;
   for (let attempt = 0; ; attempt++) {
+    beforeRequest?.();
     try { data = await client.draft({ task, result: { ...result, salutation, greeting } }); break; }
     catch (error) {
       if (attempt < draftRetry.delays.length && SALUTATION_RETRY.has(String(error?.code || ""))) { await draftRetry.wait(draftRetry.delays[attempt]); continue; }

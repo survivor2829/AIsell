@@ -26,7 +26,11 @@ const cases = {
   twoButtons: frame([[700, 200, 6, 6], [710, 200, 6, 6], [700, 420, 6, 6], [710, 420, 6, 6]]),
   // 200% feed: a clipped post, an 80px avatar and its 8px dots, then punctuation.
   scaledFeed: frame([[1260, 120, 8, 8], [1276, 120, 8, 8], [320, 320, 80, 80],
-    [1260, 524, 8, 8], [1276, 524, 8, 8], [1210, 700, 4, 4], [1218, 700, 4, 4]], 2)
+    [1260, 524, 8, 8], [1276, 524, 8, 8], [1210, 700, 4, 4], [1218, 700, 4, 4]], 2),
+  // Two buttons straddle the edges of the feed gutter. Identical dots just outside must stay out.
+  gutterEdges: frame([596, 668, 590, 674].flatMap((x, i) =>
+    [[x - 6, 200 + i * 80, 4, 4], [x + 2, 200 + i * 80, 4, 4]]
+      .map((rect) => rect.map((n) => Math.round(n * 1.5)))), 1.5)
 };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-menu-dots-"));
 let run;
@@ -58,5 +62,6 @@ const counts = JSON.parse(run.stdout.trim().split(/\r?\n/u).filter(Boolean).at(-
 assert.equal(counts.threeComponents, 1, "three components of one button: one menu");
 assert.equal(counts.twoButtons, 2, "one button per post: two menus");
 assert.equal(counts.scaledFeed, 2, "200% dots are visible and text fragments are excluded");
+assert.equal(counts.gutterEdges, 2, "read whole dots at 150% but require their centre inside the gutter");
 assert.deepEqual(counts.scaledTargets, [527.5], "only the post with a visible avatar can be locked");
 console.log("moments menu dots self-check passed: a button drawn in three components is one menu");

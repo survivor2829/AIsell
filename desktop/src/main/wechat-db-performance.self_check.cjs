@@ -359,6 +359,21 @@ async function main() {
 
       const workerClient = createWechatDbWorkerClient({ rootDir: dataRoot, timeoutMs: 30_000 });
       try {
+        // Out-of-order timeline, including a tie at the cutoff. Keep old comments in the worker.
+        const timelineRows = Array.from({ length: 501 }, (_, i) => {
+          const time = (i * 37) % 501;
+          return [i + 1, accountName, `<createTime>${time}</createTime><contentDesc>post ${time}</contentDesc>`];
+        });
+        timelineRows.push([502, accountName, "<createTime>381</createTime><contentDesc>later tie</contentDesc>"]);
+        const { pages } = buildLargePlainDb([{ name: "SnsTimeLine",
+          sql: "CREATE TABLE SnsTimeLine(tid INTEGER, user_name TEXT, content TEXT)", rows: timelineRows }], 32);
+        fs.mkdirSync(path.join(storage, "sns"), { recursive: true });
+        fs.writeFileSync(path.join(storage, "sns", "sns.db"), encryptPages(pages, masterHex, crypto.randomBytes(16)).file);
+        const recent = await workerClient.momentsTimelinePosts();
+        assert.deepEqual(recent.map(row => row.text), Array.from({ length: 120 }, (_, i) => `post ${500 - i}`));
+        assert.ok(recent.every(row => row.isOwn && !("authorUsername" in row) && !("myCommentTexts" in row)));
+        assert.equal(await workerClient.confirmSent("wxid_perf_1", baseSec, { kind: "text", text: "您好，机器人培训邀请了解" }), true);
+        assert.equal(await workerClient.confirmSent("wxid_perf_1", baseSec, { kind: "image" }), false);
         const taskState = {
           id: "task-1500",
           started_at: new Date(baseSec * 1000).toISOString(),

@@ -891,7 +891,7 @@ const standaloneWindow = {
   const signal = new AbortController().signal;
   const integratedResult = await openWechatMoments({ allowIntegrated: true, minIdleMs: 275, signal });
   const standaloneResult = await openWechatMoments();
-  await scrollWechatMomentsFeed({ expectedWindow: integratedWindow });
+  await scrollWechatMomentsFeed({ expectedWindow: integratedWindow, signal });
   await scrollWechatMomentsFeed({ expectedWindow: standaloneWindow });
   await scrollWechatMomentsFeed({ expectedWindow: integratedWindow, scrollMode: "align_partial_post" });
 
@@ -939,6 +939,7 @@ const standaloneWindow = {
     ensure: false,
     sta: true,
     timeout: 10_000,
+    signal,
     diagnostics: true
   });
   assert.deepEqual(prepareCalls, [

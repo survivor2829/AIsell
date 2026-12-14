@@ -101,12 +101,28 @@ foreach ($c in $cases) {
 }
 ${memberCount[0]}
 $counts = @("(3)", "（12）", " (500) ", "测试", "(3)测试", "测试(3)", "()", "(a)") | ForEach-Object { [bool](Test-MemberCount $_) }
-ConvertTo-Json -InputObject @{ rows = $out; counts = $counts } -Compress -Depth 5
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+${require("./wechat_header_title.cjs").WECHAT_PRIVATE_HEADER_POWERSHELL}
+# The account avatar and a group can have the expected name at the same Y.
+# Only text inside the visible single-chat bar is evidence.
+$visible = @{Width=200}
+$testLabel = [pscustomobject]@{Current=@{Name='测试'; IsOffscreen=$false; BoundingRectangle=$visible}}
+$bar = [pscustomobject]@{Current=@{ClassName='mmui::ChatTitleBarChatRoomView'; IsOffscreen=$false; BoundingRectangle=$visible}}
+$bar | Add-Member ScriptMethod FindAll { return $script:testLabel }
+$root = [pscustomobject]@{Current=@{Name='测试'}}
+$root | Add-Member ScriptMethod FindAll { return $bar }
+$headers = @(Get-XiaoxiChatHeader $root "测试")
+$bar.Current.ClassName = 'mmui::ChatTitleBarChatSingleView'
+$headers += Get-XiaoxiChatHeader $root "测试"
+$testLabel.Current.Name = '测试用户'
+$headers += Get-XiaoxiChatHeader $root "测试"
+ConvertTo-Json -InputObject @{ rows = $out; counts = $counts; headers = $headers } -Compress -Depth 5
 `, "utf8");
     const run = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], { encoding: "utf8", timeout: 120000 });
     assert.equal(run.status, 0, run.stderr);
     const answer = JSON.parse(run.stdout.trim().split(/\r?\n/u).at(-1));
     const out = answer.rows;
+    assert.deepEqual(answer.headers, ["group", "match", "mismatch"]);
     // A group chat shows its member count as its own text beside the title (测试 then (3)); a name is never one.
     assert.deepEqual(answer.counts, [true, true, true, false, false, false, false, false]);
     cases.forEach((c, i) => assert.deepEqual({ ids: [].concat(out[i].ids ?? []), truncated: out[i].truncated },
@@ -120,6 +136,8 @@ for (const type of ["name_fallback", "wechat_id"]) {
   let slow = 0;
   result = openWechatSearchResult("测试客户", { ...identity, searchQueryType: type, uiaRunner: uia({ ok: false, reason: "search_result_is_group" }), runner: () => { slow += 1; return { ok: true }; } });
   assert.deepEqual([result.ok, result.reason, result.diagnostics?.uia_fallback_reason, result.diagnostics?.rule_id, slow], [false, "search_result_identity_unverified", "search_result_is_group", "search-uia-group", 0], type);
+  result = openWechatSearchResult("测试客户", { ...identity, searchQueryType: type, uiaRunner: uia({ ok: false, reason: "search_result_title_mismatch" }), runner: () => { slow += 1; } });
+  assert.deepEqual([result.ok, result.rule_id, slow], [false, "search-uia-title", 0], type);
 }
 assert.ok(DELETE_SCRIPT.includes('if ($count.Count) { Out-Result $false "open" "search_result_is_group" }'));
 // A build writing the title and count as one text (测试(3)) is refused as well; a cut-short contact list is not used.
@@ -133,8 +151,9 @@ assert.equal(calls.length, 0);
 calls.length = 0;
 assert.equal(openWechatSearchResult("wx_test", { ...identity, runner: fallback }).reason, "fallback_ran");
 // The script refuses a second same-named row, also one that arrives once the list stands still.
-// Twice for a second same-named row, once for the group check.
-assert.equal((DELETE_SCRIPT.match(/XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1"/g) || []).length, 3);
+for (const collection of ["@($found)", "$rows"]) {
+  assert.ok(DELETE_SCRIPT.includes(`XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1" -and ${collection}.Count -gt 1`));
+}
 // A section header WeChat has not laid out has top = infinity; [int] of it threw and failed the whole search as
 // powershell_output_invalid (1.3.76 customer 2026-11-27, dev test account 2026-12-03). Never cast an unchecked top.
 const searchSource = require("node:fs").readFileSync(require("node:path").join(__dirname, "wechat_window_driver.cjs"), "utf8").split("const SEARCH_SCRIPT = `")[1].split("`;")[0];

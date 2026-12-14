@@ -149,6 +149,41 @@ async function main() {
   const timedOutMock = await mockTimeoutHost.run('"hang"', {}, 1000);
   assert.equal(timedOutMock.timedOut, true);
   assert.ok(String(timedOutMock.stderr || "").includes("moments_probe_stage:window_identity"), "timeout returns stderr captured before stop()");
+  const stop = new AbortController();
+  const observing = mockTimeoutHost.run('"slow read"', {}, 30000, stop.signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(mockTimeoutHost.running, true);
+  const queuedStop = new AbortController();
+  const queued = mockTimeoutHost.run('"queued read"', {}, 30000, queuedStop.signal);
+  queuedStop.abort();
+  assert.deepEqual(await queued, { aborted: true });
+  assert.equal(mockTimeoutHost.running, true, "cancelling a queued read must leave its predecessor running");
+  stop.abort();
+  assert.deepEqual(await observing, { aborted: true }, "pause must not retry the read in a new process");
+  assert.equal(mockTimeoutHost.running, false);
+  assert.deepEqual(await mockTimeoutHost.run('"never run"', {}, 30000, stop.signal), { aborted: true });
+  const { inspectWechatSendPointAsync } = require("./wechat_window_driver.cjs");
+  assert.equal(await inspectWechatSendPointAsync({}, (script, env, options) => {
+    assert.equal(env.XIAOXI_WECHAT_INSPECT_ONLY, "1");
+    assert.equal(env.XIAOXI_INSPECT_SEND_POINT, "1");
+    assert.equal(options.ensure, false, "visibility checks never raise a window");
+    assert.match(script, /Test-WechatSendPointOwner \$point \$hWnd/u);
+    // Parse without running the window probe. Compile only its declarations and
+    // bind to the exact native class used by the send-point functions.
+    const type = script.indexOf("public static class Win32WechatWindow {");
+    const declarations = script.slice(script.lastIndexOf('Add-Type @"', type), script.indexOf('\n"@', type) + 3);
+    const check = `$ErrorActionPreference = "Stop"
+[Console]::InputEncoding = [Text.Encoding]::UTF8
+[void][ScriptBlock]::Create([Console]::In.ReadToEnd())
+${declarations}
+foreach ($name in "WindowFromPoint","GetAncestor","GetWindowThreadProcessId","GetDpiForWindow") {
+  if (-not [Win32WechatWindow].GetMethod($name)) { throw $name }
+}`;
+    const compiled = spawnSync("powershell.exe", ["-NoProfile", "-EncodedCommand", Buffer.from(check, "utf16le").toString("base64")],
+      { input: script, encoding: "utf8", timeout: 30000, windowsHide: true });
+    assert.equal(compiled.status, 0, compiled.stderr);
+    return { ok: true, sendPointVisible: true };
+  }), true);
   console.log("powershell host self-check passed");
 }
 

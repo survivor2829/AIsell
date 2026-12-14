@@ -8,6 +8,7 @@ const {
   MOMENTS_INTEGRATED_SURFACE_EVIDENCE_POWERSHELL
 } = require("./moments_surface_evidence.dev.cjs");
 const { runPowerShell, runPowerShellAsync } = require("./wechat_window_driver.cjs");
+const { CLICK_PERMIT_POWERSHELL } = require("./wechat_click_permit.cjs");
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
 const COMMENT_SEND_MARKER_DIRECTORY = "moments_comment_send_markers";
@@ -165,6 +166,7 @@ function expectedVisualObservationId(window, snapshot) {
     ocrProvider: String(snapshot.ocr_provider ?? ""),
     ocrLanguage: String(snapshot.ocr_language ?? ""),
     regionHash: String(snapshot.region_hash ?? ""),
+    ...(snapshot.body_hash ? { bodyHash: String(snapshot.body_hash) } : {}),
     avatarHash: String(snapshot.avatar_hash ?? ""),
     layoutHash: String(snapshot.layout_hash ?? ""),
     ...(interactionAnchor ? { menuHash: String(snapshot.menu_hash ?? "") } : {}),
@@ -328,6 +330,7 @@ public static class XiaoxiGreenComponents {
 `;
 
 const MOMENTS_VISUAL_ACTION_POWERSHELL = String.raw`
+${CLICK_PERMIT_POWERSHELL}
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = "Stop"
 $script:momentsVisualPostRelockTolerancePx = ${MOMENTS_VISUAL_POST_RELOCK_TOLERANCE_PX.toFixed(1)}
@@ -1414,6 +1417,11 @@ function Invoke-VisualOwnedClickDetailed(
   if ($enforceDeadline -and -not (Test-VisualDeadline $deadlineMs)) {
     $diagnostics.ownedClickReason = "moments_dry_run_expired"
     $diagnostics.ownedClickPhase = "deadline"
+    return @{ ok = $false; reason = $diagnostics.ownedClickReason; diagnostics = $diagnostics }
+  }
+  if ($irreversible -and -not (Enter-XiaoxiClick)) {
+    $script:visualIrreversibleMarkerReason = "workflow_paused"
+    $diagnostics.ownedClickReason = $script:visualIrreversibleMarkerReason
     return @{ ok = $false; reason = $diagnostics.ownedClickReason; diagnostics = $diagnostics }
   }
   if ($irreversible -and $beforeIrreversibleClick -ne $null) {
@@ -5544,6 +5552,7 @@ try {
     $likeY = [int][Math]::Round([double]$context.expectedWindow.top + [double]$freshMenu.like.centerY)
     if (-not (Invoke-VisualOwnedClick $likeX $likeY $lock ([int64]$context.deadlineMs) $true $true $freshMenu.menuSurface)) {
       $reason = if (Test-VisualDeadline ([int64]$context.deadlineMs)) { "moments_like_click_blocked" } else { "moments_dry_run_expired" }
+      if ($script:visualIrreversibleMarkerReason) { $reason = $script:visualIrreversibleMarkerReason }
       [void](Close-VisualMenu $lock)
       Write-VisualResult @{ ok = $false; status = "blocked"; reason = $reason; actionAttempted = $script:visualActionAttempted }
     }

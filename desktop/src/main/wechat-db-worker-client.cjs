@@ -124,7 +124,11 @@ function createWechatDbWorkerClient(options = {}) {
     teardownWorker(new Error("wechat_db_worker_disposed"));
   }
 
-  return { touchScan, autoReplyScan, momentsScan, dispose };
+  return {
+    touchScan, autoReplyScan, momentsScan, dispose,
+    momentsTimelinePosts: () => dispatch("momentsTimelinePosts", {}),
+    confirmSent: (username, sinceSeconds, part) => dispatch("confirmSent", { username, sinceSeconds, part })
+  };
 }
 
 module.exports = { createWechatDbWorkerClient };

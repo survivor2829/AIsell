@@ -14,6 +14,8 @@ const path = require("node:path");
 const { focusWechatWindowAsync, runPowerShellAsync, openWechatSearchResultAsync, searchCapturePath, discardSearchCapture } = require("./wechat_window_driver.cjs");
 const { customerSearchPlan } = require("./state_machine.cjs");
 const { VISUAL_DELETE_SCRIPT } = require("./wechat_delete_contact_visual.cjs");
+const { PREPARATION_PERMIT_POWERSHELL } = require("./wechat_click_permit.cjs");
+const { WECHAT_PRIVATE_HEADER_POWERSHELL } = require("./wechat_header_title.cjs");
 // The UI Automation steps cannot start: this WeChat gives no tree (b070e34b, 2026-11-26). Read the screen instead.
 const NO_UIA_TREE = new Set(["wechat_main_window_not_found", "search_box_not_found"]);
 const VISION_KINDS = new Set(["member", "card_more", "menu_item", "confirm"]);
@@ -56,6 +58,8 @@ function answerEyes(folder, eyes, { name, onAi, stopped }) {
 }
 
 const DELETE_SCRIPT = String.raw`
+${PREPARATION_PERMIT_POWERSHELL}
+${WECHAT_PRIVATE_HEADER_POWERSHELL}
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Add-Type -TypeDefinition @"
@@ -187,7 +191,7 @@ function Find-ConfirmButton([string]$buttonName) {
 }
 function Wait-Element([scriptblock]$probe, [int]$timeoutMs = 3000) {
   $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
-  do { $found = & $probe; if ($found) { return $found }; Start-Sleep -Milliseconds 150 } while ([DateTime]::UtcNow -lt $deadline)
+  do { Assert-XiaoxiPreparationActive; $found = & $probe; if ($found) { return $found }; Start-Sleep -Milliseconds 150 } while ([DateTime]::UtcNow -lt $deadline)
   return $null
 }
 # Someone touching the mouse or keyboard stops the run before the next press (our own presses move the mark).
@@ -197,14 +201,17 @@ function Click-Element($element) {
   # Panels slide in: click only once the element has stopped moving (two equal reads in a row).
   $box = $element.Current.BoundingRectangle
   foreach ($i in 1..12) {
+    Assert-XiaoxiPreparationActive
     Start-Sleep -Milliseconds 100
     $next = $element.Current.BoundingRectangle
     if ($next.X -eq $box.X -and $next.Y -eq $box.Y -and $next.Width -eq $box.Width) { break }
     $box = $next
   }
   if ($box.Width -le 0 -or $box.Height -le 0) { return $false }
+  Assert-XiaoxiPreparationActive
   [XiaoxiDel]::SetCursorPos([int]($box.X + $box.Width / 2), [int]($box.Y + $box.Height / 2)) | Out-Null
   Start-Sleep -Milliseconds 90
+  Assert-XiaoxiPreparationActive
   [XiaoxiDel]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40; [XiaoxiDel]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 30
   $script:ownInputTick = [XiaoxiDel]::LastInputTick()
@@ -233,6 +240,7 @@ function Close-Profile {
   # Esc only while the card is still open: one more Esc on the main window hides WeChat to the tray.
   foreach ($i in 1..3) {
     if (-not (Get-WxWindow "mmui::ProfileUniquePop")) { break }
+    Assert-XiaoxiPreparationActive
     [XiaoxiDel]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero); [XiaoxiDel]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 250
   }
   $script:ownInputTick = [XiaoxiDel]::LastInputTick()
@@ -257,6 +265,7 @@ $question = '删除"' + $name + '"？'
 # the chat input can never be touched.
 function Clear-Search($searchBox) {
   if (-not $searchBox -or -not $searchBox.Current.HasKeyboardFocus) { return }
+  Assert-XiaoxiPreparationActive
   [XiaoxiDel]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero); [XiaoxiDel]::keybd_event(0x41, 0, 0, [UIntPtr]::Zero)
   [XiaoxiDel]::keybd_event(0x41, 0, 2, [UIntPtr]::Zero); [XiaoxiDel]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
   [XiaoxiDel]::keybd_event(0x08, 0, 0, [UIntPtr]::Zero); [XiaoxiDel]::keybd_event(0x08, 0, 2, [UIntPtr]::Zero)
@@ -326,6 +335,7 @@ if ($phase -eq "open") {
   }
   if (-not $focused) { Out-Result $false "open" "search_box_not_focused" }
   Clear-Search $box
+  Assert-XiaoxiPreparationActive
   if (-not [XiaoxiDel]::TypeText($query)) { Clear-Search $box; Out-Result $false "open" "search_input_failed" }
   $script:ownInputTick = [XiaoxiDel]::LastInputTick()
   # What landed in the box, when WeChat exposes it: anything else is not searched on.
@@ -357,6 +367,10 @@ if ($phase -eq "open") {
   # The chat is open when its title (left of 聊天信息) is this person.
   $isOpen = {
     $m = Get-WxMain
+    if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1") {
+      if ((Get-XiaoxiChatHeader $m $name) -eq "match") { return $true }
+      return
+    }
     $infoButton = Find-Elements $m "Button" "聊天信息" "" | Select-Object -First 1
     if ($infoButton) {
       $ib = $infoButton.Current.BoundingRectangle
@@ -379,6 +393,12 @@ if ($phase -eq "open") {
     Press-Element $target "open"
     $opened = Wait-Element $isOpen $(if ($try -eq 1) { 2500 } else { 4000 })
     if ($opened) { break }
+  }
+  if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1") {
+    $header = Get-XiaoxiChatHeader (Get-WxMain) $name
+    if ($header -eq "group") { Out-Result $false "open" "search_result_is_group" }
+    if ($header -eq "mismatch") { Out-Result $false "open" "search_result_title_mismatch" }
+    if ($header -ne "match") { Out-Result $false "open" "chat_not_opened" }
   }
   if (-not $opened) { Out-Result $false "open" "chat_not_opened" }
   # A group bearing this name opens with the same title text, plus its member count beside it (WeChat 4.2, dev test

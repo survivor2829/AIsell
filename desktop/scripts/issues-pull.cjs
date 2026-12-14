@@ -500,7 +500,7 @@ function scenarioHealthLines(rows, nicknames) {
   const label = installId => line(names.get(installId) || installId, 40).replace(/[\x60*_[\]<>]/g, "");
   const lines = ["## 通用场景复验（feature.outcome）", ""];
   for (const row of rows.slice(0, 30)) {
-    const ok = row.completeBatches >= 2 && row.succeeded >= 5 && row.failed === 0 && row.unknown === 0;
+    const ok = row.completeBatches >= 2 && row.succeeded >= 5 && row.failed === 0 && row.unknown === 0 && row.degraded === 0;
     const status = row.failed > 0 ? "仍失败" : ok ? "已验证" : "待复验";
     lines.push(`- ${label(row.installId)}（${row.channel} · ${row.version}）\`${row.module}:${row.scenario}\` ${status}：完整批次 ${row.completeBatches}/${row.batches}，通过 ${row.succeeded}、失败 ${row.failed}、不明 ${row.unknown}、降级 ${row.degraded}`);
   }

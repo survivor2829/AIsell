@@ -326,7 +326,7 @@ async function checkDeleteModule() {
   }
   assert.ok(DELETE_SCRIPT.includes("'删除\"' + $name + '\"？'"), "the confirm text must name exactly this person");
   // Esc only while the profile card is open: one Esc too many hides WeChat to the tray (seen live 2026-11-25).
-  assert.match(DELETE_SCRIPT, /if \(-not \(Get-WxWindow "mmui::ProfileUniquePop"\)\) \{ break \}\s*\[XiaoxiDel\]::keybd_event\(0x1B/u);
+  assert.match(DELETE_SCRIPT, /if \(-not \(Get-WxWindow "mmui::ProfileUniquePop"\)\) \{ break \}\s*Assert-XiaoxiPreparationActive\s*\[XiaoxiDel\]::keybd_event\(0x1B/u);
 }
 
 // 1.3.76: what the screen script cannot find goes to the vision model; labels and names are read the way the field

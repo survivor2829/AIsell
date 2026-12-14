@@ -31,7 +31,7 @@ export type WorkflowMedia = {
   files: Array<{ name: string; size: number; kind: "image" | "video" }>;
 };
 type TouchImage = { id: string; name: string; size?: number; preview: string };
-type TouchSkipRecord = { contactId: string; displayName: string; index: number; reasonCode: string; blockedReason: string; at: string; traceId: string; status: string; retryable?: boolean; retry_blocked_reason?: string; bulk_retryable?: boolean; bulk_retry_blocked_reason?: string; unreachable_kind?: "blocked" | "deleted" };
+type TouchSkipRecord = { contactId: string; displayName: string; index: number; reasonCode: string; blockedReason: string; at: string; traceId: string; status: string; retryable?: boolean; retry_blocked_reason?: string; bulk_retryable?: boolean; bulk_retry_blocked_reason?: string; unreachable_kind?: "blocked" | "deleted"; partial_sent?: boolean; needs_internal_review?: boolean };
 export type WorkflowTaskInput = {
   type: WorkflowTaskType;
   title?: string;
@@ -45,7 +45,8 @@ export type WorkflowTask = Omit<WorkflowTaskInput, "payload"> & {
   title: string;
   status: "pending" | "running" | "completed" | "cancelled" | "needs_attention" | "missed";
   createdAt: string;
-  progress: { done: number; total: number; liked?: number; commented?: number; skipped?: number; alreadyLiked?: number; polishFallback?: number };
+  progress: { done: number; total: number; verifiedSent?: number; liked?: number; commented?: number; skipped?: number; alreadyLiked?: number; pendingComment?: boolean; polishFallback?: number };
+  resumeParts?: { verified: number; total: number };
   error?: string;
   lastCompletedDate?: string;
   media?: WorkflowMedia;
@@ -107,7 +108,12 @@ export type WorkflowState = {
   // Automation running outside the app in Chrome (养号, 一键分发), shown by 小玺 as well.
   external?: Array<{ kind: string; title: string; step?: string; detail?: string; done?: number; total?: number; attention?: boolean; pausable?: boolean; spacePause?: boolean }>;
 };
-export type WorkflowResult = { ok: boolean; state?: WorkflowState; task?: WorkflowTask; error?: string; retriedCount?: number; taskCount?: number; contactCount?: number; excludedCount?: number; unchangedCount?: number; failedTaskCount?: number; excludedReasons?: Record<string, number> };
+export type WorkflowResult = { ok: boolean; started?: boolean; state?: WorkflowState; task?: WorkflowTask; error?: string; retriedCount?: number; taskCount?: number; contactCount?: number; excludedCount?: number; unchangedCount?: number; failedTaskCount?: number; excludedReasons?: Record<string, number> };
+
+function retryNotice(result: WorkflowResult, added: string, andStart = true) {
+  if (!andStart) return `${added}。点击启动程序后一起执行。`;
+  return result.started === false ? `${added}。程序仍处于暂停状态。` : `${added}，已继续执行。`;
+}
 export type WorkflowContact = { id: string; name: string; remark?: string; nickname?: string; wechatId?: string; allowed: boolean };
 
 declare global {
@@ -172,6 +178,15 @@ const TOUCH_SKIP_LABELS: Record<string, string> = {
   partial_sent_skipped: "部分已发送，其余内容未发送",
   recipient_unreachable_skipped: "对方已不是好友，消息未送达"
 };
+
+function touchSkipLabel(record: TouchSkipRecord) {
+  if (record.unreachable_kind === "blocked") return "被对方拉黑（消息被拒收）";
+  if (record.unreachable_kind === "deleted") return "对方已删除你（需要朋友验证）";
+  if (record.status === "recipient_unreachable_skipped") return TOUCH_SKIP_LABELS[record.status];
+  if (record.needs_internal_review || record.status === "outcome_unknown_skipped") return "发送结果未核验";
+  if (record.partial_sent) return TOUCH_SKIP_LABELS.partial_sent_skipped;
+  return TOUCH_SKIP_LABELS[record.status] || "已跳过";
+}
 
 export function useWechatWorkflow() {
   const [state, setState] = useState<WorkflowState>(EMPTY_WORKFLOW);
@@ -266,7 +281,7 @@ const TASK_ERROR_LABELS: Record<string, string> = {
   touch_pre_send_failure_streak: "这几位联系人发送前没有准备好，已跳过，没有发送。",
   touch_early_failure_paused: "这台电脑暂时发不出去，问题已经自动上报，不需要您做别的。软件更新修好后，点「继续」接着发剩下的人。",
   touch_wechat_window_paused: "没有认出电脑上的微信主窗口，这一位还没有发送。请打开微信并登录，把微信主窗口放在桌面上，再点「继续」。问题已经自动上报。",
-  wechat_send_point_obscured: "微信发送区域被外部弹窗遮挡，已暂停在当前联系人。请关闭遮挡弹窗后点「重新加入并继续」。",
+  wechat_send_point_obscured: "已暂停在当前联系人，进度已保存。请移开挡住微信右下角发送按钮的窗口，再点「重新加入并继续」。",
   powershell_blocked_by_antivirus: "电脑的安全/杀毒软件拦截了发送步骤，消息未发出。请联系技术支持处理后再继续。",
   touch_binding_signature_mismatch: "任务内容与已启动的冻结记录不一致，请新建任务继续。",
   touch_task_file_missing: "触达进度文件缺失，为防止重复发送已暂停，请联系技术支持核查。",
@@ -286,6 +301,10 @@ const CLASSIFICATION_ERROR_LABELS: Record<string, string> = {
 
 function taskErrorText(reason: string, reasonCode = "", classification = "") {
   if (TASK_ERROR_LABELS[reasonCode] || TASK_ERROR_LABELS[reason]) return TASK_ERROR_LABELS[reasonCode] || TASK_ERROR_LABELS[reason];
+  if (reasonCode === "moments_interaction_incomplete") {
+    const detail = momentsProgressLabel(reason, "");
+    if (detail && detail !== reason) return detail;
+  }
   const label = momentsProgressLabel(reasonCode, reason);
   if (label !== reason && label !== reasonCode) return label;
   const trimmed = String(reason || "").trim();
@@ -310,7 +329,7 @@ function recoveryWaitText(task?: WorkflowTask) {
   if (task?.waitingReason === "wechat_operation_busy") return "等待其他微信操作结束";
   if (task?.waitingReason === "wechat_identity_recovery") return "正在恢复联系人身份识别";
   if (task?.waitingReason === "wechat_login_wait") return "微信已退出登录，请在电脑上重新登录微信，登录后自动继续";
-  if (task?.waitingReason === "wechat_send_point_obscured_wait") return "微信发送区被外部弹窗遮挡，等待外部弹窗消失";
+  if (task?.waitingReason === "wechat_send_point_obscured_wait") return "微信右下角发送按钮被遮挡，等待自动恢复";
   if (task?.waitingReason === "wechat_environment_recovery") return "微信运行条件暂未满足，等待恢复";
   if (task?.reasonCode?.startsWith("image_")) return "图片尚未发送，正在恢复发送前检查";
   return "发送前检查未通过，等待恢复";
@@ -322,6 +341,9 @@ function waitingDetailText(state: WorkflowState, seconds: number) {
   const unit = task.type === "touch" ? "位客户" : "项";
   const recovery = task.recovery;
   const partial = recovery?.textSent && recovery.partKind === "image" ? "文字已发送，图片尚未发送。" : "";
+  if (task.waitingReason === "wechat_send_point_obscured_wait") {
+    return `${partial}进度已保存。请移开挡住微信发送按钮的窗口，${seconds > 0 ? `${seconds} 秒后复查` : "正在复查"}，恢复后自动继续。`;
+  }
   const recoveryReason = recovery?.reason ? `${taskErrorText(recovery.reason)}。` : "";
   const attempt = !recoveryReason && recovery?.attempt && recovery.maxAttempts ? `自动恢复 ${recovery.attempt}/${recovery.maxAttempts} 次。` : "";
   const contact = task.type === "touch" && task.waitingReason !== "touch_safety_interval" && task.progress.total > 0
@@ -347,7 +369,7 @@ const TOUCH_STAGE_LABELS: Record<string, string> = {
 // The footer of 小玺's touch card, never the step itself (the log shows it): that the text already went out
 // while pictures are sending (so nobody resends it by hand), a countdown, recovery counts, and how long a
 // step has run once it is slow enough to look stuck. Ticks on its own timer.
-function useTouchFooter(execution: WorkflowExecution | null) {
+function useStepFooter(execution: WorkflowExecution | null) {
   const [now, setNow] = useState(() => Date.now());
   const running = Boolean(execution);
   useEffect(() => {
@@ -378,7 +400,8 @@ function useExecutionDetail(execution?: WorkflowExecution | null) {
   const contact = execution.contactIndex && execution.contactTotal ? `第 ${execution.contactIndex}/${execution.contactTotal} 位客户` : "";
   const part = execution.partKind === "image" ? `第 ${Math.max(1, (execution.partIndex || 2) - 1)} 张图片`
     : TOUCH_PART_LABELS[execution.partKind] || "";
-  const label = TOUCH_STAGE_LABELS[execution.stage] || `正在处理${part || "当前内容"}`;
+  const stageLabel = momentsProgressLabel(execution.stage, "");
+  const label = TOUCH_STAGE_LABELS[execution.stage] || (stageLabel !== execution.stage ? stageLabel : `正在处理${part || "当前内容"}`);
   const elapsed = Math.max(0, Math.floor((timestamp - execution.startedAt) / 1000));
   const recovery = [execution.readAttempt && execution.readAttempt > 1 ? `读回恢复 ${execution.readAttempt - 1} 次` : "",
     execution.retryAttempt ? `发送前恢复 ${execution.retryAttempt} 次` : ""].filter(Boolean).join(" · ");
@@ -430,7 +453,7 @@ export function WorkflowToggle({ workflow, compact = false, onNavigate }: { work
     disabled={busy || loading || state.phase === "pausing" || !api}
     onClick={() => { if (!api) return; if (entry !== "active" && entry !== "ready") { navigate(); return; } void run(() => state.contactSync?.running ? api.showFloating() : state.enabled ? api.pause() : api.start()); }}>
     {state.enabled ? <Pause size={16} /> : entry === "ready" ? <Play size={16} /> : <ChevronRight size={16} />}
-    {busy || state.phase === "pausing" ? "处理中…" : state.contactSync?.running ? "查看同步进度" : state.enabled ? (["listening", "replying"].includes(state.phase) ? "停止自动回复" : compact ? "暂停" : "暂停程序") : ENTRY_LABEL[entry]}
+    {state.phase === "pausing" ? "正在暂停…" : busy ? "处理中…" : state.contactSync?.running ? "查看同步进度" : state.enabled ? (["listening", "replying"].includes(state.phase) ? "停止自动回复" : compact ? "暂停" : "暂停程序") : ENTRY_LABEL[entry]}
   </button>;
 }
 
@@ -466,7 +489,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
   const [savedTask, setSavedTask] = useState<WorkflowTask | null>(null);
   const [deletion, setDeletion] = useState<{ ids: string[]; bulk: boolean } | null>(null);
   const [cancelConfirm, setCancelConfirm] = useState<string | null>(null);
-  // Which touch task has its 「看跳过了谁」 list open.
+  // The expanded list includes partial and unconfirmed deliveries.
   const [openSkipList, setOpenSkipList] = useState("");
   const [openReportId, setOpenReportId] = useState("");
   const [reportOverview, setReportOverview] = useState<TouchReportOverview | null>(null);
@@ -552,7 +575,8 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
       setReportAnalyzingId((prev) => (prev === taskId ? "" : prev));
     }
   }, [api, reportWindowDays]);
-  const allowedContactIdSet = useMemo(() => new Set(contacts.filter((contact) => contact.allowed).map((contact) => contact.id)), [contacts]);
+  const eligibleContacts = useMemo(() => contacts.filter((contact) => contact.allowed), [contacts]);
+  const allowedContactIdSet = useMemo(() => new Set(eligibleContacts.map((contact) => contact.id)), [eligibleContacts]);
   const recipientIdSet = useMemo(() => new Set(state.recipients.map((contact) => contact.id)), [state.recipients]);
   const addInquiriesToReply = useCallback(async (taskId: string, contactIds: string[]) => {
     if (!api?.addRecipients || !contactIds.length) return;
@@ -576,7 +600,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
     && Boolean(task.skipped_records?.some((record) => (record.bulk_retryable ?? record.retryable) === true)));
   const needsYou = tasks.filter(waitsForYou).reverse();
   const history = tasks.filter((task) => ["completed", "cancelled", "needs_attention"].includes(task.status) && !waitsForYou(task)).reverse();
-  const unsuccessful = tasks.filter((task) => ["needs_attention", "cancelled", "missed"].includes(task.status));
+  const unsuccessful = tasks.filter((task) => task.status === "cancelled" || (!task.progress.pendingComment && ["needs_attention", "missed"].includes(task.status)));
   const current = state.tasks.find((task) => task.id === (state.currentTaskId || state.waitingTaskId));
   const next = state.tasks.find((task) => task.id === state.nextTaskId);
   const waitingSeconds = useRemainingSeconds(state.waitUntil);
@@ -672,7 +696,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
     const result = await run(() => api.retrySkipped(task.id, contactIds, andStart));
     if (result?.ok) {
       const unchanged = Number(result.excludedReasons?.retry_skipped_identity_unchanged || 0);
-      setNotice(`已重新加入 ${Number(result.retriedCount || 0)} 位联系人${unchangedNote(unchanged)}${leftOutNote(result.excludedCount, unchanged)}${andStart ? "并继续。" : "；点击启动程序后一次补跑。"}`);
+      setNotice(retryNotice(result, `已重新加入 ${Number(result.retriedCount || 0)} 位联系人${unchangedNote(unchanged)}${leftOutNote(result.excludedCount, unchanged)}`, andStart));
     }
   };
 
@@ -691,7 +715,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
     const result = await run(() => api.retryAllAndStart());
     if (!result?.ok) return;
     const unchanged = Number(result.unchangedCount || 0);
-    setNotice(`已重新加入 ${Number(result.contactCount || 0)} 位联系人、${Number(result.taskCount || 0)} 项任务并继续${unchangedNote(unchanged)}${leftOutNote(result.excludedCount, unchanged, result.failedTaskCount)}。`);
+    setNotice(retryNotice(result, `已重新加入 ${Number(result.contactCount || 0)} 位联系人、${Number(result.taskCount || 0)} 项任务${unchangedNote(unchanged)}${leftOutNote(result.excludedCount, unchanged, result.failedTaskCount)}`));
   };
   // What "全部重试" really re-adds (the main process applies the same test, wechat-workflow.cjs
   // retryAllEligible): a contact not recognised under the identity logic still in use would fail
@@ -702,40 +726,48 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
   const retrySingle = async (task: WorkflowTask) => {
     if (!api) return;
     const result = await run(() => api.retryTask(task.id, true));
-    if (result?.ok) setNotice(task.type === "touch"
-      ? `已重新加入 ${Math.max(0, task.progress.total - task.progress.done)} 位联系人并继续。`
-      : "已重新加入任务并继续。");
+    if (result?.ok) setNotice(retryNotice(result, task.type === "touch"
+      ? `已重新加入 ${Math.max(0, task.progress.total - task.progress.done)} 位联系人`
+      : "已重新加入任务"));
   };
-  const bulkRetryTasks = state.tasks.filter((task) => !task.accountMismatch && task.status !== "cancelled" && !task.unknownResolution
+  const bulkRetryTasks = state.tasks.filter((task) => !task.accountMismatch && task.status !== "cancelled" && !task.unknownResolution && !task.progress.pendingComment
     && (task.canRetry || (["completed", "needs_attention"].includes(task.status)
       && task.type === "touch" && task.skipped_records?.some(bulkRetryable))));
   const bulkRetryContacts = bulkRetryTasks.reduce((count, task) => count + (task.skipped_records?.filter(bulkRetryable).length
     || (task.canRetry && task.type === "touch" ? Math.max(0, task.progress.total - task.progress.done) : 0)), 0);
 
   // 精准触达 task summary, design A chosen 2026-11-18: customers over 30 read big numbers and colours,
-  // not lines of 12px text. The details stay one click away in 「看跳过了谁」.
+  // Keep individual delivery details one click away.
   const touchSummary = (task: WorkflowTask, retryableSkipped: TouchSkipRecord[], retryLocked: boolean, canRetryWhileListening: boolean) => {
     const total = Math.max(0, Number(task.progress?.total) || 0);
     const done = Math.min(total, Math.max(0, Number(task.progress?.done) || 0));
     const records = task.skipped_records || [];
-    const unreachableNow = records.filter((record) => record.status === "recipient_unreachable_skipped").length;
-    const partial = records.filter((record) => record.status === "partial_sent_skipped").length;
-    const skipped = Math.max(0, records.length - unreachableNow - partial);
-    const unreachable = unreachableNow;
-    const blockedNow = records.filter((record) => record.unreachable_kind === "blocked").length;
-    const deletedNow = unreachableNow - blockedNow;
-    const sent = Math.min(done, Math.max(0, done - records.length + partial));
+    // Retry eligibility and delivery are different: a missing image can be
+    // retried even though the text has already gone out.
+    let unreachable = 0, blockedNow = 0, deletedNow = 0, partial = 0, unknown = 0, identity = 0, preSend = 0, aiFailed = 0;
+    for (const row of records) {
+      if (row.status === "recipient_unreachable_skipped") {
+        unreachable++;
+        if (row.unreachable_kind === "blocked") blockedNow++;
+        if (row.unreachable_kind === "deleted") deletedNow++;
+      } else if (row.needs_internal_review || row.status === "outcome_unknown_skipped") unknown++;
+      else if (row.partial_sent || row.status === "partial_sent_skipped") partial++;
+      else if (row.status === "identity_skipped") identity++;
+      else if (row.status === "pre_send_skipped") preSend++;
+      else if (row.status === "ai_failed_skipped") aiFailed++;
+    }
+    const skipped = records.length - unreachable - partial - unknown;
+    const sent = Math.min(total, Math.max(0, task.progress.verifiedSent ?? task.sent_verified_count ?? 0));
+    const unconfirmed = unknown + Math.max(0, done - records.length - sent);
     const updateWaitingCount = records.filter(waitsForUpdate).length;
-    const earlierUnreachable = (task.unreachable_summary?.blocked_count || 0) + (task.unreachable_summary?.deleted_count || 0) > unreachableNow;
-    const waiting = Math.max(0, total - done);
-    const percent = total ? Math.round((sent / total) * 100) : 0;
+    const earlierUnreachable = (task.unreachable_summary?.blocked_count || 0) + (task.unreachable_summary?.deleted_count || 0) > unreachable;
+    const waiting = Math.max(0, total - Math.max(done, sent + records.length));
+    const percent = total ? Math.floor((sent * 1000) / total) / 10 : 0;
     const radius = 62, circle = 2 * Math.PI * radius;
-    const breakdown = task.skipped_breakdown;
     const reasonParts = [
-      breakdown?.identity ? `重名认不准 ${breakdown.identity}` : "",
-      breakdown?.pre_send ? `发送前失败 ${breakdown.pre_send}` : "",
-      breakdown?.outcome_unknown ? `结果不明 ${breakdown.outcome_unknown}` : "",
-      breakdown?.ai_failed ? `AI 没写出来 ${breakdown.ai_failed}` : ""
+      identity ? `身份未确认 ${identity}` : "",
+      preSend ? `发送前失败 ${preSend}` : "",
+      aiFailed ? `文案生成失败 ${aiFailed}` : ""
     ].filter(Boolean);
     const summaryReport = reportDetails[task.id] || reportSummaries[task.id] || null;
     const hasReportFeedback = summaryReport && summaryReport.feedbackCount !== null;
@@ -743,9 +775,9 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
     const canSettle = retryableSkipped.length > 0 && task.status === "completed" && task.skipsHoldReply && !task.skippedSettledAt && !task.accountMismatch;
     if (!total) return earlierUnreachable ? <div className="touch-sum-actions"><button type="button" className="touch-sum-button" onClick={() => setCleanupOpen(true)}><Ban />清理无效好友</button><button type="button" className="touch-sum-button" aria-expanded={openSkipList === task.id} onClick={() => setOpenSkipList(openSkipList === task.id ? "" : task.id)}><List />{openSkipList === task.id ? "收起名单" : "看拉黑和删除的人"}</button></div> : null;
     return <div className="touch-sum">
-      <div className="touch-sum-ring" role="img" aria-label={`已发 ${sent} / ${total} 人`}>
+      <div className="touch-sum-ring" role="img" aria-label={`已核验发送 ${sent} / ${total} 人`}>
         <svg viewBox="0 0 150 150"><circle cx="75" cy="75" r={radius} className="touch-sum-track" />{percent > 0 && <circle cx="75" cy="75" r={radius} className="touch-sum-done" strokeDasharray={`${(circle * percent) / 100} ${circle}`} transform="rotate(-90 75 75)" />}</svg>
-        <div><b>{percent}%</b><span>已发 {sent} 人</span><span>共 {total} 人</span></div>
+        <div><b>{sent > 0 && !percent ? "<0.1" : percent}%</b><span>已核验 {sent} 人</span><span>共 {total} 人</span></div>
       </div>
       <div className="touch-sum-main">
         <div className="touch-sum-tiles">
@@ -753,12 +785,14 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
           <div className="touch-sum-tile is-orange"><i><TrendingUp /></i><b>{hasReportFeedback ? summaryReport.inquiryCount : "—"}</b><span>有效询盘{hasReportFeedback ? ` (${formatReportPercent(summaryReport.inquiryRate)})` : ""}</span></div>
           <div className="touch-sum-tile is-gray" title="消息被拒收算被拉黑，需要朋友验证算被删除；这些人以后的触达会自动跳过。"><i><Ban /></i><b>{unreachable}</b><span>拉黑 {blockedNow} · 删除 {deletedNow}</span></div>
           {waiting > 0
-            ? <div className="touch-sum-tile is-blue"><i><Clock3 /></i><b>{waiting}</b><span>还没轮到</span></div>
+            ? <div className="touch-sum-tile is-blue"><i><Clock3 /></i><b>{waiting}</b><span>待处理</span></div>
             : <div className="touch-sum-tile is-blue"><i><Clock3 /></i><b>{summaryReport?.responseTiming?.medianLatencyMs !== null && summaryReport?.responseTiming?.medianLatencyMs !== undefined ? formatReportDuration(summaryReport.responseTiming.medianLatencyMs) : "—"}</b><span>{summaryReport?.bestSlot ? `最佳：${summaryReport.bestSlot.label}` : "响应中位时长"}</span></div>}
         </div>
         <div className="touch-exec-strip">
-          <span>发送明细：已发送 {sent} · 本次跳过 {skipped}{reasonParts.length ? `（${reasonParts.join(" / ")}）` : ""} · 还没轮到 {waiting}</span>
+          <span>已核验发送 {sent}{partial > 0 && ` · 部分发送 ${partial}`}{unconfirmed > 0 && ` · 未核验 ${unconfirmed}`} · 本次跳过 {skipped}{reasonParts.length ? `（${reasonParts.join(" / ")}）` : ""} · 待处理 {waiting}</span>
         </div>
+        {!state.enabled && task.status === "pending" && task.resumeParts && <p className="touch-sum-hint">当前联系人已核验 {task.resumeParts.verified}/{task.resumeParts.total} 段，继续时只发剩余 {task.resumeParts.total - task.resumeParts.verified} 段。</p>}
+        {unknown > 0 && <p className="touch-sum-hint">结果未确认的内容不会自动重发。请展开名单，在微信中核对后再决定是否补发。</p>}
         <div className="touch-sum-actions">
           <button type="button" className="touch-sum-button is-primary" aria-expanded={reportOpen} onClick={() => {
             const next = reportOpen ? "" : task.id;
@@ -768,7 +802,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
           {retryableSkipped.length > 0 && <button type="button" className="touch-sum-button" data-xiaoxi-workflow-start disabled={busy || retryLocked} onClick={() => void retrySkipped(task, undefined, true)}><Repeat2 />{canRetryWhileListening ? `暂停自动回复，全部重试 ${retryableSkipped.length} 人` : `全部重试 ${retryableSkipped.length} 人`}</button>}
           {canSettle && <button type="button" className="touch-sum-button is-soft" data-xiaoxi-workflow-start disabled={busy || retryLocked} onClick={() => void settleSkipped(task)}>这些人不再重试，开始自动回复</button>}
           {(unreachable > 0 || earlierUnreachable) && <button type="button" className="touch-sum-button" onClick={() => setCleanupOpen(true)}><Ban />清理无效好友</button>}
-          {(records.length > 0 || earlierUnreachable) && <button type="button" className="touch-sum-button" aria-expanded={openSkipList === task.id} onClick={() => setOpenSkipList(openSkipList === task.id ? "" : task.id)}><List />{openSkipList === task.id ? "收起名单" : "看跳过了谁"}</button>}
+          {(records.length > 0 || earlierUnreachable) && <button type="button" className="touch-sum-button" aria-expanded={openSkipList === task.id} onClick={() => setOpenSkipList(openSkipList === task.id ? "" : task.id)}><List />{openSkipList === task.id ? "收起名单" : partial || unknown ? "查看未完整发送名单" : "看跳过了谁"}</button>}
         </div>
         {updateWaitingCount > 0 && <p className="touch-sum-hint">另有 {updateWaitingCount} 位要等软件更新认人方法后才能重试，更新后会自动加回来。</p>}
       </div>
@@ -785,20 +819,23 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
     const canRetryWhileListening = state.enabled && ["listening", "replying"].includes(state.phase) && !state.currentTaskId;
     const retryLocked = planLocked && !canRetryWhileListening;
     const canEditStartedTouch = !planLocked && task.type === "touch" && task.status === "pending" && Boolean(task.progress?.done);
-    const canEdit = !planLocked && (completedDaily || canEditStartedTouch || ((task.status === "pending" || task.status === "missed") && !task.progress?.done));
+    const canEdit = !planLocked && !task.progress.pendingComment && (completedDaily || canEditStartedTouch || ((task.status === "pending" || task.status === "missed") && !task.progress?.done));
+    const awaitingComment = task.status === "needs_attention" && task.canRetry && task.progress.pendingComment;
     const canPauseAndEdit = planLocked && task.type === "touch" && !["completed", "cancelled", "needs_attention"].includes(task.status);
     const canCancel = !planLocked && (completedDaily || ["pending", "missed", "needs_attention"].includes(task.status));
     return <li className={`workflow-task-row ${isCurrent ? "is-current" : ""} ${isWaiting ? "is-waiting" : ""}`} key={task.id}>
       <span className="workflow-task-icon"><Icon size={19} /></span>
       <div className="workflow-task-copy">
-        <div className="workflow-task-title"><strong>{task.title || TASK_LABELS[task.type]}</strong><span className={`workflow-task-status is-${isWaiting ? "waiting" : task.status}`}>{isWaiting ? task.waitingReason === "touch_safety_interval" ? "安全间隔" : "等待恢复" : TASK_STATUS[task.status]}</span></div>
-        <div className="workflow-task-meta"><span><Clock3 size={13} />{formatTaskTime(task)}</span>{task.progress?.total > 0 && <span>{task.progress.done}/{task.progress.total} {task.type === "touch" ? "人" : "条"}</span>}{task.repeat === "daily" && task.lastCompletedDate && <span>最近完成：{task.lastCompletedDate}</span>}</div>
+        <div className="workflow-task-title"><strong>{task.title || TASK_LABELS[task.type]}</strong><span className={`workflow-task-status is-${isWaiting ? "waiting" : task.status}`}>{isWaiting ? task.waitingReason === "touch_safety_interval" ? "安全间隔" : "等待恢复" : awaitingComment ? "待续评" : TASK_STATUS[task.status]}</span></div>
+        <div className="workflow-task-meta"><span><Clock3 size={13} />{formatTaskTime(task)}</span>{task.progress?.total > 0 && <span>{task.type === "touch" && "已处理 "}{task.progress.done}/{task.progress.total} {task.type === "touch" ? "人" : "条"}</span>}{task.repeat === "daily" && task.lastCompletedDate && <span>最近完成：{task.lastCompletedDate}</span>}</div>
         {task.type === "touch" && <p className="touch-sum-mode">AI 润色后发送{task.progress?.polishFallback ? `（${task.progress.polishFallback} 条润色没成功，按原文发了）` : ""}</p>}
         {isWaiting && <p className="workflow-small-note">{task.waitingReason !== "touch_safety_interval" && `${recoveryWaitText(task)}。`}{waitingDetail}</p>}
         {task.id === state.currentExecution?.taskId && <p className="workflow-small-note">{executionDetail}</p>}
         {task.type === "interact" && task.progress.liked !== undefined && <p className="workflow-small-note">累计点赞 {task.progress.liked} · 评论 {task.progress.commented || 0} · 跳过评论 {task.progress.skipped || 0}</p>}
         {task.error && <p className="workflow-task-error">{taskErrorText(task.error, task.reasonCode, task.reasonClassification)}</p>}
-        {task.status === "needs_attention" && <p className="workflow-small-note">{task.canRetry ? task.type === "touch" ? "可从未发送的内容继续，已发出的文字和图片不会重发。" : "尚未执行互动，可重新加入并继续。" : "本次已跳过，不会重复发送。"}</p>}
+        {task.status === "needs_attention" && <p className="workflow-small-note">{awaitingComment
+          ? "已保留点赞。继续后会先核对原动态，只补发评论。"
+          : task.canRetry ? task.type === "touch" ? "可从未发送的内容继续，已发出的文字和图片不会重发。" : "尚未执行互动，可重新加入并继续。" : task.type === "touch" ? "任务已停止，未确认的内容不会自动重发。" : "本次已跳过，不会重复发送。"}</p>}
         {task.type === "touch" && touchSummary(task, retryableSkipped, retryLocked, canRetryWhileListening)}
         {task.type === "touch" && openReportId === task.id && (() => {
           const panelReport = reportDetails[task.id] || reportSummaries[task.id] || null;
@@ -827,7 +864,13 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
           />;
         })()}
         {task.type === "touch" && openSkipList === task.id && <section className="touch-sum-list" aria-label="跳过与拉黑删除名单">
-          {Boolean(task.skipped_records?.length) && <><h4>本次跳过 {task.skipped_records!.length} 位</h4>{updateWaiting > 0 && <p className="touch-sum-hint">其中 {updateWaiting} 位已经用当前版本再试过，软件更新认人方法后会自动变回可重试。</p>}<ul>{task.skipped_records!.map((record) => <li key={`${record.contactId}-${record.index}`}><span title={record.displayName}>{record.displayName || `第 ${record.index + 1} 位`}</span><small>{record.status === "recipient_unreachable_skipped" && record.unreachable_kind ? (record.unreachable_kind === "blocked" ? "被对方拉黑（消息被拒收）" : "对方已删除你（需要朋友验证）") : ["partial_sent_skipped", "recipient_unreachable_skipped"].includes(record.status) ? TOUCH_SKIP_LABELS[record.status] : record.reasonCode === "outcome_unknown" && record.blockedReason?.startsWith("部分内容已发送") ? "部分已发送，后续结果未知" : record.blockedReason?.startsWith("部分内容已发送") ? "部分已发送（后续内容未发）" : TOUCH_SKIP_LABELS[record.status] || "已跳过"}</small>{record.retryable === true && <button type="button" className="text-button" data-xiaoxi-workflow-save disabled={busy || retryLocked} onClick={() => void retrySkipped(task, [record.contactId])}>重试</button>}{record.blockedReason && <p className="workflow-skip-reason">{taskErrorText(record.blockedReason)}</p>}</li>)}</ul></>}
+          {Boolean(task.skipped_records?.length) && <><h4>未完整发送或待核对 {task.skipped_records!.length} 位</h4>{updateWaiting > 0 && <p className="touch-sum-hint">其中 {updateWaiting} 位已经用当前版本再试过，软件更新认人方法后会自动变回可重试。</p>}
+            <ul>{task.skipped_records!.map((record) =>
+              <li key={`${record.contactId}-${record.index}`}><span title={record.displayName}>{record.displayName || `第 ${record.index + 1} 位`}</span>
+                <small>{touchSkipLabel(record)}</small>
+                {record.retryable === true && <button type="button" className="text-button" data-xiaoxi-workflow-save disabled={busy || retryLocked} onClick={() => void retrySkipped(task, [record.contactId])}>{record.partial_sent ? "只重试未发部分" : "重试"}</button>}
+                {record.blockedReason && <p className="workflow-skip-reason">{taskErrorText(record.blockedReason)}</p>}
+              </li>)}</ul></>}
           {Boolean((task.unreachable_summary?.blocked_count || 0) + (task.unreachable_summary?.deleted_count || 0)) && <><h4>拉黑和删除了你的人（以后自动跳过）</h4>
           <ul>
             {task.unreachable_summary!.blocked.map((person, index) => <li key={`blocked-${index}`}><span title={person.name}>{person.name || "未命名联系人"}</span><small>被拉黑{person.found === "earlier" ? "（此前已发现，本次未发送）" : ""}</small></li>)}
@@ -907,7 +950,8 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
         key={`${editor.type}:${editor.task?.id || editor.prefill?.key || "new"}:${editor.repeat ? "repeat" : "edit"}`}
         request={editor}
         workflow={workflow}
-        contacts={contacts}
+        eligible={eligibleContacts}
+        eligibleIds={allowedContactIdSet}
         syncBusy={syncBusy}
         syncError={syncError}
         onSync={onSync}
@@ -927,10 +971,11 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
   </section>;
 }
 
-function WorkflowTaskEditor({ request, workflow, contacts, syncBusy, syncError, onSync, onCancel, onSaved }: {
+function WorkflowTaskEditor({ request, workflow, eligible, eligibleIds, syncBusy, syncError, onSync, onCancel, onSaved }: {
   request: EditorRequest;
   workflow: WorkflowController;
-  contacts: WorkflowContact[];
+  eligible: WorkflowContact[];
+  eligibleIds: ReadonlySet<string>;
   syncBusy?: boolean;
   syncError?: string;
   onSync: () => void;
@@ -962,13 +1007,12 @@ function WorkflowTaskEditor({ request, workflow, contacts, syncBusy, syncError, 
   const { busy, state, run } = workflow;
   const locked = busy || mediaBusy || state.enabled || state.phase === "pausing";
   const startedTouchEdit = Boolean(task && !duplicate && type === "touch" && (task.startedTouch || task.progress?.done));
-  const eligible = useMemo(() => contacts.filter((contact) => contact.allowed), [contacts]);
   const filtered = useMemo(() => {
     const keyword = query.trim().toLocaleLowerCase();
     return eligible.filter((contact) => !keyword || [contact.name, contact.remark, contact.nickname, contact.wechatId].some((value) => value?.toLocaleLowerCase().includes(keyword)));
   }, [eligible, query]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
-  const missingCount = selectedIds.filter((id) => !eligible.some((contact) => contact.id === id)).length;
+  const missingCount = useMemo(() => selectedIds.filter((id) => !eligibleIds.has(id)).length, [selectedIds, eligibleIds]);
   const formTitle = `${task && !duplicate ? "编辑" : "添加"}${TASK_LABELS[type]}`;
 
   const chooseMedia = async () => {
@@ -1009,7 +1053,7 @@ function WorkflowTaskEditor({ request, workflow, contacts, syncBusy, syncError, 
     if (!window.xiaoxiWorkflow || locked) return;
     setError("");
     if (type === "touch" && (!selectedIds.length || !script.trim())) { setError("请选择联系人，并填写触达话术。"); return; }
-    if (type === "touch" && missingCount) { setError("部分联系人已不在当前通讯录中，请移除失效联系人后保存。"); return; }
+    if (type === "touch" && !startedTouchEdit && missingCount) { setError("部分联系人已不在当前通讯录中，请移除失效联系人后保存。"); return; }
     if (type === "publish" && (!content.trim() || (!media && !task))) { setError("请填写正文，并选择图片或视频。"); return; }
     if (type === "interact" && !likeEnabled && !commentEnabled) { setError("请至少选择点赞或 AI 评论。"); return; }
     if (scheduled && (daily ? !startTime : !scheduledAt)) { setError("请填写执行时间，或取消指定时间。"); return; }
@@ -1044,7 +1088,7 @@ function WorkflowTaskEditor({ request, workflow, contacts, syncBusy, syncError, 
         </div>
       </div> : <p className="workflow-small-note">先同步微信联系人，就可以选择本次触达对象。{state.enabled ? "请先暂停程序再同步。" : ""}</p>}
       {syncError && <p className="workflow-inline-warning" role="alert">{syncError}</p>}
-      {missingCount > 0 && <p className="workflow-inline-warning">{missingCount} 位联系人已失效。{startedTouchEdit ? "任务已开始，保留原名单；执行时会核对并跳过失效联系人。" : <button type="button" className="text-button" onClick={() => setSelectedIds((ids) => ids.filter((id) => eligible.some((contact) => contact.id === id)))}>移除失效联系人</button>}</p>}
+      {missingCount > 0 && <p className="workflow-inline-warning">{missingCount} 位联系人已失效。{startedTouchEdit ? "任务已开始，保留原名单；执行时会核对并跳过失效联系人。" : <button type="button" className="text-button" onClick={() => setSelectedIds((ids) => ids.filter((id) => eligibleIds.has(id)))}>移除失效联系人</button>}</p>}
       <label className="workflow-field"><span>触达话术 · AI 润色</span><textarea value={script} onChange={(event) => setScript(event.target.value)} disabled={locked} placeholder="写下要发的正文，系统会在开头加上称呼和时间问候。" rows={4} /><small>AI 会分段排版、加几个表情，业务信息不增不减；润色失败时按原文发送并在任务上标出。</small></label>
       <div className="workflow-media-field"><div><strong>接着发图片 <small>选填</small></strong><span>按下方顺序逐张发送 · 最多 9 张</span></div><button type="button" data-xiaoxi-touch-images className="secondary-button" disabled={locked || images.length >= 9} onClick={() => void chooseTouchImages()}><ImagePlus size={16} />{mediaBusy ? "正在添加…" : "添加图片"}</button></div>
       {images.length > 0 && <ol className="workflow-touch-images" aria-label="图片发送顺序">{images.map((image, index) => <li key={image.id}>
@@ -1085,13 +1129,18 @@ export function WorkflowRecipients({ workflow, contacts = [] }: { workflow: Work
   const [selected, setSelected] = useState<string[]>([]);
   const [limit, setLimit] = useState(50);
   const { state, busy, run } = workflow;
-  const filtered = state.recipients.filter((contact) => contact.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  const available = contacts.filter((contact) => contact.allowed !== false && !state.recipients.some((item) => item.id === contact.id));
-  const choices = available.filter((contact) => contactLabel(contact).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).slice(0, 100);
   const locked = busy || state.enabled || state.phase === "pausing";
   // Adding opens on its own when nobody is being served yet; otherwise it stays out of the way.
   const [adding, setAdding] = useState(false);
   const addOpen = adding || state.recipients.length === 0;
+  const keyword = query.trim().toLocaleLowerCase();
+  const filtered = keyword ? state.recipients.filter((contact) => contact.label.toLocaleLowerCase().includes(keyword)) : state.recipients;
+  const available = useMemo(() => {
+    if (!addOpen) return [];
+    const ids = new Set(state.recipients.map((item) => item.id));
+    return contacts.filter((contact) => contact.allowed !== false && !ids.has(contact.id));
+  }, [addOpen, contacts, state.recipients]);
+  const choices = (keyword ? available.filter((contact) => contactLabel(contact).toLocaleLowerCase().includes(keyword)) : available).slice(0, 100);
   const excluded = (state.replyExcludedCount || 0) + (state.replyEnrollAmbiguousCount || 0);
   return <section className="workflow-recipients reply-scope" aria-labelledby="reply-scope-title">
     <div className="reply-scope-head">
@@ -1134,34 +1183,39 @@ export function FloatingWorkflowWindow() {
   const displayed = current || state.tasks.find((task) => task.id === state.lastTaskId);
   const waitingSeconds = useRemainingSeconds(state.waitUntil);
   const waitingDetail = waitingDetailText(state, waitingSeconds);
-  const executionDetail = useExecutionDetail(state.currentExecution);
   const sync = state.contactSync;
   const moments = sync || state.phase === "replying" ? null : state.momentsProgress;
-  const wechatActive = Boolean(state.enabled || sync?.running);
+  const pausing = state.phase === "pausing";
+  const wechatActive = Boolean(state.enabled || pausing || sync?.running);
   const outside = (state.external || [])[0];
   // 触达时小玺卡片常驻（用户 2026-11-24 选 C 版）：标题固定“正在联系客户”，下面滚动最近三步（大步骤，不写角色名），
   // 页脚只放等待倒计时和恢复次数；卡片不随步骤重新弹出。
   // The card stays a touch card for the whole touch task: between contacts the executor briefly reports
   // nothing, and the title must not flash back to the generic status. The log starts over per contact.
   const execution = state.currentExecution;
-  const touching = !sync?.running && state.phase !== "replying" && current?.type === "touch";
+  const touching = !pausing && !sync?.running && state.phase !== "replying" && current?.type === "touch";
   const touchStep = touching && execution?.taskId === current!.id ? execution : null;
+  const momentsStep = moments && execution && execution.taskId === current?.id ? execution : null;
+  const momentsTitle = momentsStep && momentsProgressLabel(momentsStep.stage, "");
+  const executionDetail = useExecutionDetail(touching || momentsStep ? null : execution);
   const contactOwner = useRef("");
   if (touchStep?.contactIndex) contactOwner.current = `${current!.id}:${touchStep.contactIndex}`;
   const waitingObscured = touching && !touchStep && state.phase === "waiting_recovery" && current?.waitingReason === "wechat_send_point_obscured_wait";
-  const step = touchStep ? touchPhase(touchStep) : waitingObscured ? "等待外部弹窗消失" : "";
-  const touchExtra = useTouchFooter(touchStep) || (waitingObscured ? (waitingSeconds > 0 ? `${waitingSeconds} 秒后重试` : "即将重试") : "");
+  const step = touchStep ? touchPhase(touchStep) : waitingObscured ? "请移开发送按钮上方的窗口" : "";
+  const stepFooter = useStepFooter(touchStep || momentsStep) || (waitingObscured ? (waitingSeconds > 0 ? `${waitingSeconds} 秒后复查` : "正在复查") : "");
   // Deleting friends holds WeChat while it runs: 小玺 shows it first, so 先暂停 stops it and not the listening auto-reply.
   const cleanupRun = (state.external || []).find((item) => item.kind === "contactCleanup");
   const activity: SpriteActivity | null = cleanupRun ? { ...cleanupRun } : wechatActive ? {
     kind: "wechat",
     // Waiting for the customer to log in is the headline, not a log line: they have to act.
-    title: sync?.running ? sync.stage === "waiting_login_window" ? SYNC_STAGE_LABELS.waiting_login_window : "正在读取微信联系人"
-      : touching ? "正在联系客户" : workflowStatusText(state),
+    title: pausing ? "正在暂停" : sync?.running ? sync.stage === "waiting_login_window" ? SYNC_STAGE_LABELS.waiting_login_window : "正在读取微信联系人"
+      : touching ? "正在联系客户" : momentsTitle && momentsTitle !== execution?.stage ? momentsTitle : workflowStatusText(state),
     ...(touching ? { step, owner: contactOwner.current || current!.id, ticking: true }
+      : momentsStep ? { ticking: true }
       : sync?.running ? { step: SYNC_STAGE_LABELS[sync.stage] || "读取联系人", owner: "contactSync" } : {}),
-    detail: moments && current ? `已赞 ${moments.liked} · 已评 ${moments.commented}`
-      : touching ? touchExtra : executionDetail || (state.waitingTaskId ? waitingDetail : "") || (current && current.title !== TASK_LABELS[current.type] ? current.title : ""),
+    detail: pausing ? "正在保存进度，不会开始下一步"
+      : moments && current ? [`已赞 ${moments.liked} · 已评 ${moments.commented}`, stepFooter].filter(Boolean).join(" · ")
+      : touching ? stepFooter : executionDetail || (state.waitingTaskId ? waitingDetail : "") || (current && current.title !== TASK_LABELS[current.type] ? current.title : ""),
     ...(!sync && state.phase !== "replying" && displayed && displayed.progress?.total > 0 ? { done: displayed.progress.done, total: displayed.progress.total } : {}),
     pausable: state.enabled && state.phase !== "pausing",
     spacePause: state.spacePauseReady === true

@@ -132,7 +132,12 @@ function execute(command, baseDir, args) {
   if (command === "calibrate") return calibrate(baseDir);
   if (command === "focus-wechat-window") return focusWechatWindowDryRun(baseDir);
   if (command === "clear-customer") return clearCustomer(baseDir);
-  if (command === "select-customer") return selectCustomer(baseDir, valueAfter(args, "--id"));
+  if (command === "select-customer") {
+    // The per-part working copy is for display. Resolve identities and look-alike names
+    // from the entire synced account, just like the development executor.
+    const contactsDir = optionalValueAfter(args, "--contacts-dir") || baseDir;
+    return absoluteDataDirError(command, contactsDir) || selectCustomer(baseDir, valueAfter(args, "--id"), contactsDir);
+  }
   if (command === "verify-conversation") return verifyConversation(baseDir, valueAfter(args, "--title"));
   if (command === "locate-conversation") return locateConversation(baseDir);
   if (command === "open-conversation-dry-run") return openConversationDryRun(baseDir);

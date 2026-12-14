@@ -176,7 +176,10 @@ async function runChecks() {
   assert.equal(completed.processed_count, 3);
   assert.equal(completed.already_liked_count, 1);
   assert.equal(completed.daily_automation.completed_count, 2);
-  assert.deepEqual(dailyOpenOptions, [{ allowIntegrated: true, minIdleMs: 15_000 }]);
+  assert.equal(dailyOpenOptions.length, 1);
+  const { signal, ...openSettings } = dailyOpenOptions[0];
+  assert.deepEqual(openSettings, { allowIntegrated: true, minIdleMs: 15_000 });
+  assert.ok(signal instanceof AbortSignal && !signal.aborted);
   assert.equal(
     completed.daily_automation.checked_count,
     3,

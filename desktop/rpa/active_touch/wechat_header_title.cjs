@@ -127,7 +127,34 @@ const HEADER_WINDOWS_COMPARISON = String.raw`    # Customer names carry emoji, p
       return $false
     }
 `;
+// A matching name elsewhere (the account avatar, a message, a search row)
+// must never override WeChat's actual chat header. Older builds expose no
+// such control and keep the existing independent title checks.
+const WECHAT_PRIVATE_HEADER_POWERSHELL = String.raw`
+function Get-XiaoxiChatHeader($root, [string]$expected) {
+  if ($null -eq $root) { return "unavailable" }
+  try {
+    $property = [System.Windows.Automation.AutomationElement]::ClassNameProperty
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    $single = [System.Windows.Automation.PropertyCondition]::new($property, "mmui::ChatTitleBarChatSingleView")
+    $group = [System.Windows.Automation.PropertyCondition]::new($property, "mmui::ChatTitleBarChatRoomView")
+    $bars = @($root.FindAll($scope, [System.Windows.Automation.OrCondition]::new($single, $group)) |
+      Where-Object { -not $_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Width -gt 0 })
+    if (-not $bars.Count) { return "unavailable" }
+    if ($bars.Current.ClassName -contains "mmui::ChatTitleBarChatRoomView") { return "group" }
+    if ($bars.Count -ne 1) { return "mismatch" }
+    $label = [System.Windows.Automation.PropertyCondition]::new($property, "mmui::XTextView")
+    $title = $bars[0].FindAll($scope, $label) | Where-Object {
+      -not $_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Width -gt 0 -and $_.Current.Name
+    } | Select-Object -First 1
+    if ($title -and [string]::Equals($title.Current.Name.Trim(), $expected.Trim(), [StringComparison]::Ordinal)) { return "match" }
+    return "mismatch"
+  } catch { return "mismatch" }
+}
+`;
+
 const WECHAT_HEADER_TITLE_POWERSHELL = String.raw`
+${WECHAT_PRIVATE_HEADER_POWERSHELL}
 ${WECHAT_HEADER_BOUNDS_POWERSHELL}
 function Test-WechatHeaderTitle($windowRect, [uint32]$dpi, [string]$expectedTitle, [bool]$allowCutTitle = $true) {
   try {
@@ -309,4 +336,4 @@ function Test-WechatTitleChrome([string]$name, [string]$controlType) {
 }
 `;
 
-module.exports = { WECHAT_HEADER_REPLAY_POWERSHELL, WECHAT_HEADER_BOUNDS_POWERSHELL, WECHAT_HEADER_TITLE_POWERSHELL, WECHAT_TITLE_CHROME_POWERSHELL, foldTitle, titleNearNames, titleNearNamesEnvironment };
+module.exports = { WECHAT_HEADER_REPLAY_POWERSHELL, WECHAT_HEADER_BOUNDS_POWERSHELL, WECHAT_HEADER_TITLE_POWERSHELL, WECHAT_PRIVATE_HEADER_POWERSHELL, WECHAT_TITLE_CHROME_POWERSHELL, foldTitle, titleNearNames, titleNearNamesEnvironment };

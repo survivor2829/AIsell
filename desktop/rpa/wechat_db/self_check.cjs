@@ -195,6 +195,8 @@ try {
   assert.deepEqual(all.map((row) => row.sender), [friend, self, self, self], "real_sender_id maps through Name2Id");
   assert.deepEqual(db.sentTo(friend, 2500).map((row) => row.content), ["今天的新消息"]);
   assert.equal(db.confirmSent(friend, 2500, { text: " 今天的 新消息" }), true, "whitespace differences still match");
+  assert.equal(db.confirmSent(friend, 2500, { text: "今天的新消息", wechatAccountId: "another_account" }), null,
+    "another account's identical outgoing message is not a receipt");
   assert.equal(db.confirmSent(friend, 2500, { text: "你好，在吗" }), false, "the contact's own words are not our receipt");
   assert.equal(db.confirmSent(friend, 2500, { kind: "image" }), false);
   assert.equal(db.confirmSent(friend, 2100, { text: "压缩过的回复：好的，明天发货" }), true);
@@ -210,6 +212,11 @@ try {
   const lazyDb = openLazyDatabase(messageDb, masterHex);
   assert.equal([...lazyDb.rows(messageTable)].length, 4);
   lazyDb.close();
+
+  const withImage = [...newRows, [null, 3, 2, 3100, 2, "image"]];
+  fs.writeFileSync(`${messageDb}-wal`, wal(102, 8, [{ pageNumber: 2, commit: pageCount, salts: [102, 8], page: leafOf(withImage) }]));
+  assert.equal(db.confirmSent(friend, 2500, { kind: "image", imageNumber: 1 }), true);
+  assert.equal(db.confirmSent(friend, 2500, { kind: "image", imageNumber: 2 }), false, "the same receipt cannot verify the next image");
 
   // A damaged copy (WeChat mid-write) answers "unknown" instead of throwing into the workflow.
   fs.writeFileSync(`${messageDb}-wal`, wal(101, 7, [{ pageNumber: 2, commit: pageCount, salts: [101, 7], page: encryptPage(Buffer.alloc(PAGE, 0x0d), 2) }]));

@@ -18,6 +18,7 @@ function registerWechatWorkflowIpc(options) {
   let readContactProgress = null;
   let disposed = false;
   let pausePending = null, openProgressPending = null;
+  let pauseRevision = 0;
   let spriteSuppressed = false, progressTray = null, progressTrayState = "", progressTrayRetryAt = 0;
   // 小玺 hidden from its right-click menu until the next launch, and the screen side it is tucked into (or null).
   let spriteHidden = false, spriteDock = null;
@@ -93,7 +94,7 @@ function registerWechatWorkflowIpc(options) {
       say({ text: "收到！删完这一个就停", sub: "没删的人还在已移除名单里，可以再删" });
       return;
     }
-    const state = controller.status();
+    const state = controller.controlSnapshot?.() ?? controller.status();
     if (disposed || !state.enabled || state.phase === "pausing") return;
     options.logger?.event?.("wechat_workflow", "space_pause.requested", { phase: state.phase }, { level: "info" });
     say({ text: "收到！做完这一步就停", sub: "已经发出去的不会重发" });
@@ -124,8 +125,11 @@ function registerWechatWorkflowIpc(options) {
 
   const active = (state = (typeof controller.controlSnapshot === "function" ? controller.controlSnapshot() : controller.status())) => Boolean(state.enabled || state.phase === "pausing" || pausePending || cleanupRunning || contactSync?.running);
   function pauseRun(trigger) {
+    // Invalidate starts still loading the window or waiting for a retry to
+    // be enqueued, even if the pause finishes before those awaits return.
+    pauseRevision++;
     if (pausePending) return pausePending;
-    pausePending = Promise.resolve().then(() => controller.pause(trigger)).finally(() => {
+    pausePending = controller.pause(trigger).finally(() => {
       pausePending = null;
       broadcast(controller.status());
     });
@@ -240,6 +244,7 @@ function registerWechatWorkflowIpc(options) {
     }
     await floatingLoad;
     if (disposed || !floatingWindow || floatingWindow.isDestroyed()) throw new Error("进度悬浮窗已关闭，请重新启动应用。");
+    if (request?.startRevision !== undefined && request.startRevision !== pauseRevision) return;
     parkSpriteForWechat(controller.status());
     if (!spriteSuppressed || spriteStrip) revealSpriteWindow();
     // A WeChat run clears the main window so it does not cover WeChat, while keeping it in the taskbar; Chrome runs keep it.
@@ -260,7 +265,9 @@ function registerWechatWorkflowIpc(options) {
     return { ok: true, state: viewState() };
   }
 
-  async function start() {
+  async function start(revision = pauseRevision) {
+    const superseded = () => ({ ok: true, started: false, state: controller.status() });
+    if (revision !== pauseRevision) return superseded();
     if (pausePending || openProgressPending) throw new Error("正在打开任务进度，请稍后再启动程序。");
     if (contactSync?.running) throw new Error("联系人正在同步，完成后即可启动程序。");
     contactSync = null;
@@ -268,7 +275,8 @@ function registerWechatWorkflowIpc(options) {
     // The floating window is still visible before any WeChat action begins.
     const preflight = controller.preflightStart();
     try {
-      await showFloating();
+      await showFloating({ startRevision: revision });
+      if (revision !== pauseRevision) return superseded();
       return await controller.start();
     } catch (failure) {
       if (!preflight.alreadyActive) showMain({ view: "tasks" });
@@ -328,7 +336,7 @@ function registerWechatWorkflowIpc(options) {
   }
 
   handle("status", () => controller.refresh());
-  handle("start", start, true);
+  handle("start", () => start(), true);
   handle("pause", () => pauseRun());
   handle("choose-touch-images", async () => {
     if (active()) throw new Error("请先暂停微信拓客，再添加图片。");
@@ -348,19 +356,22 @@ function registerWechatWorkflowIpc(options) {
   handle("cancel-task", (payload) => controller.cancelTask(String(payload?.id || "")));
   handle("delete-tasks", (payload) => controller.deleteTasks(payload?.ids, payload?.unsuccessfulOnly === true), true);
   handle("retry-task", async (payload) => {
+    const revision = pauseRevision;
     const result = await controller.retryTask(String(payload?.id || ""), payload?.andStart === true);
-    return payload?.andStart === true ? { ...result, ...(await start()) } : result;
+    return payload?.andStart === true ? { ...result, ...(await start(revision)) } : result;
   }, true);
   handle("retry-skipped", async (payload) => {
+    const revision = pauseRevision;
     const result = await controller.retrySkipped(String(payload?.id || ""), payload?.contactIds);
-    return payload?.andStart === true ? { ...result, ...(await start()) } : result;
+    return payload?.andStart === true ? { ...result, ...(await start(revision)) } : result;
   }, true);
   // 「这些人不再重试，开始自动回复」 does what it says: settle, then start (reply follows when touch is done).
   handle("settle-skipped", async (payload) => {
+    const revision = pauseRevision;
     const settled = await controller.settleSkipped(String(payload?.id || ""));
     // The settlement is saved either way; if the program cannot start yet (another touch still needs
     // handling, no reply customers), say why instead of reporting the settlement as failed.
-    try { return { ...settled, ...(await start()) }; }
+    try { return { ...settled, ...(await start(revision)) }; }
     catch (failure) {
       // Only the expected waits (another touch still to handle, nothing to run yet) are a saved
       // settlement with a reason; any other start failure is reported and logged as a failure.
@@ -369,8 +380,9 @@ function registerWechatWorkflowIpc(options) {
     }
   }, true);
   handle("retry-all-and-start", async () => {
+    const revision = pauseRevision;
     const result = await controller.retryAll(true);
-    return { ...result, ...(await start()) };
+    return { ...result, ...(await start(revision)) };
   }, true);
   handle("resolve-touch-unknown", (payload) => {
     const id = String(payload?.id || "");
@@ -1000,7 +1012,7 @@ function registerWechatWorkflowIpc(options) {
   });
   return {
     ...controller,
-    start, showFloating, runContactSync, setExternalActivity, say, showSprite,
+    start: () => start(), pause: pauseRun, showFloating, runContactSync, setExternalActivity, say, showSprite,
     dispose: async () => {
       disposed = true;
       spaceHotkey.stop();

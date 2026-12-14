@@ -63,7 +63,8 @@ const bulkRetryable = (row) => (row?.bulk_retryable ?? row?.retryable) === true;
 // Executors keep their detailed results in the owning module.
 function workflowProgressSummary(progress) {
   const summary = {};
-  for (const field of ["done", "total", "verifiedSent", "liked", "alreadyLiked", "commented", "skipped", "scanned", "scrolled", "polishFallback"]) {
+  if (progress?.pendingComment === true) summary.pendingComment = true;
+  for (const field of ["done", "total", "verifiedSent", "protectedParts", "liked", "alreadyLiked", "commented", "skipped", "scanned", "scrolled", "polishFallback"]) {
     if (Number.isSafeInteger(progress?.[field]) && progress[field] >= 0) summary[field] = progress[field];
   }
   if (progress?.verifiedDays && typeof progress.verifiedDays === "object") {
@@ -137,6 +138,7 @@ function createWechatWorkflowController(options) {
   let loadError = "";
   let timer = null;
   let inFlight = null;
+  let stepAbort = null;
   let pauseGeneration = 0;
   let disposed = false;
   let mutation = Promise.resolve();
@@ -251,7 +253,7 @@ function createWechatWorkflowController(options) {
   function canRetry(task) {
     if (task.status !== "needs_attention" || task.accountName !== getAccount()) return false;
     try {
-      const payload = task.type === "touch" ? readPayload(task) : undefined;
+      const payload = task.type === "touch" || task.progress?.pendingComment ? readPayload(task) : undefined;
       return executors[task.type]?.canRetryWorkflowTask?.(task, payload) === true;
     }
     catch { return false; }
@@ -289,16 +291,24 @@ function createWechatWorkflowController(options) {
     if (!stamp) return compute();
     let record, files;
     try {
-      record = [getAccount(), queueRevision, JSON.stringify(task)].join("|");
+      record = [getAccount(), JSON.stringify(task)].join("|");
       const saved = taskViews.get(task.id);
       const time = Date.now();
-      if (saved?.record === record && !enabled && !inFlight && time - saved.checkedAt < IDLE_RECHECK_MS) return saved.view;
+      // Saving another contact invalidates the idle shortcut, not every historical task.
+      // A pause acknowledgement must not wait for fresh disk reads of unchanged summaries.
+      if (saved?.record === record && (phase === "pausing"
+        || (task.status === "running" && currentTaskId === task.id)
+        || (!enabled && !inFlight && saved.queueRevision === queueRevision && time - saved.checkedAt < IDLE_RECHECK_MS))) return saved.view;
       files = [fileStamp(taskPath(task)), stamp(task)].join("|");
-      if (saved?.record === record && saved.files === files) { saved.checkedAt = time; return saved.view; }
+      if (saved?.record === record && saved.files === files) {
+        saved.checkedAt = time;
+        saved.queueRevision = queueRevision;
+        return saved.view;
+      }
     }
     catch { return compute(); }
     const view = compute();
-    taskViews.set(task.id, { record, files, view, checkedAt: Date.now() });
+    taskViews.set(task.id, { record, files, view, queueRevision, checkedAt: Date.now() });
     return view;
   }
   function forgetTaskViews() {
@@ -340,7 +350,7 @@ function createWechatWorkflowController(options) {
       || done < 0 || total < done) {
       throw new Error("发送结果处理失败，请保留数据并查看日志。");
     }
-    task.progress = { ...task.progress, done, total };
+    task.progress = { ...task.progress, ...workflowProgressSummary(outcome.progress), done, total };
     task.error = "";
     setWorkflowTaskStatus(task, outcome.completed ? "completed" : "pending");
     if (outcome.completed) {
@@ -455,13 +465,13 @@ function createWechatWorkflowController(options) {
     return resolved;
   }
 
-  function waitingTask() {
+  function waitingTask(account = getAccount()) {
     const time = new Date(now()).getTime();
     return store.tasks
       .filter((task) => task.status === "pending"
         && task.waitingReason
         && Number(task.notBefore) > time
-        && (!task.accountName || task.accountName === getAccount()))
+        && (!task.accountName || task.accountName === account))
       .sort((left, right) => Number(left.notBefore) - Number(right.notBefore) || left.sequence - right.sequence)[0] || null;
   }
 
@@ -472,7 +482,7 @@ function createWechatWorkflowController(options) {
     finally { statusAccount = outer; }
   }
   function statusNow({ reconcile = true } = {}) {
-    if (reconcile) reconcileUnknownResolutions();
+    if (reconcile && phase !== "pausing") reconcileUnknownResolutions();
     const waiting = ["waiting_safety_interval", "waiting_recovery"].includes(phase) ? waitingTask() : null;
     return {
       enabled, phase, currentTaskId, currentExecution, lastTaskId, replyEnabled: store.replyEnabled === true,
@@ -579,6 +589,9 @@ function createWechatWorkflowController(options) {
         changed = true;
       }
       if (task.status === "pending" && task.scheduledAt && localDate(task.scheduledAt) < today && !task.startedAt) {
+        // A crash during the first recipient can leave a send checkpoint before
+        // the queue sees its first result. Resume that run, even after midnight.
+        if (task.type === "touch" && executors.touch?.hasStartedWorkflowTask?.(task.id)) continue;
         setWorkflowTaskStatus(task, "missed");
         task.missedAt = new Date(now()).toISOString();
         task.error = "已错过原定日期，请重新安排时间。";
@@ -615,17 +628,17 @@ function createWechatWorkflowController(options) {
     return task.scheduledAt ? new Date(task.scheduledAt).getTime() : null;
   }
 
-  function nextTask() {
+  function nextTask(account = getAccount()) {
     const time = new Date(now()).getTime();
     // A touch task waiting out its gap between contacts keeps the turn: Moments
     // must not run in that gap (user 2026-11-04: touch all contacts, then
-    // Moments). Other waits, such as recovering WeChat, still let work proceed.
+    // Moments). Do not switch surfaces while waiting for a covered send point either.
     const touchInGap = store.tasks.some((task) => task.type === "touch" && task.status === "pending"
-      && task.waitingReason === "touch_safety_interval" && Number(task.notBefore) > time
-      && (!task.accountName || task.accountName === getAccount()));
+      && ["touch_safety_interval", "wechat_send_point_obscured_wait"].includes(task.waitingReason) && Number(task.notBefore) > time
+      && (!task.accountName || task.accountName === account));
     if (touchInGap) return undefined;
     return store.tasks.filter((task) => task.status === "pending" && (!task.notBefore || task.notBefore <= time)
-      && (!task.accountName || task.accountName === getAccount()) && (dueAt(task) === null || dueAt(task) <= time))
+      && (!task.accountName || task.accountName === account) && (dueAt(task) === null || dueAt(task) <= time))
       .sort((left, right) => {
         const leftPriority = left.type === "touch" ? 0 : 1;
         const rightPriority = right.type === "touch" ? 0 : 1;
@@ -654,9 +667,9 @@ function createWechatWorkflowController(options) {
   // written by it), so an update never switches off the reception a customer relies on because of a
   // task an older version left behind, whatever the clock says. A stopped task without an account can be neither retried nor resolved,
   // so it never holds reply. Cancelled and deleted tasks never hold it.
-  function touchHoldsReply(task) {
+  function touchHoldsReply(task, account) {
     if (task.type !== "touch") return false;
-    const mine = task.accountName === getAccount();
+    const mine = task.accountName === account;
     if (["pending", "running"].includes(task.status)) return !task.accountName || mine;
     if (!mine) return false;
     if (task.status === "needs_attention") return Boolean(task.attentionAt);
@@ -668,7 +681,8 @@ function createWechatWorkflowController(options) {
       const ids = new Set(store.tasks.map((task) => task.id));
       for (const id of retryableSkipCache.keys()) if (!ids.has(id)) retryableSkipCache.delete(id);
     }
-    return store.tasks.some(touchHoldsReply);
+    const account = getAccount();
+    return store.tasks.some((task) => touchHoldsReply(task, account));
   }
   // Counting the retryable people reads the task's records. It is remembered per task until the task
   // changes, and for at most a minute, since another task can change who is retryable (blocked, deleted).
@@ -684,13 +698,14 @@ function createWechatWorkflowController(options) {
 
 
   function settleQueue() {
-    if (!enabled) { if (phase !== "needs_attention") phase = "paused"; return; }
+    if (!enabled) { if (phase !== "needs_attention" && phase !== "pausing") phase = "paused"; return; }
+    const account = getAccount();
     const pending = store.tasks.filter((task) => task.status === "pending");
     const blocked = store.tasks.filter((task) => ["needs_attention", "missed"].includes(task.status)
-      || (task.status === "pending" && task.accountName && task.accountName !== getAccount()));
-    const available = pending.filter((task) => !task.accountName || task.accountName === getAccount());
-    const waiting = waitingTask();
-    if (waiting && !nextTask()) {
+      || (task.status === "pending" && task.accountName && task.accountName !== account));
+    const available = pending.filter((task) => !task.accountName || task.accountName === account);
+    const waiting = waitingTask(account);
+    if (waiting && !nextTask(account)) {
       phase = waiting.waitingReason === "touch_safety_interval" ? "waiting_safety_interval" : "waiting_recovery";
       return;
     }
@@ -716,7 +731,7 @@ function createWechatWorkflowController(options) {
   function preflightStart() {
     assertHealthy();
     if (disposed) throw new Error("程序正在退出。");
-    if (enabled || inFlight || mutating) return { alreadyActive: true };
+    if (enabled || inFlight || mutating || phase === "pausing") return { alreadyActive: true };
     refreshDay();
     const pendingHere = store.tasks.some((task) => task.status === "pending" && (!task.accountName || task.accountName === getAccount()));
     const replyWanted = store.replyEnabled === true && accountRecipients().length > 0;
@@ -874,7 +889,10 @@ function createWechatWorkflowController(options) {
         }
         if (!result) {
           cycleStage = "task_execute";
+          stepAbort = new AbortController();
           result = await executor.runWorkflowStep({ ...task, payload }, {
+            // Only interrupt reads and preparation. A committed click must finish its receipt.
+            signal: stepAbort.signal,
             isEnabled: () => enabled && !task.cancelRequested,
             onProgress: (progress) => {
               if (!acceptingProgress || !enabled || task.cancelRequested || currentTaskId !== task.id
@@ -899,7 +917,9 @@ function createWechatWorkflowController(options) {
       cycleStage = "task_result";
       if (!result || !["pending", "completed", "needs_attention"].includes(result.status)) throw new Error("任务返回结果无法确认，请查看任务详情。");
       if (result.progress) task.progress = workflowProgressSummary(result.progress);
-      if (task.progress.done > 0) task.startedAt ||= new Date(now()).toISOString();
+      if (task.progress.done > 0 || (task.type === "touch" && result.progress?.verifiedSent !== undefined)) {
+        task.startedAt ||= new Date(now()).toISOString();
+      }
       task.error = result.error || "";
       setWorkflowTaskStatus(task, result.status);
       const pendingDiagnosticReason = String(result?.result?.reason || "");
@@ -960,6 +980,7 @@ function createWechatWorkflowController(options) {
       } else applyTaskAttention(task, reason, failure.message || "任务执行中断，已跳过。", true);
     } finally {
       acceptingProgress = false;
+      stepAbort = null;
       if (task.type === "publish" || task.type === "interact") afterMoments = true;
       currentTaskId = null;
       currentExecution = null;
@@ -1033,6 +1054,7 @@ function createWechatWorkflowController(options) {
   async function saveTask(input, existing) {
     assertPlanEditable();
     if (!TASK_TYPES.has(input.type) || (existing && input.type !== existing.type)) throw new Error("请选择有效的任务类型。");
+    if (existing?.progress?.pendingComment) throw new Error("已保留点赞和待发评论，请继续或取消原任务。");
     const completedDaily = existing?.repeat === "daily" && existing.status === "completed";
     const persistedTouchState = existing?.type === "touch"
       && typeof executors.touch?.hasStartedWorkflowTask === "function"
@@ -1071,7 +1093,7 @@ function createWechatWorkflowController(options) {
         aiPolish: touchInput?.aiPolish === true,
         imageIds: touchInput?.imageIds ?? [],
         link: touchInput?.link ?? ""
-      }, saved);
+      }, saved, existing.progress);
     } else {
       payload = unwrap(await executor.prepareWorkflowTask(taskId, (input.type === "touch" ? touchInput : input.payload) || {}));
     }
@@ -1119,15 +1141,18 @@ function createWechatWorkflowController(options) {
     return task;
   }
 
-  async function pauseWorkflow(trigger = "user") {
-    pauseGeneration += 1;
+  async function pauseWorkflow(trigger = "user", forRetry = false) {
+    const generation = ++pauseGeneration;
     const operation = beginLog("pause", {
       stage: "control", trigger_code: trigger, previous_phase: phase, in_flight: Boolean(inFlight)
     }, { trace: true });
     try {
       enabled = false; clearTimeout(timer);
+      stepAbort?.abort();
       currentExecution = null;
-      phase = inFlight ? "pausing" : "paused";
+      // An internal handoff from idle reception can still be superseded by
+      // editing the plan or explicitly starting it. A user pause cannot.
+      phase = forRetry && !inFlight ? "paused" : "pausing";
       emit();
       try {
         await inFlight;
@@ -1139,11 +1164,11 @@ function createWechatWorkflowController(options) {
         }, { level: "warn", code: workflowFailureReason(inFlightFailure) });
       }
       await options.reply?.pauseWorkflow?.();
-      phase = "paused"; replyStatus = "已暂停"; emit();
+      if (!enabled && generation === pauseGeneration) { phase = "paused"; replyStatus = "已暂停"; emit(); }
       operation?.end?.({ stage: "paused" }, { ok: true });
       return { ok: true, state: status() };
     } catch (failure) {
-      phase = "paused"; replyStatus = "已暂停"; emit();
+      if (!enabled && generation === pauseGeneration) { phase = "paused"; replyStatus = "已暂停"; emit(); }
       operation?.fail?.(failure);
       throw failure;
     }
@@ -1154,7 +1179,7 @@ function createWechatWorkflowController(options) {
     if (currentTaskId || nextTask()) throw new Error("当前有限任务正在执行，请等待当前步骤结束后再重试跳过联系人。");
     const generation = pauseGeneration + 1;
     const queueAtPause = queueRevision;
-    await pauseWorkflow(trigger);
+    await pauseWorkflow(trigger, true);
     return { generation, queueAtPause };
   }
 
@@ -1173,7 +1198,7 @@ function createWechatWorkflowController(options) {
     if (task.type !== "touch" || typeof executors.touch?.retrySkippedWorkflowTask !== "function") throw new Error("这项任务没有可重试的跳过联系人。");
     const retried = executors.touch.retrySkippedWorkflowTask(task, contactIds);
     if (!retried?.ok) throw Object.assign(new Error(retried?.error || "跳过联系人未能重新加入。"), { code: retried?.blocked_reason });
-    task.progress = { ...task.progress, done: retried.task.current_index, total: retried.task.total };
+    task.progress = { ...task.progress, done: retried.done ?? retried.task.current_index, total: retried.task.total };
     setWorkflowTaskStatus(task, "pending");
     task.error = "";
     delete task.skippedSettledAt;
@@ -1255,7 +1280,7 @@ function createWechatWorkflowController(options) {
   }
 
   function retryAllEligible(task) {
-    if (task.status === "cancelled" || task.accountName !== getAccount() || unknownResolution(task)) return null;
+    if (task.status === "cancelled" || task.progress?.pendingComment || task.accountName !== getAccount() || unknownResolution(task)) return null;
     const skipped = ["completed", "needs_attention"].includes(task.status)
       && task.type === "touch" && skippedTouchState(task)?.skipped_records?.some(bulkRetryable);
     return skipped ? "skipped" : canRetry(task) ? "task" : null;
@@ -1348,7 +1373,10 @@ function createWechatWorkflowController(options) {
       const previousStatus = task.status;
       const previousReason = task.reasonCode || "";
       const hadError = Boolean(task.error);
-      if (task.status === "running") task.cancelRequested = true;
+      if (task.status === "running") {
+        task.cancelRequested = true;
+        if (currentTaskId === task.id) stepAbort?.abort();
+      }
       else if (task.status !== "completed" || task.repeat === "daily") setWorkflowTaskStatus(task, "cancelled");
       log("task.cancelled", {
         task_kind: task.type, task_id: task.id, previous_status: previousStatus, previous_reason: previousReason,
@@ -1386,7 +1414,8 @@ function createWechatWorkflowController(options) {
       if (!Array.isArray(ids) || !ids.length || ids.some((id) => typeof id !== "string")) throw new Error("请选择要删除的任务。");
       const selected = [...new Set(ids)].map(findTask);
       if (selected.some((task) => task.status === "running" || task.id === currentTaskId)) throw new Error("请先停止正在执行的任务。");
-      if (unsuccessfulOnly && selected.some((task) => !["needs_attention", "cancelled", "missed"].includes(task.status))) {
+      if (unsuccessfulOnly && selected.some((task) => task.status !== "cancelled" &&
+          (task.progress?.pendingComment || !["needs_attention", "missed"].includes(task.status)))) {
         throw new Error("任务状态已变化，请重新选择要清理的任务。");
       }
       const removed = new Set(selected.map((task) => task.id));
@@ -1433,6 +1462,7 @@ function createWechatWorkflowController(options) {
       const previousPhase = phase;
       const wasInFlight = Boolean(inFlight);
       enabled = false; disposed = true; clearTimeout(timer);
+      stepAbort?.abort();
       log("control.disposed", { trigger_code: "app_quit", previous_phase: previousPhase, in_flight: wasInFlight });
       try {
         await inFlight;

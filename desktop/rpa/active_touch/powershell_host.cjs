@@ -13,6 +13,7 @@
 //   falls back to its own powershell.exe, so the host can never make a step fail.
 // - XIAOXI_POWERSHELL_HOST=0 turns it off.
 const { createHash } = require("node:crypto");
+const { waitForPreparation } = require("../../src/shared/wechat-preparation.cjs");
 const { spawn } = require("node:child_process");
 
 const ADD_TYPE_BLOCK_RE = /(?:^|[;\r\n])[ \t]*(Add-Type\b(?:[^\r\n'"@]|@(?!"))*?(?:@"\r?\n([\s\S]*?)\r?\n"@|'([^']*)'|"([^"]*)"))/gmu;
@@ -142,6 +143,7 @@ function createPowerShellHost(options = {}) {
     });
     created.stdout.setEncoding("utf8");
     created.stdout.on("data", (chunk) => {
+      if (child !== created) return;
       buffer += chunk;
       let newline;
       while ((newline = buffer.indexOf("\n")) >= 0) {
@@ -160,6 +162,7 @@ function createPowerShellHost(options = {}) {
     });
     created.stderr.setEncoding?.("utf8");
     created.stderr.on("data", (chunk) => {
+      if (child !== created) return;
       stderrBuffer += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
     });
     created.stdin.on("error", () => {});
@@ -170,10 +173,11 @@ function createPowerShellHost(options = {}) {
     return created;
   };
 
-  // Runs one script; answers { stdout, stderr }, { timedOut: true } or { hostUnavailable: true }.
-  const run = (script, env = {}, timeoutMs = 15000) => {
+  // Runs one read-only script. An abort applies only to this request, even while queued.
+  const run = (script, env = {}, timeoutMs = 15000, signal) => {
     const rawScript = String(script);
     const job = queue.then(() => new Promise((resolve) => {
+      if (signal?.aborted) { resolve({ aborted: true }); return; }
       const declaredTypes = extractDeclaredTypeFingerprints(rawScript);
       for (const [name, hash] of declaredTypes) {
         const existing = compiledTypeFingerprints.get(name);
@@ -187,17 +191,23 @@ function createPowerShellHost(options = {}) {
       try { process_ = start(); } catch { resolve({ hostUnavailable: true, cause: "powershell_host_spawn_failed" }); return; }
       const id = `${Date.now()}-${++sequence}`;
       stderrBuffer = "";
-      const timer = setTimeout(() => {
+      const interrupt = (aborted) => {
         if (!pending || pending.id !== id) return;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         pending = null;
         const capturedStderr = stderrBuffer;
         stop();
-        resolve({ timedOut: true, stderr: capturedStderr });
-      }, Math.max(1000, Number(timeoutMs) || 15000));
+        // A cancelled read must never be reissued through the cold-process fallback.
+        resolve(aborted ? { aborted: true } : { timedOut: true, stderr: capturedStderr });
+      };
+      const onAbort = () => interrupt(true);
+      const timer = setTimeout(() => interrupt(false), Math.max(1000, Number(timeoutMs) || 15000));
       pending = {
         id,
         settle: (value) => {
           clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
           if (value && !value.hostUnavailable && !value.timedOut && !/Unable to find type/iu.test(String(value.stderr || ""))) {
             for (const [name, hash] of declaredTypes) {
               if (!compiledTypeFingerprints.has(name)) compiledTypeFingerprints.set(name, hash);
@@ -206,16 +216,20 @@ function createPowerShellHost(options = {}) {
           resolve(value);
         }
       };
+      signal?.addEventListener("abort", onAbort, { once: true });
       const request = Buffer.from(JSON.stringify({ id, env, script: Buffer.from(effectiveScript, "utf16le").toString("base64") }), "utf8").toString("base64");
       try { process_.stdin.write(`${request}\n`); } catch {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         pending = null;
         stop();
         resolve({ hostUnavailable: true, cause: "powershell_host_write_failed" });
       }
     }));
     queue = job.catch(() => undefined);
-    return job;
+    // Release the caller immediately while queued. Keep the original job in the
+    // queue so later reads cannot overtake the active one; it will skip on abort.
+    return signal ? waitForPreparation(job, signal, { aborted: true }) : job;
   };
 
   return { run, stop, get running() { return Boolean(child); } };

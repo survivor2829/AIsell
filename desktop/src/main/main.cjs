@@ -160,6 +160,7 @@ let feedbackAdmin = null;
 let providerGatewayClient = null;
 let eventLoopWatchdog = null;
 let wechatDbWorker = null;
+let wechatActionDbWorker = null;
 let taskPassportStore = null;
 let developmentContentEngineLaunch = null;
 let developmentProductDetailLaunch = null;
@@ -792,10 +793,17 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     const momentsPublish = developmentEdition || pilotEdition
       ? require("./moments-publish-ipc.cjs")
       : null;
+    // Live decisions must not wait behind a full report scan. Both workers start lazily.
+    if (internalRealSend) {
+      wechatActionDbWorker = require("./wechat-db-worker-client.cjs").createWechatDbWorkerClient({
+        rootDir: runtime.rootDir, logger, timeoutMs: 15_000
+      });
+    }
     if (momentsCampaign) {
       momentsCampaignController = momentsCampaign.registerMomentsCampaignIpc({
         workflowManaged: true,
         baseDir: runtime.momentsDir,
+        loadTimelinePosts: () => wechatActionDbWorker.momentsTimelinePosts(),
         coordinator,
         deepSeekClient,
         getMainWindow: () => mainWindow,
@@ -1106,6 +1114,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     // One for touch and 清理好友 alike (user 2026-11-26: reuse touch's AI, do not build another).
     const wechatEyes = require("./wechat-vision-check.cjs").createWechatEyes({ gatewayClient: providerGatewayClient, logger });
     touchTaskController = registerTouchTaskIpc({
+      receipts: wechatActionDbWorker,
       getMainWindow: () => mainWindow,
       dataDir: runtime.activeTouchDir,
       coordinator,
@@ -1490,6 +1499,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         Promise.resolve(workflowController?.dispose()),
         Promise.resolve(momentsPublishController?.dispose()),
         Promise.resolve(wechatDbWorker?.dispose()),
+        Promise.resolve(wechatActionDbWorker?.dispose()),
         Promise.resolve(providerGatewayClient?.close())
       ]),
       cleanupTimeout

@@ -3,18 +3,34 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { identityKey } = require("../../rpa/active_touch/touch_task_state.cjs");
+const { identityKey, skippedRetryBlockedReason } = require("../../rpa/active_touch/touch_task_state.cjs");
 const { TOUCH_RECOVERY_CONSTANTS, TOUCH_TASK_TRANSITIONS, assertTransition } = require("../shared/wechat-module-state.cjs");
+
+function verifiedPart(part) {
+  return part?.status === "sent_verified" && part.assumed_sent !== true
+    && (part.manual_resolution !== "sent" || part.db_confirmed === true);
+}
 
 function verifiedTouch(row) {
   return row?.status === "sent_verified" && row.needs_internal_review !== true
-    && !row.message_parts?.some((part) => part.manual_resolution === "sent" && part.db_confirmed !== true);
+    && !row.message_parts?.some(part => !verifiedPart(part));
+}
+
+// An interrupted contact may have no fully verified delivery, yet one or
+// more parts must never be replayed. Keep this separate from customer totals.
+function protectedPartCount(row) {
+  if (row.message_parts?.length) return row.message_parts.reduce((count, part) =>
+    count + Number(["sent_verified", "clicked", "outcome_unknown"].includes(part.status)), 0);
+  return Number(row.send_attempted === true || row.needs_internal_review === true
+    || ["sent_verified", "clicked", "outcome_unknown", "outcome_unknown_skipped", "recipient_unreachable_skipped"].includes(row.status));
 }
 
 function verifiedTouchProgress(rows) {
   let verifiedSent = 0;
+  let protectedParts = 0;
   const verifiedDays = {};
   for (const row of rows) {
+    protectedParts += protectedPartCount(row);
     if (!verifiedTouch(row)) continue;
     verifiedSent += 1;
     const date = new Date(row.verified_at || row.updated_at || "");
@@ -22,7 +38,7 @@ function verifiedTouchProgress(rows) {
     const day = [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
     verifiedDays[day] = (verifiedDays[day] || 0) + 1;
   }
-  return { verifiedSent, verifiedDays };
+  return { verifiedSent, verifiedDays, protectedParts };
 }
 
 function touchSendSummary(rows, version, complete) {
@@ -41,6 +57,11 @@ function touchSendSummary(rows, version, complete) {
 }
 
 const COMPLETED_ROW_STATES = new Set(["sent_verified", "identity_skipped", "ai_failed_skipped", "pre_send_skipped", "outcome_unknown_skipped", "partial_sent_skipped", "recipient_unreachable_skipped"]);
+
+// Automatic and manual retries can both rewind current_index past sent rows.
+function completedTouchCount(rows) {
+  return rows.reduce((done, row) => done + Number(COMPLETED_ROW_STATES.has(row?.status)), 0);
+}
 
 // The window a verified send happened in, for the undelivered-notice check.
 function sentWindow(executionDir) {
@@ -65,7 +86,7 @@ const PRE_SEND_NO_AUTO_RETRY_REASONS = new Set(["contact_name_not_unique", "cont
 const AUTO_RETRY_PRE_SEND_GIVE_UP_COUNT = 5;
 const DEFAULT_AUTO_RETRY_CHECKPOINT_INTERVAL = 200;
 function eligibleAutoRetryIds(rows, startIndex = 0, endIndex = rows.length) {
-  return (rows || []).slice(startIndex, endIndex).filter((row) => !row?.auto_retried && !row?.poisoned && (
+  return (rows || []).slice(startIndex, endIndex).filter((row) => !row?.auto_retried && !skippedRetryBlockedReason(row) && (
     (row?.status === "identity_skipped" && AUTO_RETRY_REASONS.has(String(row.skip_record?.reasonCode || "")))
     || (row?.status === "pre_send_skipped" && nothingSent(row)
       && !PRE_SEND_NO_AUTO_RETRY_REASONS.has(String(row.skip_record?.reasonCode || "")))))
@@ -88,10 +109,10 @@ const ENVIRONMENT_PAUSE_MESSAGE = "微信现在用不了，后面几位都没有
 // the same contact, which stays unsent.
 const WECHAT_WINDOW_PAUSE_REASONS = new Set(["personal_wechat_main_window_not_found"]);
 const SEND_POINT_OBSCURED = "wechat_send_point_obscured";
-const SEND_POINT_OBSCURED_MESSAGE = "微信发送区域被遮挡，已暂停在当前联系人。请关闭遮挡的弹窗后点「继续」。";
+const SEND_POINT_OBSCURED_MESSAGE = "已暂停在当前联系人，进度已保存。请移开挡住微信右下角发送按钮的窗口，再点「重新加入并继续」。";
 const SEND_POINT_OBSCURED_WAIT_MS = 5_000;
 const SEND_POINT_OBSCURED_MAX_WAIT_MS = 90_000;
-const SEND_POINT_OBSCURED_WAIT_MESSAGE = "微信发送区域被外部弹窗遮挡，正在等待弹窗消失后自动继续。";
+const SEND_POINT_OBSCURED_WAIT_MESSAGE = "请移开挡住微信右下角发送按钮的窗口，恢复后会自动核对当前联系人";
 const WECHAT_WINDOW_PAUSE_AFTER_MS = 60_000;
 const WECHAT_WINDOW_PAUSE_MESSAGE = "没有认出电脑上的微信主窗口，这一位还没有发送。请打开微信并登录，把微信主窗口放在桌面上，再点「继续」。问题已经自动上报。";
 const WECHAT_LOGIN_WAIT_MS = 30_000;
@@ -166,6 +187,7 @@ module.exports = {
   AUTO_RETRY_PRE_SEND_GIVE_UP_COUNT,
   AUTO_RETRY_REASONS,
   COMPLETED_ROW_STATES,
+  completedTouchCount,
   DEFAULT_AUTO_RETRY_CHECKPOINT_INTERVAL,
   DRAFT_FAILURE_PAUSE_MESSAGE,
   EARLY_FAILURE_PAUSE_COUNT,
@@ -198,10 +220,12 @@ module.exports = {
   isDraftInputFailureReason,
   nothingSent,
   resumableFreshEdit,
+  protectedPartCount,
   sentWindow,
   setTouchTaskStatus,
   skippedDelivery,
   touchSendSummary,
+  verifiedPart,
   verifiedTouch,
   verifiedTouchProgress,
   workflowSignature
