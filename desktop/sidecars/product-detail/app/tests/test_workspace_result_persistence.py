@@ -76,6 +76,27 @@ class TestWorkspaceAiResultPersistence(unittest.TestCase):
             content = client.get("/").get_data(as_text=True)
             self.assertIn("const SERVER_AI_REFINE_BOOTSTRAP = null;", content)
 
+    def test_stop_is_owner_only_and_late_upload_cannot_replace_the_latest_draft(self):
+        from ai_refine_v2 import pipeline_runner as runner
+        client, uid = _make_authed_client(self)
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(runner, "_OUTPUT_BASE", Path(directory)), \
+                mock.patch.object(runner, "_TASKS", {}), mock.patch.dict(app.jinja_env.globals, {"desktop_capabilities": {}}):
+            old, new, foreign = ("v2_1730000000000_aaab", "v2_1730000000001_aaab", "v2_1730000000002_aaab")
+            for tid in (new, old, foreign):
+                owner = uid + 1 if tid == foreign else uid
+                runner._freeze_task_input(Path(directory) / tid, {"user_id": owner, "product_text": tid})
+                runner._TASKS[tid] = runner.TaskState(task_id=tid, user_id=owner)
+                response = client.post("/api/ai-refine-v2/stop/" + tid)
+                self.assertEqual(response.status_code, 403 if tid == foreign else 200)
+            self.assertFalse((Path(directory) / foreign / "_stopped.json").exists())
+            runner._TASKS.clear()
+            content = client.get("/").get_data(as_text=True)
+            bootstrap = json.loads(re.search(r"const SERVER_AI_REFINE_BOOTSTRAP = (.*?);", content)[1])
+            self.assertEqual(bootstrap["task"]["task_id"], new)
+            self.assertEqual(bootstrap["task"]["status"], "stopped")
+            self.assertEqual(bootstrap["inputs"]["product_text"], new)
+            self.assertEqual(client.post("/api/ai-refine-v2/stop/" + old).json["status"], "stopped")
+
     def test_workspace_restores_failed_plan_only_with_server_replay_eligibility(self):
         from ai_refine_v2 import pipeline_runner as runner
         client, uid = _make_authed_client(self)
@@ -303,12 +324,13 @@ class TestWorkspaceFrontendPaidTaskSafety:
 
     def test_paid_generation_requires_a_cost_and_retry_confirmation(self):
         content = WORKSPACE_HTML.read_text(encoding="utf-8")
-        assert "每个独立卖点一张图" in content
-        assert "最多15张" in content
-        assert "实际扣多少以算力记录为准" in content
-        assert "失败或结果不明时不会自动重提" in content
-        assert "await confirmInWorkspace(" in content
-        assert "开始生成" in content
+        confirm = content[content.index("async function runAiHtmlV2("):content.index("const ui = prepareAiRefineWorkspace(")]
+        assert "自动策划并生成详情图" in confirm and "最多15张" in confirm
+        assert "按实际生成的张数扣算力" in confirm and "实际扣多少以算力记录为准" in confirm
+        # Explicit failures can be retried. Uncertain purchases cannot.
+        assert "已提交的请求可能已扣算力" in confirm and "结果不明时不会自动重提" in confirm
+        assert "复用已保存的图片" in confirm and "新增请求会扣算力" in confirm
+        assert "await confirmInWorkspace(" in confirm and "开始生成" in confirm
 
     def test_customers_never_see_supplier_names(self):
         """用户 2026-12-01：页面上不出现供应商名字；后台报错在显示时换掉。"""

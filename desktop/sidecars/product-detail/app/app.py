@@ -1411,7 +1411,10 @@ def _workspace_active_refine_task():
     candidates = []
     for path in pipeline_runner._OUTPUT_BASE.glob("*/_input.json"):
         try:
-            candidates.append((path.stat().st_mtime, path))
+            # An old upload can finish after a new draft. Order by creation,
+            # not by a late checkpoint touching the older input file.
+            stamp = re.fullmatch(r"v2_(\d{13})_[0-9a-f]{4,16}", path.parent.name)
+            candidates.append((int(stamp[1]) / 1000 if stamp else path.stat().st_mtime, path))
         except OSError:
             continue
     for modified, path in sorted(candidates, key=lambda item: item[0], reverse=True):
@@ -1424,31 +1427,37 @@ def _workspace_active_refine_task():
         if not state or state.get("user_id") != owner:
             continue
         if state.get("status") not in {
-            "pending", "running_planner", "running_generator", "running_assembler", "running_recovery",
+            "pending", "running_planner", "running_generator", "running_assembler", "running_recovery", "stopped",
             "outcome_unknown", "recovery_required", "pricing_required",
         } and state.get("can_replay_planner") is not True:
             return None
-        image_url = ""
-        original_image = str(inputs.get("product_image_url") or "")
-        static_root = Path(app.static_folder).resolve()
-        owner_root = (static_root / "uploads" / str(owner)).resolve()
-        try:
-            image_path = (static_root / original_image[len("/static/"):]
-                          if original_image.startswith("/static/") else Path(original_image)).resolve()
-            if original_image and image_path.is_relative_to(owner_root) and image_path.is_file():
-                image_url = url_for("static", filename=image_path.relative_to(static_root).as_posix())
-        except (OSError, ValueError):
-            pass
         return {
             "task": {"task_id": path.parent.name, "status": state["status"],
                      "can_replay_planner": state.get("can_replay_planner") is True,
-                     "mode": state.get("mode", "unknown"), "started_at": int(modified * 1000)},
-            "inputs": {"product_title": str(inputs.get("product_title") or "")[:120],
-                       "product_text": str(inputs.get("product_text") or "")[:20000],
-                       "product_category": str(inputs.get("product_category") or ""),
-                       "product_image_url": image_url},
+                     "mode": state.get("mode", "unknown"), "started_at": int(modified * 1000),
+                     "stopped_task_id": inputs.get("stopped_task_id") or ""},
+            "inputs": _refine_draft(inputs, owner),
         }
     return None
+
+
+def _refine_draft(inputs, owner):
+    """Only expose uploads inside this owner's directory, never local paths."""
+    image_url = ""
+    original = str(inputs.get("product_image_url") or "")
+    root = Path(app.static_folder).resolve()
+    owner_root = (root / "uploads" / str(owner)).resolve()
+    try:
+        path = (root / original[len("/static/"):] if original.startswith("/static/") else Path(original)).resolve()
+        if original and path.is_relative_to(owner_root) and path.is_file():
+            image_url = url_for("static", filename=path.relative_to(root).as_posix())
+    except (OSError, ValueError):
+        pass
+    return {"product_title": str(inputs.get("product_title") or "")[:120],
+            "product_text": str(inputs.get("product_text") or "")[:20000],
+            "product_category": str(inputs.get("product_category") or ""),
+            "product_style": str(inputs.get("product_style") or ""),
+            "product_image_url": image_url}
 
 
 # ── 用户设置页 (P3 砍刀流后仅展示账号信息, 不再有 API Key 配置) ──
@@ -5023,7 +5032,19 @@ def ai_refine_v2_execute():
         product_style = style_presets.resolve(data.get("style"))
     except ValueError:
         return _input_error("AI_REFINE_STYLE_INVALID", "请重新选择详情图风格")
-    # PR C (2026-05-07): 二级 key 模式 — paid/admin 用 platform, else 用 user 自配
+    stopped_id = data.get("stopped_task_id", "")
+    if stopped_id:
+        if schema_mode != "v2" or not isinstance(stopped_id, str) or not re.fullmatch(r"v2_\d{10,16}_[0-9a-f]{4,16}", stopped_id):
+            return _input_error("AI_REFINE_SOURCE_INVALID", "原任务编号无效")
+        source = pipeline_runner.get_task_status(stopped_id)
+        if not source or source.get("status") != "stopped" or source.get("user_id") != current_user.id:
+            return _input_error("AI_REFINE_SOURCE_INVALID", "无法核对已停止的任务，未提交新请求")
+        original = pipeline_runner._read_json(pipeline_runner._OUTPUT_BASE / stopped_id / "_input.json") or {}
+        if original.get("product_image_url") != product_image_url:
+            stopped_id = ""  # An upload gets a new unique file, even for the same product name.
+        elif data.get("style") == style_presets.RANDOM and original.get("product_style"):
+            product_style = original["product_style"]
+
     try:
         deepseek_key, _ = _get_deepseek_key(current_user)
         gpt_image_key, _ = _get_gpt_image_key(current_user)
@@ -5040,6 +5061,7 @@ def ai_refine_v2_execute():
         user_id=current_user.id,  # P4 §A.6: owner 标记防 IDOR
         product_category=product_category,
         product_style=product_style,
+        **({"stopped_task_id": stopped_id} if stopped_id else {}),
     )
     actual_deepseek_key, actual_gpt_image_key = pipeline_runner._apply_safety_valve(
         deepseek_key, gpt_image_key
@@ -5094,7 +5116,29 @@ def ai_refine_v2_status(task_id: str):
     owner_id = state.get("user_id")
     if owner_id != current_user.id and not current_user.is_admin:
         abort(403)
+    if state.get("status") == "stopped" and owner_id == current_user.id:
+        inputs = pipeline_runner._read_json(pipeline_runner._OUTPUT_BASE / task_id / "_input.json") or {}
+        state["draft"] = _refine_draft(inputs, owner_id)
     return jsonify(state)
+
+
+@app.route("/api/ai-refine-v2/stop/<task_id>", methods=["POST"])
+@login_required
+def ai_refine_v2_stop(task_id: str):
+    from ai_refine_v2 import pipeline_runner
+    if not re.fullmatch(r"v2_\d{10,16}_[0-9a-f]{4,16}", task_id):
+        abort(404)
+    state = pipeline_runner.get_task_status(task_id)
+    if not state:
+        abort(404)
+    if state.get("user_id") != current_user.id:
+        abort(403)
+    try:
+        result = pipeline_runner.stop_task(task_id, state)
+    except OSError:
+        return jsonify({"error": "停止指令未能保存，请检查磁盘空间后重试。"}), 503
+    # A completion racing the button stays complete.
+    return jsonify(result)
 
 
 @app.route("/api/ai-refine-v2/square/<task_id>", methods=["GET"])

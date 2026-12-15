@@ -758,6 +758,7 @@ def default_api_call(prompt: str,
                      *,
                      lifecycle_callback: Optional[Callable[[dict[str, Any]], None]] = None,
                      image_profile: Optional[dict] = None,
+                     before_submit: Optional[Callable[[], None]] = None,
                      ) -> str:
     """Upload references, submit once, then poll that same task to completion."""
     operation_id = ""
@@ -773,6 +774,9 @@ def default_api_call(prompt: str,
     task_id = ""
     busy_waits, resent = 0, False
     while not task_id:
+        # The reference upload or a busy backoff may have outlived a stop.
+        if before_submit is not None:
+            before_submit()
         try:
             task_id = _post_image_submission(payload, api_key, selected_direct, operation_id)
         except APIMartNotSubmitted as exc:

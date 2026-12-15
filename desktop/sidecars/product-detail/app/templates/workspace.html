@@ -638,10 +638,35 @@
     .desktop-workspace .panel-left, .desktop-workspace .panel-right,
     .desktop-workspace .panel-center { min-height: 0; }
     .desktop-workspace .layout-toggle button:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+    #ai_refine_stop, #preview_stop, .air-stopped button, .air-progress-images button {
+      border: 1px solid var(--color-border); border-radius: 8px; min-height: 36px; padding: 7px 14px;
+      background: #fff; color: var(--color-text); font: inherit; font-size: var(--t-body); font-weight: 600; cursor: pointer;
+    }
+    #preview_stop { margin-top: 18px; }
+    #ai_refine_stop, #preview_stop { color: #a12b19; border-color: #f0b8ac; flex: none; }
+    :is(#ai_refine_stop, #preview_stop):not(:disabled):hover { background: #fff3f0; border-color: #cb634f; }
+    #ai_refine_stop:disabled, .air-stopped button:disabled { color: #475467; border-color: #d0d5dd; cursor: wait; }
+    :is(#ai_refine_stop, #preview_stop, .air-stopped button, .air-progress-images button):focus-visible { outline: 3px solid var(--color-primary); outline-offset: 3px; }
+    .air-stopped, .air-progress-images { width: 100%; max-width: 900px; text-align: left; }
+    .air-stopped { scroll-margin-top: 76px; padding-bottom: 18px; border-bottom: 1px solid var(--color-border); }
+    .air-stopped h3 { color: var(--color-title); font-size: 19px; line-height: 1.45; margin: 0; overflow-wrap: anywhere; }
+    .air-stopped p { margin: 6px 0 0; color: #475467; line-height: 1.65; font-size: var(--t-body); }
+    .air-stopped [data-stop-counts] { font-weight: 600; color: #344054; font-variant-numeric: tabular-nums; }
+    .air-stop-actions, .air-progress-images figcaption { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .air-stop-actions { margin-top: 14px; }
+    .air-progress-images figcaption { justify-content: space-between; }
+    .air-stopped button:not(:disabled):hover, .air-progress-images button:not(:disabled):hover { background: var(--color-bg-subtle); }
+    .air-stopped [data-edit-copy] { background: #1761cf; color: #fff; border-color: transparent; }
+    .air-stopped [data-edit-copy]:not(:disabled):hover { background: #124fa9; }
+    .air-progress-images button { font-size: var(--t-small); min-height: 32px; padding: 5px 10px; }
     .workspace-menu summary { cursor: pointer; padding: 8px 12px; color: #475467; }
     .workspace-menu nav { position: absolute; z-index: 110; right: 16px; top: 50px; min-width: 144px; padding: 8px; background: white; border: 1px solid var(--color-border); border-radius: 8px; display: flex; flex-direction: column; gap: 4px; }
     .workspace-menu nav a, .workspace-menu nav form { padding: 8px; }
+    #revise_copy { display: none; }
     @media (max-width: 1023px) {
+      .desktop-workspace:has(.air-stopped [data-generate-revision]:not([hidden])) #revise_copy {
+        display: block; margin-top: 8px; padding-inline: 16px; background: #1761cf;
+      }
       .desktop-workspace .workspace { height: calc(100vh - 54px); overflow-y: auto; grid-auto-rows: max-content; align-content: start; }
       .desktop-workspace .layout-toggle { display: inline-flex; }
       .desktop-workspace .panel-left, .desktop-workspace .panel-right { max-height: none; overflow: visible; }
@@ -672,6 +697,7 @@
       <button type="button" data-layout="preview" onclick="setLayout('preview')" title="预览主导:查看生成结果">🖼️ 预览</button>
       {% endif %}
     </div>
+    <button type="button" id="ai_refine_stop" hidden title="停止后不再提交新请求，已提交的图片可能已扣算力">停止生成</button>
     {% if desktop_mode %}<details class="workspace-menu"><summary>更多</summary><nav aria-label="工作台选项">{% endif %}
     <a href="#" onclick="openDetailHistory(event)">我做过的详情图</a>
     <a href="/batch/upload">批量生成</a>
@@ -754,6 +780,9 @@
         required
         aria-required="true"
         placeholder="粘贴产品资料、参数表、电商文案..."></textarea>
+      {% if desktop_mode and desktop_capabilities.get('paid_ai_ready') %}
+      <button type="button" class="btn-generate" id="revise_copy" onclick="document.getElementById('btn_ai_html_v2').click()">按当前文案重新生成精修图</button>
+      {% endif %}
       {% if desktop_mode and desktop_capabilities.get('deepseek_api') %}
       <p class="text-hint">一键生成会用 AI 分析文案；只打开页面不扣算力</p>
       {% elif desktop_mode %}
@@ -860,10 +889,10 @@
 
     <!-- AI Image Tab -->
     <div id="ai_img_wrapper" style="display:none;">
-      <div id="ai_img_loading" style="display:none; text-align:center; padding:60px 20px;">
+      <div id="ai_img_loading" style="display:none; text-align:center; padding:28px 20px;">
         <div style="font-size:48px; margin-bottom:20px;">🎨</div>
-        <div style="font-size:18px; font-weight:600; color:#10b981;">AI 正在生成高质量详情图...</div>
-        <div style="font-size: var(--t-body); color:#888; margin-top:8px;">AI 分析内容、生成图片、自动排版，通常需要几分钟</div>
+        <div style="font-size:18px; font-weight:600; color:#047857;">AI 正在生成高质量详情图...</div>
+        <div role="status" style="font-size: var(--t-body); color:#475467; margin-top:8px;">AI 分析内容、生成图片、自动排版，通常需要几分钟</div>
         <div style="margin-top:20px; width:200px; height:4px; background:#e5e7eb; border-radius:2px; margin-left:auto; margin-right:auto; overflow:hidden;">
           <div id="ai_progress_bar" style="width:0%; height:100%; background:linear-gradient(90deg,#6366f1,#8b5cf6); border-radius:2px;"></div>
         </div>
@@ -1020,7 +1049,8 @@
   <div style="background:#fff; border:1px solid rgba(0,0,0,0.04); border-radius:16px; padding:44px 56px; text-align:center; box-shadow:0 24px 60px rgba(0,0,0,0.12), 0 8px 20px rgba(0,0,0,0.06);">
     <div style="width:42px; height:42px; border:3px solid var(--color-border); border-top-color:var(--color-primary); border-radius:50%; animation:spin .8s linear infinite; margin:0 auto 22px;"></div>
     <div id="progress_text" style="color:var(--color-title); font-size:16px; font-weight:600; letter-spacing:-0.01em;">正在生成...</div>
-    <div style="color:var(--color-text-muted); font-size: var(--t-note); margin-top:6px;">请稍候，AI正在分析产品信息</div>
+    <div style="color:#475467; font-size: var(--t-note); margin-top:6px;">停止后可修改文案，已提交的分析可能已扣算力。</div>
+    <button id="preview_stop" type="button">停止生成</button>
   </div>
 </div>
 
@@ -1075,6 +1105,8 @@
   let mainImageFitFrame = 0;
   let mainImageResizeObserver = null;
   let workspaceGenerationInFlight = false;
+  let stoppedParse = null;
+  let previewWrite = null;
   let workspaceRenderVersion = 0;
   let activeDetailProductKey = '';
   let activeAiProductKey = '';
@@ -1111,7 +1143,7 @@
   });
   const AI_REFINE_NON_RETRYABLE_POLL_STATUSES = new Set([400, 401, 403, 409, 429]);
   const AI_REFINE_TERMINAL_STATUSES = new Set([
-    'success', 'partial_success', 'failed', 'recovery_required', 'outcome_unknown', 'pricing_required'
+    'success', 'partial_success', 'failed', 'recovery_required', 'outcome_unknown', 'pricing_required', 'stopped'
   ]);
 
   function buildAiRefineTaskMeta(productText, productTitle) {
@@ -1190,6 +1222,8 @@
       currentProductType = inputs.product_category;
     }
     if (inputs.product_image_url) setProductImage(inputs.product_image_url);
+    if (inputs.product_style) selectRefineStyle(inputs.product_style);
+    stoppedRefineId = saved.task.stopped_task_id || '';
     persistAiRefineTask({ ...local, ...saved.task, ...buildAiRefineTaskMeta(text.value, title.value) });
     return true;
   }
@@ -1223,6 +1257,7 @@
   function aiRefineUserMessage(error) {
     const code = String(error?.code || '');
     const status = Number(error?.httpStatus || 0);
+    if (code === 'AI_REFINE_PREVIOUS_RESULT_PENDING') return '原任务还有结果待核对。新文案已保留，不会重复提交。核对后点「重试」继续新方案。';
     if (error?.resumable) return '这次还没做完，已完成的部分都保存着。点“重试”接着做，不会重复扣费。';
     // The product text says another category than the one selected (2026-11-04:
     // a fan dryer selected as 工具类 failed five times behind a generic sentence).
@@ -1230,6 +1265,7 @@
     if (categories) return `资料内容属于“${categories.detected}”，你选的是“${categories.selected}”。点“重试”会自动改成“${categories.detected}”重新生成。`;
     if (code === 'AI_REFINE_CATEGORY_UNCLEAR') return '资料不足以判断产品品类，请在文案里补充产品用途后再点“重试”。';
     if (code === 'AI_REFINE_TOO_MANY_SCREENS') return '资料里的卖点太多，超过了15张图。请删减一些后再点“重试”。';
+    if (code === 'AI_REFINE_SOURCE_INVALID') return '无法核对原任务，未提交生成。请从「我做过的详情图」重新打开。';
     if (code === 'AI_REFINE_REROLL_INVALID') return '这张图暂时不能单独重做，请点“重试”重新生成。';
     if (code === 'DESKTOP_AI_REFINE_STARTING') return '上一个任务正在提交，请稍等几秒再点“重试”。';
     if (code === 'DESKTOP_AI_REFINE_NOT_CONFIGURED') return 'AI 精修暂时不可用，请重启软件后再点“重试”。';
@@ -1260,8 +1296,9 @@
     });
   }
 
-  async function postJson(url, data) {
+  async function postJson(url, data, signal) {
     const resp = await fetch(url, {
+      signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken },
       body: JSON.stringify(data)
@@ -1769,7 +1806,6 @@
     if (!productImageUrl) { showError('请先上传产品主图'); return false; }
     const rawText = document.getElementById('text_input').value.trim();
     if (!rawText) { showError('请粘贴产品资料文案'); return false; }
-    originalRawText = rawText;
     const productTitle = (document.getElementById('product_title_input').value || '').trim();
     if (!productTitle) {
       const hint = document.getElementById('product_title_input');
@@ -1794,19 +1830,47 @@
     btn.innerHTML = `<span style="display:inline-block;width:16px;height:16px;border:2px solid rgba(255,255,255,0.4);border-top-color:#fff;border-radius:50%;animation:spin .8s linear infinite;vertical-align:middle;margin-right:6px;"></span>${loadingText}`;
     progress.style.display = 'flex';
 
+    const stop = document.getElementById('preview_stop');
+    const key = JSON.stringify([renderProductType, productTitle, rawText]);
+    const analysis = stoppedParse?.key === key ? stoppedParse.analysis :
+      postJson(`/api/build/${encodeURIComponent(renderProductType)}/parse-text`, { text: rawText, product_title: productTitle });
+    stoppedParse = null;
+    function finish() {
+      if (stop.onclick !== cancel) return;
+      stop.onclick = null;
+      workspaceGenerationInFlight = false;
+      generationButtons.forEach(button => { button.disabled = false; });
+      btn.innerHTML = idleText;
+      progress.style.display = 'none';
+    }
+    function cancel() {
+      nextWorkspaceRenderVersion();
+      stoppedParse = { key, analysis };
+      finish();
+      document.getElementById('text_input').focus();
+      showError('已停止生成。可以修改文案，原预览已保留。');
+    }
+    stop.onclick = cancel;
+
     try {
       updateProgress('正在分析产品参数...');
-      const parsed = await postJson(`/api/build/${encodeURIComponent(renderProductType)}/parse-text`, { text: rawText, product_title: productTitle });
+      const parsed = await analysis;
       if (!isCurrentWorkspaceRender(renderProductType, renderVersion)) return false;
 
       updateProgress('正在组装详情页模块...');
-      const preview = await postJson(`/api/build/${encodeURIComponent(renderProductType)}/render-preview`, {
+      // The server writes one latest preview per category. An older write must
+      // finish before a newer one can replace it, even after the overlay closes.
+      if (previewWrite) await previewWrite.catch(() => {});
+      if (!isCurrentWorkspaceRender(renderProductType, renderVersion)) return false;
+      previewWrite = postJson(`/api/build/${encodeURIComponent(renderProductType)}/render-preview`, {
         parsed_data: parsed,
         product_image: productImageUrl,
         theme_id: currentThemeId
       });
+      const preview = await previewWrite;
       if (!isCurrentWorkspaceRender(renderProductType, renderVersion)) return false;
 
+      originalRawText = rawText;
       renderModules(preview.modules);
       const hasParameterSheet = renderParameterSheet(preview.modules);
       const detailKey = normalizeProductKey(productTitle, renderProductType);
@@ -1843,15 +1907,13 @@
       }
       return options.targetTab === 'parameter' ? hasParameterSheet : true;
     } catch (err) {
+      if (stoppedParse?.analysis === analysis) stoppedParse = null;
       if (isCurrentWorkspaceRender(renderProductType, renderVersion)) {
         showError('生成失败：' + err.message);
       }
       return false;
     } finally {
-      workspaceGenerationInFlight = false;
-      generationButtons.forEach(button => { button.disabled = false; });
-      btn.innerHTML = idleText;
-      progress.style.display = 'none';
+      finish();
     }
   }
 
@@ -2801,7 +2863,7 @@
         <div style="width:64px; height:64px; flex:none; border-radius:8px; overflow:hidden; background:#f2f4f7;">${item.thumbnail_url ? `<img src="${escapeHtml(item.thumbnail_url)}" alt="" style="width:100%; height:100%; object-fit:cover; display:block;">` : ''}</div>
         <div style="flex:1; min-width:0;">
           <div style="font-size:15px; color:#101828; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(item.product_name || '未命名产品')}</div>
-          <div style="font-size: var(--t-note); color:#667085; margin-top:3px;">${escapeHtml(new Date(item.created_at_ms).toLocaleString('zh-CN', { hour12: false }))} · ${item.finished ? `${Number(item.screen_count) || 0} 屏${item.has_long_image ? ' · 含长图' : ''}` : `没做完 · 已存 ${Number(item.screen_count) || 0} 屏`}</div>
+          <div style="font-size: var(--t-note); color:#667085; margin-top:3px;">${escapeHtml(new Date(item.created_at_ms).toLocaleString('zh-CN', { hour12: false }))} · ${item.stopped ? `已停止 · 已保存 ${Number(item.screen_count) || 0} 张` : item.finished ? `${Number(item.screen_count) || 0} 屏${item.has_long_image ? ' · 含长图' : ''}` : `没做完 · 已存 ${Number(item.screen_count) || 0} 屏`}</div>
         </div>
         <button type="button" class="btn btn-ghost" data-history-open="${index}">打开</button>
       </div>`).join('');
@@ -2819,6 +2881,7 @@
 
   async function openDetailHistoryTask(item) {
     const taskId = item.task_id;
+    const enteringView = refineView;
     // A generation in progress keeps its progress display and result area.
     if (aiRefineBusy) {
       showError('正在生成新的详情图，做好后再打开以前做的');
@@ -2833,6 +2896,8 @@
       showError('打开这份详情图失败：' + error.message);
       return false;
     }
+    if (enteringView !== refineView || aiRefineBusy) return false;
+    refineView++;
     switchCenterTab('ai_img');
     const empty = document.getElementById('empty_state');
     const loading = document.getElementById('ai_img_loading');
@@ -2840,7 +2905,9 @@
     if (loading) loading.style.display = 'none';
     // The list's name travels with the result, so its downloads go to that product's folder.
     const result = { ...state, task_id: taskId, product_title: state.product_title || item.product_name || '' };
-    if (['recovery_required', 'outcome_unknown', 'pricing_required'].includes(result.status)) {
+    if (result.status === 'stopped') {
+      renderStoppedRefine(result, { history: true });
+    } else if (['recovery_required', 'outcome_unknown', 'pricing_required'].includes(result.status)) {
       // Same as reopening the last result: continue the paid task, never start a new one.
       const record = persistAiRefineTask({ task_id: taskId, status: result.status });
       renderAiRefineRecoveryRequired(result, record);
@@ -2853,7 +2920,8 @@
 
   function renderAiRefineRecoveryRequired(state, taskRecord) {
     const recoveryError = new Error(state.error || state.progress_msg || 'local recovery required');
-    recoveryError.code = state.can_replay_planner === true ? 'AI_REFINE_SAVED_PLAN_READY'
+    recoveryError.code = state.code === 'AI_REFINE_PREVIOUS_RESULT_PENDING' ? state.code
+      : state.can_replay_planner === true ? 'AI_REFINE_SAVED_PLAN_READY'
       : state.status === 'pricing_required' ? 'AI_REFINE_PRICING_REQUIRED'
       : (state.status === 'outcome_unknown' ? 'DESKTOP_AI_REFINE_OUTCOME_UNKNOWN' : 'AI_REFINE_RECOVERY_REQUIRED');
     recoveryError.resumable = true;
@@ -2864,6 +2932,43 @@
     renderAiRefineError(recoveryError, null, () => resumeAiRefineTask(taskRecord, true));
     const results = document.getElementById('ai_img_results');
     if (!results) return;
+    if (state.code === 'AI_REFINE_PREVIOUS_RESULT_PENDING') {
+      const retry = results.querySelector('[data-ai-refine-retry]');
+      const actions = document.createElement('div');
+      actions.className = 'air-stop-actions air-stopped';
+      const check = document.createElement('button');
+      check.type = 'button';
+      check.textContent = '核对原任务';
+      check.hidden = !state.previous_task_id;
+      const stop = document.createElement('button');
+      stop.type = 'button';
+      stop.textContent = '停止本次生成';
+      actions.append(check, stop);
+      retry.after(actions);
+      const run = async (query) => {
+        retry.disabled = check.disabled = stop.disabled = true;
+        try {
+          const action = query ? 'recover/' : 'stop/';
+          const id = query ? state.previous_task_id : state.task_id;
+          const response = await postJson('/api/ai-refine-v2/' + action + encodeURIComponent(id),
+            query ? { query_only: true } : {}, AbortSignal.timeout(10000));
+          if (!actions.isConnected || aiRefineBusy) return;
+          if (response.status !== 'stopped') throw new Error();
+          if (query) {
+            check.textContent = response.collecting ? '取回中，稍后再核对'
+              : response.pending_count || response.uncertain_count || response.planning_pending
+                ? '仍待确认，稍后再核对' : '已核对，可重试';
+          } else {
+            persistAiRefineTask({ task_id: id, status: 'stopped' });
+            renderStoppedRefine(response);
+          }
+        } catch {
+          if (actions.isConnected) showError('未能确认操作结果，请稍后重试。');
+        } finally { retry.disabled = check.disabled = stop.disabled = false; }
+      };
+      check.onclick = () => run(true);
+      stop.onclick = () => run(false);
+    }
     if (Array.isArray(state.blocks) && state.blocks.some(block => block?.success && block.image_url)) {
       const available = document.createElement('section');
       available.setAttribute('aria-label', '已保存的精修图片');
@@ -2886,11 +2991,12 @@
   }
 
   async function restoreLatestAiResult() {
+    const view = refineView;
     try {
       const resp = await fetch('/api/workspace-results/latest?kind=ai_refine_v2');
       if (!resp.ok) return;
       const data = await resp.json();
-      if (!data.ok || !data.result) return;
+      if (!data.ok || !data.result || view !== refineView || aiRefineBusy) return;
 
       const loading = document.getElementById('ai_img_loading');
       if (loading) loading.style.display = 'none';
@@ -2901,7 +3007,10 @@
         const status = await fetch(`/api/ai-refine-v2/status/${encodeURIComponent(result.task_id)}`);
         if (status.ok) result = { ...result, ...await status.json() };
       }
-      if (['recovery_required', 'outcome_unknown', 'pricing_required'].includes(result.status)) {
+      if (view !== refineView || aiRefineBusy) return;
+      if (result.status === 'stopped') {
+        renderStoppedRefine(result);
+      } else if (['recovery_required', 'outcome_unknown', 'pricing_required'].includes(result.status)) {
         const record = persistAiRefineTask({ task_id: result.task_id, status: result.status });
         renderAiRefineRecoveryRequired(result, record);
       } else {
@@ -2914,6 +3023,152 @@
 
   /* ── AI 精修（专业版）: DeepSeek planner + GPT-image-2 重绘 + Playwright 拼装 ─── */
   let aiRefineBusy = false;
+  let stoppedRefineId = '';
+  let refineView = 0;
+
+  function renderStoppedRefine(state, { history = false } = {}) {
+    const results = document.getElementById('ai_img_results');
+    const taskId = state.task_id;
+    const view = ++refineView;
+    if (!history) {
+      stoppedRefineId = taskId;
+      if (selectedRefineStyle === 'random' && state.product_style) selectRefineStyle(state.product_style);
+    }
+    document.getElementById('center_tabs')?.classList.add('visible');
+    const loading = document.getElementById('ai_img_loading');
+    window.AgentStage?.stop(loading);
+    loading.style.display = 'none';
+    results.innerHTML = `<section class="air-stopped" aria-labelledby="air_stop_title">
+      <h3 id="air_stop_title">已停止生成</h3>
+      <p data-stop-counts role="status"></p>
+      <p data-stop-note></p>
+      <div class="air-stop-actions">
+        <button type="button" data-edit-copy>${history ? '载入原资料' : '修改文案'}</button>
+        <button type="button" data-generate-revision>重新生成</button>
+        <button type="button" data-collect-results hidden>取回已提交的图片</button>
+      </div></section>`;
+    const panel = results.querySelector('.air-stopped');
+    const current = () => view === refineView && panel.isConnected;
+    const collect = panel.querySelector('[data-collect-results]');
+    const edit = panel.querySelector('[data-edit-copy]');
+    const draft = state.draft;
+    edit.hidden = history && !draft;
+    edit.onclick = async () => {
+      if (history) {
+        if (!await confirmInWorkspace('用这次任务的文案、主图和配色替换当前编辑区的资料。历史图片会保留。', {
+          title: '载入原资料', confirmLabel: '载入资料',
+        }) || !current()) return;
+        document.getElementById('product_title_input').value = draft.product_title || '';
+        document.getElementById('text_input').value = draft.product_text || '';
+        if (draft.product_category) selectCategory(draft.product_category);
+        switchCenterTab('ai_img');
+        setProductImage(draft.product_image_url || '');
+        selectRefineStyle(draft.product_style || 'random');
+        persistAiRefineTask({ task_id: taskId, status: 'stopped' });
+        renderStoppedRefine(state);
+      }
+      setLayout('edit');
+      const copy = document.getElementById('text_input');
+      copy.focus({ preventScroll: true });
+      const editor = copy.closest('.panel-left');
+      if (editor.scrollHeight > editor.clientHeight) {
+        editor.scrollTop += copy.getBoundingClientRect().top - editor.getBoundingClientRect().top - 65;
+      } else copy.scrollIntoView({ block: 'center' });
+    };
+    const generate = document.getElementById('btn_ai_html_v2');
+    const revise = panel.querySelector('[data-generate-revision]');
+    revise.hidden = history || !generate || generate.dataset.desktopPaidDisabled === 'true';
+    revise.onclick = () => generate.click();
+
+    function update(snapshot) {
+      if (!current()) return;
+      const { success_count: saved, pending_count: pending, unsubmitted_count: unsent,
+        failed_count: failed, planning_pending: planning, uncertain_count: uncertain, collecting } = snapshot;
+      panel.querySelector('[data-stop-counts]').textContent = pending == null
+        ? '费用记录暂时无法核对，请先检查原任务。'
+        : !snapshot.planned_count ? '尚未提交图片' + (planning ? '，策划结果待核对' : '')
+        : `已保存 ${saved} 张 · 已提交待取回 ${pending} 张 · 未提交 ${unsent} 张` +
+          (uncertain ? ` · 提交待核对 ${uncertain} 张` : '') + (failed ? ` · 生成失败 ${failed} 张` : '');
+      panel.querySelector('[data-stop-note]').textContent =
+        (collecting && (pending || planning || uncertain) ? '正在接收原任务的结果。' : '') +
+        '已提交的请求可能已扣算力。已保存的图片可在「我做过的详情图」中下载。';
+      collect.hidden = collecting || !(pending || planning || uncertain);
+      collect.textContent = planning ? '核对策划结果' : uncertain ? '核对提交结果' : '取回已提交的图片';
+      renderAiRefineProgressBlocks(snapshot, { results });
+      if (collecting) window.setTimeout(() => refresh(false), 2000);
+    }
+    async function refresh(query) {
+      if (!current()) return;
+      collect.disabled = true;
+      try {
+        const id = encodeURIComponent(taskId);
+        if (query) await postJson('/api/ai-refine-v2/recover/' + id, { query_only: true });
+        const resp = await fetch('/api/ai-refine-v2/status/' + id);
+        if (!resp.ok) throw new Error();
+        const next = await resp.json();
+        if (next.task_id === taskId && next.status === 'stopped') update(next);
+      } catch {
+        if (current()) {
+          collect.hidden = false;
+          collect.textContent = '刷新结果';
+          showError('暂时没能核对结果。原任务已停止，请稍后刷新。');
+        }
+      } finally { collect.disabled = false; }
+    }
+    collect.onclick = () => refresh(true);
+    update(state);
+    panel.scrollIntoView({ block: 'nearest' });
+  }
+
+  function attachStopButton(ui) {
+    const button = document.getElementById('ai_refine_stop');
+    let taskId = '';
+    let finish;
+    ui.stopped = new Promise(resolve => { finish = resolve; });
+    button.hidden = false;
+    button.disabled = false;
+    button.textContent = '停止生成';
+    ui.close = () => {
+      ui.closed = true;
+      button.hidden = true;
+      button.onclick = null;
+    };
+    async function stop() {
+      if (!taskId || ui.closed) return;
+      try {
+        const state = await postJson('/api/ai-refine-v2/stop/' + encodeURIComponent(taskId), {}, AbortSignal.timeout(10000));
+        if (ui.closed) return;
+        if (state.task_id !== taskId) throw new Error();
+        if (state.status !== 'stopped') {
+          if (['success', 'partial_success', 'failed'].includes(state.status)) return;
+          throw new Error('Stop not confirmed');
+        }
+        ui.didStop = true;
+        ui.close();
+        persistAiRefineTask({ task_id: taskId, status: 'stopped' });
+        switchCenterTab('ai_img');
+        finish();
+        renderStoppedRefine(state);
+      } catch {
+        if (ui.closed) return;
+        ui.stopRequested = false;
+        button.textContent = '重试停止';
+        button.disabled = false;
+        showError('还没确认停止，任务可能仍在生成。请重试停止。');
+      }
+    }
+    button.onclick = () => {
+      if (ui.stopRequested) return;
+      ui.stopRequested = true;
+      button.disabled = true;
+      button.textContent = '正在停止…';
+      void stop();
+    };
+    ui.attach = id => {
+      taskId = id;
+      if (ui.stopRequested) void stop();
+    };
+  }
 
   function prepareAiRefineWorkspace(statusText = '提交中…') {
     switchCenterTab('ai_img');
@@ -2930,7 +3185,10 @@
     if (loadingText) loadingText.textContent = '正在生成 AI 精修版详情页…';
     if (subText) subText.textContent = statusText;
     if (bar) bar.style.width = '0%';
-    return { loading, results, bar, subText };
+    const ui = { loading, results, bar, subText };
+    refineView++;
+    attachStopButton(ui);
+    return ui;
   }
 
   // Screens already drawn are shown while the slower ones are still drawing (2026-11-17: one
@@ -2956,6 +3214,7 @@
       results.appendChild(box);
     }
     box.dataset.key = key;
+    box.className = 'air-progress-images';
     box.textContent = '';
     const total = Number(state.planned_count) || blocks.length;
     const head = document.createElement('div');
@@ -2977,10 +3236,20 @@
       const caption = document.createElement('figcaption');
       caption.style.cssText = 'font-size: var(--t-small); color:#334155; padding:6px 8px;';
       caption.textContent = `第 ${index + 1} 张${block.is_hero ? ' · 首图' : ''}`;
+      if (state.status === 'stopped') {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = '下载';
+        button.setAttribute('aria-label', `下载第 ${index + 1} 张`);
+        button.onclick = () => downloadAiRefineResult(block.image_url, button,
+          `${exportBaseName(state)}_详情图_${index + 1}.jpg`, sliceFormat());
+        caption.appendChild(button);
+      }
       figure.append(image, caption);
       grid.appendChild(figure);
     }
-    box.append(head, note, grid);
+    if (state.status === 'stopped') box.append(grid);
+    else box.append(head, note, grid);
   }
 
   function aiRefineModeBadge(mode) {
@@ -3002,7 +3271,7 @@
     let consecutiveNotFound = 0;
     let recoveryAttempts = 0;
 
-    for (let i = 0; i < maxIter; i++) {
+    for (let i = 0; i < maxIter && !ui.closed; i++) {
       let state;
       try {
         const resp = await fetch(`/api/ai-refine-v2/status/${encodeURIComponent(taskId)}`);
@@ -3034,6 +3303,7 @@
           continue;
         }
         state = await resp.json();
+        if (ui.closed) return;
         lastState = state;
         if (state.archived || archivedAiRefineTasks.has(taskId)) {
           archivedAiRefineTasks.add(taskId);
@@ -3044,11 +3314,17 @@
         }
         consecutiveNotFound = 0;
       } catch (err) {
+        if (ui.closed) return;
         if (err.nonRetryable) throw err;
         await new Promise(r => setTimeout(r, 2000));
         continue;
       }
 
+      if (state.status === 'stopped') {
+        persistAiRefineTask({ ...taskRecord, status: 'stopped' });
+        renderStoppedRefine(state);
+        return state;
+      }
       if (ui.bar) ui.bar.style.width = `${Number(state.progress_pct || 0)}%`;
       if (ui.subText) ui.subText.textContent = plainWords(`${modeBadge} · ${state.progress_msg || state.status}`);
       renderAiRefineProgressBlocks(state, ui);
@@ -3067,10 +3343,13 @@
         recoveryAttempts++;
         if (ui.subText) ui.subText.textContent = `正在恢复原任务（${recoveryAttempts}/3），查询结果并继续下载，不会重新付费提交…`;
         await new Promise(r => setTimeout(r, 3000 * recoveryAttempts));
+        if (ui.closed) return;
+        if (ui.stopRequested) continue;
         try {
           await postJson(`/api/ai-refine-v2/recover/${encodeURIComponent(taskId)}`, { query_only: true });
           continue;
         } catch (error) {
+          if (ui.closed) return;
           if (error.code === 'AI_REFINE_CONFIRM_CONTINUATION_REQUIRED') {
             state.error = plainWords(error.message);
           }
@@ -3094,6 +3373,7 @@
       await new Promise(r => setTimeout(r, 2000));
     }
 
+    if (ui.closed) return;
     if (!finalState) {
       const deferred = { ...lastState, task_id: taskId,
         error: '这个任务长时间没有进展，可能已经中断。已画好的图都保存着；点「重试」会先接着原任务做，不会重复扣费。' };
@@ -3102,6 +3382,7 @@
       return deferred;
     }
 
+    ui.close?.();
     taskRecord = persistAiRefineTask({ ...taskRecord, status: finalState.status,
       can_replay_planner: finalState.can_replay_planner === true }) || taskRecord;
     if (finalState.status === 'outcome_unknown') {
@@ -3133,6 +3414,7 @@
     }
 
     if (ui.loading) ui.loading.style.display = 'none';
+    if (ui.attach) stoppedRefineId = '';
     renderAiRefineResult(finalState);
     const remembered = await rememberAiRefineResult(taskId, taskRecord.input_summary?.product_category);
     if (remembered) clearPersistedAiRefineTask(taskId);
@@ -3148,7 +3430,7 @@
       await runAiHtmlV2(options);
     } finally {
       aiRefineBusy = false;
-      if (aiRefineButton) aiRefineButton.disabled = false;
+      if (aiRefineButton && aiRefineButton.dataset.desktopPaidDisabled !== 'true') aiRefineButton.disabled = false;
     }
   }
 
@@ -3170,6 +3452,7 @@
     let productTitle = '';
     let inputMeta = null;
     const reroll = options.reroll;
+    const revision = !taskRecord && !reroll && stoppedRefineId;
     if (reroll && !taskRecord?.task_id) {
       const confirmed = await confirmInWorkspace(
         `只重新生成${reroll.label ? `「${escapeHtml(reroll.label)}」` : `第 ${reroll.block_index + 1} 张`}，会扣一张图的算力。其余图片沿用，原版本保留。\n历史任务如缺原图，将使用当前上传的同一产品图片。\n实际扣多少以算力记录为准；结果不明时不重提。`,
@@ -3189,7 +3472,8 @@
       }
       inputMeta = buildAiRefineTaskMeta(productText, productTitle);
       const confirmed = await confirmInWorkspace(
-        `根据产品图片和资料自动策划并生成详情图，详情图合计最多15张，另加3张1:1电商主图，按实际生成的张数扣算力。\n\n` +
+        `根据产品图片和资料自动策划并生成详情图，最多15张，另加3张1:1电商主图，按实际生成的张数扣算力。\n可随时停止。已提交的请求可能已扣算力，结果不明时不会自动重提。\n\n` +
+        (revision ? '原图会保留。主图和单张设计都相同时复用已保存的图片。修改资料后可能需要重新策划和生成整套图片，新增请求会扣算力。\n\n' : '') +
         `产品：${productTitle || '未填写标题'}\n品类：${currentProductType}\n文案：${productText.length} 字` +
         (document.getElementById('style_picker') ? `\n配色：${selectedRefineStyleName()}` : ''),
         { title: '确认 AI 精修任务', confirmLabel: '开始生成' },
@@ -3218,6 +3502,7 @@
             product_image_url: productImageUrl,
             product_title: productTitle,
             schema_mode: 'v2',
+            ...(revision ? { stopped_task_id: revision } : {}),
             product_category: currentProductType,
             ...(document.getElementById('style_picker') ? { style: submittedStyle } : {}),
           });
@@ -3263,21 +3548,27 @@
         missingTask.code = 'DESKTOP_AI_REFINE_OUTCOME_UNKNOWN';
         throw missingTask;
       }
-      if (options.recoverOriginal) {
+      ui.attach?.(taskRecord.task_id);
+      if (options.recoverOriginal && !ui.stopRequested) {
         if (ui.subText) ui.subText.textContent = '正在接着上次继续，已完成的部分会保留…';
         const recovered = await postJson(
           `/api/ai-refine-v2/recover/${encodeURIComponent(taskRecord.task_id)}`,
           {},
         );
+        if (ui.closed) return;
         taskRecord = persistAiRefineTask({
           ...taskRecord,
           status: recovered.status || taskRecord.status,
         }) || taskRecord;
       }
-      await pollAiRefineTask(taskRecord, ui);
+      const poll = pollAiRefineTask(taskRecord, ui);
+      await (ui.stopped ? Promise.race([poll, ui.stopped]) : poll);
     } catch (error) {
+      if (ui.didStop) return;
       if (ui.loading) ui.loading.style.display = 'none';
       await handleAiRefineRunError(error, ui.results);
+    } finally {
+      ui.close?.();
     }
   }
 

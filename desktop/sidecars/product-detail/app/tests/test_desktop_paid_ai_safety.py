@@ -15,7 +15,8 @@ def test_workspace_automatically_recovers_original_task_without_new_purchase():
     template = (APP_ROOT / 'templates/workspace.html').read_text(encoding='utf-8')
     words = template[template.index('  function plainWords('):template.index('  function showError(')]
     poll = words + template[template.index('  async function pollAiRefineTask('):template.index('  async function generateAiHtmlV2(')]
-    run = template[template.index('  async function runAiHtmlV2('):template.index('  async function handleAiRefineRunError(')]
+    run = template[template.index('  function attachStopButton('):template.index('  function prepareAiRefineWorkspace(')]
+    run += template[template.index('  async function runAiHtmlV2('):template.index('  async function handleAiRefineRunError(')]
     script = r'''
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -57,6 +58,42 @@ const vm = require('node:vm');
     if(scenario==='slow-generation') assert.equal(queries,1800);
     assert.equal(rendered, ['transient','lost-response'].includes(scenario)?'success':'recovery');
     assert.equal(saved, rendered==='success'?1:0);
+  }
+  // A click during submission waits for the ID. An uncertain stop offers a
+  // retry, and a stale status response cannot resume or repaint the old job.
+  {
+    const button = {}, ui = {};
+    let calls = 0, stopped = 0, release;
+    const context = {
+      document: {getElementById: () => button}, AbortSignal, window: {},
+      aiRefineModeBadge: () => '', AI_REFINE_NON_RETRYABLE_POLL_STATUSES: new Set(),
+      showError() {}, switchCenterTab() {}, persistAiRefineTask: x => x,
+      fetch: () => new Promise(resolve => { release = resolve }),
+      postJson: async url => {
+        assert.equal(url,'/api/ai-refine-v2/stop/old');
+        if (++calls === 1) throw new Error('offline');
+        return {status:'stopped', task_id:'old'};
+      },
+      renderStoppedRefine: () => { stopped++; },
+    };
+    vm.createContext(context);
+    vm.runInContext(SOURCE + SOURCE_RUN, context);
+    context.attachStopButton(ui);
+    button.onclick();
+    assert.equal(calls, 0);
+    ui.attach('old');
+    const poll = context.pollAiRefineTask({task_id:'old'}, ui);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(button.disabled, false);
+    assert.equal(stopped, 0);
+    button.onclick();
+    button.onclick();
+    await ui.stopped;
+    release({status:200, ok:true, json:async()=>({status:'recovery_required'})});
+    await poll;
+    assert.equal(calls, 2);
+    assert.equal(stopped, 1);
+    assert.ok(button.hidden);
   }
   // Retrying an existing task asks no fee question (user decision 2026-11-03):
   // it only continues the original task, so nothing submitted is bought again.
