@@ -50,4 +50,4 @@ function sanitizeFailureDiagnostics(value = {}) {
   if (Array.isArray(value?.image_preload)) result.image_preload = value.image_preload.slice(-20).filter(entry => /^[a-z_]{1,80}$/.test(entry?.marker || '')).map(entry => ({ marker: entry.marker, ...(Number.isInteger(entry.elapsed_ms) ? { elapsed_ms: entry.elapsed_ms } : {}) }));
   return result;
 }
-module.exports = { sanitizeFailureDiagnostics, sanitizeImageProgress, sanitizeImageObservation };
+module.exports = { IMAGE_STAGES, sanitizeFailureDiagnostics, sanitizeImageProgress, sanitizeImageObservation };

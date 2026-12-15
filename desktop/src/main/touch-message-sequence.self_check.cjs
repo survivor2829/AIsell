@@ -597,6 +597,37 @@ $dialogAccepted = Wait-PasteAccepted 1000
     assert.equal(queue.status().tasks[0].status, "completed");
     await queue.dispose();
   }
+  {
+    // An overlay steals image 1's search. No polling retries and no replay of the verified text.
+    const sent = [];
+    let covered = true, blocked = 0;
+    const engine = createTouchWorkflow({ ...config, execute: async input => {
+      if (covered && input.image) {
+        blocked++;
+        return { ok: false, send_attempted: false, blocked_reason: "wechat_window_not_foreground",
+          safety_diagnostics: { foreground_external: true, foreground_process: "media_container", foreground_class: "MockOverlay", title: "never-copy" } };
+      }
+      sent.push(input.image ? "image" : input.message.startsWith("https") ? "link" : "text");
+      return verifiedResult;
+    } });
+    const dir = path.join(root, "covered-queue");
+    const queue = require("./wechat-workflow.cjs").createWechatWorkflowController({
+      rootDir: dir, activeTouchDir: root, autoReplyDir: path.join(dir, "reply"), momentsDir: path.join(dir, "moments"),
+      autoSchedule: false, getAccount: () => contact.wechatAccountId,
+      executors: { touch: { prepareWorkflowTask: () => payload, runWorkflowStep: engine.runWorkflowStep } }
+    });
+    await queue.addTask({ type: "touch", payload });
+    await queue.start(); await queue.tick(); await new Promise(setImmediate); await queue.tick();
+    assert.equal(queue.status().phase, "paused");
+    assert.match(queue.status().error, /media_container 挡住了微信/);
+    assert.equal(queue.status().tasks[0].status, "pending");
+    assert.deepEqual([blocked, ...sent], [1, "text"]);
+    covered = false;
+    await queue.start(); await queue.tick();
+    assert.deepEqual(sent, ["text", "image", "link"]);
+    assert.equal(queue.status().tasks[0].status, "completed");
+    await queue.dispose();
+  }
   const missingSearch = { ok: false, send_attempted: false, blocked_reason: "exact_search_result_not_found" };
   const lostReceipt = { ok: false, send_attempted: true, blocked_reason: "send_not_verified" };
   {

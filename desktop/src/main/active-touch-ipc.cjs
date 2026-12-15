@@ -5,7 +5,8 @@ const path = require("node:path");
 const { diagnostics } = require("./diagnostics.cjs");
 const { scrubSecretText } = require("../shared/internal-diagnostics.cjs");
 const { applicationPath } = require("./component-paths.cjs");
-const { summarizeSendResult } = require("../shared/wechat-send-diagnostics.cjs");
+const { isWindowRefusal } = require("../shared/wechat-foreground.cjs");
+const { summarizeSendResult, sanitizeWechatInputDiagnostics } = require("../shared/wechat-send-diagnostics.cjs");
 const { createClickPermit } = require("../../rpa/active_touch/wechat_click_permit.cjs");
 
 let runtimeDataDir = "";
@@ -57,6 +58,7 @@ function endExecutorOperation(operation, args, result, { processPid = 0, stdout 
     : resultState[key];
   const blockedReason = result?.blocked_reason || resultState.blocked_reason || "";
   const sendDetail = summarizeSendResult(result);
+  const refused = isWindowRefusal(result);
   const primaryReason = diagnosticValue("primary_reason") || sendDetail.reason || blockedReason;
   operation.end({
     ...sendDetail,
@@ -69,16 +71,16 @@ function endExecutorOperation(operation, args, result, { processPid = 0, stdout 
     cleanup_reason: diagnosticValue("cleanup_reason"),
     verification_mode: diagnosticValue("verification_mode"),
     real_action_attempted: diagnosticValue("real_action_attempted"),
-    error: result?.error || "",
+    error: refused ? "" : result?.error || "",
     process_pid: processPid,
     stdout_bytes: Buffer.byteLength(stdout),
     stderr_bytes: Buffer.byteLength(stderr),
-    ...(result?.ok !== true ? { raw_result: result, raw_worker: { stderr: scrubSecretText(stderr).slice(-16000),
+    ...(result?.ok !== true && !refused ? { raw_result: result, raw_worker: { stderr: scrubSecretText(stderr).slice(-16000),
       stdout: scrubSecretText(stdout).slice(-16000), stderr_truncated: stderr.length > 16000, stdout_truncated: stdout.length > 16000 } } : {}),
-    diagnostics: diagnosticValue("diagnostics") ?? null,
+    diagnostics: refused ? null : diagnosticValue("diagnostics") ?? null,
     // What a refused input point hit, the window and point (class/process names and numbers only):
     // the evidence for 200% laptops whose input box is refused (2026-11-17, cfe8221b).
-    safety_diagnostics: diagnosticValue("safety_diagnostics") ?? null
+    safety_diagnostics: refused ? sanitizeWechatInputDiagnostics(diagnosticValue("safety_diagnostics")) : diagnosticValue("safety_diagnostics") ?? null
   }, { ok: result?.ok === true, code: primaryReason });
 }
 

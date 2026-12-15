@@ -19,6 +19,7 @@ const { sanitizeImageProgress } = require("../../src/shared/failure-diagnostics.
 const { WECHAT_MAIN_WINDOW_VISUAL_SCRIPT } = require("./wechat_window_visual.cjs");
 const { decodePng, sameRegion } = require("./png_pixels.cjs");
 const { NETWORK_SEARCH_LABELS, firstLocalRowFallback, resolveWechatSearchResultObservation, searchObservationEvidence } = require("./wechat_search_result_resolver.cjs");
+const { FOREGROUND_CS, FOREGROUND_PS, SEARCH_SURFACE_PS, SEARCH_EDIT_PS } = require("./wechat_search_surface.cjs");
 const { WECHAT_SEARCH_INPUT_GUARD_CSHARP } = require("./wechat_search_input.cjs");
 const { PREPARATION_PERMIT_POWERSHELL } = require("./wechat_click_permit.cjs");
 
@@ -95,6 +96,7 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 using System.Threading;
+${FOREGROUND_CS}
 public static class Win32XiaoxiDpiContext {
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
 }
@@ -126,6 +128,7 @@ public static class Win32XiaoxiParentGuard {
   }
 }
 "@
+${FOREGROUND_PS}
 [int]$xiaoxiParentPid = 0
 if (-not [int]::TryParse([string]$env:XIAOXI_PARENT_PID, [ref]$xiaoxiParentPid) -or
   -not ([Win32XiaoxiParentGuard]::Watching($xiaoxiParentPid) -or [Win32XiaoxiParentGuard]::Start($xiaoxiParentPid))) { exit 197 }
@@ -1308,7 +1311,7 @@ if ($inspectOnly) {
     exit
   }
   if (-not $inspectionFocused) {
-    @{ ok = $false; reason = "wechat_window_not_foreground"; rule_id = (Write-XiaoxiFailure "wx1-r008" "wechat_window_not_foreground"); pid = $matched.pid; hWnd = $hWnd.ToInt64() } | ConvertTo-Json -Compress
+    @{ ok = $false; reason = "wechat_window_not_foreground"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $matched.pid); rule_id = (Write-XiaoxiFailure "wx1-r008" "wechat_window_not_foreground"); pid = $matched.pid; hWnd = $hWnd.ToInt64() } | ConvertTo-Json -Compress
     exit
   }
   $inspectionWorkArea = [System.Windows.Forms.Screen]::FromHandle($hWnd).WorkingArea
@@ -1697,7 +1700,7 @@ if ($focusExact) {
   }
 }
 if ([Win32WechatRpaSurfaceInspector]::GetForegroundWindow() -ne $hWnd) {
-  @{ ok = $false; reason = "wechat_window_not_foreground"; rule_id = (Write-XiaoxiFailure "wx1-r023" "wechat_window_not_foreground"); pid = $expectedPid; hWnd = $expectedHWnd } | ConvertTo-Json -Compress
+  @{ ok = $false; reason = "wechat_window_not_foreground"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $expectedPid); rule_id = (Write-XiaoxiFailure "wx1-r023" "wechat_window_not_foreground"); pid = $expectedPid; hWnd = $expectedHWnd } | ConvertTo-Json -Compress
   exit
 }
 [uint32]$dpi = 96
@@ -1784,7 +1787,7 @@ if ($focusExact) {
   }
 }
 if ($focusExact -and [Win32WechatRpaSurfaceInspector]::GetForegroundWindow() -ne $hWnd) {
-  @{ ok = $false; reason = "wechat_window_not_foreground"; rule_id = (Write-XiaoxiFailure "wx1-r028" "wechat_window_not_foreground"); pid = $expectedPid; hWnd = $expectedHWnd } | ConvertTo-Json -Compress
+  @{ ok = $false; reason = "wechat_window_not_foreground"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $expectedPid); rule_id = (Write-XiaoxiFailure "wx1-r028" "wechat_window_not_foreground"); pid = $expectedPid; hWnd = $expectedHWnd } | ConvertTo-Json -Compress
   exit
 }
 if ($focusExact -and (-not [Win32WechatRpaSurfaceInspector]::IsWindowVisible($hWnd) -or
@@ -2081,6 +2084,9 @@ $minimumIdleMs = [Math]::Min($minimumIdleMs, 60000)
 $processNames = @("Weixin", "WeChat")
 $script:inputLeaseActive = $false
 $script:inputLeaseTick = [uint32]::MaxValue
+${SEARCH_SURFACE_PS}
+${SEARCH_EDIT_PS}
+$script:searchMode = ""
 $script:searchInputPhase = "search_quiet_check"
 function Stop-SearchForActiveUser {
   @{ ok = $false; reason = "wechat_user_active"; rule_id = (Write-XiaoxiFailure "wx1-r031" "wechat_user_active"); pid = $matched.pid; hWnd = $matched.hWnd; safety_diagnostics = @{ phase = $script:searchInputPhase; required_idle_ms = [int64]$minimumIdleMs; observed_idle_ms = [int64]$idleMs; expected_hWnd = [int64]$matched.hWnd; foreground_hWnd = [int64]([Win32WechatWindowSearch]::GetForegroundWindow().ToInt64()) } } | ConvertTo-Json -Compress
@@ -2095,19 +2101,10 @@ function Stop-SearchForInputLeaseUnavailable {
   exit
 }
 function Stop-SearchForWindowNotForeground {
-  @{ ok = $false; reason = "wechat_window_not_foreground"; rule_id = (Write-XiaoxiFailure "wx1-r034" "wechat_window_not_foreground"); pid = $matched.pid; hWnd = $matched.hWnd; safety_diagnostics = @{ phase = $script:searchInputPhase; expected_hWnd = [int64]$matched.hWnd; foreground_hWnd = [int64]([Win32WechatWindowSearch]::GetForegroundWindow().ToInt64()) } } | ConvertTo-Json -Compress
-  exit
-}
-function Stop-SearchForTargetChanged {
-  @{ ok = $false; reason = "wechat_target_changed"; rule_id = (Write-XiaoxiFailure "wx1-r035" "wechat_target_changed"); pid = $matched.pid; hWnd = $matched.hWnd; safety_diagnostics = @{ phase = "click_search_result"; expected_hWnd = [int64]$matched.hWnd; foreground_hWnd = [int64]([Win32WechatWindowSearch]::GetForegroundWindow().ToInt64()) } } | ConvertTo-Json -Compress
-  exit
+  Stop-XiaoxiSearchSurface "wechat_window_not_foreground" ([XiaoxiSurface]::GetForegroundWindow())
 }
 function Assert-ExactSearchForeground {
-  Assert-XiaoxiPreparationActive
-  if (-not $exactWindowBinding) { return }
-  if ([Win32WechatWindowSearch]::GetForegroundWindow() -ne [IntPtr]$matched.hWnd) {
-    Stop-SearchForWindowNotForeground
-  }
+  Assert-XiaoxiSearchSurface
   if ($script:inputLeaseActive) {
     if (-not [WechatSearchInputGuard]::IsAvailable) { Stop-SearchForInputLeaseUnavailable }
     [uint32]$currentInputTick = [Win32WechatWindowSearch]::GetLastInputTick()
@@ -2126,6 +2123,7 @@ function Rebase-ExactSearchInputLease {
   }
 }
 function Stop-SearchForOwnedInputFailure {
+  Assert-XiaoxiSearchSurface
   $reason = [WechatSearchInputGuard]::FailureReason
   if ($reason -eq "wechat_external_input_detected") { Stop-SearchForExternalInput $script:inputLeaseTick ([Win32WechatWindowSearch]::GetLastInputTick()) }
   if ($reason -eq "wechat_window_not_foreground") { Stop-SearchForWindowNotForeground }
@@ -2195,10 +2193,15 @@ if ($matched -eq $null) {
   @{ ok = $false; reason = "wechat_window_not_found"; rule_id = (Write-XiaoxiFailure "wx1-r037" "wechat_window_not_found") } | ConvertTo-Json -Compress
   exit
 }
-if (-not $matched.focused) {
-  @{ ok = $false; reason = "wechat_window_not_foreground"; rule_id = (Write-XiaoxiFailure "wx1-r038" "wechat_window_not_foreground"); title = $matched.title; processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd } | ConvertTo-Json -Compress
-  exit
+# A read-only discovery can supply the binding for the legacy dry-run caller.
+# Never use an unbound input lease even when no handle was passed to the script.
+if (-not $exactWindowBinding) {
+  $expectedPid = [string]$matched.pid
+  $expectedHwnd = [string]$matched.hWnd
+  $exactWindowBinding = $true
 }
+if (-not $matched.focused) { Stop-SearchForWindowNotForeground }
+Assert-XiaoxiSearchSurface
 $idleMs = [Win32WechatWindowSearch]::GetLastInputIdleMilliseconds()
 if ($minimumIdleMs -gt 0) {
   if ($idleMs -eq [uint32]::MaxValue) { Stop-SearchForInputLeaseUnavailable }
@@ -2231,6 +2234,7 @@ if ($parkCursorPid -ne 0 -and [int]$parkCursorPid -eq [int]$matched.pid) {
   if ($parkNeeded -and [Win32WechatWindowSearch]::GetAncestor([Win32WechatWindowSearch]::WindowFromPoint($parkTarget), 2).ToInt64() -eq [int64]$matched.hWnd) {
     $preParkTick = [Win32WechatWindowSearch]::GetLastInputTick()
     Assert-XiaoxiPreparationActive
+    Assert-XiaoxiSearchSurface
     $script:searchCursorParked = [Win32WechatWindowSearch]::SetCursorPos($parkTarget.X, $parkTarget.Y)
     # Take the baseline only once Windows has stamped this move, however slow the PC
     # (unattended runs report a fixed tick, so there is nothing to wait for).
@@ -2246,28 +2250,62 @@ if ($expectedInputTick -eq [uint32]::MaxValue) { Stop-SearchForInputLeaseUnavail
 Start-Sleep -Milliseconds 300
 $currentInputTick = [Win32WechatWindowSearch]::GetLastInputTick()
 if ($currentInputTick -eq [uint32]::MaxValue) { Stop-SearchForInputLeaseUnavailable }
+Assert-XiaoxiSearchSurface
 if ($currentInputTick -ne $expectedInputTick) { Stop-SearchForExternalInput $expectedInputTick $currentInputTick }
-if ([Win32WechatWindowSearch]::GetForegroundWindow() -ne [IntPtr]$matched.hWnd) { Stop-SearchForWindowNotForeground }
+$script:searchInputPhase = "search_focus"
+try {
+  $mainEditRoot = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$matched.hWnd)
+  $searchBox = Find-XiaoxiSearchBox $mainEditRoot
+} catch { Stop-XiaoxiSearchEdit }
+Assert-XiaoxiSearchSurface
+if ([Win32WechatWindowSearch]::GetLastInputTick() -ne $currentInputTick) { Stop-SearchForExternalInput $currentInputTick ([Win32WechatWindowSearch]::GetLastInputTick()) }
+if ($searchBox) {
+  # Click the unique Edit in the bound main window before taking the keyboard lease.
+  $boxRect = $searchBox.Current.BoundingRectangle
+  if ($boxRect.Width -lt 2 -or $boxRect.Height -lt 2) { Stop-XiaoxiSearchEdit }
+  $bx = [int]($boxRect.X+$boxRect.Width/2); $by = [int]($boxRect.Y+$boxRect.Height/2)
+  Assert-XiaoxiSearchSurface $bx $by -AtPoint -MainOnly
+  if (-not [Win32WechatWindowSearch]::SetCursorPos($bx,$by)) { Stop-XiaoxiSearchEdit }
+  Assert-XiaoxiSearchSurface $bx $by -AtPoint -Cursor -MainOnly
+  [Win32WechatWindowSearch]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero)
+  [Win32WechatWindowSearch]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero)
+  for ($i=0; $i -lt 12; $i++) {
+    Assert-XiaoxiSearchSurface
+    if ($searchBox.Current.HasKeyboardFocus) { break }
+    Start-Sleep -Milliseconds 40
+  }
+  Assert-XiaoxiEditFocus $searchBox
+  $currentInputTick = [Win32WechatWindowSearch]::GetLastInputTick()
+} elseif ($env:XIAOXI_SEARCH_BOX_SEEN -eq "1") { Stop-XiaoxiSearchEdit }
 $script:inputLeaseTick = $currentInputTick
 $script:inputLeaseActive = $exactWindowBinding
 try {
 if (-not [WechatSearchInputGuard]::Start([int64]$matched.hWnd)) { Stop-SearchForInputLeaseUnavailable }
-$script:searchInputPhase = "search_focus"
-Assert-ExactSearchForeground
-if (-not [Win32WechatWindowSearch]::SearchKey(0x46, $true)) { Stop-SearchForOwnedInputFailure }
-Rebase-ExactSearchInputLease
-Start-Sleep -Milliseconds 150
-$script:searchInputPhase = "search_select_all"
-Assert-ExactSearchForeground
-if (-not [Win32WechatWindowSearch]::SearchKey(0x41, $true)) { Stop-SearchForOwnedInputFailure }
-Rebase-ExactSearchInputLease
-Start-Sleep -Milliseconds 50
-$script:searchInputPhase = "search_query_input"
-Assert-ExactSearchForeground
-if (-not [Win32WechatWindowSearch]::AtomicUnicodeText($query)) {
-  Stop-SearchForOwnedInputFailure
+$writeUnicode = {
+  $script:searchInputPhase = "search_query_input"
+  Assert-ExactSearchForeground
+  if (-not [Win32WechatWindowSearch]::AtomicUnicodeText($query)) { Stop-SearchForOwnedInputFailure }
+  Rebase-ExactSearchInputLease
+  Assert-ExactSearchForeground
 }
-Rebase-ExactSearchInputLease
+Assert-ExactSearchForeground
+if ($searchBox) {
+  try { Set-XiaoxiSearchText $searchBox $query $writeUnicode } catch { Stop-XiaoxiSearchEdit }
+} else {
+  # Only a missing edit may take the legacy shortcut path.
+  $script:searchMode = "keyboard"
+  if (-not [Win32WechatWindowSearch]::SearchKey(0x46, $true)) { Stop-SearchForOwnedInputFailure }
+  Rebase-ExactSearchInputLease
+  Assert-ExactSearchForeground
+  Start-Sleep -Milliseconds 150
+  $script:searchInputPhase = "search_select_all"
+  Assert-ExactSearchForeground
+  if (-not [Win32WechatWindowSearch]::SearchKey(0x41, $true)) { Stop-SearchForOwnedInputFailure }
+  Rebase-ExactSearchInputLease
+  Assert-ExactSearchForeground
+  Start-Sleep -Milliseconds 50
+  & $writeUnicode
+}
 Start-Sleep -Milliseconds 300
 Assert-ExactSearchForeground
 $script:searchInputPhase = "search_observation"
@@ -2470,7 +2508,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     }
   }
   Assert-ExactSearchForeground
-  @{ ok = $true; title = $matched.title; focused = $matched.focused; processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd; searchQuery = $query; cursorParked = [bool]$script:searchCursorParked; inputLeaseTick = [uint64]$script:inputLeaseTick; searchCapturePng = $searchCapturePng; searchResultObservation = @{ uiaCandidates = $uiaCandidates.ToArray(); cellCandidates = $cellCandidates.ToArray(); visualCandidates = $visualCandidates.ToArray(); webSearchCandidates = $webSearchCandidates.ToArray(); webSearchTop = $webSearchTop; cropBounds = $cropBounds; popupBounds = $popupBounds; popupDpi = $popupDpi; popupCandidateCount = [int]$script:searchPopupCandidateCount; captureSource = $captureSource; ocrOk = $ocrOk; webSearchVisible = $webSearchVisible; recoveredNameRow = $recoveredNameRow; lineOcrIdRows = [int]$script:lineOcrIdRows; lineOcrIdReplaced = [int]$script:lineOcrIdReplaced; lineOcrIdErrors = [int]$script:lineOcrIdErrors; lineOcrIdError = [string]$script:lineOcrIdError } } | ConvertTo-Json -Compress -Depth 8
+  @{ ok = $true; title = $matched.title; focused = $matched.focused; processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd; searchQuery = $query; cursorParked = [bool]$script:searchCursorParked; inputLeaseTick = [uint64]$script:inputLeaseTick; searchCapturePng = $searchCapturePng; searchMode = $script:searchMode; searchResultObservation = @{ uiaCandidates = $uiaCandidates.ToArray(); cellCandidates = $cellCandidates.ToArray(); visualCandidates = $visualCandidates.ToArray(); webSearchCandidates = $webSearchCandidates.ToArray(); webSearchTop = $webSearchTop; cropBounds = $cropBounds; popupBounds = $popupBounds; popupDpi = $popupDpi; popupCandidateCount = [int]$script:searchPopupCandidateCount; captureSource = $captureSource; ocrOk = $ocrOk; webSearchVisible = $webSearchVisible; recoveredNameRow = $recoveredNameRow; lineOcrIdRows = [int]$script:lineOcrIdRows; lineOcrIdReplaced = [int]$script:lineOcrIdReplaced; lineOcrIdErrors = [int]$script:lineOcrIdErrors; lineOcrIdError = [string]$script:lineOcrIdError } } | ConvertTo-Json -Compress -Depth 8
   exit
 } elseif (-not [string]::IsNullOrWhiteSpace($resultAutomationId)) {
   # Kept for the explicitly named File Transfer Assistant flow.
@@ -2482,8 +2520,13 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
       $itemRect = $item.Current.BoundingRectangle
       $clickX = [int]($itemRect.Left + ($itemRect.Width / 2)); $clickY = [int]($itemRect.Top + ($itemRect.Height / 2))
       Assert-XiaoxiPreparationActive
-      [void][Win32WechatWindowSearch]::SetCursorPos($clickX, $clickY); [Win32WechatWindowSearch]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero); [Win32WechatWindowSearch]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero)
+      Assert-ExactSearchForeground
+      Assert-XiaoxiSearchSurface $clickX $clickY -AtPoint
+      [void][Win32WechatWindowSearch]::SetCursorPos($clickX, $clickY)
+      Assert-XiaoxiSearchSurface $clickX $clickY -AtPoint -Cursor
+      [Win32WechatWindowSearch]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero); [Win32WechatWindowSearch]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero)
       $resultOpened = $true; Start-Sleep -Milliseconds 500
+      Assert-XiaoxiSearchSurface
     }
   }
 } elseif ($pressEnter) {
@@ -2524,6 +2567,7 @@ public static class Win32WechatSearchResultClick {
   public static uint GetLastInputTick() { LASTINPUTINFO info = new LASTINPUTINFO(); info.cbSize = (uint)Marshal.SizeOf(info); if (Environment.GetEnvironmentVariable("XIAOXI_UNATTENDED_INPUT") == "1") return 1u; return GetLastInputInfo(ref info) ? info.dwTime : UInt32.MaxValue; }
 }
 "@
+${SEARCH_SURFACE_PS}
 function Test-SearchResultClickTarget([int64]$hitHWnd, [int]$hitPid, [int]$expectedPid) {
   return $hitHWnd -ne 0 -and $hitPid -eq $expectedPid
 }
@@ -2570,6 +2614,9 @@ function Get-NetworkLookupLanding($root) {
 }
 $expectedHWnd = [int64][Environment]::GetEnvironmentVariable("XIAOXI_EXPECTED_HWND")
 $expectedPid = [int][Environment]::GetEnvironmentVariable("XIAOXI_EXPECTED_PID")
+$script:searchInputPhase = "before_search_result_click"
+$script:searchMode = $env:XIAOXI_SEARCH_MODE
+Assert-XiaoxiSearchSurface
 $expectedInputTick = [uint64][Environment]::GetEnvironmentVariable("XIAOXI_EXPECTED_INPUT_TICK")
 $clickX = [int][Environment]::GetEnvironmentVariable("XIAOXI_SEARCH_RESULT_X")
 $clickY = [int][Environment]::GetEnvironmentVariable("XIAOXI_SEARCH_RESULT_Y")
@@ -2595,13 +2642,13 @@ if ($cellName) {
   $clickX = [int]($cellRect.Left + ($cellRect.Width / 2)); $clickY = [int]($cellRect.Top + ($cellRect.Height / 2))
 }
 $foreground = [Win32WechatSearchResultClick]::GetForegroundWindow()
-if ($foreground.ToInt64() -ne $expectedHWnd) { @{ ok=$false; reason="wechat_window_not_foreground" } | ConvertTo-Json -Compress; exit }
+Assert-XiaoxiSearchSurface
 $currentTick = [uint64][Win32WechatSearchResultClick]::GetLastInputTick()
 if ($currentTick -ne $expectedInputTick) { @{ ok=$false; reason="wechat_external_input_detected"; safety_diagnostics=@{ phase="before_search_result_click"; expected_input_tick=$expectedInputTick; current_input_tick=$currentTick; expected_hWnd=$expectedHWnd; foreground_hWnd=$foreground.ToInt64() } } | ConvertTo-Json -Compress -Depth 4; exit }
 $point = New-Object Win32WechatSearchResultClick+POINT; $point.X=$clickX; $point.Y=$clickY
 $hit = [Win32WechatSearchResultClick]::WindowFromPoint($point); $root = [Win32WechatSearchResultClick]::GetAncestor($hit, 2)
 [uint32]$hitPid=0; [void][Win32WechatSearchResultClick]::GetWindowThreadProcessId($hit, [ref]$hitPid)
-if (-not (Test-SearchResultClickTarget $hit.ToInt64() ([int]$hitPid) $expectedPid)) { @{ ok=$false; reason="wechat_target_changed"; safety_diagnostics=@{ phase="before_search_result_click"; expected_hWnd=$expectedHWnd; hit_hWnd=$hit.ToInt64(); hit_root_hWnd=$root.ToInt64(); expected_pid=$expectedPid; hit_pid=[int]$hitPid } } | ConvertTo-Json -Compress -Depth 4; exit }
+if (-not (Test-SearchResultClickTarget $hit.ToInt64() ([int]$hitPid) $expectedPid)) { Stop-XiaoxiSearchSurface "wechat_target_changed" $foreground $hit }
 $requireHeaderChange = $candidateMode -like "unique_local_wechat_id_*"
 $headerBefore = ""
 if ($requireHeaderChange) {
@@ -2670,14 +2717,16 @@ $rowHashBefore = Get-SearchRowHash
 # the chat nor closed the dropdown. A press that arrives the instant the cursor jumps onto the row can
 # be dropped by WeChat's popup, so the cursor rests on the row (a real move event) before the press.
 function Invoke-SearchResultPress([bool]$onlyOverSameDropdown = $false) {
-  Assert-XiaoxiPreparationActive
+  Assert-XiaoxiSearchSurface $clickX $clickY -AtPoint
   [void][Win32WechatSearchResultClick]::SetCursorPos($clickX,$clickY)
   [Win32WechatSearchResultClick]::mouse_event(0x0001,0,0,0,[UIntPtr]::Zero)
   Start-Sleep -Milliseconds 90
   # A late first click may close the dropdown during the rest: then the point is over the chat list
   # and nothing is pressed.
   if ($onlyOverSameDropdown -and -not (Test-SearchDropdownStillUnderClick)) { return $false }
-  Assert-XiaoxiPreparationActive
+  Assert-XiaoxiSearchSurface $clickX $clickY -AtPoint -Cursor
+  $pressedHit = [XiaoxiSurface]::At($clickX,$clickY)
+  if ($pressedHit -ne $hit) { Stop-XiaoxiSearchSurface "wechat_target_changed" ([XiaoxiSurface]::GetForegroundWindow()) $pressedHit }
   [Win32WechatSearchResultClick]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero)
   Start-Sleep -Milliseconds 40
   [Win32WechatSearchResultClick]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero)
@@ -2692,9 +2741,10 @@ function Test-SearchDropdownStillUnderClick {
   $probe = New-Object Win32WechatSearchResultClick+POINT; $probe.X=$clickX; $probe.Y=$clickY
   return [Win32WechatSearchResultClick]::WindowFromPoint($probe).ToInt64() -eq $dropdownHWnd
 }
-if ([Win32WechatSearchResultClick]::GetForegroundWindow().ToInt64() -ne $expectedHWnd) { @{ ok=$false; reason="wechat_window_not_foreground"; clickObservation=$clickEvidence } | ConvertTo-Json -Compress -Depth 6; exit }
+$script:searchInputPhase = "before_search_result_press"
+Assert-XiaoxiSearchSurface $clickX $clickY -AtPoint
 if ([uint64][Win32WechatSearchResultClick]::GetLastInputTick() -ne $expectedInputTick) { @{ ok=$false; reason="wechat_external_input_detected"; safety_diagnostics=@{ phase="before_search_result_press" } } | ConvertTo-Json -Compress -Depth 4; exit }
-if ([Win32WechatSearchResultClick]::WindowFromPoint($point).ToInt64() -ne $hit.ToInt64()) { @{ ok=$false; reason="wechat_target_changed"; safety_diagnostics=@{ phase="before_search_result_press" } } | ConvertTo-Json -Compress -Depth 4; exit }
+if ([Win32WechatSearchResultClick]::WindowFromPoint($point).ToInt64() -ne $hit.ToInt64()) { Stop-XiaoxiSearchSurface "wechat_target_changed" $foreground ([XiaoxiSurface]::At($clickX,$clickY)) }
 [void](Invoke-SearchResultPress)
 # Field (user, 2026-11-14): a cursor left on the clicked row sits where the next search's dropdown
 # draws a row; WeChat highlights the hovered row and the next result check could fail. Once the click
@@ -2704,6 +2754,7 @@ if ([Win32WechatSearchResultClick]::WindowFromPoint($point).ToInt64() -ne $hit.T
 $clickInputTick = [uint64][Win32WechatSearchResultClick]::GetLastInputTick()
 $ownedInputTick = $clickInputTick
 Start-Sleep -Milliseconds 150
+Assert-XiaoxiSearchSurface -OwnedPopup
 $clickParked = $false
 $parkRect = New-Object Win32WechatSearchResultClick+RECT
 if ([uint64][Win32WechatSearchResultClick]::GetLastInputTick() -eq $clickInputTick -and
@@ -2714,7 +2765,7 @@ if ([uint64][Win32WechatSearchResultClick]::GetLastInputTick() -eq $clickInputTi
   $parkPoint.Y = [int]($parkRect.Top + [Math]::Round(8 * $parkDpi / 96.0))
   $parkHit = [Win32WechatSearchResultClick]::WindowFromPoint($parkPoint)
   if ($parkHit -ne [IntPtr]::Zero -and [Win32WechatSearchResultClick]::GetAncestor($parkHit, 2).ToInt64() -eq $expectedHWnd) {
-    Assert-XiaoxiPreparationActive
+    Assert-XiaoxiSearchSurface $parkPoint.X $parkPoint.Y -AtPoint -OwnedPopup
     $clickParked = [Win32WechatSearchResultClick]::SetCursorPos($parkPoint.X, $parkPoint.Y)
     $parkCanWait = [Environment]::GetEnvironmentVariable("XIAOXI_UNATTENDED_INPUT") -ne "1"
     for ($parkWait = 0; $parkCanWait -and $clickParked -and $parkWait -lt 25 -and [uint64][Win32WechatSearchResultClick]::GetLastInputTick() -eq $clickInputTick; $parkWait++) {
@@ -2727,6 +2778,7 @@ Start-Sleep -Milliseconds 350
 # One more press on the same verified row, only if the dropdown is still there, WeChat is still in
 # front and nobody has touched the mouse or keyboard since our own input. Everything below still checks
 # where it landed, and the title check that follows still decides whether this is the right chat.
+Assert-XiaoxiSearchSurface -OwnedPopup
 $resultClickRetried = $false
 $clickEvidence.dropdown_after_press = [bool](Test-SearchDropdownStillUnderClick)
 # Never in the WeChat-ID modes: they prove the landing only by a changed header, with no name check
@@ -2736,7 +2788,7 @@ if ($clickEvidence.retry -eq "attempted") {
   $resultClickRetried = [bool](Invoke-SearchResultPress $true)
   Start-Sleep -Milliseconds 150
   $retryInputTick = [uint64][Win32WechatSearchResultClick]::GetLastInputTick()
-  Assert-XiaoxiPreparationActive
+  if ($clickParked) { Assert-XiaoxiSearchSurface $parkPoint.X $parkPoint.Y -AtPoint -OwnedPopup }
   if ($clickParked -and [Win32WechatSearchResultClick]::SetCursorPos($parkPoint.X, $parkPoint.Y)) {
     # Same as the first park: the move is ours only once Windows has stamped it.
     for ($parkWait = 0; [Environment]::GetEnvironmentVariable("XIAOXI_UNATTENDED_INPUT") -ne "1" -and $parkWait -lt 25 -and [uint64][Win32WechatSearchResultClick]::GetLastInputTick() -eq $retryInputTick; $parkWait++) { Start-Sleep -Milliseconds 20 }
@@ -2748,7 +2800,8 @@ if ($clickEvidence.retry -eq "attempted") {
 }
 $landingHWnd = [Win32WechatSearchResultClick]::GetForegroundWindow()
 [uint32]$landingPid = 0; [void][Win32WechatSearchResultClick]::GetWindowThreadProcessId($landingHWnd, [ref]$landingPid)
-if ([int]$landingPid -ne $expectedPid) { @{ ok=$false; reason="wechat_window_not_foreground"; actionAttempted=$true; clickObservation=$clickEvidence } | ConvertTo-Json -Compress -Depth 6; exit }
+$script:searchInputPhase = "search_landing"
+if ([int]$landingPid -ne $expectedPid) { Stop-XiaoxiSearchSurface "wechat_window_not_foreground" $landingHWnd }
 $landingInspection = @{ inspected=$false; matched=$false }
 try { $landingInspection = Get-NetworkLookupLanding ([System.Windows.Automation.AutomationElement]::FromHandle($landingHWnd)) } catch {}
 if (-not $landingInspection.inspected) {
@@ -2760,6 +2813,11 @@ if ($landingInspection.matched) {
   $currentTick = [uint64][Win32WechatSearchResultClick]::GetLastInputTick()
   $ruleId = Write-XiaoxiFailure "wx1-r046" "wechat_search_network_lookup_misclick"
   if ($currentTick -ne $ownedInputTick) { @{ ok=$false; reason="wechat_search_network_lookup_misclick"; rule_id=$ruleId; error="已确认误入网络查找资料页；检测到人工输入，未自动关闭，任务已暂停"; send_attempted=$false; landing_recovered=$false; actionAttempted=$true; poisoned_candidate=@{ fingerprint=$candidateFingerprint; mode=$candidateMode }; safety_diagnostics=@{ phase="before_network_lookup_recovery"; expected_input_tick=$ownedInputTick; current_input_tick=$currentTick }; clickObservation=$clickEvidence } | ConvertTo-Json -Compress -Depth 6; exit }
+  Assert-XiaoxiSearchSurface -OwnedPopup
+  if ([XiaoxiSurface]::GetForegroundWindow() -ne $landingHWnd -or [XiaoxiSurface]::Owner($landingHWnd) -ne $expectedPid) {
+    @{ ok=$false; reason="wechat_search_network_lookup_misclick"; rule_id=$ruleId; send_attempted=$false; landing_recovered=$false; actionAttempted=$true; poisoned_candidate=@{ fingerprint=$candidateFingerprint; mode=$candidateMode }; safety_diagnostics=(Get-XiaoxiForegroundEvidence $expectedPid) } | ConvertTo-Json -Compress -Depth 6
+    exit
+  }
   [Win32WechatSearchResultClick]::keybd_event(0x1B,0,0,[UIntPtr]::Zero); [Win32WechatSearchResultClick]::keybd_event(0x1B,0,2,[UIntPtr]::Zero)
   Start-Sleep -Milliseconds 150
   $recoveredHWnd = [Win32WechatSearchResultClick]::GetForegroundWindow()
@@ -2771,7 +2829,7 @@ if ($landingInspection.matched) {
   @{ ok=$false; reason="wechat_search_network_lookup_misclick"; rule_id=$ruleId; error=$recoveryMessage; send_attempted=$false; landing_recovered=$landingRecovered; actionAttempted=$true; poisoned_candidate=@{ fingerprint=$candidateFingerprint; mode=$candidateMode }; clickObservation=$clickEvidence } | ConvertTo-Json -Compress -Depth 6
   exit
 }
-if ($landingHWnd.ToInt64() -ne $expectedHWnd) { @{ ok=$false; reason="wechat_window_not_foreground"; actionAttempted=$true; clickObservation=$clickEvidence } | ConvertTo-Json -Compress -Depth 6; exit }
+Assert-XiaoxiSearchSurface
 if ($requireHeaderChange) {
   $headerAfter = ""
   try { $headerAfter = Get-ConversationHeaderHash $expectedHWnd } catch {}
@@ -2811,6 +2869,7 @@ function searchClickEnvironment(observed, context, resolution) {
   return {
     XIAOXI_EXPECTED_PID: String(observed.pid ?? context.pid ?? ""),
     XIAOXI_EXPECTED_HWND: String(observed.hWnd ?? context.hWnd ?? ""),
+    XIAOXI_SEARCH_MODE: String(observed.searchMode || ""),
     XIAOXI_EXPECTED_INPUT_TICK: String(observed.inputLeaseTick ?? ""),
     XIAOXI_SEARCH_RESULT_X: String(resolution.candidate.x),
     XIAOXI_SEARCH_RESULT_Y: String(resolution.candidate.y),
@@ -3256,7 +3315,8 @@ function openWechatSearchResultByUia(query, context = {}) {
     XIAOXI_WECHAT_MIN_IDLE_MS: String(context.minIdleMs ?? 0),
     XIAOXI_EXPECTED_PID: String(context.pid ?? ""), XIAOXI_EXPECTED_HWND: String(context.hWnd ?? "") }, { ensure: false, timeout: 25000 });
   const ms = Date.now() - started;
-  if (opened?.ok !== true || opened.opened !== true) return { fellBack: String(opened?.reason || "uia_open_failed"), ms };
+  if (["wechat_window_not_foreground", "wechat_target_changed", "wechat_search_input_failed"].includes(opened?.reason)) return opened;
+  if (opened?.ok !== true || opened.opened !== true) return { fellBack: String(opened?.reason || "uia_open_failed"), ms, boxSeen: opened?.search_box_seen === true };
   // Done in the window that was asked for, as WeChat itself reports it; another window is not taken.
   const samePid = !context.pid || Number(opened.pid) === Number(context.pid);
   const sameWindow = !context.hWnd || Number(opened.hwnd) === Number(context.hWnd);
@@ -3269,7 +3329,7 @@ function openWechatSearchResultByUia(query, context = {}) {
 function openWechatSearchResult(query, context = {}) {
   if (!String(query ?? "").trim()) return { ok: false };
   const fast = openWechatSearchResultByUia(query, context);
-  if (fast?.ok) return fast;
+  if (fast && !fast.fellBack) return fast;
   if (fast?.fellBack === "workflow_paused") return { ok: false, reason: fast.fellBack };
   // A group of this name opened: not a friend, and the screenshot reading could open the same group again.
   if (fast?.fellBack === "search_result_is_group" || fast?.fellBack === "search_result_title_mismatch") {
@@ -3281,7 +3341,7 @@ function openWechatSearchResult(query, context = {}) {
   }
   // Why the fast way was not taken, and what it cost, goes with whatever the screenshot reading returns.
   if (fast?.fellBack) {
-    const slow = openWechatSearchResultSlow(query, context);
+    const slow = openWechatSearchResultSlow(query, { ...context, boxSeen: fast.boxSeen });
     if (slow && typeof slow === "object") slow.diagnostics = { ...(slow.diagnostics || {}), uia_fallback_reason: fast.fellBack, uia_ms: fast.ms };
     return slow;
   }
@@ -3293,6 +3353,7 @@ function openWechatSearchResultSlow(query, context = {}) {
   const clickRunner = typeof context.clickRunner === "function" ? context.clickRunner : runner;
   if (context.searchIdentity) {
     const observed = runner(SEARCH_SCRIPT, {
+      XIAOXI_SEARCH_BOX_SEEN: context.boxSeen ? "1" : "0",
       XIAOXI_SEARCH_QUERY: String(query),
       XIAOXI_OBSERVE_LOCAL_RESULTS: "1",
       XIAOXI_SEARCH_REREAD_CONTACT_NAME: searchRereadContactName(context),
@@ -3438,7 +3499,7 @@ if ($matched -eq $null -or [string]::IsNullOrWhiteSpace($expected)) {
   exit
 }
 if (-not $matched.focused) {
-  @{ ok = $false; reason = "wechat_window_not_foreground"; rule_id = (Write-XiaoxiFailure "wx1-r041" "wechat_window_not_foreground"); processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd.ToInt64() } | ConvertTo-Json -Compress
+  @{ ok = $false; reason = "wechat_window_not_foreground"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $matched.pid); rule_id = (Write-XiaoxiFailure "wx1-r041" "wechat_window_not_foreground"); processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd.ToInt64() } | ConvertTo-Json -Compress
   exit
 }
 Start-Sleep -Milliseconds 300
@@ -3668,12 +3729,16 @@ function Stop-DraftForActiveUser {
   Restore-DraftClipboardIfOwned
   $currentInputTick = [Win32WechatMessageDraft]::GetLastInputTick()
   $foregroundHWnd = [Win32WechatMessageDraft]::GetForegroundWindow()
-  $safety = @{
+  $safety = (Get-XiaoxiForegroundEvidence $matched.pid $foregroundHWnd) + @{
     phase = [string]$script:draftInputPhase
     expected_input_tick = [uint64]$script:draftInputLeaseTick
     current_input_tick = [uint64]$currentInputTick
     expected_hWnd = [int64]$matched.hWnd.ToInt64()
     foreground_hWnd = [int64]$foregroundHWnd.ToInt64()
+  }
+  if ($foregroundHWnd -ne $matched.hWnd) {
+    @{ ok=$false; reason="wechat_window_not_foreground"; safety_diagnostics=$safety; rule_id="wx1-r045" } | ConvertTo-Json -Compress -Depth 4
+    exit
   }
   @{ ok = $false; reason = "wechat_user_active"; rule_id = (Write-XiaoxiFailure "wx1-r044" "wechat_user_active"); pid = $matched.pid; hWnd = $matched.hWnd.ToInt64(); safety_diagnostics = $safety } | ConvertTo-Json -Compress
   exit
@@ -3745,7 +3810,7 @@ if ($matched -eq $null) {
   exit
 }
 if (-not $matched.focused) {
-  @{ ok = $false; reason = "wechat_window_not_foreground"; rule_id = (Write-XiaoxiFailure "wx1-r045" "wechat_window_not_foreground"); title = $matched.title; processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd.ToInt64() } | ConvertTo-Json -Compress
+  @{ ok = $false; reason = "wechat_window_not_foreground"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $matched.pid); rule_id = (Write-XiaoxiFailure "wx1-r045" "wechat_window_not_foreground"); processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd.ToInt64() } | ConvertTo-Json -Compress
   exit
 }
 $script:draftInputLeaseTick = [Win32WechatMessageDraft]::GetLastInputTick()
@@ -4006,7 +4071,7 @@ for ($attempt = 1; $attempt -le $inputPoints.Count; $attempt++) {
 }
 Restore-DraftClipboardIfOwned
 @{ ok = $true; title = $matched.title; focused = $matched.focused; processName = $matched.processName; draftVerified = $draftVerified; draftCheck = $draftCheck; pasteFallback = $pasteFallbackUsed; draftAttempts = $attemptUsed; draftPoint = $usedPoint; send_point_checked = $sendPointChecked
-  safety_diagnostics = $(if ($draftVerified) { $null } else { @{ input_reason = $draftCheck; input_attempts = $attemptUsed; input_dpi = $draftDpi; input_window_height = $draftHeight
+  safety_diagnostics = $(if ($draftVerified) { $null } else { (Get-XiaoxiForegroundEvidence $matched.pid) + @{ input_reason = $draftCheck; input_attempts = $attemptUsed; input_dpi = $draftDpi; input_window_height = $draftHeight
     input_points = @($inputPoints | ForEach-Object { $_.yRatio }); input_hit = $draftHit } }) } | ConvertTo-Json -Compress -Depth 5
 `;
 

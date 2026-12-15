@@ -3,6 +3,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { cleanupStaleSearchCaptures } = require("../../rpa/active_touch/wechat_window_driver.cjs");
+const { observeWechatAction } = require("./wechat-action-observer.cjs");
+const { observeWindowCheck } = require("./wechat-response-guard.cjs");
+const { foregroundPauseText, inputWindow, isWindowRefusal } = require("../shared/wechat-foreground.cjs");
 const { waitForPreparation, WECHAT_RESPONSE_PAUSES } = require("../shared/wechat-preparation.cjs");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { generateFixedScriptFallback, generatePersonalizedDraft, validateTouchMessage, fillRespectfulTemplate, refreshGreeting } = require("./ai-draft.cjs");
@@ -1050,13 +1053,16 @@ function createTouchWorkflow(options = {}) {
         // A contact the rules could not find or confirm, whom the AI's reading found, then sent: counted for 小玺
         // ("AI 帮忙找到 N 位", user 2026-11-26), once per contact.
         let aiAskedFor = "";
-        const executePart = async (part, partIndex, onPartTransition) => {
+        const executePart = (part, partIndex, onPartTransition) => observeWechatAction(
+          options.logger || diagnostics(), "send", part.kind, context.signal,
+          observer => runPart(part, partIndex, onPartTransition, observer), sendOperation.traceId);
+        const runPart = async (part, partIndex, onPartTransition, observer) => {
           imagePreparedAt = undefined;
           const partProgress = { partKind: part.kind, partIndex: partIndex + 1 };
           reportProgress({ ...partProgress, stage: "prepare_contact" });
           if (context.signal) await new Promise(setImmediate);
           if (!enabled()) return { ok: false, send_attempted: false, blocked_reason: "workflow_paused" };
-          const stopped = await options.checkWechatResponse?.({ signal: context.signal, isEnabled: enabled,
+          const stopped = await observeWindowCheck(options.checkWechatResponse, observer)?.({ signal: context.signal, isEnabled: enabled,
             pid: sessionAnchor?.pid, hWnd: sessionAnchor?.hWnd });
           if (stopped || !enabled()) return { ok: false, send_attempted: false, blocked_reason: stopped || "workflow_paused" };
           let handedWindow = null;
@@ -1067,7 +1073,9 @@ function createTouchWorkflow(options = {}) {
               { trace: true, traceId: sendOperation.traceId, level: "info", code: "settled_after_send" });
           } else if (restoreChatSurface && !sessionAnchor) {
             // Best effort: when this fails the search step below still decides (and skips safely).
+            observer.step("restore_chat");
             const restored = await Promise.resolve().then(restoreChatSurface).catch((error) => ({ ok: false, reason: String(error?.code || error?.message || "restore_failed") }));
+            observer.step("restore_chat", restored?.ok ? "ok" : "fail");
             // Only a window left untouched (already on the chat page) is reused; after a switch back
             // from Moments the executor prepares it afresh.
             if (restored?.ok === true && restored.changed !== true && restored.preparedWindow) {
@@ -1094,7 +1102,9 @@ function createTouchWorkflow(options = {}) {
             try { image = options.mediaStore.resolve(part.imageId); }
             catch (error) { sessionAnchor = null; return { ok: false, send_attempted: false, blocked_reason: "touch_image_unavailable", error: error.message }; }
           }
+          observer.step("executor");
           let partOutcome = await options.execute({
+            actionObserver: observer,
             baseDir: executionDir,
             contactsDir,
             contactId: current.id,
@@ -1109,6 +1119,7 @@ function createTouchWorkflow(options = {}) {
             ...(multipart ? { captureSessionAnchor: true, now,
               ...(partIndex > 0 ? { reuseSession: { partIndex, sourcePartIndex, anchor: sessionAnchor, disabled: !reuseEnabled } } : {}) } : {}),
             onDiagnostic: (detail) => {
+              observer.diagnostic(detail);
               if (detail.stage === "vision_found") aiAskedFor = current.id;
               if (detail.phase === "start") reportProgress({ ...partProgress, stage: detail.stage,
                 readAttempt: detail.clipboard_read_attempts, retryAttempt: detail.retry_index, waitUntil: detail.wait_until });
@@ -1142,6 +1153,7 @@ function createTouchWorkflow(options = {}) {
               // "sending" is the text executor's legacy rollback notification
               // after it has saved positive proof that no click took place.
               if (status === "sending" && executionState.last_result === "send_not_attempted") status = "not_attempted";
+              observer.receipt(status);
               if (status === "sent_verified" && aiAskedFor === current.id) {
                 task.ai_found_contacts = [...new Set([...(task.ai_found_contacts || []), current.id])];
               }
@@ -1165,6 +1177,7 @@ function createTouchWorkflow(options = {}) {
               persist();
             }
           });
+          observer.step("executor", partOutcome?.ok ? "ok" : "fail");
           if (partOutcome?.send_point_checked === true) {
             current.send_point_checked = true;
             task.results[index].send_point_checked = true;
@@ -1222,7 +1235,7 @@ function createTouchWorkflow(options = {}) {
           && (!TOUCH_PRE_SEND_STOP_REASONS.has(preSendPolicy.reasonCode) || pendingPause);
         const warnPreSend = confirmedPreSend
           && (Boolean(identityReason) || boundedPreSendFailure);
-        sendOperation.end({ ...detail, ...(result?.ok === false ? { raw_result: result } : {}) }, { ok: result?.ok === true, code: detail.reason,
+        sendOperation.end({ ...detail, ...(result?.ok === false && !isWindowRefusal(result) ? { raw_result: result } : {}) }, { ok: result?.ok === true, code: detail.reason,
           ...(warnPreSend ? { level: "warn" } : {}) });
       } catch (error) {
         // A text send still "preparing" never reached the executor's "prepared" mark, written
@@ -1327,6 +1340,21 @@ function createTouchWorkflow(options = {}) {
         // A search or paste can finish after Pause. Keep the unattempted
         // segment in place before any skip counters or retry budgets change.
         const responsePaused = Object.hasOwn(WECHAT_RESPONSE_PAUSES, failureReason);
+        const safeWindow = inputWindow(result);
+        const obstruction = foregroundPauseText(safeWindow);
+        if (obstruction && enabled() && failureReason !== "wechat_search_network_lookup_misclick") {
+          // A global hotkey may steal focus every time. Wait for an explicit resume,
+          // keeping the current segment and the existing verified receipts.
+          current.status = "generated";
+          current.retry_blocked = false;
+          current.send_attempted = false;
+          current.reason = obstruction;
+          current.updated_at = now().toISOString();
+          delete current.environment_recovery_started_at;
+          persist();
+          return response("pending", { error: obstruction, reasonCode: "wechat_foreground_obstructed",
+            result: { deliveryStatus: "not_attempted", ...safeWindow } });
+        }
         if (failureReason !== "wechat_search_network_lookup_misclick"
           && (responsePaused || !enabled() || failurePolicy.reasonCode === "batch_cancelled" || failurePolicy.reasonCode === "workflow_paused")) {
           current.status = "generated";

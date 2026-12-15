@@ -788,15 +788,15 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     configureActiveTouchRuntime({ dataDir: runtime.activeTouchDir, coordinator });
     const internalRealSend = developmentEdition || pilotEdition ? require("../../rpa/active_touch/state_machine.dev.cjs") : null;
     const { createWechatResponseGuard, guardWechatSend } = require("./wechat-response-guard.cjs");
-    const pauseForWechat = (reason) => {
+    const pauseForWechat = (reason, obstruction) => {
       if (workflowController?.controlSnapshot().enabled) {
-        void workflowController.pause(reason).catch(() => {}); // The controller records pause failures.
+        void workflowController.pause(reason, false, obstruction).catch(() => {}); // The controller records pause failures.
       } else if (autoReplyController?.status().status === "running") {
-        autoReplyController.pause(reason);
+        autoReplyController.pause(reason, obstruction);
       }
     };
     const checkWechatResponse = createWechatResponseGuard({ pause: pauseForWechat });
-    const guardedSend = send => guardWechatSend(send, checkWechatResponse, pauseForWechat);
+    const guardedSend = (send, kind) => guardWechatSend(send, checkWechatResponse, pauseForWechat, logger, kind);
     const momentsCampaign = developmentEdition || pilotEdition
       ? require("./moments-campaign-ipc.cjs")
       : null;
@@ -1084,8 +1084,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         deepSeekClient,
         expertStore: aiExpertStore,
         singleContactScopeRequired: developmentEdition,
-        send: guardedSend(internalRealSend.executeVerifiedContactSend),
-        sendHandoff: guardedSend(internalRealSend.executeVerifiedFileHelperSend),
+        send: guardedSend(internalRealSend.executeVerifiedContactSend, "reply"),
+        sendHandoff: guardedSend(internalRealSend.executeVerifiedFileHelperSend, "handoff"),
         runStep: (command, args, owner) => runActiveTouch([command, ...args], {
           development: true,
           owner,

@@ -9,6 +9,9 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
+const { cleanObservation } = require("../shared/wechat-action-proof.cjs");
+const { blockingWindow } = require("../shared/wechat-foreground.cjs");
+const { createWechatObserver } = require("./wechat-action-observer.cjs");
 const { scrubInternalDetails } = require("../shared/internal-diagnostics.cjs");
 const { classifyWechatFailureReason } = require("../shared/wechat-failure-policy.cjs");
 const { collectFlight, collectPassports, collectReports, hasRecentFailureScreen, captureFailureScreen } = require("./flight-recorder.cjs");
@@ -121,7 +124,7 @@ function tailText(file, chars) {
 
 function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLogsDirs = {}, network = null, identity = () => null,
   isEnabled = () => false, environment = () => ({}), clock = Date.now, settleMs = SETTLE_MS, home = os.homedir(),
-  captureScreen = captureFailureScreen, lateAttachMs = LATE_ATTACH_MS }) {
+  captureScreen = captureFailureScreen, lateAttachMs = LATE_ATTACH_MS, observerOptions = {} }) {
   const dir = path.join(rootDir, "failure-capsules");
   fs.mkdirSync(dir, { recursive: true });
   const stateFile = path.join(dir, "state.json");
@@ -137,6 +140,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
   const productDetailLogsDir = /** @type {Record<string, any>} */ (serviceLogsDirs).product_detail;
   const journals = [["content_engine", engineLogsDir], ["product_detail", productDetailLogsDir]]
     .filter(([, logsDir]) => logsDir).map(([module, logsDir]) => ({ module, file: path.join(logsDir, "failures.jsonl") }));
+  let observer;
   let timers = new Set(), stopped = false, uploading = null, uploadAgain = false, retryAt = 0, attempts = 0, unsubscribe, pollTimer, uploadTimer;
   const save = () => { try { writeJsonAtomic(stateFile, state); } catch { /* Next save retries. */ } };
   const capsuleFile = capsuleId => path.join(dir, `${capsuleId}.json`);
@@ -277,6 +281,62 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
   }
 
   // One capsule per module and code within ten minutes; repeats only count.
+  // Observer reports use the normal outbox/consent policy. No screenshots, log
+  // tails, customer content or task identifiers may be attached here.
+  function recordObservation({ run, id, trace, code, at, proof }) {
+    const observation = cleanObservation(proof);
+    if (stopped || !observation) return;
+    const { operation, kind, stage } = observation;
+    const module = operation === "pause" ? "wechat_workflow" : ["reply", "handoff"].includes(kind) ? "auto_reply"
+      : ["interact", "publish", "like", "comment"].includes(kind) ? "moments" : "active_touch";
+    const point = observation.deadline?.stage || stage;
+    const scenario = operation + "." + kind;
+    // A timeout can be enriched later with the search mode and input phase.
+    // It must still update the same occurrence.
+    const detail = code === "operation_timeout" ? [] : [observation.input_phase || "", observation.search_mode || ""];
+    const key = ["observer", run, scenario, code, point, ...detail].join(":");
+    const stamp = new Date(at).toISOString();
+    const day = stamp.slice(0, 10);
+    state.recent = state.recent.filter(item => new Date(item.at).toISOString().slice(0, 10) === day);
+    const prior = state.recent.find(item => item.key === key);
+    const saved = prior && readJson(capsuleFile(prior.id), null);
+    const details = { observation, scenario, run, seq: id };
+    if (saved) {
+      // Timeout and eventual completion describe the same execution, even if a
+      // different segment of this contact shared its parent trace.
+      if (saved.details?.seq === id) saved.details = details;
+      else {
+        if (saved.latest?.details?.seq !== id && !observation.late_return) saved.occurrences++;
+        saved.latest = { at: stamp, traceId: trace, details, appVersion: saved.environment.version };
+      }
+      saved.lastSeenAt = stamp;
+      write(saved);
+      if (!state.outbox.includes(saved.id)) state.outbox.push(saved.id);
+      save(); void flush();
+      return;
+    }
+    if (!allowedToday()) return;
+    const env = environment() || {};
+    const version = value => /^\d{1,5}(?:\.\d{1,6}){1,3}$/u.test(value) ? String(value) : "";
+    const displays = (Array.isArray(env.displays) ? env.displays : []).slice(0, 4)
+      .map(({ width, height, scale }) => ({ width, height, scale }))
+      .filter(d => [d.width, d.height, d.scale].every(n => Number.isFinite(n) && n > 0 && n < 65536));
+    enqueueNew({ schema: 1, id: crypto.randomUUID(), createdAt: stamp, lastSeenAt: stamp, occurrences: 1,
+      source: "observer", module, event: "wechat.operation", code, level: "warn", phase: point, taskId: "",
+      traceId: trace, environment: { version: version(env.version), os: version(env.os), displays },
+      details, attachments: [], evidence: [] }, key, at);
+  }
+
+  function enqueueNew(capsule, key, at) {
+    try { write(capsule); } catch { return null; }
+    state.daily.count += 1;
+    state.recent.push({ key, id: capsule.id, at, module: capsule.module, taskId: capsule.taskId });
+    state.outbox.push(capsule.id);
+    prune(); save();
+    void flush();
+    return capsule.id;
+  }
+
   function record(failure) {
     if (stopped || !failure?.code || IGNORED_CODES.has(failure.code) || IGNORED_MODULES.has(failure.module)) return null;
     const at = Number.isFinite(failure.at) ? failure.at : clock();
@@ -354,14 +414,9 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
       attachments: /** @type {string[]} */ ([])
     };
     try { attach(capsule, at); } catch { capsule.attachments = capsule.attachments || []; }
-    try { write(capsule); } catch { return null; }
-    state.daily.count += 1;
-    state.recent.push({ key, id: capsule.id, at, module: capsule.module, taskId: capsule.taskId });
-    state.outbox.push(capsule.id);
-    prune(); save();
-    void flush();
-    lateAttach(capsule.id, at, capsule.traceId);
-    return capsule.id;
+    const id = enqueueNew(capsule, key, at);
+    if (id) lateAttach(id, at, capsule.traceId);
+    return id;
   }
 
   // 2026-11-03 field capsules for skipped touch contacts had no attachments at
@@ -402,6 +457,7 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
 
   function fromLog(entry) {
     if (!FAILURE_LEVELS.has(entry?.level)) return;
+    if (entry.code === "wechat_foreground_obstructed" || blockingWindow(entry.details)) return;
     // main.cjs records crashes directly, with the stack the log cannot keep.
     if (entry.module === "app" && ["uncaught_exception", "unhandled_rejection"].includes(entry.event)) return;
     const timer = setTimeout(async () => {
@@ -572,14 +628,15 @@ function createFailureCapsules({ rootDir, logger, engineLogsDir = "", serviceLog
   }
 
   function start() {
-    if (stopped || unsubscribe) return;
+    if (stopped || unsubscribe || observer) return;
+    if (logger) observer = createWechatObserver({ ...observerOptions, rootDir, logger, onIssue: recordObservation });
     unsubscribe = logger?.subscribe?.(entry => { try { fromLog(entry); } catch {} });
     pollJournal(); void flush();
     pollTimer = setInterval(pollJournal, 60_000); pollTimer.unref?.();
     uploadTimer = setInterval(() => void flush(), 60_000); uploadTimer.unref?.();
   }
   function stop() {
-    stopped = true; unsubscribe?.(); clearInterval(pollTimer); clearInterval(uploadTimer);
+    stopped = true; observer?.close(); unsubscribe?.(); clearInterval(pollTimer); clearInterval(uploadTimer);
     for (const timer of timers) clearTimeout(timer);
     timers = new Set();
   }

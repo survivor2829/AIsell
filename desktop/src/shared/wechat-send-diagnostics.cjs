@@ -1,5 +1,6 @@
 // Technical observations only. Never copy a conversation, message, snapshot or
 // raw driver object into the diagnostic stream.
+const { foregroundEvidence, isWindowRefusal } = require("./wechat-foreground.cjs");
 const { sanitizeVisualSendReceipt } = require("./visual-send-receipt.cjs");
 const { sanitizeWechatWindowDiagnostics } = require("./wechat-window-diagnostics.cjs");
 const { sanitizeFailureDiagnostics } = require("./failure-diagnostics.cjs");
@@ -11,18 +12,9 @@ const SAFE_SEND_STAGES = new Set([
 const SAFE_REUSE_OUTCOMES = new Set(["reused", "anchor_missing", "anchor_expired", "contact_changed", "name_not_unique",
   "session_verify_failed", "window_changed", "conversation_token_changed", "user_input_detected", "window_not_ready", "disabled"]);
 
-const SAFE_INPUT_PHASES = new Set([
-  "preflight", "prepare_wechat_window", "click_search_result", "before_search_result_click",
-  "search_quiet_check", "search_focus", "search_select_all", "search_query_input",
-  "search_observation", "search_result_enter", "pre_input", "after_input_click",
-  "typing", "after_paste", "copy_probe", "clipboard_check"
-]);
-
 function sanitizeWechatInputDiagnostics(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const result = {};
-  const phase = value.input_phase ?? value.phase;
-  if (SAFE_INPUT_PHASES.has(phase)) result.input_phase = phase;
+  const result = foregroundEvidence(value);
   for (const key of [
     "expected_input_tick", "current_input_tick", "required_idle_ms", "observed_idle_ms",
     "expected_hWnd", "foreground_hWnd"
@@ -64,7 +56,7 @@ function summarizeSendResult(result = {}, context = {}) {
   // runner already scrubbed secrets). 2026-11-04 the touch send was refused by
   // Defender and this summary dropped the one line that said so.
   const rawWorker = result?.diagnostics?.raw_worker;
-  if (rawWorker && typeof rawWorker === "object") {
+  if (rawWorker && typeof rawWorker === "object" && !isWindowRefusal(result)) {
     detail.raw_worker = {
       ...(Number.isInteger(rawWorker.exit_code) ? { exit_code: rawWorker.exit_code } : {}),
       stderr_tail: String(rawWorker.stderr_tail || "").slice(-1200),
@@ -137,7 +129,11 @@ async function observeSendStage(options, stage, action) {
   emit({ phase: "start" });
   try {
     const result = await action();
-    try { emit({ phase: "finish", elapsed_ms: Date.now() - start, ...summarizeSendResult(result, { stage }) }); } catch {}
+    try {
+      const at = Date.parse(result?.send_clicked_at || "");
+      emit({ phase: "finish", elapsed_ms: Date.now() - start, ...summarizeSendResult(result, { stage }),
+        ...((stage === "send_click" || stage === "image_send") && at >= start && at <= Date.now() ? { click_time_ms: at } : {}) });
+    } catch {}
     return result;
   } catch (error) {
     emit({ phase: "exception", ok: false, reason: "send_stage_exception", elapsed_ms: Date.now() - start,

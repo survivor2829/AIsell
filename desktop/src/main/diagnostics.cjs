@@ -25,6 +25,7 @@ const SECRET_PATTERN = /(?<![a-z0-9])(?:(?:sk|ak)[-_][a-z0-9_-]{6,}|ltai[a-z0-9]
 const SECRET_LIKE_PATTERN = /(?<![a-z0-9])(?:(?:sk|ak)[-_][a-z0-9_-]{6,}|ltai[a-z0-9]{8,})/iu;
 const LOCATION_PATTERN = /(?:https?:\/\/|file:\/\/|\\\\|[a-z]:[\\/]|\/(?:users|home|var|tmp|etc|opt)\/)/iu;
 const SAFE_IDENTIFIER_PATTERN = /^[a-z0-9][a-z0-9_.:-]{0,119}$/iu;
+const { windowToken } = require("../shared/wechat-foreground.cjs");
 const SAFE_DETAIL_KEY_PATTERN = /^[a-z][a-z0-9_.-]{0,63}$/iu;
 const SAFE_DETAIL_STRING_KEYS = /^(?:(?:.*_)?(?:action|arch|code|engine|extension|kind|mode|outcome|parent_trace_id|phase|platform|provider|reason|release|retryability|side_effect|stage|state|status|type|version|zone))$/iu;
 // Named one by one, never as suffixes, so a new field called *_source or *_owner stays hashed by
@@ -33,7 +34,7 @@ const SAFE_DETAIL_STRING_KEYS = /^(?:(?:.*_)?(?:action|arch|code|engine|extensio
 // workflow and coordinator_owner, 569 times each). The value must still be a plain identifier.
 const SAFE_DETAIL_EXACT_KEYS = new Set(["popup_layout", "capture_source", "first_class", "last_class", "classification", "workflow", "coordinator_owner",
   // Window class and process names at a refused input point (2026-11-17): application names, never customer text.
-  "hit_class", "root_class", "hit_process", "scenario"]);
+  "hit_class", "root_class", "hit_process", "foreground_process", "foreground_class", "scenario"]);
 const safeDetailKey = (key) => SAFE_DETAIL_STRING_KEYS.test(key) || SAFE_DETAIL_EXACT_KEYS.has(String(key));
 const SENSITIVE_KEYS = /(?:api.?key|secret|token|password|clipboard|prompt|expert|message|content|script|draft|contact.?(?:name|id)|(?:user|account|customer).?id|phone|mobile|nickname|remark|wechat.?id|wxid|conversation(?:.?title|.?name)?|ocr.?text|raw.?text|recognized.?text|^(?:error|description|stack|url|uri|host)$)/iu;
 const PATH_KEYS = /(?:path|dir|file|cwd|executable)/iu;
@@ -111,6 +112,7 @@ function sanitizeValue(value, context = {}) {
   }
   if (value instanceof Error) return sanitizeError(value, salt);
   if (typeof value === "string") {
+    if (/^(?:foreground|hit)_(?:process|class)$/u.test(key) && !windowToken(value)) return summarizeSensitive(value, salt);
     if (value.length > MAX_STRING) return summarizeSensitive(value, salt);
     const text = scrubSecrets(value);
     if (

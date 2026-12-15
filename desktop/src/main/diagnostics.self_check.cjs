@@ -385,14 +385,15 @@ try {
     required_idle_ms: 15000,
     observed_idle_ms: 123,
     expected_hWnd: 22,
-    foreground_hWnd: 22
+    foreground_hWnd: 22,
+    foreground_process: "media_container", foreground_class: "MockOverlay", foreground_external: true, search_mode: "keyboard"
   };
   const { input_phase: inputPhase, ...inputNumbers } = inputSafety;
   const blockedInput = summarizeSendResult({
     ok: false, reason: "wechat_external_input_detected", send_attempted: false,
     safety_diagnostics: {
       phase: inputPhase, ...inputNumbers,
-      searchQuery: "private-search-canary", text: "private-ocr-canary",
+      foreground_title: "private-title-canary", hit_process: "wxid_private", searchQuery: "private-search-canary", text: "private-ocr-canary",
       key: "private-key-canary", path: "C:\\private\\canary", x: 110, y: 210,
       raw: { text: "private-raw-canary" }
     }

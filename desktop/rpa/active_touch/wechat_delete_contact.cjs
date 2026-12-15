@@ -57,7 +57,10 @@ function answerEyes(folder, eyes, { name, onAi, stopped }) {
   return () => clearInterval(timer);
 }
 
+const { SEARCH_SURFACE_PS, SEARCH_EDIT_PS } = require("./wechat_search_surface.cjs");
 const DELETE_SCRIPT = String.raw`
+${SEARCH_SURFACE_PS}
+${SEARCH_EDIT_PS}
 ${PREPARATION_PERMIT_POWERSHELL}
 ${WECHAT_PRIVATE_HEADER_POWERSHELL}
 $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -80,23 +83,16 @@ public static class XiaoxiDel {
   [DllImport("user32.dll", EntryPoint = "SendInput")] static extern uint Send32(uint count, INPUT32[] inputs, int size);
   // Types text as Unicode key presses: no clipboard, no input method in the way. False when Windows refused a key.
   public static bool TypeText(string text) {
-    foreach (char ch in text) {
-      uint sent;
-      if (IntPtr.Size == 8) {
-        var press = new INPUT64[2];
-        press[0].type = 1; press[0].scan = ch; press[0].flags = 0x0004;
-        press[1].type = 1; press[1].scan = ch; press[1].flags = 0x0004 | 0x0002;
-        sent = Send64(2, press, Marshal.SizeOf(typeof(INPUT64)));
-      } else {
-        var press = new INPUT32[2];
-        press[0].type = 1; press[0].scan = ch; press[0].flags = 0x0004;
-        press[1].type = 1; press[1].scan = ch; press[1].flags = 0x0004 | 0x0002;
-        sent = Send32(2, press, Marshal.SizeOf(typeof(INPUT32)));
-      }
-      if (sent != 2) return false;
-      System.Threading.Thread.Sleep(15);
+    if (String.IsNullOrEmpty(text) || text.Length > 500) return false;
+    int n = text.Length * 2;
+    if (IntPtr.Size == 8) {
+      var keys = new INPUT64[n];
+      for (int i = 0; i < n; ++i) { keys[i].type = 1; keys[i].scan = text[i/2]; keys[i].flags = (uint)((i%2 == 0) ? 4 : 6); }
+      return Send64((uint)n, keys, Marshal.SizeOf(typeof(INPUT64))) == (uint)n;
     }
-    return true;
+    var small = new INPUT32[n];
+    for (int i = 0; i < n; ++i) { small[i].type = 1; small[i].scan = text[i/2]; small[i].flags = (uint)((i%2 == 0) ? 4 : 6); }
+    return Send32((uint)n, small, Marshal.SizeOf(typeof(INPUT32))) == (uint)n;
   }
   [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
@@ -119,6 +115,10 @@ $scope = [System.Windows.Automation.TreeScope]
 function Out-Result($ok, $stage, $reason, $extra = @{}) {
   $result = @{ ok = [bool]$ok; stage = [string]$stage; reason = [string]$reason }
   foreach ($key in $extra.Keys) { $result[$key] = $extra[$key] }
+  if ($phase -eq "open") {
+    Assert-XiaoxiSearchSurface
+    $result.search_box_seen = [bool]$script:searchBoxSeen
+  }
   $result | ConvertTo-Json -Compress
   exit 0
 }
@@ -191,7 +191,7 @@ function Find-ConfirmButton([string]$buttonName) {
 }
 function Wait-Element([scriptblock]$probe, [int]$timeoutMs = 3000) {
   $deadline = [DateTime]::UtcNow.AddMilliseconds($timeoutMs)
-  do { Assert-XiaoxiPreparationActive; $found = & $probe; if ($found) { return $found }; Start-Sleep -Milliseconds 150 } while ([DateTime]::UtcNow -lt $deadline)
+  do { Assert-XiaoxiPreparationActive; if ($phase -eq "open") { Assert-XiaoxiSearchSurface }; $found = & $probe; if ($found) { return $found }; Start-Sleep -Milliseconds 150 } while ([DateTime]::UtcNow -lt $deadline)
   return $null
 }
 # Someone touching the mouse or keyboard stops the run before the next press (our own presses move the mark).
@@ -209,9 +209,12 @@ function Click-Element($element) {
   }
   if ($box.Width -le 0 -or $box.Height -le 0) { return $false }
   Assert-XiaoxiPreparationActive
-  [XiaoxiDel]::SetCursorPos([int]($box.X + $box.Width / 2), [int]($box.Y + $box.Height / 2)) | Out-Null
+  $cx = [int]($box.X + $box.Width / 2); $cy = [int]($box.Y + $box.Height / 2)
+  if ($phase -eq "open") { Assert-XiaoxiSearchSurface $cx $cy -AtPoint -MainOnly:($script:searchInputPhase -eq "search_focus") }
+  [XiaoxiDel]::SetCursorPos($cx,$cy) | Out-Null
   Start-Sleep -Milliseconds 90
   Assert-XiaoxiPreparationActive
+  if ($phase -eq "open") { Assert-XiaoxiSearchSurface $cx $cy -AtPoint -Cursor -MainOnly:($script:searchInputPhase -eq "search_focus") }
   [XiaoxiDel]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 40; [XiaoxiDel]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 30
   $script:ownInputTick = [XiaoxiDel]::LastInputTick()
@@ -246,6 +249,7 @@ function Close-Profile {
   $script:ownInputTick = [XiaoxiDel]::LastInputTick()
 }
 function Stop-Before($stage, $reason, $extra = @{}) {
+  if ($phase -eq "open") { Out-Result $false $stage $reason $extra }
   # Which WeChat windows were open and what the step saw: the failure report then shows where a build differs.
   # (Plain identifiers under *_kind keys: the diagnostic log keeps those readable and hashes anything else.)
   $extra["window_kind"] = @(Get-WxWindows | ForEach-Object { $_.Current.ClassName })
@@ -261,17 +265,6 @@ $question = '删除"' + $name + '"？'
 # SearchContentCellView, named by the display name): the topmost row named exactly this person. Section headings
 # (联系人/群聊) are not relied on: UI Automation does not always list them. Rows of the same name may be this person's
 # chat history, or a group chat: a group is refused by the member-cell check, another friend by the card's 微信号.
-# Keys go to the search box only: it is cleared and typed into only while it has the keyboard focus, so a draft in
-# the chat input can never be touched.
-function Clear-Search($searchBox) {
-  if (-not $searchBox -or -not $searchBox.Current.HasKeyboardFocus) { return }
-  Assert-XiaoxiPreparationActive
-  [XiaoxiDel]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero); [XiaoxiDel]::keybd_event(0x41, 0, 0, [UIntPtr]::Zero)
-  [XiaoxiDel]::keybd_event(0x41, 0, 2, [UIntPtr]::Zero); [XiaoxiDel]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
-  [XiaoxiDel]::keybd_event(0x08, 0, 0, [UIntPtr]::Zero); [XiaoxiDel]::keybd_event(0x08, 0, 2, [UIntPtr]::Zero)
-  Start-Sleep -Milliseconds 120
-  $script:ownInputTick = [XiaoxiDel]::LastInputTick()
-}
 function Get-ContactResults($mainWindow) {
   if (-not $mainWindow) { return @() }
   $condition = New-Object System.Windows.Automation.PropertyCondition($ui::ClassNameProperty, "mmui::SearchContentCellView")
@@ -321,11 +314,14 @@ if ($phase -eq "open") {
     $idle = ($nowTick - [int64][XiaoxiDel]::LastInputTick() + 4294967296) % 4294967296
     if ($idle -lt $minIdle) { Out-Result $false "open" "wechat_user_active" @{ idle_ms = $idle } }
   }
-  Close-Profile
+  $script:searchInputPhase = "search_focus"
+  $script:searchMode = ""
+  Assert-XiaoxiSearchSurface
   $main = Get-WxMain
   if (-not $main) { Out-Result $false "open" "wechat_main_window_not_found" @{ window_kind = @(Get-WxWindows | ForEach-Object { $_.Current.ClassName }) } }
   # Only the box WeChat names 搜索; never another edit box (the chat input holds the customer's drafts).
-  $box = Find-Elements $main "Edit" "搜索" "" | Select-Object -First 1
+  try { $box = Find-XiaoxiSearchBox $main } catch { Stop-XiaoxiSearchEdit }
+  $script:searchBoxSeen = [bool]$box
   if (-not $box) { Out-Result $false "open" "search_box_not_found" }
   # The first click after WeChat comes to the front may only activate the window: click the box again if needed.
   $focused = $false
@@ -334,14 +330,13 @@ if ($phase -eq "open") {
     if (Wait-Element { if ($box.Current.HasKeyboardFocus) { $true } } 1500) { $focused = $true; break }
   }
   if (-not $focused) { Out-Result $false "open" "search_box_not_focused" }
-  Clear-Search $box
-  Assert-XiaoxiPreparationActive
-  if (-not [XiaoxiDel]::TypeText($query)) { Clear-Search $box; Out-Result $false "open" "search_input_failed" }
+  try {
+    Set-XiaoxiSearchText $box $query {
+      if (-not [XiaoxiDel]::TypeText($query)) { Stop-XiaoxiSearchEdit }
+    }
+  } catch { Stop-XiaoxiSearchEdit }
+  $script:searchInputPhase = "search_observation"
   $script:ownInputTick = [XiaoxiDel]::LastInputTick()
-  # What landed in the box, when WeChat exposes it: anything else is not searched on.
-  $typed = $null
-  try { $typed = [string]$box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { }
-  if ($null -ne $typed -and $typed -and $typed -ne $query) { Clear-Search $box; Out-Result $false "open" "search_input_failed" }
   $state = @{ rows = 0 }
   $found = Wait-Element {
     $rows = @(Get-ContactResults (Get-WxMain))
@@ -349,11 +344,12 @@ if ($phase -eq "open") {
     $same = @($rows | Where-Object { $_.Current.Name -eq $name })
     if ($script:contactSectionTruncated) { ,@("truncated") } elseif ($same.Count) { ,$same }
   } 6000
-  if ($script:contactSectionTruncated) { Clear-Search $box; Out-Result $false "open" "search_result_truncated" }
+  Assert-XiaoxiSearchSurface
+  if ($script:contactSectionTruncated) { Out-Result $false "open" "search_result_truncated" }
   # No rows at all: WeChat had not answered yet (worth another try). Rows without this name: not found.
-  if (-not $found) { Clear-Search $box; Out-Result $false "open" $(if ($state.rows) { "search_result_not_found" } else { "search_results_not_loaded" }) @{ result_count = $state.rows } }
+  if (-not $found) { Out-Result $false "open" $(if ($state.rows) { "search_result_not_found" } else { "search_results_not_loaded" }) @{ result_count = $state.rows } }
   # Touch opens a chat only when one row bears this exact name (two same-named friends: not this way).
-  if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1" -and @($found).Count -gt 1) { Clear-Search $box; Out-Result $false "open" "search_result_ambiguous" @{ result_count = @($found).Count } }
+  if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1" -and @($found).Count -gt 1) { Out-Result $false "open" "search_result_ambiguous" @{ result_count = @($found).Count } }
   # A 微信号 search keeps adding sections for a moment and the rows move down (dev test account 2026-12-02: the first
   # click on 向锦涛 by 微信号 missed one time in two). The row is clicked once it stands still: the same place twice.
   $lastY = $null
@@ -387,10 +383,13 @@ if ($phase -eq "open") {
       if ($try -eq 1) { $rows = @($found) } else { $opened = Wait-Element $isOpen 3000; break }
     }
     # Read again once the list stood still: a second same-named row may only have arrived now.
-    if ($script:contactSectionTruncated) { Clear-Search $box; Out-Result $false "open" "search_result_truncated" }
-    if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1" -and $rows.Count -gt 1) { Clear-Search $box; Out-Result $false "open" "search_result_ambiguous" @{ result_count = $rows.Count } }
+    if ($script:contactSectionTruncated) { Out-Result $false "open" "search_result_truncated" }
+    if ($env:XIAOXI_OPEN_REQUIRE_UNIQUE -eq "1" -and $rows.Count -gt 1) { Out-Result $false "open" "search_result_ambiguous" @{ result_count = $rows.Count } }
     $target = $rows | Sort-Object { $_.Current.BoundingRectangle.Y } | Select-Object -First 1
+    $script:searchInputPhase = "before_search_result_press"
     Press-Element $target "open"
+    $script:searchInputPhase = "search_landing"
+    Assert-XiaoxiSearchSurface
     $opened = Wait-Element $isOpen $(if ($try -eq 1) { 2500 } else { 4000 })
     if ($opened) { break }
   }

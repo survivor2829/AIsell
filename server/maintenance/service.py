@@ -43,7 +43,7 @@ MOMENTS_METRICS = ("moments_elapsed_ms", "moments_timeout_ms", "moments_discover
 WINDOW_METRICS = ("elapsed_ms", "total_ms", "timeout_ms", "process_count", "native_count", "candidate_count", "main_count", "render_count", "hidden_count", "minimized_count", "rejected_layout_count", "recovery_candidate_count", "recovery_main_count", "obstacle_width", "obstacle_height") + tuple(f"{stage}_ms" for stage in WINDOW_STAGES)
 INPUT_PHASES = ("preflight", "prepare_wechat_window", "click_search_result", "before_search_result_click",
                 "search_quiet_check", "search_focus", "search_select_all", "search_query_input",
-                "search_observation", "search_result_enter", "pre_input", "after_input_click",
+                "search_observation", "before_search_result_press", "search_landing", "search_result_enter", "pre_input", "after_input_click",
                 "typing", "after_paste", "copy_probe")
 INPUT_METRICS = ("expected_input_tick", "current_input_tick", "required_idle_ms", "observed_idle_ms",
                  "expected_hWnd", "foreground_hWnd")
@@ -128,6 +128,16 @@ def validate_report(body):
                     row["details"][key] = details[key]
             if details.get("input_phase") in INPUT_PHASES:
                 row["details"]["input_phase"] = details["input_phase"]
+            # Window metadata is never a title, path, or a free-form description.
+            for key in ("foreground_process", "foreground_class", "hit_process", "hit_class"):
+                value = safe_token(details.get(key))
+                if value and len(value) <= 64 and not value.isdigit() and not re.search(r"wxid|ghp_|token|secret|password|\d{7,}|[a-f0-9]{16,}", value, re.I):
+                    row["details"][key] = value
+            for key in ("foreground_external", "hit_external"):
+                if type(details.get(key)) is bool:
+                    row["details"][key] = details[key]
+            if details.get("search_mode") in ("uia_value", "unicode", "keyboard"):
+                row["details"]["search_mode"] = details["search_mode"]
             for key in INPUT_METRICS:
                 if type(details.get(key)) is int and 0 <= details[key] <= 9007199254740991:
                     row["details"][key] = details[key]

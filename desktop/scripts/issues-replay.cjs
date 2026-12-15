@@ -559,6 +559,52 @@ function replayAll({ out = DEFAULT_OUT, module, code, limit = Infinity, document
   return { total: summarize(rows), recent: summarize(recent), batchCount, elapsedMs: Math.round(performance.now() - start), reproduced, rows };
 }
 
+// Replay the shipped safety decisions with typed observations and inert
+// substitutes for all I/O. A pass establishes a guard, never field recovery.
+async function replaySafety(input) {
+  const { foregroundPauseText } = require("../src/shared/wechat-foreground.cjs");
+  const { executeMessageSequence } = require("../src/main/touch-message-sequence.cjs");
+  const { partSignature } = require("../rpa/active_touch/touch_task_state.cjs");
+  const checks = [];
+  if (input.obstructed) {
+    const pause = foregroundPauseText(input.window);
+    const clear = foregroundPauseText({ foreground_process: "Weixin", foreground_external: false });
+    checks.push({ rule: "foreground", pass: Boolean(pause) && !clear });
+  }
+  if (["hung", "probe_failed"].includes(input.wechat_status)) {
+    const { createWechatResponseGuard, guardMomentsOpen } = require("../src/main/wechat-response-guard.cjs");
+    const stopped = [];
+    let opened = 0;
+    const trial = async value => {
+      const check = createWechatResponseGuard({ probe: async () => value, pause: reason => stopped.push(reason) });
+      return guardMomentsOpen(async () => { opened++; return { ok: true }; }, check)({});
+    };
+    const fail = await trial(input.wechat_status);
+    const ready = await trial("ready");
+    checks.push({ rule: "window_probe", pass: fail?.ok === false && stopped.length === 1 && ready?.ok && opened === 1 });
+  }
+  if (["text", "image", "link"].includes(input.kind) && input.receipt) {
+    const parts = [{ kind: input.kind, imageId: "fixture", message: "fixture" }];
+    // A second run checks the opposite branch. Never read the original message or an image.
+    const trial = async (status, enabled) => {
+      const row = { message_parts: [{ signature: partSignature(parts[0]), status }] };
+      let attempts = 0;
+      const result = await executeMessageSequence({ row, parts, persist() {}, isEnabled: () => enabled,
+        execute: async (_part, _index, transition) => {
+          attempts++;
+          transition("sent_verified");
+          return { ok: true, send_attempted: true, state: { real_send_status: "sent_verified" } };
+        } });
+      return attempts === (enabled && status === "not_attempted" ? 1 : 0)
+        && (result.ok === true) === (status === "sent_verified" || (enabled && status === "not_attempted"));
+    };
+    const receipts = new Set([input.receipt, "clicked", "sent_verified", "not_attempted"]);
+    const results = await Promise.all([...receipts].map(status => trial(status, true)));
+    checks.push({ rule: "resume", pass: results.every(Boolean) && await trial("not_attempted", false) });
+  }
+  return checks;
+}
+
 function summaryLines(summary) {
   const metric = (count, total) => `${count}/${total} (${total ? (count * 100 / total).toFixed(1) : "0.0"}%)`;
   return [
@@ -569,17 +615,29 @@ function summaryLines(summary) {
   ];
 }
 
-module.exports = { replay, replayAll, summaryLines, replayable, readFlight, belongsToFailure, REPLAYERS, HARNESS, DELETE_HARNESS, buildDeletePrelude };
+module.exports = { replaySafety, replay, replayAll, summaryLines, replayable, readFlight, belongsToFailure, REPLAYERS, HARNESS, DELETE_HARNESS, buildDeletePrelude };
 
 if (require.main === module) {
   try {
     const { values, positionals: [query = "", ...extra] } = parseArgs({ allowPositionals: true, options: {
-      all: { type: "boolean" }, out: { type: "string", default: DEFAULT_OUT }, module: { type: "string" },
+      tickets: { type: "boolean" }, cohort: { type: "string" }, all: { type: "boolean" }, out: { type: "string", default: DEFAULT_OUT }, module: { type: "string" },
       code: { type: "string" }, json: { type: "boolean" }, limit: { type: "string" }, keep: { type: "boolean" }
     } });
     const { out } = values;
     const limit = values.limit === undefined ? Infinity : Number(values.limit);
     if (extra.length || (values.limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1))) throw new Error("请指定一个现场包 ID 或 --all；--limit 必须是正整数。");
+    if (values.tickets) {
+      if (query || values.all || values.keep || values.module || values.code || values.limit) throw Error("批次回放只接受 --out、--cohort 和 --json");
+      require("./issue-tickets.cjs").compareTickets({ out, cohort: values.cohort })
+        .then(summary => {
+          console.log(values.json ? JSON.stringify(summary) : "回放 " + summary.cases + " 个，结果变化 " + summary.changed +
+            " 个，仍有失败或样本变化 " + summary.blocked + " 个，证据不足 " + summary.insufficient + " 个。\n" +
+            path.join(out, "comparison-" + summary.cohort + ".json"));
+          if (summary.blocked) process.exitCode = 1;
+        }).catch(error => { console.error(error.message); process.exitCode = 1; });
+      return;
+    }
+    if (values.cohort) throw Error("--cohort 需要 --tickets");
     if (values.all) {
       if (query || values.keep) throw new Error("--all 不接受现场包 ID 或 --keep。");
       const summary = replayAll({ ...values, limit });

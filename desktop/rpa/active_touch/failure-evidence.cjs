@@ -82,6 +82,9 @@ function Write-XiaoxiFailure([string]$rule, [string]$reason) {
     $id = [Guid]::NewGuid().ToString('N')
     $at = [DateTime]::UtcNow.ToString('o')
     $detail = @{ rule_id=$rule; reason=$reason; evidence_id=$id; capture_status='unavailable'; redaction_mode='full_content'; decision_scope='branch_not_task_outcome' }
+    # A different foreground may contain another application's private data.
+    if ($reason -in @("wechat_window_not_foreground","wechat_target_changed","atomic_wechat_focus_changed",
+        "atomic_composer_point_obscured","wechat_send_cursor_mismatch")) { return $rule }
     $internalCapture = $env:XIAOXI_INTERNAL_DIAGNOSTICS -ceq '1'
     if ($internalCapture) { $detail.redaction_mode='internal_visible' }
     if ($Error.Count -gt 0) {

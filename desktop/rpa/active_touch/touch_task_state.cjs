@@ -22,7 +22,7 @@ const RETRYABLE_SKIPPED_STATUSES = new Set(["identity_skipped", "ai_failed_skipp
 // the content hash of the code that finds and recognises a contact, so any change
 // there frees every earlier identity skip by itself. Unreadable code: "" (never
 // equal to a record, so retrying stays possible).
-const IDENTITY_LOGIC_FILES = ["state_machine.cjs", "wechat_header_title.cjs", "wechat_search_input.cjs",
+const IDENTITY_LOGIC_FILES = ["state_machine.cjs", "wechat_header_title.cjs", "wechat_search_input.cjs", "wechat_search_surface.cjs",
   "wechat_search_result_resolver.cjs", "wechat_window_driver.cjs", "wechat_screen_pixels.cjs", "window_title_reader.cjs"];
 // Changes outside those files that still change who is recognised. 1.3.38: the chat-title reader
 // (PP-OCRv4) finally starts on customer computers (it failed on every Windows user name four or

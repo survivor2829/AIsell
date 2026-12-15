@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { isWindowRefusal, inputWindow } = require("../../src/shared/wechat-foreground.cjs");
 const { writeJsonAtomic } = require("../../src/main/atomic-file.cjs");
 const { readWindowTitles } = require("./window_title_reader.cjs");
 const {
@@ -322,7 +323,7 @@ function block(baseDir, action, state, reason, result, extra = {}) {
   return output(false, action, nextState, { baseDir, blocked_reason: reason, ...extra });
 }
 
-function blockSendGate(baseDir, state, reason, result) {
+function blockSendGate(baseDir, state, reason, result, source) {
   return block(
     baseDir,
     "发前安全检查 dry-run",
@@ -340,7 +341,8 @@ function blockSendGate(baseDir, state, reason, result) {
       message_bubble_reason: ""
     },
     reason,
-    result
+    result,
+    isWindowRefusal(source) ? { safety_diagnostics: inputWindow(source) } : {}
   );
 }
 
@@ -733,7 +735,8 @@ function searchConversationDryRun(baseDir = __dirname, searchDriver = inputWecha
   const inputResult = searchDriver(searchQuery);
   if (!inputResult.ok) {
     const reason = wechatWindowReason(inputResult);
-    return block(baseDir, "搜索框输入 dry-run", clearConversationState(state, reason), reason, wechatWindowBlockText(reason));
+    return block(baseDir, "搜索框输入 dry-run", clearConversationState(state, reason), reason, wechatWindowBlockText(reason),
+      { safety_diagnostics: inputWindow(inputResult) });
   }
 
   const titles = [inputResult.title, ...titleReader()].filter(Boolean);
@@ -834,6 +837,12 @@ function clickSearchResultDryRun(
   let nearMismatch = false;
   if (inputResult?.ok && inputResult.searchResultMode === "sectioned_wechat_id_near") {
     const nearCheck = conversationVerifier(customerName, { ...exactWindow, strictTitle: true });
+    if (isWindowRefusal(nearCheck)) {
+      discardTitleCapture(nearCheck?.titleCaptureFile);
+      const reason = wechatWindowReason(nearCheck);
+      return block(baseDir, "点击搜索结果 dry-run", clearConversationState(state, reason), reason, wechatWindowBlockText(reason),
+        { safety_diagnostics: inputWindow(nearCheck) });
+    }
     if (nearCheck?.ok) nearVerified = nearCheck;
     else {
       nearMismatch = true;
@@ -973,6 +982,12 @@ function clickSearchResultDryRun(
     total_ms: Date.now() - operationStartedAt
   };
   if (!verifiedConversation.ok) {
+    if (isWindowRefusal(verifiedConversation)) {
+      discardTitleCapture(verifiedConversation.titleCaptureFile);
+      const reason = wechatWindowReason(verifiedConversation);
+      return block(baseDir, "点击搜索结果 dry-run", clearConversationState(state, reason), reason, wechatWindowBlockText(reason),
+        { safety_diagnostics: inputWindow(verifiedConversation) });
+    }
     const summary = (value) => ({ length: String(value || '').length,
       sha256_16: crypto.createHash('sha256').update(String(value || '')).digest('hex').slice(0,16) });
     const foldTitle = (value) => String(value || '').normalize('NFKC').replace(/[\p{P}\s]/gu, '');
