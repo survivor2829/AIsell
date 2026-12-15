@@ -199,8 +199,22 @@ async function testDownloadHookFiresForImageAndZip(tmpDir) {
     getProductDetailOrigin: () => origin,
     getDesktopPath: () => desktopDir,
     getExportRoot: () => exportRoot,
-    onCompletedImages: async (payload) => { calls.push(payload); },
+    onCompletedImages: async (payload) => {
+      calls.push(payload);
+      session.emit("images-ingested");
+    },
   });
+
+  function completeDownload(item) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`No ingest callback for ${item.getFilename()}`)), 5000);
+      session.once("images-ingested", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      item.emit("done", {}, "completed");
+    });
+  }
 
   // 1. Single PNG download
   const pngItem = createFakeDownload({
@@ -209,8 +223,7 @@ async function testDownloadHookFiresForImageAndZip(tmpDir) {
     bytes: Buffer.from("fake-png"),
   });
   session.emit("will-download", { preventDefault() {} }, pngItem, webContents);
-  pngItem.emit("done", {}, "completed");
-  await new Promise((r) => setTimeout(r, 40));
+  await completeDownload(pngItem);
 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].productTitle, "高压清洗机");
@@ -228,8 +241,7 @@ async function testDownloadHookFiresForImageAndZip(tmpDir) {
     bytes: zipBytes,
   });
   session.emit("will-download", { preventDefault() {} }, zipItem, webContents);
-  zipItem.emit("done", {}, "completed");
-  await new Promise((r) => setTimeout(r, 80));
+  await completeDownload(zipItem);
 
   assert.equal(calls.length, 2);
   assert.equal(calls[1].productTitle, "高压清洗机");
