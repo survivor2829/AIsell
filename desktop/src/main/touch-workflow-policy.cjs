@@ -107,14 +107,14 @@ const ENVIRONMENT_PAUSE_MESSAGE = "微信现在用不了，后面几位都没有
 // for 10 minutes per contact looked like a frozen run to the customer (1.3.4/1.3.5 field, 653-contact
 // list): after a short wait (a locked screen or a WeChat restart clears by itself) the run pauses on
 // the same contact, which stays unsent.
-const WECHAT_WINDOW_PAUSE_REASONS = new Set(["personal_wechat_main_window_not_found"]);
+const WECHAT_WINDOW_PAUSE_REASONS = new Set(["personal_wechat_main_window_not_found", "wechat_window_not_found"]);
 const SEND_POINT_OBSCURED = "wechat_send_point_obscured";
 const SEND_POINT_OBSCURED_MESSAGE = "已暂停在当前联系人，进度已保存。请移开挡住微信右下角发送按钮的窗口，再点「重新加入并继续」。";
 const SEND_POINT_OBSCURED_WAIT_MS = 5_000;
 const SEND_POINT_OBSCURED_MAX_WAIT_MS = 90_000;
 const SEND_POINT_OBSCURED_WAIT_MESSAGE = "请移开挡住微信右下角发送按钮的窗口，恢复后会自动核对当前联系人";
 const WECHAT_WINDOW_PAUSE_AFTER_MS = 60_000;
-const WECHAT_WINDOW_PAUSE_MESSAGE = "没有认出电脑上的微信主窗口，这一位还没有发送。请打开微信并登录，把微信主窗口放在桌面上，再点「继续」。问题已经自动上报。";
+const WECHAT_WINDOW_PAUSE_MESSAGE = "没有认出电脑上的微信主窗口，已停在当前联系人。请登录微信，打开聊天主窗口，再点「重新加入并继续」。";
 const WECHAT_LOGIN_WAIT_MS = 30_000;
 const WECHAT_LOGIN_WAIT_MESSAGE = "微信已退出登录，这一位还没有发送。请在电脑上重新登录微信，登录后会自动接着发。";
 function isDraftInputFailureReason(reasonCode) {

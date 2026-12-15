@@ -636,7 +636,8 @@ async function deleteVisuallyIn({ name, wechatId, plan, uniqueName, confirm, win
   }
   if (!prepared?.ok || prepared.ready !== true) return prepared || { ok: false, stage: "script", reason: "delete_script_failed", visual: true };
   if (stopped()) return { ok: false, stage: "prepare", reason: "stopped_by_user", visual: true };
-  markCommitting();
+  const blocked = markCommitting();
+  if (blocked) return blocked;
   // The windows that were already open before prepare: commit never takes, closes or counts them.
   const committed = await Promise.resolve(runner(VISUAL_DELETE_SCRIPT, { ...environment, XIAOXI_VDEL_PHASE: "commit",
     XIAOXI_VDEL_HAS_BASELINE: "1", XIAOXI_VDEL_BASELINE: String(prepared.baseline || ""),
@@ -664,9 +665,24 @@ async function deleteWechatContact(contact, options = {}) {
     try { return await options.readFriendState?.(deadline); } catch { return null; }
   };
   try {
-    const before = options.confirm ? await readFriendState() : null;
-    const result = await deleteOnce(contact, options, () => { committing = true; });
-    if (!committing || before !== "friend" || !(result.deleted || result.confirmHandled)) return result;
+    const before = options.confirm === true ? await readFriendState() : null;
+    const result = await deleteOnce(contact, options, () => {
+      // A "ready" response is not authorization. Both UIA and visual paths
+      // must durably reserve this attempt before the irreversible click.
+      if (options.confirm !== true) return { ok: false, dryRun: true, stage: "confirm", reason: "dry_run_stopped_before_delete" };
+      if (options.beforeCommit) {
+        let saved = false;
+        try { saved = options.beforeCommit() === true; } catch { /* fail closed on a full disk */ }
+        if (!saved) return { ok: false, notClicked: true, stage: "prepare", reason: "prepared_task_persist_failed" };
+      }
+      committing = true;
+      return null;
+    });
+    // UIA reaches "verify" only after the final click. The dialog may still be
+    // visible while the exact contact record already proves the transition.
+    const uiaReadback = !result.visual && result.stage === "verify" && result.reason === "delete_outcome_unknown"
+      && result.outcomeUnknown === true;
+    if (!committing || before !== "friend" || !(result.deleted || result.confirmHandled || uiaReadback)) return result;
     // The confirm can close before WeChat commits the contact change to its database.
     const deadline = performance.now() + 3000;
     const wait = options.waitForFriendReadback || (ms => new Promise(resolve => setTimeout(resolve, ms)));
@@ -760,7 +776,8 @@ async function deleteOnce(contact, { confirm = false, uniqueName = false, runner
   if (!prepared?.ok || prepared.ready !== true) return shape(prepared, "delete_script_failed");
   if (stopped()) return { ok: false, stage: "prepare", reason: "stopped_by_user" };
   // 2) Press 删除 and read it back. Whatever this call returns short of a clear answer is unknown, never retried.
-  markCommitting();
+  const blocked = markCommitting();
+  if (blocked) return blocked;
   const committed = await Promise.resolve(runner(DELETE_SCRIPT, { ...environment, XIAOXI_DELETE_PHASE: "commit", XIAOXI_DELETE_CONFIRM: "1" }, { ensure: false, timeout: 20000 }));
   if (committed?.deleted === true) return { ...shape(committed, ""), ...(prepared.id_check ? { idCheck: prepared.id_check } : {}) };
   if (committed?.notClicked === true) return shape(committed, "delete_not_pressed");

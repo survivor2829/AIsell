@@ -28,6 +28,7 @@ const workflowPolicies = Object.freeze({
   // The open chat's title is not this person and no 微信号 confirms it on the card: never deleted.
   chat_title_mismatch: { classification: "blocker", attentionScope: "task" },
   // 删除 was pressed and the result could not be read back: unknown, never retried.
+  dry_run_stopped_before_delete: { classification: "blocker", attentionScope: "task" },
   delete_outcome_unknown: { classification: "blocker", attentionScope: "task" },
   // The script stopped before 删除 without a clearer reason (it closes what it opened): may be tried again.
   delete_script_failed: { classification: "recoverable", attentionScope: "task" },

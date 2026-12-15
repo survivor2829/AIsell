@@ -120,6 +120,29 @@ assert.equal(resolveWechatSearchResultObservation(observe(twoNames), byName("李
 // The driver reports word positions; the label word starts in the label column (62 at 96 DPI).
 const networkRow = { ...line("搜索网络结果", 118, 262, 220, 276), words: [{ text: "搜索网络结果", left: 118, right: 220 }] };
 const withNetworkRow = (lines) => ({ ...observe(lines), webSearchCandidates: [networkRow], webSearchTop: 262 });
+// A local result and the same query echoed beside a network lookup are not namesakes.
+for (const dpi of [96, 120, 192]) {
+  const scale = n => Math.round(n * dpi / 96);
+  const box = (text, x, y, width) => line(text, scale(x), scale(y), scale(x + width), scale(y + 12));
+  const name = "示例甲";
+  const header = box("最常使用", 36, 20, 47);
+  const contact = box(name, 81, 66, 29);
+  const more = { ...box("更多", 36, 116, 23), words: [{ text: "更多", left: scale(36) }] };
+  const label = box("网络查找微信号：", 81, 161, 101);
+  const echo = box(name, 193, 162, 29);
+  const web = { ...box("搜索网络结果", 62, 212, 72), words: [{ text: "搜索网络结果", left: scale(62) }] };
+  const rect = { left: 0, top: 0, right: scale(368), bottom: scale(494) };
+  const resolve = (...rows) => resolveWechatSearchResultObservation({ ...observe([header, ...rows]),
+    popupDpi: dpi, cropBounds: rect, popupBounds: rect, webSearchCandidates: [web] }, byName(name));
+  assert.equal(resolve(contact, more, label, echo).candidate?.y, contact.y);
+  assert.equal(resolve(contact, more, box(label.text + name, 81, 161, 141)).candidate?.y, contact.y);
+  assert.equal(resolve(contact, box(name, 81, 90, 29), more, label, echo).rule_id, "search-r021");
+  assert.notEqual(resolve(contact, box("查看全部（5）", 36, 91, 84), more, label, echo).status, "selected");
+  assert.notEqual(resolve(more, label, echo).status, "selected");
+  assert.notEqual(resolve(contact, label, echo).status, "selected");
+  assert.notEqual(resolve(contact, more, label, { ...echo, top: scale(186), bottom: scale(198), y: scale(192) }).status, "selected");
+  assert.notEqual(resolve({ ...contact, text: "示例乙" }, more, label, echo).status, "selected");
+}
 const networkNoCaption = resolveWechatSearchResultObservation(withNetworkRow(noHeader), byId("wakeup2829"));
 assert.equal(networkNoCaption.mode, "sectioned_wechat_id_visual", JSON.stringify(networkNoCaption));
 assert.notEqual(resolveWechatSearchResultObservation(withNetworkRow(memberOnly), byId("wakeup2829")).status, "selected",
