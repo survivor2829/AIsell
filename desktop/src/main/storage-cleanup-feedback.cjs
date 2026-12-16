@@ -22,7 +22,7 @@ function storageCleanupFeedback({ sprite, log }) {
       report("storage_cleanup", result, { code: result.outcome, durationMs: result.duration_ms,
         ...(["done", "update_running"].includes(result.outcome) ? {} : { level: "warn" }) });
       const drive = /^[A-Z]$/.test(result.drive || "") ? `${result.drive} 盘` : "硬盘";
-      if (shown && result.freed_mb >= 100) say({ text: `清理好了，腾出 ${gb(result.freed_mb)} GB`, sub: result.free_mb >= 0 ? `${drive}现在还剩 ${gb(result.free_mb)} GB` : "", mood: "done" });
+      if (shown && result.outcome === "done" && result.freed_mb >= 100) say({ text: `清理好了，腾出 ${gb(result.freed_mb)} GB`, sub: result.free_mb >= 0 ? `${drive}现在还剩 ${gb(result.free_mb)} GB` : "", mood: "done" });
     },
     // Flat numbers: nested objects and free text do not survive the report's sanitizing.
     onSizes({ sizes = {}, complete } = {}) { report("storage_usage", { ...sizes, complete: Boolean(complete) }, { code: complete ? "complete" : "partial" }); },

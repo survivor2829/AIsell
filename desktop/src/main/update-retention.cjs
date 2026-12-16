@@ -29,6 +29,24 @@ function collect(root, preparedEnvelope, { created = [], ready = false, staging 
     try { selection = JSON.parse(fs.readFileSync(path.join(root, "selection.json"), "utf8")); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
     const selectedIds = new Set([selection.active, selection.previous].filter(Boolean));
+    // The prepared slot can advance before cloud maintenance commits the new
+    // pending update. Keep the still-installable generation and its archives too.
+    const pendingRefs = [];
+    const stateFile = path.join(path.dirname(root), "state.json");
+    if (fs.existsSync(stateFile)) {
+      const pending = JSON.parse(fs.readFileSync(stateFile, "utf8")).pending;
+      if (pending?.kind === "components") {
+        const payload = pending.envelope?.payload ?? pending.payload;
+        const id = payload ? digest(payload) : path.basename(pending.generationRoot || "");
+        if (!HEX.test(id)) throw Error("component_pending_identity_invalid");
+        // A previous partial cleanup may have removed component-complete.json.
+        // Pin from the saved manifest without making a damaged candidate block its replacement.
+        if (!selectedIds.has(id)) {
+          if (payload) pendingRefs.push(...generationRefs(root, id, { payload }));
+          else pendingRefs.push(path.join(root, "generations", id));
+        }
+      }
+    }
     // A full-upgrade rollback restores its saved selection, so those immutable
     // generations remain referenced even after the live selection is cleared.
     const registryFile = path.join(root, "backup-registry.json");
@@ -39,7 +57,8 @@ function collect(root, preparedEnvelope, { created = [], ready = false, staging 
         for (const id of new Set([set.programBackup?.selection?.active, set.programBackup?.selection?.previous].filter(Boolean))) selectedIds.add(id);
       }
     }
-    if (!retainArtifacts(root, "selected-components", [...selectedIds].flatMap(id => generationRefs(root, id)), 1, [])) throw Error("component_retention_deferred");
+    const selectedRefs = [...selectedIds].flatMap(id => generationRefs(root, id));
+    if (!retainArtifacts(root, "selected-components", selectedRefs.concat(pendingRefs), 1, [])) throw Error("component_retention_deferred");
     if (preparedEnvelope) {
       const refs = generationRefs(root, digest(preparedEnvelope.payload), preparedEnvelope);
       if (staging) refs.push(staging);

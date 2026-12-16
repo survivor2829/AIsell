@@ -158,6 +158,14 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
     assert.ok(fs.existsSync(recoveryPart), "a corrupt task can still recover the paused recipient from its backup");
     assert.equal(fs.readFileSync(path.join(recovering, "touch_task.json"), "utf8"), "{broken", "cleanup does not restore or run tasks");
 
+    // A newer candidate is already prepared but state.json still names the previous download.
+    const candidate = path.join(orphanComps, "generations", "5".repeat(64));
+    put(path.join(candidate, "app.exe")); old(candidate);
+    require("../shared/artifact-retention.cjs").retainArtifacts(orphanComps, "prepared-components", [candidate]);
+    await reclaimStorage(orphanProfile);
+    assert.ok(fs.existsSync(path.join(candidate, "app.exe")), "the orphan sweep respects the prepared ledger slot");
+    assert.ok(fs.existsSync(path.join(staged, "app.exe")), "the pending generation is still installable");
+
     const pendingPath = path.join(orphanCloud, "state.json");
     for (const state of ["{broken", JSON.stringify({ pending: { kind: "components" } })]) {
       fs.writeFileSync(pendingPath, state);
