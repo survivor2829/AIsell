@@ -349,14 +349,15 @@ jobs:
               param($dir, $tmp, $py)
               Set-Location -LiteralPath $dir
               $env:DATABASE_URL = "sqlite:///$tmp/detail-tests.db"
-              & $py -m pytest ai_refine_v2/tests -q
+              # The parallel sidecar contract checks that the source tree stays untouched.
+              & $py -m pytest ai_refine_v2/tests -q -o "cache_dir=$tmp/pytest-detail-planning"
               if ($LASTEXITCODE -ne 0) { throw 'ai_refine_v2 pytest failed' }
             }
             Start-Job -ArgumentList $appDir, $runnerTemp, $venvPython -ScriptBlock {
               param($dir, $tmp, $py)
               Set-Location -LiteralPath $dir
               $env:DATABASE_URL = "sqlite:///$tmp/detail-sidecar-tests.db"
-              & $py -m pytest -q tests/test_desktop_paid_ai_safety.py tests/test_desktop_apimart_adapter.py tests/test_desktop_sidecar_contract.py
+              & $py -m pytest -q -o "cache_dir=$tmp/pytest-detail-sidecar" tests/test_desktop_paid_ai_safety.py tests/test_desktop_apimart_adapter.py tests/test_desktop_sidecar_contract.py
               if ($LASTEXITCODE -ne 0) { throw 'sidecar contracts pytest failed' }
             }
           )

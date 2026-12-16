@@ -3,6 +3,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { cleanupStaleSearchCaptures } = require("../../rpa/active_touch/wechat_window_driver.cjs");
+const { observeWechatAction } = require("./wechat-action-observer.cjs");
+const { observeWindowCheck } = require("./wechat-response-guard.cjs");
+const { foregroundPauseText, inputWindow, isWindowRefusal } = require("../shared/wechat-foreground.cjs");
 const { waitForPreparation, WECHAT_RESPONSE_PAUSES } = require("../shared/wechat-preparation.cjs");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { generateFixedScriptFallback, generatePersonalizedDraft, validateTouchMessage, fillRespectfulTemplate, refreshGreeting } = require("./ai-draft.cjs");
@@ -95,6 +98,8 @@ const {
 const { createTouchWorkflowOps } = require("./touch-workflow-ops.cjs");
 
 let lastSearchCaptureSweepAt = null;
+
+const IMAGE_INPUT_FAILURES = new Set(["image_paste_not_accepted", "image_send_pre_click_timeout", "image_existing_draft_clear_failed"]);
 
 function createTouchWorkflow(options = {}) {
   const contactsDir = String(options.dataDir || "");
@@ -658,11 +663,16 @@ function createTouchWorkflow(options = {}) {
       }
       const index = task.current_index;
       const passportTaskId = formatPassportTaskId(id, current.contact_index ?? index);
-      const pauseForWechatWindow = (reasonCode, result) => {
+      const pauseBeforeSend = (reasonCode, result, imageFailures = 0) => {
         const traceId = current.last_trace_id || "";
         const obscured = reasonCode === SEND_POINT_OBSCURED;
-        const message = obscured ? SEND_POINT_OBSCURED_MESSAGE : WECHAT_WINDOW_PAUSE_MESSAGE;
-        const reason = obscured ? reasonCode : "touch_wechat_window_paused";
+        const message = imageFailures
+          ? "连续多位联系人的图片未能发出，已停在当前图片。请检查微信输入框，再点「重新加入并继续」。此前跳过的图片可在未完整发送名单里单独重试。"
+          : reasonCode === "wechat_window_ambiguous"
+            ? "检测到多个微信主窗口，已停在当前联系人。请只保留目标账号的微信主窗口，再点「重新加入并继续」。"
+            : obscured ? SEND_POINT_OBSCURED_MESSAGE : WECHAT_WINDOW_PAUSE_MESSAGE;
+        const reason = imageFailures ? "touch_early_failure_paused" : obscured ? reasonCode : "touch_wechat_window_paused";
+        const deliveryStatus = current.message_parts?.some(verifiedPart) ? "partial_sent" : "not_attempted";
         const evidence = preSendEvidence(result);
         const ruleId = String(result?.rule_id || evidence.rule_id || "");
         const frame = String(result?.frame_code || "").toLowerCase();
@@ -670,7 +680,8 @@ function createTouchWorkflow(options = {}) {
         const batchId = obscured ? (task.send_check_batch ||= crypto.randomUUID()) : "";
         const detail = summarizeSendResult(result || {});
         try {
-          diagnostics().event("active_touch", "wechat_window_paused", {
+          diagnostics().event("active_touch", imageFailures ? "early_failure_paused" : "wechat_window_paused", {
+            ...(imageFailures ? { failed_contacts: imageFailures } : {}),
             task_id: id, current_index: index, reason_code: reasonCode, rule_id: ruleId,
             send_attempted: false, stage, ...(batchId ? { batch_code: batchId } : {}), ...(frame ? { frame_code: frame } : {}),
             ...(detail.window_wechat_version ? { wechat_version: detail.window_wechat_version } : {})
@@ -678,9 +689,10 @@ function createTouchWorkflow(options = {}) {
         } catch { /* Diagnostics never stop the task. */ }
         passport?.recordFailure("active_touch", passportTaskId, {
           stage, reasonCode, ruleId, traceId,
-          rawReading: { reasonCode, deliveryStatus: "not_attempted", paused: true, ...evidence }, expected: { status: "sent_verified" }
+          rawReading: { reasonCode, deliveryStatus, paused: true, ...evidence }, expected: { status: "sent_verified" }
         });
-        // The same contact is tried again after 继续: nothing was sent, nothing is skipped.
+        // Keep the failed part in place. Earlier verified parts stay protected on resume.
+        delete current.pre_send_recovery_attempts;
         delete current.environment_recovery_started_at;
         delete current.send_point_obscured_started_at;
         delete current.send_point_wait_evidence;
@@ -696,11 +708,11 @@ function createTouchWorkflow(options = {}) {
         task.pause_reason = message;
         persist();
         return response("needs_attention", { error: message, reasonCode: reason,
-          result: { deliveryStatus: "not_attempted", reasonCode } });
+          result: { deliveryStatus, reasonCode, ...(imageFailures ? { failedContacts: imageFailures } : {}) } });
       };
       const waitForSendPoint = (startedAt, evidence) => {
         const elapsed = now().getTime() - startedAt;
-        if (elapsed < 0 || elapsed >= sendPointObscuredMaxWaitMs) return pauseForWechatWindow(SEND_POINT_OBSCURED, evidence);
+        if (elapsed < 0 || elapsed >= sendPointObscuredMaxWaitMs) return pauseBeforeSend(SEND_POINT_OBSCURED, evidence);
         return response("pending", {
           retryAfterMs: Math.min(sendPointObscuredWaitMs, sendPointObscuredMaxWaitMs - elapsed),
           waitingReason: "wechat_send_point_obscured_wait",
@@ -973,10 +985,15 @@ function createTouchWorkflow(options = {}) {
           result: { deliveryStatus: "not_attempted", skipped: true, reasonCode, failedContacts: count } });
       };
       const preSendSkip = (reasonCode, reason, classification = "", failedResult = null) => {
-        const driverEvidence = preSendEvidence(failedResult);
-        const key = `pre_send:${reasonCode}`;
+        const imageInput = IMAGE_INPUT_FAILURES.has(reasonCode)
+          && current.message_parts?.find(part => part.status !== "sent_verified")?.kind === "image";
+        const key = imageInput ? "pre_send:image_input" : `pre_send:${reasonCode}`;
         const streak = task.pre_send_skip_streak;
         const count = (streak?.key === key ? streak.count : 0) + 1;
+        // Successful text parts do not prove that image input works. Pause before
+        // advancing even on the last contact so Continue can retry this exact part.
+        if (imageInput && count >= EARLY_FAILURE_PAUSE_COUNT) return pauseBeforeSend(reasonCode, failedResult, count);
+        const driverEvidence = preSendEvidence(failedResult);
         current.reason = reason;
         current.updated_at = now().toISOString();
         // After a contact went out, a streak of the same cause is only recorded for our own
@@ -1050,13 +1067,16 @@ function createTouchWorkflow(options = {}) {
         // A contact the rules could not find or confirm, whom the AI's reading found, then sent: counted for 小玺
         // ("AI 帮忙找到 N 位", user 2026-11-26), once per contact.
         let aiAskedFor = "";
-        const executePart = async (part, partIndex, onPartTransition) => {
+        const executePart = (part, partIndex, onPartTransition) => observeWechatAction(
+          options.logger || diagnostics(), "send", part.kind, context.signal,
+          observer => runPart(part, partIndex, onPartTransition, observer), sendOperation.traceId);
+        const runPart = async (part, partIndex, onPartTransition, observer) => {
           imagePreparedAt = undefined;
           const partProgress = { partKind: part.kind, partIndex: partIndex + 1 };
           reportProgress({ ...partProgress, stage: "prepare_contact" });
           if (context.signal) await new Promise(setImmediate);
           if (!enabled()) return { ok: false, send_attempted: false, blocked_reason: "workflow_paused" };
-          const stopped = await options.checkWechatResponse?.({ signal: context.signal, isEnabled: enabled,
+          const stopped = await observeWindowCheck(options.checkWechatResponse, observer)?.({ signal: context.signal, isEnabled: enabled,
             pid: sessionAnchor?.pid, hWnd: sessionAnchor?.hWnd });
           if (stopped || !enabled()) return { ok: false, send_attempted: false, blocked_reason: stopped || "workflow_paused" };
           let handedWindow = null;
@@ -1067,7 +1087,9 @@ function createTouchWorkflow(options = {}) {
               { trace: true, traceId: sendOperation.traceId, level: "info", code: "settled_after_send" });
           } else if (restoreChatSurface && !sessionAnchor) {
             // Best effort: when this fails the search step below still decides (and skips safely).
+            observer.step("restore_chat");
             const restored = await Promise.resolve().then(restoreChatSurface).catch((error) => ({ ok: false, reason: String(error?.code || error?.message || "restore_failed") }));
+            observer.step("restore_chat", restored?.ok ? "ok" : "fail");
             // Only a window left untouched (already on the chat page) is reused; after a switch back
             // from Moments the executor prepares it afresh.
             if (restored?.ok === true && restored.changed !== true && restored.preparedWindow) {
@@ -1094,7 +1116,9 @@ function createTouchWorkflow(options = {}) {
             try { image = options.mediaStore.resolve(part.imageId); }
             catch (error) { sessionAnchor = null; return { ok: false, send_attempted: false, blocked_reason: "touch_image_unavailable", error: error.message }; }
           }
+          observer.step("executor");
           let partOutcome = await options.execute({
+            actionObserver: observer,
             baseDir: executionDir,
             contactsDir,
             contactId: current.id,
@@ -1109,6 +1133,7 @@ function createTouchWorkflow(options = {}) {
             ...(multipart ? { captureSessionAnchor: true, now,
               ...(partIndex > 0 ? { reuseSession: { partIndex, sourcePartIndex, anchor: sessionAnchor, disabled: !reuseEnabled } } : {}) } : {}),
             onDiagnostic: (detail) => {
+              observer.diagnostic(detail);
               if (detail.stage === "vision_found") aiAskedFor = current.id;
               if (detail.phase === "start") reportProgress({ ...partProgress, stage: detail.stage,
                 readAttempt: detail.clipboard_read_attempts, retryAttempt: detail.retry_index, waitUntil: detail.wait_until });
@@ -1142,6 +1167,7 @@ function createTouchWorkflow(options = {}) {
               // "sending" is the text executor's legacy rollback notification
               // after it has saved positive proof that no click took place.
               if (status === "sending" && executionState.last_result === "send_not_attempted") status = "not_attempted";
+              observer.receipt(status);
               if (status === "sent_verified" && aiAskedFor === current.id) {
                 task.ai_found_contacts = [...new Set([...(task.ai_found_contacts || []), current.id])];
               }
@@ -1165,6 +1191,7 @@ function createTouchWorkflow(options = {}) {
               persist();
             }
           });
+          observer.step("executor", partOutcome?.ok ? "ok" : "fail");
           if (partOutcome?.send_point_checked === true) {
             current.send_point_checked = true;
             task.results[index].send_point_checked = true;
@@ -1222,7 +1249,7 @@ function createTouchWorkflow(options = {}) {
           && (!TOUCH_PRE_SEND_STOP_REASONS.has(preSendPolicy.reasonCode) || pendingPause);
         const warnPreSend = confirmedPreSend
           && (Boolean(identityReason) || boundedPreSendFailure);
-        sendOperation.end({ ...detail, ...(result?.ok === false ? { raw_result: result } : {}) }, { ok: result?.ok === true, code: detail.reason,
+        sendOperation.end({ ...detail, ...(result?.ok === false && !isWindowRefusal(result) ? { raw_result: result } : {}) }, { ok: result?.ok === true, code: detail.reason,
           ...(warnPreSend ? { level: "warn" } : {}) });
       } catch (error) {
         // A text send still "preparing" never reached the executor's "prepared" mark, written
@@ -1327,6 +1354,21 @@ function createTouchWorkflow(options = {}) {
         // A search or paste can finish after Pause. Keep the unattempted
         // segment in place before any skip counters or retry budgets change.
         const responsePaused = Object.hasOwn(WECHAT_RESPONSE_PAUSES, failureReason);
+        const safeWindow = inputWindow(result);
+        const obstruction = foregroundPauseText(safeWindow);
+        if (obstruction && enabled() && failureReason !== "wechat_search_network_lookup_misclick") {
+          // A global hotkey may steal focus every time. Wait for an explicit resume,
+          // keeping the current segment and the existing verified receipts.
+          current.status = "generated";
+          current.retry_blocked = false;
+          current.send_attempted = false;
+          current.reason = obstruction;
+          current.updated_at = now().toISOString();
+          delete current.environment_recovery_started_at;
+          persist();
+          return response("pending", { error: obstruction, reasonCode: "wechat_foreground_obstructed",
+            result: { deliveryStatus: "not_attempted", ...safeWindow } });
+        }
         if (failureReason !== "wechat_search_network_lookup_misclick"
           && (responsePaused || !enabled() || failurePolicy.reasonCode === "batch_cancelled" || failurePolicy.reasonCode === "workflow_paused")) {
           current.status = "generated";
@@ -1337,6 +1379,7 @@ function createTouchWorkflow(options = {}) {
           return response("pending", { ...(responsePaused ? { reasonCode: failureReason } : {}),
             result: { deliveryStatus: "not_attempted" } });
         }
+        if (failurePolicy.reasonCode === "wechat_window_ambiguous") return pauseBeforeSend(failurePolicy.reasonCode, result);
         const searchDiagnostics = { ...(result?.state?.search_evidence || {}), ...(result?.diagnostics || {}) };
         const ruleId = String(searchDiagnostics.rule_id || result?.rule_id || result?.state?.search_evidence?.rule_id || "");
         const candidateSetHash = String(searchDiagnostics.candidate_set_hash || result?.state?.search_evidence?.candidate_set_hash || "");
@@ -1348,7 +1391,7 @@ function createTouchWorkflow(options = {}) {
         if (["image_send_pre_click_timeout", "image_paste_not_accepted"].includes(failureReason)
           && result?.pre_send_retry_exhausted === true) {
           const skipText = failureReason === "image_paste_not_accepted"
-            ? String(result.error || "图片未能粘贴进微信输入框") + "（可能被安全软件或输入法拦截），已跳过当前联系人"
+            ? String(result.error || "未能确认图片已粘贴进微信输入框") + "，未点击发送，已跳过当前联系人"
             : String(result.error || "图片发送前检查仍未通过") + "，已跳过当前联系人";
           return preSendSkip(failureReason, skipText, "", result);
         }
@@ -1480,12 +1523,12 @@ function createTouchWorkflow(options = {}) {
           current.retry_blocked = false;
           current.send_attempted = false;
           current.updated_at = now().toISOString();
-          if (sendPointObscuredMaxWaitMs === 0) return pauseForWechatWindow(SEND_POINT_OBSCURED, result);
+          if (sendPointObscuredMaxWaitMs === 0) return pauseBeforeSend(SEND_POINT_OBSCURED, result);
           persist();
           current = task.results[index];
           return waitForSendPoint(obscuredStartedAt, result);
         }
-        if (failurePolicy.classification === "environment") {
+        if (failurePolicy.classification === "environment" || WECHAT_WINDOW_PAUSE_REASONS.has(failurePolicy.reasonCode)) {
           const envStep = evaluateEnvironmentRecovery({
             result: current,
             nowMs: now().getTime(),
@@ -1494,7 +1537,7 @@ function createTouchWorkflow(options = {}) {
             waitMs: ENVIRONMENT_RECOVERY_WAIT_MS
           });
           if (WECHAT_WINDOW_PAUSE_REASONS.has(failurePolicy.reasonCode) && envStep.elapsedMs >= WECHAT_WINDOW_PAUSE_AFTER_MS) {
-            return pauseForWechatWindow(failurePolicy.reasonCode, result);
+            return pauseBeforeSend(failurePolicy.reasonCode, result);
           }
           if (envStep.action === "skip") {
             return preSendSkip(failurePolicy.reasonCode, envStep.reason, failurePolicy.classification, result);

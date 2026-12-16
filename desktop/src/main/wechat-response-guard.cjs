@@ -1,5 +1,7 @@
 "use strict";
 
+const { blockingWindow, inputWindow } = require("../shared/wechat-foreground.cjs");
+const { observeWechatAction } = require("./wechat-action-observer.cjs");
 const { waitForPreparation, WECHAT_RESPONSE_CS } = require("../shared/wechat-preparation.cjs");
 
 // WM_NULL has no input side effects. Never call UI Automation, focus a window or
@@ -75,7 +77,7 @@ async function probeWindow({ pid, hWnd, signal, timeoutMs }) {
 }
 
 function createWechatResponseGuard({ probe = probeWindow, pause, timeoutMs = 4000 } = {}) {
-  return async function checkWechatResponse({ pid, hWnd, signal, isEnabled, bindingLostReason } = {}) {
+  return async function checkWechatResponse({ pid, hWnd, signal, isEnabled, bindingLostReason, onResponse } = {}) {
     let cancelled = false;
     const stopped = () => {
       if (signal?.aborted || cancelled) return true;
@@ -100,6 +102,7 @@ function createWechatResponseGuard({ probe = probeWindow, pause, timeoutMs = 400
     finally { clearTimeout(timer); clearInterval(monitor); }
     if (stopped()) return "workflow_paused";
     if (limit.signal.aborted || performance.now() >= deadline) status = "hung";
+    try { onResponse?.(status); } catch { /* Observation cannot change the guard. */ }
     // If no window is open, leave login/restore to the normal preflight.
     if (status === "ready" || (status === "missing" && !hWnd)) return "";
     // A handoff is bound to the original account window. A proven invalid
@@ -116,28 +119,52 @@ function createWechatResponseGuard({ probe = probeWindow, pause, timeoutMs = 400
 // A native worker may detect a hang after the final JS check (for example
 // between bitmap and file paste). Only a proven pre-click failure can pause
 // as unsent. A cancelled run must not pause its successor.
-function guardWechatSend(send, checkWechatResponse, pause) {
-  return async args => {
-    const result = await send({ ...args, checkWechatResponse });
-    if (result?.send_attempted === false && result.blocked_reason === "wechat_window_unresponsive"
-      && !args.signal?.aborted && args.isExecutionAllowed?.() === true) pause(result.blocked_reason);
-    return result;
+function guardWechatSend(send, checkWechatResponse, pause, logger, kind = "text") {
+  return args => {
+    const { actionObserver, ...input } = args;
+    async function run(observer) {
+      const result = await send({ ...input,
+        checkWechatResponse: observeWindowCheck(checkWechatResponse, observer),
+        onDiagnostic: actionObserver ? input.onDiagnostic : detail => { observer.diagnostic(detail); input.onDiagnostic?.(detail); }
+      });
+      const obstructed = ["reply", "handoff"].includes(kind) && blockingWindow(result);
+      if (result?.send_attempted === false && (obstructed || result.blocked_reason === "wechat_window_unresponsive")
+        && !input.signal?.aborted && input.isExecutionAllowed?.() === true) {
+        if (obstructed) pause("wechat_foreground_obstructed", inputWindow(result));
+        else pause(result.blocked_reason);
+      }
+      return result;
+    }
+    // Batch tasks start their span before restoring the chat. Never count the same send twice.
+    return actionObserver ? run(actionObserver) : observeWechatAction(logger, "send", kind, input.signal, run, input.parentTraceId);
+  };
+}
+
+function observeWindowCheck(check, observer) {
+  if (!check) return check;
+  return async input => {
+    observer.step("window_probe");
+    const reason = await check({ ...input, onResponse: observer.window });
+    observer.step("window_probe", reason ? "fail" : "ok");
+    return reason;
   };
 }
 
 // Opening Moments can create a separate window or hang the original one.
 // Recheck the returned surface before the first observation or publish action.
-function guardMomentsOpen(open, check) {
-  if (!check) return open;
-  return async (options) => {
-    const inspect = window => check({ pid: window?.pid, hWnd: window?.hWnd, signal: options.signal });
-    const before = await inspect(options.expectedWindow);
+function guardMomentsOpen(open, check, logger, kind = "interact") {
+  return (options = {}) => observeWechatAction(logger, "open_moments", kind, options.signal, async observer => {
+    const probe = observeWindowCheck(check, observer);
+    const inspect = window => probe?.({ pid: window?.pid, hWnd: window?.hWnd, signal: options.signal });
+    const before = check && await inspect(options.expectedWindow);
     if (before || options.signal?.aborted) return { ok: false, reason: before || "workflow_paused" };
+    observer.step("open_window");
     const opened = await open(options);
+    observer.step("open_window", opened?.ok ? "ok" : "fail");
     if (options.signal?.aborted) return { ok: false, reason: "workflow_paused" };
-    const after = await inspect(opened?.ok ? opened : options.expectedWindow);
+    const after = check && await inspect(opened?.ok ? opened : options.expectedWindow);
     return after ? { ok: false, reason: after } : opened;
-  };
+  });
 }
 
-module.exports = { createWechatResponseGuard, guardWechatSend, guardMomentsOpen, WINDOW_PROBE };
+module.exports = { observeWindowCheck, createWechatResponseGuard, guardWechatSend, guardMomentsOpen, WINDOW_PROBE };

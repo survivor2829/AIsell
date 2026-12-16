@@ -25,6 +25,8 @@ assert.deepEqual(unclassifiedAddedReasons('+ return { reason: "startup_or_data_c
   "update backup confirmation is not a WeChat action policy");
 assert.deepEqual(unclassifiedAddedReasons('+ return { ok: false, reason: "retention_result_missing" };'), [],
   "update retention worker receipt is not a WeChat action policy");
+assert.deepEqual(unclassifiedAddedReasons('+ result.reason = ok ? reason : "component_retention_deferred";\n+ return { reason: "other_new_reason" };'), ["other_new_reason"],
+  "deferred component cleanup is maintenance; unrelated new reasons still require review");
 
 for (const [reason, classification, attentionScope] of [
   ["atomic_draft_changed", "recoverable", "task"],

@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const { writeJsonAtomic: defaultWriteJsonAtomic } = require("./atomic-file.cjs");
+const { observeWechatAction } = require("./wechat-action-observer.cjs");
 const { WECHAT_RESPONSE_PAUSES } = require("../shared/wechat-preparation.cjs");
 const { readWorkflowJson, workflowDirectory } = require("./moments-workflow-storage.cjs");
 const IMAGE_EXTENSIONS = new Set([".jpeg", ".jpg", ".png"]);
@@ -484,7 +485,7 @@ function createMomentsPublishController(options = {}) {
   const openMoments = require("./wechat-response-guard.cjs").guardMomentsOpen(options.openMoments || (async (openOptions) => {
     const { openWechatMoments } = require("../../rpa/active_touch/moments_navigation.dev.cjs");
     return openWechatMoments(openOptions);
-  }), options.checkWechatResponse);
+  }), options.checkWechatResponse, options.logger, "publish");
   const publishDriver = options.publishDriver || (async (driverOptions) => {
     const { runMomentsPublish } = require("../../rpa/active_touch/moments_publish_driver.dev.cjs");
     return runMomentsPublish(driverOptions);
@@ -1060,7 +1061,7 @@ function createMomentsPublishController(options = {}) {
       if (signal.aborted) throw Object.assign(new Error("aborted"), { code: "moments_publish_aborted" });
       if (preparationSignal.aborted) return finishSafeFailure(attemptId, "workflow_paused");
       coordinator?.update?.(lockOwner, "moments:publish:execute");
-      driverResult = await publishDriver({
+      const driverOptions = {
         expectedWindow: opened,
         content: draft.content,
         mediaPaths: draft.media.map((item) => item.path),
@@ -1076,6 +1077,12 @@ function createMomentsPublishController(options = {}) {
         fingerprint: draft.fingerprint,
         attemptId,
         signal
+      };
+      driverResult = await observeWechatAction(logger, "send", "publish", preparationSignal, async observer => {
+        observer.step("publish");
+        const result = await publishDriver(driverOptions);
+        observer.step("publish", result?.ok ? "ok" : "fail");
+        return result;
       });
       const durableMarkerWritten = markerExists(markerName);
       const actionAttempted = driverResult?.actionAttempted === true

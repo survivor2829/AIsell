@@ -10,6 +10,7 @@ const { FLOATING_PROGRESS_WINDOW, floatingProgressPosition } = require("./floati
 const { createLiveTouchWorkflow, restoreWechatChatSurface } = require("./touch-workflow.cjs");
 const { WECHAT_RESPONSE_PAUSES } = require("../shared/wechat-preparation.cjs");
 const { TOUCH_RECOVERY_CONSTANTS } = require("../shared/wechat-module-state.cjs");
+const { foregroundPauseText, foregroundEvidence } = require("../shared/wechat-foreground.cjs");
 const { classifyWechatFailure } = require("../shared/wechat-failure-policy.cjs");
 const { createClassificationQualityLedger } = require("./classification-quality-ledger.cjs");
 const {
@@ -114,6 +115,8 @@ function resultCode(result) {
 
 function resultReason(result, fallback) {
   const code = resultCode(result);
+  const obstruction = foregroundPauseText(result);
+  if (obstruction && result?.send_attempted === false) return obstruction;
   if (/^message_input_failed_wechat_user_active(?:_attempts_[1-9]\d*)?$/u.test(code)) {
     return "电脑输入状态发生变化，消息尚未发送，正在等待后恢复";
   }
@@ -169,6 +172,7 @@ function executionFailureContext(response, recoveryAttempt = 0) {
         ? response.state.send_diagnostics
         : {};
   const context = {
+    ...foregroundEvidence(source),
     action: String(response?.action || "action_not_reported").slice(0, 80),
     phase: String(source.phase || response?.action || "phase_not_reported").slice(0, 80),
     reason_code: resultCode(response) || "task_failure_reason_missing",
@@ -730,7 +734,8 @@ async function runRealContact(task, current, index) {
         },
         onTransition: (status, executionState) => persistRealSendTransition(index, status, executionState)
       });
-      sendOperation.end({ ok: response?.ok === true, blocked_reason: resultCode(response), send_attempted: response?.send_attempted }, {
+      sendOperation.end({ ok: response?.ok === true, blocked_reason: resultCode(response), send_attempted: response?.send_attempted,
+        ...foregroundEvidence(response?.safety_diagnostics || response?.send_diagnostics) }, {
         ok: response?.ok === true,
         code: resultCode(response)
       });
@@ -775,9 +780,10 @@ async function runRealContact(task, current, index) {
       && !["prepared", "clicked", "outcome_unknown"].includes(String(result.status || ""))
       && result.retry_blocked !== true;
     const failurePolicy = classifyWechatFailure(response);
-    if (safeNotAttempted && Object.hasOwn(WECHAT_RESPONSE_PAUSES, failureCode)) {
+    const obstruction = foregroundPauseText(response);
+    if (safeNotAttempted && (obstruction || Object.hasOwn(WECHAT_RESPONSE_PAUSES, failureCode))) {
       result.send_attempted = false;
-      pauseTask(task, WECHAT_RESPONSE_PAUSES[failureCode], index);
+      pauseTask(task, obstruction || WECHAT_RESPONSE_PAUSES[failureCode], index);
       return false;
     }
     if (failureCode === "wechat_search_network_lookup_misclick") {

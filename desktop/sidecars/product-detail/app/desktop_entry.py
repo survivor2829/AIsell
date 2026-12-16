@@ -290,7 +290,7 @@ def _install_desktop_contract(
     ledger_lock = threading.RLock()
     update_lock = threading.RLock()
     update_state = {"hold": False, "requests": 0}
-    refine_terminal_states = {"success", "partial_success", "failed"}
+    refine_terminal_states = {"success", "partial_success", "failed", "stopped"}
     refine_blocking_states = {"outcome_unknown", "recovery_required", "pricing_required"}
     # A running task that reports nothing for this long is treated as stuck.
     refine_stall_seconds = 5 * 60
@@ -494,6 +494,11 @@ def _install_desktop_contract(
                 ledger = refresh_refine_ledger()
                 request_bytes = request.get_data(cache=True) or b""
                 fingerprint = hashlib.sha256(request_bytes).hexdigest()
+                if (ledger.get("state") == "stopped" and ledger.get("task_id")
+                        and ledger.get("user_id") == current_user.id
+                        and hmac.compare_digest(str(ledger.get("request_fingerprint") or ""), fingerprint)):
+                    # A stale repeat of the first POST is not consent to buy it again.
+                    return jsonify({"ok": True, "task_id": ledger["task_id"], "mode": "real", "attached": True})
                 if ledger.get("state") == "pending":
                     current = task_state(str(ledger.get("task_id") or "")) or {}
                     progressing = time.time() - float(current.get("updated_at") or 0) < refine_stall_seconds
@@ -509,7 +514,7 @@ def _install_desktop_contract(
                                         "error": "上一个任务正在提交，请稍候。"}), 409
                 # The same request again for an unfinished paid page continues that page:
                 # its finished screens are kept and nothing already bought is bought again.
-                if (ledger.get("task_id") and ledger.get("state") in {"outcome_unknown", "recovery_required"}
+                if (ledger.get("task_id") and ledger.get("state") in refine_blocking_states
                         and hmac.compare_digest(str(ledger.get("request_fingerprint") or ""), fingerprint)):
                     return jsonify({"ok": False, "code": "DESKTOP_AI_REFINE_RECOVERY_REQUIRED",
                                     "error": "这份资料上次还没做完，已画好的图都保存着，正在接着做，不会重复扣费。",
@@ -540,6 +545,10 @@ def _install_desktop_contract(
             ledger_lock.acquire()
             g.xiaoxi_refine_recovery_locked = True
             task_id = str((request.view_args or {}).get("task_id") or "")
+            if (request.get_json(silent=True) or {}).get("query_only") is True and (task_state(task_id) or {}).get("status") == "stopped":
+                # A query against a stopped historical task must not claim the new task's ledger.
+                g.xiaoxi_collecting_stopped = True
+                return None
             if task_id in read_refine_archive():
                 return jsonify({"ok": False, "code": "DESKTOP_AI_REFINE_TASK_ARCHIVED",
                                 "error": "旧任务已归档，不会重新提交。请使用当前资料确认新任务。",
@@ -601,6 +610,8 @@ def _install_desktop_contract(
         return response
 
     def track_ai_refine(endpoint, response):
+        if getattr(g, "xiaoxi_collecting_stopped", False):
+            return response
         if (
             endpoint == "ai_refine_v2_status"
             and response.status_code == 404
@@ -665,7 +676,7 @@ def _install_desktop_contract(
                 ledger.update(state="pending" if status.startswith("running_") else status,
                               updated_at=int(time.time()))
                 write_refine_ledger(ledger)
-        elif endpoint == "ai_refine_v2_status" and response.status_code == 200:
+        elif endpoint in {"ai_refine_v2_status", "ai_refine_v2_stop"} and response.status_code == 200:
             payload = response.get_json(silent=True) or {}
             if payload.get("status") in {
                 *refine_terminal_states,
@@ -713,7 +724,9 @@ def _install_desktop_contract(
         pools = batch_queue.get_pool_stats()
         ledger = refresh_refine_ledger()
         busy = pending_requests > 0 or any(pools[name]["active"] or pools[name]["queued"] for name in ("batch_pool", "single_pool", "refine_pool"))
+        from ai_refine_v2 import pipeline_runner
         busy = busy or ledger.get("state") in ("pending", "running", "submitting", "queued", "starting")
+        busy = busy or pipeline_runner.collecting_stopped_results()
         return jsonify({"ok": True, "busy": bool(busy)})
 
     def internal_refine_activity():

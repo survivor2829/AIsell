@@ -559,6 +559,23 @@ async function waitFor(read, predicate, timeoutMs = 60_000) {
 
     fs.rmSync(path.join(dir, "touch_task.json"), { force: true });
     fs.rmSync(path.join(dir, "touch_task.json.bak"), { force: true });
+    let overlayCalls = 0, covered = true;
+    executorBehavior = async () => {
+      overlayCalls++;
+      if (covered) return { ok: false, blocked_reason: "wechat_target_changed", send_attempted: false,
+        safety_diagnostics: { foreground_process: "Weixin", hit_process: "media_container", hit_external: true } };
+      return { ok: true, state: { real_send_status: "sent_verified", real_send_attempt_key: "after-overlay" } };
+    };
+    await start({}, { script: "窗口遮挡测试", clickToken: "trusted-overlay" });
+    const coveredTask = await waitFor(status, value => value.task?.status === "paused");
+    assert.match(coveredTask.task.pause_reason, /media_container/);
+    assert.equal(overlayCalls, 1, "no timed retry over an external overlay");
+    covered = false;
+    await resume({}, { clickToken: "trusted-overlay-resume" });
+    await waitFor(status, value => value.task?.status === "completed");
+    assert.equal(overlayCalls, 2);
+    fs.rmSync(path.join(dir, "touch_task.json"), { force: true });
+    fs.rmSync(path.join(dir, "touch_task.json.bak"), { force: true });
     const legacyDraft = createTask("旧版草稿任务", contacts(1), "2026-07-11T00:00:00.000Z", { executionMode: "draft_only" });
     legacyDraft.version = 2;
     legacyDraft.execution_mode = "draft_only";

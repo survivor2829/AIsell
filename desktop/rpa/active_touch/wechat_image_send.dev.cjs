@@ -77,6 +77,8 @@ $script:inputTick = [Win32WechatImage]::InputTick()
 $script:clipboardOwned = $false
 $script:clipboardSequence = [uint32]0
 $sendAttempted = $false
+$script:imageHit = [IntPtr]::Zero
+$script:imageClickedAt = ""
 $oldClipboard = $null
 $sourceImage = $null
 $verificationMode = ""
@@ -195,11 +197,15 @@ function Click-ImagePoint([int]$x, [int]$y, [IntPtr]$window, [ref]$send) {
   $pointWindow = [Win32WechatSendMessage]::WindowFromPoint($point)
   [uint32]$pointPid = 0
   [void][Win32WechatSendMessage]::GetWindowThreadProcessId($pointWindow, [ref]$pointPid)
-  if ([string]$pointPid -ne $expectedPid -or [Win32WechatSendMessage]::GetAncestor($pointWindow, 2) -ne $window) { throw "image_click_point_obscured" }
+  if ([string]$pointPid -ne $expectedPid -or [Win32WechatSendMessage]::GetAncestor($pointWindow, 2) -ne $window) {
+    $script:imageHit = $pointWindow
+    throw "image_click_point_obscured"
+  }
   Assert-ImageWindow $window
   if ($null -ne $send) {
     if (-not (Enter-XiaoxiClick)) { throw "workflow_paused" }
     $send.Value = $true
+    $script:imageClickedAt = [DateTime]::UtcNow.ToString("o")
   }
   [Win32WechatSendMessage]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
   [Win32WechatSendMessage]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
@@ -461,7 +467,7 @@ try {
   }
   if (-not $confirmed) { throw "image_send_not_confirmed" }
   Complete-ImageStage "post_confirm"
-  @{ ok = $true; sendAttempted = $true; verificationMode = $verificationMode; conversationVerified = $true; draftVerified = $true } | ConvertTo-Json -Compress
+  @{ ok = $true; sendAttempted = $true; send_clicked_at = $script:imageClickedAt; verificationMode = $verificationMode; conversationVerified = $true; draftVerified = $true } | ConvertTo-Json -Compress
 } catch {
   $imageError = $_
   if (-not $sendAttempted -and -not $dialog -and [string]$imageError.Exception.Message -ceq "image_paste_not_accepted") {
@@ -486,7 +492,11 @@ try {
     "post_confirm" { "image-r012" }
     default { "image-r099" }
   }
-  if ($reason -notin @("workflow_paused", "wechat_window_unresponsive")) { [void](Write-XiaoxiFailure $ruleId $reason) }
+  $safety = @{}
+  if ($reason -in @("image_window_changed", "image_click_point_obscured", "image_preview_not_verified", "image_click_point_changed")) {
+    $safety = Get-XiaoxiForegroundEvidence $expectedPid ([XiaoxiSurface]::GetForegroundWindow()) ([IntPtr]$script:imageHit)
+  }
+  if (-not ($safety.foreground_external -or $safety.hit_external) -and $reason -notin @("workflow_paused", "wechat_window_unresponsive")) { [void](Write-XiaoxiFailure $ruleId $reason) }
   $errorId = ([string]$imageError.FullyQualifiedErrorId -split ",")[0]
   if ($errorId -notmatch "^[A-Za-z0-9_.-]{1,120}$") { $errorId = "unknown" }
   $errorType = [string]$imageError.Exception.GetType().FullName
@@ -499,7 +509,7 @@ try {
   if ($env:XIAOXI_INTERNAL_DIAGNOSTICS -eq "1") {
     $rawException = @{ message = (Protect-XiaoxiDiagnosticText $imageError.Exception.Message); type = $errorType; stack = (Protect-XiaoxiDiagnosticText $imageError.ScriptStackTrace) }
   }
-  @{ ok = $false; reason = $reason; sendAttempted = $sendAttempted; ruleId = $ruleId; driverStage = $script:imageStage; clipboardOperation = $script:imageClipboardOperation; clipboardWriteAttempts = $script:imageClipboardWriteAttempts; paste_method = $script:pasteMethod; send_button_color = $script:sendButtonColor; send_panel_offset = $script:sendPanelOffset; input_point_source = $composerPoint.source; input_x_ratio = $composerPoint.xRatio; input_y_ratio = $composerPoint.yRatio; script_line = $scriptLine; source_file = "desktop/rpa/active_touch/wechat_image_send.dev.cjs"; source_line = $sourceLine; errorLine = $scriptLine; errorId = $errorId; errorType = $errorType; errorHResult = $errorHResult; raw_exception = $rawException } | ConvertTo-Json -Depth 6 -Compress
+  @{ ok = $false; reason = $reason; sendAttempted = $sendAttempted; send_clicked_at = $script:imageClickedAt; safety_diagnostics = $safety; ruleId = $ruleId; driverStage = $script:imageStage; clipboardOperation = $script:imageClipboardOperation; clipboardWriteAttempts = $script:imageClipboardWriteAttempts; paste_method = $script:pasteMethod; send_button_color = $script:sendButtonColor; send_panel_offset = $script:sendPanelOffset; input_point_source = $composerPoint.source; input_x_ratio = $composerPoint.xRatio; input_y_ratio = $composerPoint.yRatio; script_line = $scriptLine; source_file = "desktop/rpa/active_touch/wechat_image_send.dev.cjs"; source_line = $sourceLine; errorLine = $scriptLine; errorId = $errorId; errorType = $errorType; errorHResult = $errorHResult; raw_exception = $rawException } | ConvertTo-Json -Depth 6 -Compress
 } finally {
   if ($sourceImage) { $sourceImage.Dispose() }
   if ($script:clipboardOwned -and [Win32WechatImage]::GetClipboardSequenceNumber() -eq $script:clipboardSequence) {
@@ -630,6 +640,8 @@ async function sendWechatImage({ baseDir, attemptId, image, context, onTransitio
     return failure(result?.reason || "image_send_not_confirmed", result?.sendAttempted === false ? false : null, {
       ...(result?.sendAttempted === false && ["image_paste_not_accepted", "image_send_pre_click_timeout"].includes(result?.reason) ? { pre_send_retry_exhausted: true } : {}),
       ...sanitizeImageObservation(result),
+      ...(result?.safety_diagnostics ? { safety_diagnostics: result.safety_diagnostics } : {}),
+      ...(result?.send_clicked_at ? { send_clicked_at: result.send_clicked_at } : {}),
       diagnostics: { ...result?.diagnostics, ...(process.env.XIAOXI_INTERNAL_DIAGNOSTICS === "1" ? { raw_result: result } : {}) },
       ...(/^[a-z0-9_.-]{1,100}$/i.test(result?.ruleId || "") ? { rule_id: result.ruleId } : {}),
       ...(/^[a-z][a-z0-9_]{1,79}$/i.test(result?.driverStage || result?.diagnostics?.image_stage || "") ? { driver_stage: result.driverStage || result.diagnostics.image_stage } : {}),
@@ -643,7 +655,8 @@ async function sendWechatImage({ baseDir, attemptId, image, context, onTransitio
   }
   saveReceipt("sent_verified");
   onTransition?.("sent_verified");
-  return { ok: true, send_attempted: true, state: { real_send_status: "sent_verified" }, verification_mode: result.verificationMode };
+  return { ok: true, send_attempted: true, state: { real_send_status: "sent_verified" }, verification_mode: result.verificationMode,
+    ...(result.send_clicked_at ? { send_clicked_at: result.send_clicked_at } : {}) };
 }
 
 module.exports = { IMAGE_SEND_SCRIPT, sendWechatImage };

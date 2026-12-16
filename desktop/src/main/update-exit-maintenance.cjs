@@ -8,13 +8,14 @@ const { Worker, isMainThread, workerData, parentPort } = require("node:worker_th
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
 
-function retirementStatus(profile) {
+function retirementStatus(profile, { componentsOnly = false } = {}) {
   const root = updatePaths(profile).directory, reasons = [];
-  for (const directory of [root, path.dirname(root)]) {
+  const key = file => process.platform === "win32" ? file.toLowerCase() : file;
+  for (const directory of componentsOnly ? [root] : [root, path.dirname(root)]) {
     const ledger = path.join(directory, ".artifact-retention.json");
     if (fs.existsSync(ledger)) {
-      const data = read(ledger), protectedFiles = new Set(Object.values(data).flatMap(state => state.generations.flat()));
-      for (const state of Object.values(data)) if (state.owned.some(file => !protectedFiles.has(file))) reasons.push(state.cleanupFailure?.reason || state.cleanupDeferred?.reason || "unreferenced_artifacts");
+      const data = read(ledger), protectedFiles = new Set(Object.values(data).flatMap(state => state.generations.flat()).map(key));
+      for (const state of Object.values(data)) if (state.owned.some(file => !protectedFiles.has(key(file)))) reasons.push(state.cleanupFailure?.reason || state.cleanupDeferred?.reason || "unreferenced_artifacts");
     }
     const inbox = path.join(directory, ".artifact-retention-requests");
     if (fs.existsSync(inbox) && fs.readdirSync(inbox).some(name => name.endsWith(".json"))) reasons.push("retention_requests_pending");
@@ -59,18 +60,36 @@ async function collectAfterExit({ profile, parentPid, parentCreated, runtimeRoot
   const release = await require("./update-process-lock.cjs").acquireProcessLock(path.join(root, "maintenance.lock"), { timeoutMs: 0 });
   try {
     validateSource(root, runtimeRoot, installedRoot);
-    const active = path.join(root, "active-job.json");
-    if (require("./update-helper.cjs").hasLiveUpdateHelper(root)) {
-      const job = read(active), status = read(path.join(root, "jobs", job.id + ".status.json"));
+    const checkUpdate = () => {
+      if (!require("./update-helper.cjs").hasLiveUpdateHelper(root)) return;
+      const job = read(path.join(root, "active-job.json"));
+      const status = read(path.join(root, "jobs", job.id + ".status.json"));
       if (!["complete", "error"].includes(status.phase)) throw Error("active_update");
-    }
+    };
+    checkUpdate();
     await require("./update-helper.cjs").retainHelperRuntimes(updatePaths(profile), null, await snapshot());
-    const failures = [];
-    const retained = await require("./update-retention.cjs").retainComponentArtifacts(root);
-    if (!retained.ok) failures.push(retained.reason);
-    if (!require("../shared/artifact-retention.cjs").retryArtifacts(path.dirname(root))) failures.push("download_retention_deferred");
-    const status = retirementStatus(profile);
-    if (failures.length) { status.pending = true; status.reasons = [...new Set([...status.reasons, ...failures])]; }
+    // The parent can exit before Chromium's last image mapping disappears. Retry the
+    // whole protected set, not each file, so six locked generations share one budget.
+    let status;
+    for (const delay of [0, 250, 750, 1500, 2500]) {
+      if (delay) {
+        if (performance.now() + delay > deadline) break;
+        await sleep(delay);
+        validateSource(root, runtimeRoot, installedRoot);
+        checkUpdate();
+      }
+      const retained = await require("./update-retention.cjs").retainComponentArtifacts(root);
+      const downloads = require("../shared/artifact-retention.cjs").retryArtifacts(path.dirname(root));
+      status = retirementStatus(profile);
+      if (!retained.ok || !downloads) {
+        status.pending = true;
+        if (!retained.ok) status.reasons.push(retained.reason);
+        if (!downloads) status.reasons.push("download_retention_deferred");
+        status.reasons = [...new Set(status.reasons)];
+        break;
+      }
+      if (!status.reasons.some(reason => ["EPERM", "EBUSY", "EACCES"].includes(reason))) break;
+    }
     writeJsonAtomic(path.join(root, "exit-maintenance-last.json"), { at: new Date().toISOString(),
       state: status.pending ? "deferred" : "complete", ...status, parentPid, parentCreated });
   } finally { await release(); }

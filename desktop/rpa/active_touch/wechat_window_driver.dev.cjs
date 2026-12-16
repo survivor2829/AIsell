@@ -343,7 +343,7 @@ $text = New-Object System.Text.StringBuilder 512
 $focused = [Win32WechatSendMessage]::GetForegroundWindow() -eq $expectedHWnd
 $matched = @{ title = $text.ToString().Trim(); focused = $focused; processName = $proc.ProcessName; pid = $windowProcessId; hWnd = $expectedHWnd.ToInt64() }
 if (-not $matched.focused) {
-  @{ ok = $false; reason = "wechat_window_not_foreground"; rule_id = (Write-XiaoxiFailure "wx2-r008" "wechat_window_not_foreground"); title = $matched.title; processName = $matched.processName; sendAttempted = $false } | ConvertTo-Json -Compress
+  @{ ok = $false; reason = "wechat_window_not_foreground"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $matched.pid); rule_id = (Write-XiaoxiFailure "wx2-r008" "wechat_window_not_foreground"); processName = $matched.processName; sendAttempted = $false } | ConvertTo-Json -Compress
   exit
 }
 $root = $null
@@ -420,7 +420,7 @@ try {
     $inputPointPid -eq [uint32][int]$expectedPid -and
     [Win32WechatSendMessage]::GetAncestor($inputPointWindow, 2).ToInt64() -eq [int64]$matched.hWnd
   if ([Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -ne [int64]$matched.hWnd -or -not $inputPointOwned) {
-    @{ ok = $false; reason = $(if (-not $inputPointOwned) { "atomic_composer_point_obscured" } else { "atomic_wechat_focus_changed" }); conversationVerified = $conversationVerified; sendAttempted = $false } | ConvertTo-Json -Compress
+    @{ ok = $false; safety_diagnostics = (Get-XiaoxiForegroundEvidence $expectedPid ([XiaoxiSurface]::GetForegroundWindow()) $inputPointWindow); reason = $(if (-not $inputPointOwned) { "atomic_composer_point_obscured" } else { "atomic_wechat_focus_changed" }); conversationVerified = $conversationVerified; sendAttempted = $false } | ConvertTo-Json -Compress
     exit
   }
   [void][Win32WechatSendMessage]::SetCursorPos($inputX, $inputY)
@@ -433,7 +433,7 @@ try {
   if (-not $inputCursorVerified -or $inputCursorThreadId -eq 0 -or $inputCursorPid -ne [uint32][int]$expectedPid -or
       [Win32WechatSendMessage]::GetAncestor($inputCursorWindow, 2).ToInt64() -ne [int64]$matched.hWnd -or
       [Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -ne [int64]$matched.hWnd) {
-    @{ ok = $false; reason = "atomic_composer_point_obscured"; rule_id = (Write-XiaoxiFailure "wx2-r009" "atomic_composer_point_obscured"); conversationVerified = $conversationVerified; sendAttempted = $false } | ConvertTo-Json -Compress
+    @{ ok = $false; reason = "atomic_composer_point_obscured"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $expectedPid ([XiaoxiSurface]::GetForegroundWindow()) $inputCursorWindow); rule_id = (Write-XiaoxiFailure "wx2-r009" "atomic_composer_point_obscured"); conversationVerified = $conversationVerified; sendAttempted = $false } | ConvertTo-Json -Compress
     exit
   }
   [Win32WechatSendMessage]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
@@ -472,13 +472,13 @@ try {
     exit
   }
   if ([Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -ne [int64]$matched.hWnd) {
-    @{ ok = $false; reason = "atomic_wechat_focus_changed"; rule_id = (Write-XiaoxiFailure "wx2-r010" "atomic_wechat_focus_changed"); conversationVerified = $conversationVerified; draftVerified = $false; sendAttempted = $false } | ConvertTo-Json -Compress
+    @{ ok = $false; reason = "atomic_wechat_focus_changed"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $expectedPid); rule_id = (Write-XiaoxiFailure "wx2-r010" "atomic_wechat_focus_changed"); conversationVerified = $conversationVerified; draftVerified = $false; sendAttempted = $false } | ConvertTo-Json -Compress
     exit
   }
   [System.Windows.Forms.SendKeys]::SendWait("^a")
   Start-Sleep -Milliseconds 50
   if ([Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -ne [int64]$matched.hWnd) {
-    @{ ok = $false; reason = "atomic_wechat_focus_changed"; rule_id = (Write-XiaoxiFailure "wx2-r011" "atomic_wechat_focus_changed"); conversationVerified = $conversationVerified; draftVerified = $false; sendAttempted = $false } | ConvertTo-Json -Compress
+    @{ ok = $false; reason = "atomic_wechat_focus_changed"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $expectedPid); rule_id = (Write-XiaoxiFailure "wx2-r011" "atomic_wechat_focus_changed"); conversationVerified = $conversationVerified; draftVerified = $false; sendAttempted = $false } | ConvertTo-Json -Compress
     exit
   }
   [System.Windows.Forms.SendKeys]::SendWait("^c")
@@ -513,7 +513,7 @@ try {
     $normCopiedLength = (Normalize-WechatDraftText $copiedDraft).Length
     $mismatchKind = $(if ($copiedDraft -ceq $probe) { "still_probe" } elseif ([string]::IsNullOrEmpty($copiedDraft)) { "empty" } elseif ($normCopiedLength -ne $normalizedExpectedMessage.Length) { "length_diff" } else { "content_diff" })
     $composerCleared = $(if (-not $draftVerified -and [Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -eq [int64]$matched.hWnd) { Clear-WechatComposerBeforeAbort } else { $false })
-    @{ ok = $false; reason = $(if ($draftVerified) { "atomic_wechat_focus_changed" } else { "atomic_draft_changed" }); conversationVerified = $conversationVerified; draftVerified = $draftVerified; composerCleared = $composerCleared; sendAttempted = $false
+    @{ ok = $false; safety_diagnostics = (Get-XiaoxiForegroundEvidence $expectedPid); reason = $(if ($draftVerified) { "atomic_wechat_focus_changed" } else { "atomic_draft_changed" }); conversationVerified = $conversationVerified; draftVerified = $draftVerified; composerCleared = $composerCleared; sendAttempted = $false
       proofDiagnostics = $(if ($draftVerified) { $null } else { @{ input_read_mismatch_kind = $mismatchKind; expected_length = $normalizedExpectedMessage.Length; observed_length = $normCopiedLength; copied_was_probe = ($copiedDraft -ceq $probe); copy_retried = $copyRetried; copy_sendinput_fallback = $copySendInputFallback } }) } | ConvertTo-Json -Compress -Depth 4
     exit
   }
@@ -537,7 +537,7 @@ try {
   }
 
   if ([Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -ne [int64]$matched.hWnd) {
-    @{ ok = $false; reason = "atomic_wechat_focus_changed"; rule_id = (Write-XiaoxiFailure "wx2-r014" "atomic_wechat_focus_changed"); conversationVerified = $conversationVerified; draftVerified = $draftVerified; sendAttempted = $false } | ConvertTo-Json -Compress
+    @{ ok = $false; reason = "atomic_wechat_focus_changed"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $expectedPid); rule_id = (Write-XiaoxiFailure "wx2-r014" "atomic_wechat_focus_changed"); conversationVerified = $conversationVerified; draftVerified = $draftVerified; sendAttempted = $false } | ConvertTo-Json -Compress
     exit
   }
 
@@ -555,11 +555,16 @@ try {
   $cursorVerified = $cursorMoved -and [Win32WechatSendMessage]::GetCursorPos([ref]$sendPoint) -and [Math]::Abs($sendPoint.X - $sendX) -le 1 -and [Math]::Abs($sendPoint.Y - $sendY) -le 1
   if (-not $cursorVerified -or [Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -ne [int64]$matched.hWnd) {
     $composerCleared = Clear-WechatComposerBeforeAbort
-    @{ ok = $false; reason = "wechat_send_cursor_mismatch"; rule_id = (Write-XiaoxiFailure "wx2-r016" "wechat_send_cursor_mismatch"); conversationVerified = $conversationVerified; draftVerified = $draftVerified; composerCleared = $composerCleared; sendAttempted = $false } | ConvertTo-Json -Compress
+    @{ ok = $false; reason = "wechat_send_cursor_mismatch"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $expectedPid); rule_id = (Write-XiaoxiFailure "wx2-r016" "wechat_send_cursor_mismatch"); conversationVerified = $conversationVerified; draftVerified = $draftVerified; composerCleared = $composerCleared; sendAttempted = $false } | ConvertTo-Json -Compress
     exit
   }
   $pointWindow = [Win32WechatSendMessage]::WindowFromPoint($sendPoint)
   if ($pointWindow -eq [IntPtr]::Zero -or [Win32WechatSendMessage]::GetAncestor($pointWindow, 2).ToInt64() -ne [int64]$matched.hWnd) {
+    $safety = Get-XiaoxiForegroundEvidence $expectedPid ([XiaoxiSurface]::GetForegroundWindow()) $pointWindow
+    if ($safety.foreground_external -or $safety.hit_external) {
+      @{ ok=$false; reason="wechat_send_point_obscured"; rule_id="wx2-r017"; safety_diagnostics=$safety; sendAttempted=$false } | ConvertTo-Json -Compress -Depth 4
+      exit
+    }
     Save-XiaoxiFailureScreen "wx2-r017" "wechat_send_point_obscured" "" $requestedPoint
     $rule = Write-XiaoxiFailure "wx2-r017" "wechat_send_point_obscured"
     $composerCleared = Clear-WechatComposerBeforeAbort
@@ -625,6 +630,11 @@ try {
     [Win32WechatSendMessage]::GetAncestor($finalPointWindow, 2).ToInt64() -eq [int64]$matched.hWnd
   if (-not $finalCursorVerified -or -not $finalPointOwned -or
       [Win32WechatSendMessage]::GetForegroundWindow().ToInt64() -ne [int64]$matched.hWnd) {
+    $safety = Get-XiaoxiForegroundEvidence $expectedPid ([XiaoxiSurface]::GetForegroundWindow()) $finalPointWindow
+    if ($safety.foreground_external -or $safety.hit_external) {
+      @{ ok=$false; reason="wechat_send_point_obscured"; rule_id="wx2-r019"; safety_diagnostics=$safety; sendAttempted=$false } | ConvertTo-Json -Compress -Depth 4
+      exit
+    }
     Save-XiaoxiFailureScreen "wx2-r019" "wechat_send_point_obscured" "" $requestedPoint
     $rule = Write-XiaoxiFailure "wx2-r019" "wechat_send_point_obscured"
     $composerCleared = Clear-WechatComposerBeforeAbort
@@ -632,6 +642,7 @@ try {
     exit
   }
   $sendAttempted = $true
+  $clickTime = [DateTime]::UtcNow.ToString("o")
   [Win32WechatSendMessage]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 35
   [Win32WechatSendMessage]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
@@ -641,7 +652,7 @@ try {
   [void][Win32WechatSendMessage]::SetCursorPos($oldPoint.X, $oldPoint.Y)
 }
 Start-Sleep -Milliseconds 300
-@{ ok = $true; title = $matched.title; focused = $matched.focused; processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd; sendAction = $sendAction; sendAttempted = $sendAttempted; conversationVerified = $conversationVerified; conversationToken = $boundConversationToken; conversationTitleMode = $conversationAfterDraft.titleMode; composerVerified = $composerVerified; composerToken = $composerAfterDraft.token; draftVerified = $draftVerified } | ConvertTo-Json -Compress
+@{ ok = $true; title = $matched.title; focused = $matched.focused; processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd; sendAction = $sendAction; sendAttempted = $sendAttempted; send_clicked_at = $clickTime; conversationVerified = $conversationVerified; conversationToken = $boundConversationToken; conversationTitleMode = $conversationAfterDraft.titleMode; composerVerified = $composerVerified; composerToken = $composerAfterDraft.token; draftVerified = $draftVerified } | ConvertTo-Json -Compress
 `;
 
 const OBSERVE_CONVERSATION_SCRIPT = `
@@ -693,7 +704,7 @@ if ($process -eq $null -or @("Weixin", "WeChat") -notcontains $process.ProcessNa
 }
 $focused = [Win32WechatConversationObservation]::GetForegroundWindow() -eq $expectedHWnd
 if (-not $focused) {
-  @{ ok = $false; reason = "wechat_window_not_foreground"; rule_id = (Write-XiaoxiFailure "wx2-r022" "wechat_window_not_foreground"); pid = $process.Id; hWnd = [int64]$expectedHWnd } | ConvertTo-Json -Compress
+  @{ ok = $false; reason = "wechat_window_not_foreground"; safety_diagnostics = (Get-XiaoxiForegroundEvidence $process.Id); rule_id = (Write-XiaoxiFailure "wx2-r022" "wechat_window_not_foreground"); pid = $process.Id; hWnd = [int64]$expectedHWnd } | ConvertTo-Json -Compress
   exit
 }
 $windowRect = [pscustomobject]@{
@@ -1138,7 +1149,7 @@ function Read-InputDraft {
       sameWindow = $sameWindow
       isEmpty = $false
       text = ""
-      proofDiagnostics = @{
+      proofDiagnostics = (Get-XiaoxiForegroundEvidence $expectedPid) + @{
         rule_id = $rule
         input_read_ok = $false
         input_read_reason = ("{0}:{1}" -f $reason, $stage)
@@ -1301,7 +1312,7 @@ if ($phase -eq "before" -and [Environment]::GetEnvironmentVariable("XIAOXI_SKIP_
   # the caller carries that proof forward, so the input box is not selected and copied here too.
   # Still fail closed before anything is prepared when WeChat is no longer in front.
   if ([Win32WechatMessageProof]::GetForegroundWindow() -ne $expectedHWnd) {
-    @{ ok = $false; reason = "wechat_window_not_foreground"; proofDiagnostics = @{ input_read_ok = $false; input_read_reason = "draft_read_skipped_not_foreground"; same_window = $false } } | ConvertTo-Json -Compress -Depth 4
+    @{ ok = $false; reason = "wechat_window_not_foreground"; proofDiagnostics = (Get-XiaoxiForegroundEvidence $expectedPid) + @{ input_read_ok = $false; input_read_reason = "draft_read_skipped_not_foreground"; same_window = $false } } | ConvertTo-Json -Compress -Depth 4
     exit
   }
   $snapshot.draftExact = $false

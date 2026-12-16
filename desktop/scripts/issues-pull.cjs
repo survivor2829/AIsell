@@ -24,7 +24,59 @@ def get(route, raw=False):
     with local.open(request, timeout=20) as response:
         data = response.read()
     return data if raw else json.loads(data)
-known = json.loads(sys.stdin.read() or "{}").get("known", {})
+request = json.loads(sys.stdin.read() or "{}")
+known = request.get("known", {})
+# Ticket-only mode is an early return. It never requests attachments, images,
+# feedback, nicknames, gateway data or the full overview.
+if request.get("ticketsOnly"):
+    devices, documents = {}, {}
+    def pick(row, keys):
+        return {k:row[k] for k in keys.split() if k in row} if isinstance(row, dict) else {}
+    def window(row):
+        return pick(row, "foreground_process foreground_class foreground_external hit_process hit_class hit_external search_mode input_phase phase")
+    def facts(row):
+        if not isinstance(row, dict):
+            return {}
+        fields = pick(row, "stage failure_stage step_code phase reason_code primary_reason reason blocked_reason error_code rule_id search_rule_kind scenario run seq part_kind send_attempted real_send_status send_result outcome wechat_version")
+        fields.update(window(row))
+        for field in ("safety_diagnostics", "send_diagnostics"):
+            if field in row:
+                fields[field] = window(row[field])
+        obs = row.get("observation")
+        if isinstance(obs, dict):
+            proof = pick(obs, "schema operation kind status stage last_success pending_stage reason elapsed_ms attempt_count main_status automation_status wechat_status receipt attempted pause_requested pause_ms click_ms late_action timed_out late_return")
+            proof.update(window(obs))
+            if obs.get("deadline"):
+                proof["deadline"] = pick(obs["deadline"], "stage last_success main_status automation_status wechat_status ms")
+            proof["timeline"] = [pick(t, "stage event ms receipt") for t in (obs.get("timeline") or [])[-16:]]
+            fields["observation"] = proof
+        return fields
+    offset = 0
+    while True:
+        page = get(f"/api/capsules?offset={offset}")
+        for item in page["items"]:
+            if item.get("updatedAt", 0) < request["since"] or item["id"] in documents:
+                continue
+            detail = get(f"/api/capsules/{item['id']}")
+            c = detail["capsule"]
+            meta = pick(c, "module code phase createdAt lastSeenAt occurrences")
+            meta["id"] = str(len(documents)+1)
+            meta["details"] = facts(c.get("details"))
+            env = c.get("environment") or {}
+            meta["environment"] = {"version":env.get("version"), "displays":[pick(d,"scale") for d in (env.get("displays") or [])[:1]]}
+            latest = c.get("latest") or {}
+            meta["latest"] = {**pick(latest,"at appVersion"), "details":facts(latest.get("details"))}
+            client = pick(item, "version channel")
+            client["installId"] = devices.setdefault(item["installId"], str(len(devices)+1))
+            documents[item["id"]] = {"client":client, "capsule":meta, "updatedAt":item["updatedAt"]}
+        offset += len(page["items"])
+        if not page["items"] or offset >= page["total"]:
+            break
+    rows = get("/api/health").get("scenarioHealth") or []
+    health = [{**pick(row, "channel version module scenario batches"), "installId":devices[row["installId"]]}
+              for row in rows if row.get("installId") in devices]
+    sys.stdout.write(json.dumps({"capsules":list(documents.values()),"scenarioHealth":health}))
+    sys.exit(0)
 result = {"capsules": [], "groups": [], "feedback": [], "issues": [], "versions": [], "health": []}
 offset = 0
 while True:
@@ -103,7 +155,7 @@ except Exception:
 sys.stdout.write(json.dumps(result, ensure_ascii=False))
 `;
 
-function remoteCollect({ host = "115.159.88.100", known = {}, spawnProcess = spawn } = {}) {
+function remoteCollect({ host = "115.159.88.100", known = {}, ticketsOnly = false, since = 0, spawnProcess = spawn } = {}) {
   const key = path.join(os.homedir(), ".ssh", "ai-release-server_ed25519");
   const ssh = path.join(process.env.WINDIR || "C:/Windows", "System32", "OpenSSH", "ssh.exe");
   const encoded = Buffer.from(COLLECTOR).toString("base64");
@@ -119,7 +171,7 @@ function remoteCollect({ host = "115.159.88.100", known = {}, spawnProcess = spa
       if (code !== 0) return reject(new Error(`collector exited ${code}: ${Buffer.concat(errors).toString("utf8").slice(-800)}`));
       try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch (error) { reject(error); }
     });
-    child.stdin.end(JSON.stringify({ known }));
+    child.stdin.end(JSON.stringify(ticketsOnly ? { ticketsOnly, since } : { known }));
   });
 }
 
@@ -543,7 +595,7 @@ function report(groups, feedback, { now = new Date(), latest = "", health = null
   return lines.join("\n");
 }
 
-async function pull({ out = DEFAULT_OUT, collect = remoteCollect, now = new Date() } = {}) {
+async function pull({ out = DEFAULT_OUT, collect = remoteCollect, now = new Date(), days = 7 } = {}) {
   fs.mkdirSync(out, { recursive: true });
   const state = readJson(path.join(out, "state.json"), { known: {} });
   const pulled = await collect({ known: state.known });
@@ -553,6 +605,7 @@ async function pull({ out = DEFAULT_OUT, collect = remoteCollect, now = new Date
   const health = versionHealth(capsules, pulled.health || []);
   const documents = new Map(capsules.map(item => [item.capsule.id, item]));
   const offlineReplay = require("./issues-replay.cjs").replayAll({ out, documents });
+  await require("./issue-tickets.cjs").writeTickets({ out, capsules, scenarioHealth: pulled.scenarioHealth, offlineReplay, now, days });
   const reportOptions = { now, latest, health, apimartRoute: pulled.apimartRoute ?? null, usageAlerts: pulled.usageAlerts ?? null,
     cleanupConfirm: pulled.cleanupConfirm ?? null, touchSend: pulled.touchSend ?? null,
     ...(Array.isArray(pulled.scenarioHealth) ? { scenarioHealth: pulled.scenarioHealth } : {}),
@@ -565,11 +618,42 @@ async function pull({ out = DEFAULT_OUT, collect = remoteCollect, now = new Date
   return { out, capsules: capsules.length, fresh: fresh.size, groups: groups.length };
 }
 
-if (require.main === module) {
-  const index = process.argv.indexOf("--out");
-  pull({ out: index > 0 ? process.argv[index + 1] : DEFAULT_OUT })
-    .then(result => console.log(`现场包 ${result.capsules} 个（新 ${result.fresh}），问题类别 ${result.groups} 个 → ${path.join(result.out, "report.md")}`))
-    .catch(error => { console.error(`issues:pull failed: ${error.message}`); process.exit(1); });
+// Cached mode deliberately has no collector. A missing local directory is an error,
+// never an invitation to contact the maintenance server.
+async function ticketPull({ out = DEFAULT_OUT, offline = false, now = new Date(), days = 7, collect = remoteCollect } = {}) {
+  if (!Number.isInteger(days) || days < 1 || days > 90) throw Error("工单天数应为 1 到 90 之间的整数");
+  const { writeTickets, recentItems } = require("./issue-tickets.cjs");
+  if (!offline) {
+    const pulled = await collect({ ticketsOnly: true, since: Math.floor(now.getTime() / 1000) - days * 86400 });
+    return writeTickets({ ...pulled, out, now, days });
+  }
+  const root = path.join(out, "capsules");
+  const items = fs.readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory() && UUID.test(entry.name))
+    .map(entry => readJson(path.join(root, entry.name, "capsule.json"), null))
+    .filter(item => UUID.test(item?.capsule?.id || ""));
+  const capsules = recentItems(items, now, days);
+  const documents = new Map(capsules.map(item => [item.capsule.id, item]));
+  const offlineReplay = require("./issues-replay.cjs").replayAll({ out, documents });
+  return writeTickets({ out, capsules, offlineReplay, now, days });
 }
 
-module.exports = { pull, cluster, closure, versionHealth, familyOf, TASK_KINDS, report, originFrame, compareVersions, DEFAULT_OUT, COLLECTOR };
+module.exports = { ticketPull, pull, cluster, closure, versionHealth, familyOf, TASK_KINDS, report, originFrame, compareVersions, DEFAULT_OUT, COLLECTOR };
+
+if (require.main === module) {
+  (async () => {
+    const { values } = require("node:util").parseArgs({ options: {
+      out: { type: "string", default: DEFAULT_OUT }, days: { type: "string", default: "7" },
+      offline: { type: "boolean" }, "tickets-only": { type: "boolean" }
+    } });
+    const out = values.out, days = Number(values.days);
+    if (!Number.isInteger(days) || days < 1 || days > 90) throw Error("工单天数应为 1 到 90 之间的整数");
+    if (values.offline || values["tickets-only"]) {
+      const result = await ticketPull({ out, days, offline: values.offline });
+      console.log("脱敏工单 " + result.tickets.length + " 类，回放批次 " + result.cohort);
+    } else {
+      const result = await pull({ out, days });
+      console.log("现场包 " + result.capsules + " 个，问题类别 " + result.groups + " 个 → " + path.join(out, "report.md"));
+    }
+    console.log(path.join(out, "repair-tickets.md"));
+  })().catch(error => { console.error("issues:pull failed", error.message); process.exitCode = 1; });
+}

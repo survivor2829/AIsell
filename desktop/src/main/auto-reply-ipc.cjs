@@ -1,4 +1,5 @@
 const { AUTO_REPLY_TRANSITIONS, assertTransition, canMutateDeliveryState } = require("../shared/wechat-module-state.cjs");
+const { foregroundPauseText } = require("../shared/wechat-foreground.cjs");
 const { WECHAT_RESPONSE_PAUSES } = require("../shared/wechat-preparation.cjs");
 
 const crypto = require("node:crypto");
@@ -503,7 +504,7 @@ function createAutoReplyController(options = {}) {
     deliverPendingHandoff
   } = handoff;
 
-  function pause(reason = "paused_by_user") {
+  function pause(reason = "paused_by_user", obstruction) {
     runEpoch += 1;
     if (reason === "paused_by_user" || reason === "workflow_paused") workflowPauseGeneration += 1;
     workflowStartPending = false;
@@ -512,10 +513,10 @@ function createAutoReplyController(options = {}) {
     timer = null;
     pendingUnsentContexts.clear();
     clearTestContactScope();
-    if (Object.hasOwn(WECHAT_RESPONSE_PAUSES, reason)) {
+    if (Object.hasOwn(WECHAT_RESPONSE_PAUSES, reason) || reason === "wechat_foreground_obstructed") {
       state.status = "paused";
       state.last_event = reason;
-      state.last_error = WECHAT_RESPONSE_PAUSES[reason];
+      state.last_error = WECHAT_RESPONSE_PAUSES[reason] || foregroundPauseText(obstruction);
     } else if (state.pending_handoff && handoffConfirmationRequired) pauseForFailure("handoff_confirmation_required", "");
     else {
       state.status = "paused";

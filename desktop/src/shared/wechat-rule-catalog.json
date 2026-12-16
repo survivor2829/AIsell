@@ -329,16 +329,16 @@
   },
   {
     "id": "wx1-r034",
-    "file": "desktop/rpa/active_touch/wechat_window_driver.cjs",
+    "file": "desktop/rpa/active_touch/wechat_search_surface.cjs",
     "reason": "wechat_window_not_foreground",
-    "line": 1639,
+    "line": 78,
     "classification": "environment"
   },
   {
     "id": "wx1-r035",
-    "file": "desktop/rpa/active_touch/wechat_window_driver.cjs",
+    "file": "desktop/rpa/active_touch/wechat_search_surface.cjs",
     "reason": "wechat_target_changed",
-    "line": 1643,
+    "line": 76,
     "classification": "recoverable"
   },
   {
@@ -357,9 +357,9 @@
   },
   {
     "id": "wx1-r038",
-    "file": "desktop/rpa/active_touch/wechat_window_driver.cjs",
+    "file": "desktop/rpa/active_touch/wechat_search_surface.cjs",
     "reason": "wechat_window_not_foreground",
-    "line": 1705,
+    "line": 77,
     "classification": "environment"
   },
   {

@@ -135,7 +135,17 @@ async function reclaimStorage(profile, { now = Date.now, keepHelperRuntime = "",
         if (HEX64.test(staged)) keepGenerations.add(staged);
         canSweep = hasPayload || HEX64.test(staged);
       }
-    } catch { /* Wait for a readable state before deleting generations. */ }
+      // Only sweep orphans here. The ledger also protects a prepared candidate
+      // before state.json is committed, and owns retries for locked generations.
+      const ledger = path.join(components, ".artifact-retention.json");
+      if (fs.existsSync(ledger)) {
+        for (const entry of Object.values(JSON.parse(fs.readFileSync(ledger, "utf8")))) {
+          for (const file of [...entry.owned, ...entry.generations.flat()]) keepGenerations.add(path.basename(file));
+        }
+      }
+      const inbox = path.join(components, ".artifact-retention-requests");
+      if (fs.existsSync(inbox) && fs.readdirSync(inbox).some(name => name.endsWith(".json"))) canSweep = false;
+    } catch { canSweep = false; }
     const execResolved = path.resolve(process.execPath).toLowerCase();
     if (canSweep) for (const target of await children(path.join(components, "generations"))) {
       const name = path.basename(target);

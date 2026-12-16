@@ -3098,6 +3098,17 @@ try {
     assert.equal(preflights, 1, "the lost focus is repaired by one ordinary preparation");
     assert.deepEqual(searches, ["55", "81"]);
     assert.equal(refocused.blocked_reason, "exact_search_result_not_found");
+    const blocked = await executeVerifiedContactSend({
+      baseDir: dir, contactId: "wxid_handed", message: "handed", authorized: true,
+      preparedWindow: preparedWechatWindow(55, 66), preparedWindowAt: Date.now(),
+      windowPreflight: async () => { preflights++; return preparedWechatWindow(); },
+      runStep: async command => command === "click-search-result-dry-run"
+        ? { ok: false, send_attempted: false, blocked_reason: "wechat_window_not_foreground",
+          safety_diagnostics: { foreground_external: true, foreground_process: "media_container" } }
+        : { ok: true, state: {} }
+    });
+    assert.equal(blocked.blocked_reason, "wechat_window_not_foreground");
+    assert.equal(preflights, 1, "do not pull a covered window back in front");
   }
   clearCustomer(dir);
   fs.writeFileSync(path.join(dir, "contacts.json"), JSON.stringify([{ id: "wxid_draft_consumed", name: "Draft fallback", wxid: "wxid_draft_consumed", wechatId: "internal-test-007", wechatAccountId: "internal-account", allowed: true }]), "utf8");

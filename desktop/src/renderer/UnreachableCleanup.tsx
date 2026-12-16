@@ -22,12 +22,14 @@ const STOPPED: Record<string, string> = {
   wechat_target_covered: "要点的地方被微信其他窗口挡住了，没有点，可以再删一次",
   wechat_window_not_foreground: "微信没能切到最前面，没有点，可以再删一次",
   wechat_account_unverified: "没能确认当前登录的微信号，没有删",
+  prepared_task_persist_failed: "无法保存清理进度，已在点击删除前停止，请检查磁盘空间和写入权限",
   contact_name_not_unique: "名单里有同名好友，又没有微信号可核对，为免删错没有删",
   contact_not_saved: "没有保存这个人的资料，没法在微信里找他",
   wechat_version_unsupported: "当前微信版本还不支持自动删除",
   stopped_by_user: "已按你的要求停止",
   confirm_dialog_gone: "删除确认框不见了，没有点删除",
   delete_not_pressed: "没有点删除",
+  dry_run_stopped_before_delete: "本次仅预览，没有点删除",
   wechat_delete_running: "上一轮删除还没做完",
   wechat_delete_unavailable: "这个版本不能自动删除微信好友",
   chat_title_mismatch: "打开的聊天对不上这个人，已停下",
@@ -42,6 +44,12 @@ const STOPPED: Record<string, string> = {
   chat_not_opened: "点开搜索结果后没进到这个人的聊天，已停下",
   search_box_not_found: "没找到微信的搜索框，已停下",
   wechat_main_window_not_found: "没找到微信聊天主窗口，整轮已停下",
+  wechat_window_ambiguous: "检测到多个微信主窗口，请只保留目标账号的主窗口",
+  personal_wechat_main_window_not_found: "没找到个人微信主窗口，整轮已停下",
+  wechat_window_not_found: "没找到微信主窗口，整轮已停下",
+  wechat_pid_missing: "没有检测到微信，请先打开微信",
+  wechat_login_required: "微信已退出，请先重新登录",
+  wechat_search_input_failed: "没能核对微信搜索框里的内容，已停止输入",
   contact_not_friend: "对方已不是好友，微信里没有删除入口",
   profile_more_not_found: "资料卡上没找到删除入口，请稍后再删一次",
   visual_script_failed: "删除中途出了点问题，没有删，请稍后再删一次",
@@ -86,8 +94,14 @@ const wechatText = (result: WechatDelete) => result.status === "deleted" ? "微�
 // (A friend of another WeChat account is left for when that account is logged in, not counted here.)
 const PERMANENT = new Set(["contact_name_not_unique", "delete_name_missing", "contact_not_saved", "wechat_version_unsupported", "wechat_account_mismatch", "contact_not_friend", "symbol_name_manual_confirmation"]);
 const retryable = (entry: UnreachableEntry) => entry.removed && entry.wechatDelete?.status === "failed" && !PERMANENT.has(entry.wechatDelete.reason);
-// What the touch page entry counts: people to clear plus people to try deleting in WeChat again.
-export const cleanupCount = (list: UnreachableList | null | undefined) => (list?.entries || []).filter((entry) => !entry.removed || retryable(entry)).length;
+// Keep the list reachable when only uncertain results remain. They are never in the retry count.
+export function cleanupEntryLabel(list?: UnreachableList | null) {
+  const entries = list?.entries || [];
+  const pending = entries.filter(entry => !entry.removed || retryable(entry)).length;
+  const unknown = entries.filter(entry => entry.removed && entry.wechatDelete?.status === "unknown").length;
+  if (!unknown) return pending ? `一键清理无效好友 · ${pending} 人` : "";
+  return `清理无效好友${pending ? ` · ${pending} 人待处理` : ""} · ${unknown} 人待核对`;
+}
 
 // One click clears everyone found (user 2026-11-25: "直接一键清理", no scrolling through names first); the names
 // are folded away for whoever wants to untick someone. Deleting runs in the background; 小玺 and the space bar stop it.
@@ -107,9 +121,10 @@ export function UnreachableCleanup({ onClose }: { onClose: () => void }) {
         setList(next);
         const done = next?.wechatProgress;
         if (next && !next.wechatRunning && done) {
-          // WeChat itself could not be read: the run stopped at once instead of skipping everyone (2026-11-26).
-          setNotice(done.halted ? `微信里没能删：${STOPPED[done.halted] || "微信界面读不到"}。${PERMANENT.has(done.halted) ? "" : "请打开微信聊天主界面后点“再删一次”。"}`
-            : [`微信里已删 ${done.deleted} 人`, done.failed ? `没删成 ${done.failed} 人` : "", done.unknown ? `结果不明 ${done.unknown} 人` : ""].filter(Boolean).join("，") + "。");
+          const counts = [`微信里已删 ${done.deleted} 人`, done.failed ? `未删除 ${done.failed} 人` : "",
+            done.unknown ? `待核对 ${done.unknown} 人` : ""].filter(Boolean).join("，");
+          const halted = done.halted ? (STOPPED[done.halted] || "微信界面读不到") : "";
+          setNotice(halted ? `${counts}。${halted}。` : `${counts}。`);
         }
       }).catch(() => undefined);
     }, 1500);
@@ -162,7 +177,7 @@ export function UnreachableCleanup({ onClose }: { onClose: () => void }) {
         </div> : again.length ? <div className="cleanup-hero">
           <p><b>{again.length}</b>人<span>微信里还没删掉</span></p>
           <button type="button" className="cleanup-primary" data-xiaoxi-workflow-save disabled={locked} onClick={retry}>再删一次</button>
-        </div> : unknown.length ? <p className="cleanup-unknown">{unknown.length} 人点了删除但没能确认结果，请到微信里看一眼（展开下面的名单）。</p>
+        </div> : unknown.length ? <p className="cleanup-unknown">{unknown.length} 人的删除结果还未确认。请对照下方名单，在微信里核对。软件不会自动重试。</p>
         : !manualCount && <p className="cleanup-empty">没有需要清理的人。触达时发现被拉黑或删除，会出现在这里。</p>}
         {notice && <p className="cleanup-notice" role="status">{notice}</p>}
         {pending.length > 0 && !running && <details className="cleanup-fold">

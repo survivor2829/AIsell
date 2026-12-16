@@ -30,6 +30,7 @@ const FRESH_SESSION_MS = 60_000;
 // A window the caller prepared this recently (same step, no idle wait) is not prepared again.
 const HANDED_WINDOW_MS = 10_000;
 const RETRYABLE_POST_SEND_CONFIRMATION_REASONS = new Set(["input_draft_read_failed"]);
+const { foregroundEvidence, blockingWindow, inputWindow } = require("../../src/shared/wechat-foreground.cjs");
 const { summarizeSendResult, observeSendStage } = require("../../src/shared/wechat-send-diagnostics.cjs");
 
 // AI 看图兜底 (user 2026-11-21, "more intelligence, less structure"): a dropdown the rules could not
@@ -366,6 +367,7 @@ function preflightDiagnostics(result, fallbackPhase, requiredIdleMs, recoveryAtt
     : {};
   const diagnostic = {
     ...require("../../src/shared/wechat-window-diagnostics.cjs").sanitizeWechatWindowDiagnostics(result?.diagnostics),
+    ...foregroundEvidence(source),
     phase: String(source.phase || fallbackPhase || "preflight").slice(0, 80),
     required_idle_ms: Math.max(0, Math.floor(Number(requiredIdleMs) || 0)),
     recovery_attempts: Math.max(0, Math.floor(Number(recoveryAttempts) || 0))
@@ -452,7 +454,7 @@ const mayRebindVerifiedTitle = (state) => !["prepared", "clicked", "sent_verifie
 function verifyRealSendSession(baseDir = __dirname, driver = verifyWechatCurrentConversation) {
   const state = loadState(baseDir);
   const result = sessionCheck(state, driver, baseDir, { rebindVerifiedTitle: mayRebindVerifiedTitle(state) });
-  if (!result.ok) return blockSendGate(baseDir, state, result.reason || "session_not_verified", "已阻断：微信账号、主窗口或当前会话未重新验证");
+  if (!result.ok) return blockSendGate(baseDir, state, result.reason || "session_not_verified", "已阻断：微信账号、主窗口或当前会话未重新验证", result);
   const nextState = refreshedSessionState(state, result);
   saveState(baseDir, nextState);
   appendLog(baseDir, "真实发送会话验证", "已核验个人微信窗口、当前会话与本机同步账号标识");
@@ -462,7 +464,7 @@ function verifyRealSendSession(baseDir = __dirname, driver = verifyWechatCurrent
 async function verifyRealSendSessionAsync(baseDir = __dirname, driver = verifyWechatCurrentConversationAsync) {
   const state = loadState(baseDir);
   const result = await sessionCheckAsync(state, driver, baseDir, { rebindVerifiedTitle: mayRebindVerifiedTitle(state) });
-  if (!result.ok) return blockSendGate(baseDir, state, result.reason || "session_not_verified", "已阻断：微信账号、主窗口或当前会话未重新验证");
+  if (!result.ok) return blockSendGate(baseDir, state, result.reason || "session_not_verified", "已阻断：微信账号、主窗口或当前会话未重新验证", result);
   const nextState = refreshedSessionState(state, result);
   saveState(baseDir, nextState);
   appendLog(baseDir, "真实发送会话验证", "已核验个人微信窗口、当前会话与本机同步账号标识");
@@ -574,7 +576,7 @@ async function sendReal(baseDir = __dirname, options = {}, sendDriver = clickWec
   const session = freshSession ? fresh
     : await observeSendStage(options, "send_session_check", () => sessionCheckAsync(state, sessionDriver, baseDir));
   if (!session.ok || Number(session.pid) !== Number(state.window_pid) || String(session.hWnd) !== String(state.window_handle)) {
-    return withSendAttempted(blockSendGate(baseDir, state, "real_send_session_changed", "已阻断：微信账号、PID、窗口句柄或当前会话发生变化"));
+    return withSendAttempted(blockSendGate(baseDir, state, "real_send_session_changed", "已阻断：微信账号、PID、窗口句柄或当前会话发生变化", session));
   }
   const windowContext = {
     pid: state.window_pid,
@@ -641,6 +643,7 @@ async function sendReal(baseDir = __dirname, options = {}, sendDriver = clickWec
     if (sendResult?.sendAttempted === false) {
       return {
         ...persistNotAttempted(baseDir, prepared, sendResult?.reason || "atomic_send_not_verified", options.onTransition, sendResult?.composerDiagnostics || null),
+        ...(sendResult.safety_diagnostics ? { safety_diagnostics: inputWindow(sendResult) } : {}),
         ...(sendResult.rule_id ? { rule_id: sendResult.rule_id, frame_code: sendResult.frame_code } : {})
       };
     }
@@ -747,6 +750,7 @@ async function inspectSessionReuse(options, baseDir, snapshot) {
         return observedSession;
       }));
     if (!(await executionMayContinue(options))) return outcome("window_not_ready", false, true);
+    if (blockingWindow(session)) return { ...outcome("session_verify_failed"), safety_diagnostics: inputWindow(session) };
     if (!session?.ok) return outcome("session_verify_failed");
     const verified = loadState(baseDir);
     if (Number(verified.window_pid) !== Number(anchor.pid) || String(verified.window_handle) !== String(anchor.hWnd)) return outcome("window_changed");
@@ -760,6 +764,7 @@ async function inspectSessionReuse(options, baseDir, snapshot) {
     const inspected = await Promise.resolve(inspector({ expectedPid: anchor.pid, expectedHWnd: anchor.hWnd,
       minIdleMs: Math.max(1, Math.ceil(Number(options.now?.() ?? Date.now()) - Number(anchor.anchored_at))) }));
     if (!(await executionMayContinue(options))) return outcome("window_not_ready", false, true);
+    if (blockingWindow(inspected)) return { ...outcome("window_not_ready"), safety_diagnostics: inputWindow(inspected) };
     if (inspected?.reason === "wechat_user_active") return outcome("user_input_detected");
     if (inspected?.reason === "wechat_window_identity_mismatch") return outcome("window_changed");
     if (inspected?.inspectionOnly !== true || !strictPreparedWechatWindow(inspected)) return outcome("window_not_ready");
@@ -941,6 +946,7 @@ async function executeVerifiedContactSendCore(options = {}) {
         try { saveState(baseDir, snapshot); } catch { /* The original search path will still fail closed on bad state. */ }
       }
       if (inspected.cancelled) return withSendAttempted(cancelVerifiedContactSend(baseDir));
+      if (blockingWindow(inspected)) return withSendAttempted({ ...inspected, blocked_reason: "wechat_foreground_obstructed" });
     }
   }
   let session = { ok: true };
@@ -966,7 +972,7 @@ async function executeVerifiedContactSendCore(options = {}) {
     }
     let preflightRecoveryAttempts = 0;
     while (["wechat_user_active", "wechat_external_input_detected"].includes(String(preparedWindow?.reason || ""))
-      && windowMinIdleMs > 0
+      && !blockingWindow(preparedWindow) && windowMinIdleMs > 0
       && preflightRecoveryAttempts < IDLE_WINDOW_RECOVERY_ATTEMPTS) {
       preflightRecoveryAttempts += 1;
       const waitForIdleWindow = typeof options.windowIdleWait === "function"
@@ -1008,6 +1014,7 @@ async function executeVerifiedContactSendCore(options = {}) {
     // The handed window lost focus or changed before the search (a notification, a click elsewhere):
     // prepare it the usual way once and search again. Nothing was typed or clicked in the chat yet.
     if (handedWindow && openedConversation?.ok !== true && openedConversation?.send_attempted !== true
+      && !blockingWindow(openedConversation)
       && ["wechat_window_not_foreground", "wechat_window_identity_mismatch"].includes(String(openedConversation?.blocked_reason || ""))
       && await executionMayContinue(options)) {
       discardSearchCapture(openedConversation);

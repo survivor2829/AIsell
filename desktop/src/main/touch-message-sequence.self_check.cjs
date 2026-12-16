@@ -597,6 +597,37 @@ $dialogAccepted = Wait-PasteAccepted 1000
     assert.equal(queue.status().tasks[0].status, "completed");
     await queue.dispose();
   }
+  {
+    // An overlay steals image 1's search. No polling retries and no replay of the verified text.
+    const sent = [];
+    let covered = true, blocked = 0;
+    const engine = createTouchWorkflow({ ...config, execute: async input => {
+      if (covered && input.image) {
+        blocked++;
+        return { ok: false, send_attempted: false, blocked_reason: "wechat_window_not_foreground",
+          safety_diagnostics: { foreground_external: true, foreground_process: "media_container", foreground_class: "MockOverlay", title: "never-copy" } };
+      }
+      sent.push(input.image ? "image" : input.message.startsWith("https") ? "link" : "text");
+      return verifiedResult;
+    } });
+    const dir = path.join(root, "covered-queue");
+    const queue = require("./wechat-workflow.cjs").createWechatWorkflowController({
+      rootDir: dir, activeTouchDir: root, autoReplyDir: path.join(dir, "reply"), momentsDir: path.join(dir, "moments"),
+      autoSchedule: false, getAccount: () => contact.wechatAccountId,
+      executors: { touch: { prepareWorkflowTask: () => payload, runWorkflowStep: engine.runWorkflowStep } }
+    });
+    await queue.addTask({ type: "touch", payload });
+    await queue.start(); await queue.tick(); await new Promise(setImmediate); await queue.tick();
+    assert.equal(queue.status().phase, "paused");
+    assert.match(queue.status().error, /media_container 挡住了微信/);
+    assert.equal(queue.status().tasks[0].status, "pending");
+    assert.deepEqual([blocked, ...sent], [1, "text"]);
+    covered = false;
+    await queue.start(); await queue.tick();
+    assert.deepEqual(sent, ["text", "image", "link"]);
+    assert.equal(queue.status().tasks[0].status, "completed");
+    await queue.dispose();
+  }
   const missingSearch = { ok: false, send_attempted: false, blocked_reason: "exact_search_result_not_found" };
   const lostReceipt = { ok: false, send_attempted: true, blocked_reason: "send_not_verified" };
   {
@@ -1324,9 +1355,63 @@ $dialogAccepted = Wait-PasteAccepted 1000
     const payload = workflow.prepareWorkflowTask({ script: "故障注入", contactIds: ids, ...(options.multipart ? { imageIds: [imageId] } : {}) });
     const record = { id: crypto.randomUUID(), payload, progress: { done: 0 }, status: "running" };
     return { workflow, record, payload, attempts, failures, bills, context: localContext, setActive: (value) => { active = value; },
-      setContacts: (contacts) => { liveContacts = contacts; },
+      restart: () => createTouchWorkflow(localConfig), setContacts: (contacts) => { liveContacts = contacts; },
       step: () => workflow.runWorkflowStep(record, localContext), state: () => taskState(record) };
   };
+  {
+    const ids = [contact.id, secondContact.id, thirdContact.id, fourthContact.id];
+    const advance = () => clock.setTime(clock.getTime() + 60_000);
+    for (const cause of ["wechat_window_ambiguous", "wechat_window_not_found"]) {
+      let restored = false;
+      const test = await testFailure(cause, { contactIds: ids, successForContact: id => restored || id === contact.id });
+      await test.step();
+      advance();
+      if (cause === "wechat_window_not_found") {
+        assert.equal((await test.step()).waitingReason, "wechat_environment_recovery");
+        advance();
+      }
+      const pause = await test.step();
+      assert.equal(pause.reasonCode, "touch_wechat_window_paused");
+      assert.equal(test.state().current_index, 1);
+      assert.equal(test.state().results[1].status, "generated");
+      assert.deepEqual([...new Set(test.attempts.map(a => a.contactId))], ids.slice(0, 2));
+      const resumed = test.restart();
+      restored = true;
+      assert.equal(resumed.canRetryWorkflowTask(test.record, test.payload), true);
+      const before = test.attempts.length;
+      for (let i = 1; i < ids.length; i++) { advance(); await resumed.runWorkflowStep(test.record, test.context); }
+      assert.deepEqual(test.attempts.slice(before).map(a => a.contactId), ids.slice(1));
+      assert.equal(test.state().status, "completed");
+    }
+    let ready = false;
+    const images = await testFailure("image_paste_not_accepted", { contactIds: ids, multipart: true, preClick: true,
+      reasonForContact: id => id === secondContact.id ? "image_send_pre_click_timeout" : "image_paste_not_accepted",
+      successForContact: () => ready });
+    await images.step(); advance(); await images.step(); advance();
+    const paused = await images.step();
+    assert.equal(paused.status, "needs_attention");
+    assert.equal(paused.result.deliveryStatus, "partial_sent");
+    assert.equal(images.state().current_index, 2);
+    assert.deepEqual(images.state().results[2].message_parts.map(p => p.status), ["sent_verified", "not_attempted"]);
+    assert.equal(images.attempts.length, 6);
+    ready = true;
+    const resumed = images.restart();
+    assert.equal(resumed.canRetryWorkflowTask(images.record, images.payload), true);
+    async function finishImages() {
+      for (let i = 0; i < ids.length + 1; i++) {
+        advance();
+        if ((await resumed.runWorkflowStep(images.record, images.context)).status === "completed") return;
+      }
+      assert.fail("image recovery did not finish");
+    }
+    await finishImages();
+    assert.equal(resumed.retrySkippedWorkflowTask(images.record, ids.slice(0, 2)).ok, true);
+    await finishImages();
+    assert.deepEqual(images.attempts.filter(a => a.kind === "text").map(a => a.contactId), ids);
+    assert.deepEqual(images.attempts.slice(6).filter(a => a.kind === "image").map(a => a.contactId),
+      [thirdContact.id, fourthContact.id, contact.id, secondContact.id]);
+    assert.ok(images.state().results.every(r => r.status === "sent_verified"));
+  }
   const recoverableCodes = ["message_snapshot_unavailable", "atomic_send_not_verified", "atomic_draft_changed",
     "message_input_failed", "message_input_failed_clipboard_write_or_paste_failed_attempts_2",
     "message_input_failed_wechat_clipboard_read_failed", "wechat_focus_failed", "wechat_clipboard_read_failed",

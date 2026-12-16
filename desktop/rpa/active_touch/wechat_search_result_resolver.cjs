@@ -642,6 +642,28 @@ function stripAvatarFromLine(line, column, onUnsegmented) {
     x: (left + Number(line.right)) / 2 };
 }
 
+// OCR can split “网络查找微信号：<name>” into two boxes. Only a proven
+// lookup row between 更多 and the network header may end the local section.
+// Read the raw lines: avatar stripping also removes the left-aligned 更多.
+function lookupSectionTop(lines, header, end, popup, column, query) {
+  const captions = lines.filter(line => normalized(line.text) === "更多" && hasValidBounds(line) && isInside(line, popup)
+    && column(line.left) >= 30 && column(line.left) <= 56 && line.top >= header.bottom && line.bottom < end);
+  if (captions.length !== 1) return Infinity;
+  const [caption] = captions;
+  // Do not infer uniqueness across another row or a 查看全部(n) truncation marker.
+  const local = lines.filter(line => line.top < caption.top && line.bottom > header.bottom);
+  if (local.length !== 1 || !hasValidBounds(local[0]) || !isInside(local[0], popup)
+    || column(local[0].left) <= 72 || normalized(local[0].text) !== query) return Infinity;
+  const tail = lines.filter(line => line !== caption && line.top < end && line.bottom > caption.top)
+    .sort((a, b) => a.left - b.left);
+  if (!tail.length || tail.length > 2 || !tail.every(line => hasValidBounds(line) && isInside(line, popup)
+    && line.top >= caption.bottom && line.bottom <= end && column(line.left) > 72)) return Infinity;
+  const [label, echo] = tail;
+  if (echo && (echo.left < label.right || !sharesVisualRow(label, echo) || normalized(echo.text) !== query)) return Infinity;
+  const lookup = normalized(label.text).replace(/^网络查找微信号:/u, "网络查找微信号");
+  return lookup === "网络查找微信号" + (echo ? "" : query) ? Number(caption.top) : Infinity;
+}
+
 function uniqueNamePrefixRow(observation, identity) {
   const popup = validRectangle(observation?.popupBounds);
   const dpi = Number(observation.popupDpi);
@@ -827,6 +849,7 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
     }
     return withEvidence(result);
   }
+  let lookupTop = Infinity;
   // Name searches often show only the remark, without a gray WeChat-ID line.
   // Prove an exact, unique row inside the actual Contacts section, rather than
   // treating the matching name as an untrusted echo from web/chat history.
@@ -838,8 +861,12 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
     const firstHeader = [...headers].sort((a, b) => a.top - b.top)[0];
     const end = Math.min(Number(web[0].top), ...visual.filter(line => isOtherSearchSection(line.text)
       && Number(line.top) >= Number(firstHeader.bottom)).map(line => Number(line.top)));
+    if (observation.captureSource === "popup" && end === Number(web[0].top) && observation.ocrOk === true
+      && !observation.uiaCandidates?.length && !observation.cellCandidates?.length) {
+      lookupTop = lookupSectionTop(all, firstHeader, end, popup, column, normalized(identity.query));
+    }
     const rows = distinctCandidates(visual.filter(line => hasValidBounds(line) && isInside(line, popup)
-      && Number(line.top) >= Number(firstHeader.bottom) && Number(line.bottom) <= end
+      && Number(line.top) >= Number(firstHeader.bottom) && Number(line.bottom) <= Math.min(end, lookupTop)
       && column(line.left) > 60 && sameDisplayName(line.text, identity.expectedName)));
     if (rows.length === 1) result = { status: "selected", mode: "exact_name_contact_section_visual", candidate: rows[0] };
     else return withEvidence(reject(rows.length ? "search-r021" : "search-r015",
@@ -854,7 +881,7 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
     && Number(line.top) >= Number(header.bottom) - 2 && Number(line.bottom) <= Number(candidate.top) + 2)) {
     return withEvidence(reject("search-r023"));
   }
-  const sectionEnd = Math.min(classified.webSearchTop ?? Infinity,
+  const sectionEnd = Math.min(lookupTop, classified.webSearchTop ?? Infinity,
     ...visual.filter((line) => isOtherSearchSection(line.text) && Number(line.top) >= Number(header.bottom) - 2)
       .map((line) => Number(line.top)));
   if ([...visual, ...mergeVisualLines(visual.filter((line) => column(line.left) > 60))].some((line) => isUnsafeVisualText(line.text)

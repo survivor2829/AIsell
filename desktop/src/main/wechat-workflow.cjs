@@ -1,5 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { foregroundPauseText } = require("../shared/wechat-foreground.cjs");
+const { beginWechatAction } = require("./wechat-action-observer.cjs");
 const { randomUUID } = require("node:crypto");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { WECHAT_RESPONSE_PAUSES } = require("../shared/wechat-preparation.cjs");
@@ -161,6 +163,7 @@ function createWechatWorkflowController(options) {
     try {
       const operation = options.logger?.begin?.("wechat_workflow", name, details, metadata);
       return {
+        traceId: operation?.traceId,
         end: (...args) => { try { operation?.end?.(...args); } catch {} },
         fail: (...args) => { try { operation?.fail?.(...args); } catch {} }
       };
@@ -931,6 +934,11 @@ function createWechatWorkflowController(options) {
       const reason = result.reasonCode || controlledPendingReason || (result.status === "needs_attention"
         ? workflowFailureReason(result.error, "task_needs_attention")
         : result.waitingReason === "touch_safety_interval" ? "touch_safety_interval" : "task_step_returned");
+      if (result.status === "pending" && reason === "wechat_foreground_obstructed" && enabled && !task.cancelRequested) {
+        error = task.error;
+        // pauseWorkflow synchronously closes the input permit. Its drain waits for this step.
+        void pauseWorkflow(reason).catch(() => {});
+      }
       if (task.status === "needs_attention") {
         applyTaskAttention(task, reason, result.error, result.requiresGlobalAttention === true);
       } else if (result.status === "pending" && (result.retryAfterMs > 0 || controlledPendingReason)) {
@@ -1142,34 +1150,47 @@ function createWechatWorkflowController(options) {
     return task;
   }
 
-  async function pauseWorkflow(trigger = "user", forRetry = false) {
+  async function pauseWorkflow(trigger = "user", forRetry = false, obstruction) {
     const generation = ++pauseGeneration;
     const operation = beginLog("pause", {
       stage: "control", trigger_code: trigger, previous_phase: phase, in_flight: Boolean(inFlight)
     }, { trace: true });
+    const observer = beginWechatAction(options.logger, "pause", "control", null, operation?.traceId);
     try {
+      observer.step("close_permit");
       enabled = false; clearTimeout(timer);
       if (Object.hasOwn(WECHAT_RESPONSE_PAUSES, trigger)) error = WECHAT_RESPONSE_PAUSES[trigger];
+      if (trigger === "wechat_foreground_obstructed" && obstruction) error = foregroundPauseText(obstruction);
       stepAbort?.abort();
+      observer.step("close_permit", "ok");
       currentExecution = null;
       // An internal handoff from idle reception can still be superseded by
       // editing the plan or explicitly starting it. A user pause cannot.
       phase = forRetry && !inFlight ? "paused" : "pausing";
       emit();
+      observer.step("wait_step");
       try {
         await inFlight;
+        observer.step("wait_step", "ok");
       } catch (inFlightFailure) {
+        observer.step("wait_step", "fail");
         log("control.pause_in_flight_failed", {
           trigger_code: trigger,
           reason: workflowFailureReason(inFlightFailure),
           error: inFlightFailure
         }, { level: "warn", code: workflowFailureReason(inFlightFailure) });
       }
+      observer.step("pause_reply");
       await options.reply?.pauseWorkflow?.();
+      observer.step("pause_reply", "ok");
       if (!enabled && generation === pauseGeneration) { phase = "paused"; replyStatus = "已暂停"; emit(); }
+      const effective = !enabled && generation === pauseGeneration;
+      observer.step("pause_effective", effective ? "ok" : "fail");
+      observer.finish({ ok: effective });
       operation?.end?.({ stage: "paused" }, { ok: true });
       return { ok: true, state: status() };
     } catch (failure) {
+      observer.finish({ reason: "observer_exception" });
       if (!enabled && generation === pauseGeneration) { phase = "paused"; replyStatus = "已暂停"; emit(); }
       operation?.fail?.(failure);
       throw failure;

@@ -35,7 +35,8 @@ function firstRule(value, depth = 0) {
 // The records of the same run (same trace id) still carry it; another run's never stands in.
 function ruleFromTrace(capsule) {
   if (!capsule.traceId) return "";
-  for (const record of [...(capsule.internal || []), ...(capsule.breadcrumbs || [])].reverse()) {
+  const records = [capsule.internal, capsule.breadcrumbs].filter(Array.isArray).flat();
+  for (const record of records.reverse()) {
     if (record?.trace_id !== capsule.traceId) continue;
     const found = firstRule(record.details);
     if (found) return found;
@@ -61,6 +62,15 @@ function parts(capsule = {}) {
 function fingerprintOf(capsule) {
   const { code, stage, reason, rule } = parts(capsule);
   return [code, stage || "-", reason || "-", rule || "-"].join("|");
+}
+
+// A send and a pause can fail with the same timeout code. Include the
+// operation and the original stalled call, even after a late return.
+function repairFingerprint(capsule, proof, window) {
+  const { code, stage, reason, rule } = parts(capsule);
+  return JSON.stringify([capsule.module, code, proof?.operation, proof?.kind, proof?.deadline?.stage
+    || proof?.pending_stage || proof?.stage || stage, rule, proof?.timed_out ? "timeout" : proof?.reason || reason,
+    proof?.timed_out ? "" : window?.input_phase, proof?.timed_out ? "" : window?.search_mode, proof ? "" : plain(capsule.details?.scenario)]);
 }
 
 function labelOf(key) {
@@ -194,4 +204,4 @@ function fingerprintLines(list, { limit = 6 } = {}) {
   return lines;
 }
 
-module.exports = { fingerprintOf, fingerprints, fingerprintLines, labelOf, parts, wechatVersionOf, wechatByInstall, population, scaleOf, tiedTo };
+module.exports = { repairFingerprint, fingerprintOf, fingerprints, fingerprintLines, labelOf, parts, wechatVersionOf, wechatByInstall, population, scaleOf, tiedTo };

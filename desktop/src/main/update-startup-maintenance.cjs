@@ -106,8 +106,15 @@ if (!isMainThread && workerData?.startupMaintenance) {
       // Account browsers not running now: Chrome's own caches, never the sign-in.
       const trim = require("./browser-profile-trim.cjs");
       result.browser_cache_mb = Math.round(await trim.trimProfiles(trim.profileRoots(profile)) / 1024 ** 2);
-      // Component generations: the current and the previous one stay (update-retention.cjs).
-      await require("./update-retention.cjs").retainComponentArtifacts(workerData.root);
+      // Successful registration does not imply successful removal. Locked images
+      // remain owned until the exit helper can retry them.
+      const retained = await require("./update-retention.cjs").retainComponentArtifacts(workerData.root);
+      const status = retained.ok && require("./update-exit-maintenance.cjs").retirementStatus(profile, { componentsOnly: true });
+      if (!retained.ok || status.pending) {
+        result.outcome = "partial";
+        const reason = retained.ok ? status.reasons[0] : retained.reason;
+        result.reason = /^[a-z0-9_]{1,60}$/i.test(reason || "") ? reason : "component_retention_deferred";
+      }
     } catch (error) {
       // A held lock or an unreadable update status is not a finished cleanup.
       result.outcome = /busy|lock/i.test(String(error.code || error.message)) ? "lock_busy" : "failed";

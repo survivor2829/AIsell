@@ -40,6 +40,7 @@ from typing import Any
 
 from browser_runtime import launch_chromium
 from ai_refine_v2.image_profile import DEFAULT_PROFILE, normalize_profile
+from ai_refine_v2.pricing import CostJournal, GenerationStopped, PricingRequired
 
 # absolute(), not resolve(): keep the short route the runtime was started by (desktop_entry.py
 # RESOURCE_DIR); the deep update folder is past Windows' path limit on long user names.
@@ -103,10 +104,76 @@ class TaskState:
 _TASKS: dict[str, TaskState] = {}
 _TASKS_LOCK = threading.Lock()
 _RECOVERY_TASK_IDS: set[str] = set()
+_ACTIVE_GENERATIONS: set[str] = set()
+
+
+def _run_generation(target):
+    """Keep read-only recovery from racing the original worker's final receipts."""
+    def run(*args, **kwargs):
+        task_id = args[0] if args else kwargs["task_id"]
+        with _TASKS_LOCK:
+            _ACTIVE_GENERATIONS.add(task_id)
+        try:
+            target(*args, **kwargs)
+        finally:
+            with _TASKS_LOCK:
+                _ACTIVE_GENERATIONS.discard(task_id)
+    return run
+
+
+def _stopped_status(task_id, result, journal):
+    # The stop marker is independent of progress. Late downloads may improve
+    # the original task but cannot turn it back into an active order.
+    directory = journal.path.parent
+    record = _read_json(directory / "_recovery.json") or {}
+    blocks = record.get("blocks") or result.get("blocks") or []
+    plan = result.get("planning") or _read_json(directory / "_planning.json") or {}
+    planned = len(blocks) or len(plan.get("screens") or [])
+    ready = {b["block_id"] for b in blocks if b.get("success") and b.get("image_url")}
+    submitted = {b["block_id"] for b in blocks if b.get("provider_task_id") or b.get("raw_url")}
+    try:
+        operations = journal.load()["operations"]
+        images = [op for key, op in operations.items()
+                  if key.startswith("image:") and not journal.is_unsubmitted(op)]
+        # A retry can be waiting even if an earlier attempt failed.
+        active = {op.get("block_id") for op in images if op["status"] != "failed"}
+        submitted.update(op.get("block_id") for op in images if op.get("provider_task_id") or op.get("raw_url"))
+        failed = {op.get("block_id") for op in images if op["status"] == "failed"} - ready - active
+        waiting = submitted - ready - failed
+        uncertain = {op.get("block_id") for op in images} - submitted - ready - failed
+        counts = {"pending_count": len(waiting), "failed_count": len(failed), "uncertain_count": len(uncertain),
+                  "unsubmitted_count": max(0, planned - len(ready | submitted | failed | uncertain)),
+                  "planning_pending": any(op["status"] in {"submitting", "outcome_unknown"}
+                                          for key, op in operations.items() if not key.startswith("image:"))}
+    except RuntimeError:
+        counts = {"pending_count": None, "unsubmitted_count": None, "failed_count": None}
+    result.update(status="stopped", progress_msg="已停止生成", error="", code="",
+                  blocks=blocks, planned_count=planned, success_count=len(ready),
+                  collecting=task_id in _ACTIVE_GENERATIONS or task_id in _RECOVERY_TASK_IDS, **counts)
+
+
+def stop_task(task_id, snapshot=None):
+    """Close paid work immediately. The original worker may still collect results."""
+    with _TASKS_LOCK:
+        state = _TASKS.get(task_id)
+        if state:
+            if state.status == "pending" or state.status.startswith("running_") or state.status in {
+                "recovery_required", "outcome_unknown", "pricing_required",
+            }:
+                CostJournal(_OUTPUT_BASE / task_id).stop(state.user_id, state.mode)
+        elif snapshot and snapshot.get("status") in {"recovery_required", "outcome_unknown", "pricing_required"}:
+            # After restart the page may be checking a disk-only checkpoint.
+            CostJournal(_OUTPUT_BASE / task_id).stop(snapshot["user_id"], snapshot.get("mode"))
+    return get_task_status(task_id)
+
+
+def collecting_stopped_results():
+    with _TASKS_LOCK:
+        return any(CostJournal(_OUTPUT_BASE / tid).stop_path.exists()
+                   for tid in _ACTIVE_GENERATIONS | _RECOVERY_TASK_IDS)
 
 
 def _with_costs(task_id: str, result: dict) -> dict:
-    from ai_refine_v2.pricing import CostJournal
     journal = CostJournal(_OUTPUT_BASE / task_id)
     if journal.path.exists():
         try:
@@ -118,6 +185,8 @@ def _with_costs(task_id: str, result: dict) -> dict:
         result["costs"] = {"version": 0, "actual_cny": None,
                            "historical_estimate_cny": result.get("cost_rmb", 0),
                            "note": "历史记录中的费用为旧估算，非供应商实际账单"}
+    if journal.stop_path.exists():
+        _stopped_status(task_id, result, journal)
     if result.get("status") == "failed" and _read_json(_OUTPUT_BASE / task_id / "_planning.json"):
         if any(CostJournal.is_unsubmitted(op) for op in journal.load()["operations"].values()):
             result.update(status="recovery_required", progress_pct=20,
@@ -131,10 +200,14 @@ def _with_costs(task_id: str, result: dict) -> dict:
             and (_read_json(_OUTPUT_BASE / task_id / "_summary.json") or {}).get("finished_with_missing_screens") is not True):
         result.update(status="recovery_required", progress_pct=90,
                       progress_msg=f"尚未完成，已保存 {result.get('success_count', 0)}/{result.get('planned_count', 0)} 屏")
-    if result.get("status") in {"success", "recovery_required", "pricing_required"}:
+    if result.get("status") in {"success", "recovery_required", "pricing_required", "stopped"}:
         inputs = _read_json(_OUTPUT_BASE / task_id / "_input.json") or {}
         result["product_category"] = inputs.get("product_category") or ""
         result["product_title"] = inputs.get("product_title") or ""
+        result["product_style"] = inputs.get("product_style") or ""
+        if result.get("code") == PreviousResultPending.code:
+            saved = _read_json(_OUTPUT_BASE / task_id / "_pricing_required.json") or {}
+            result["previous_task_id"] = saved.get("previous_task_id") or ""
         from ai_refine_v2.style_presets import label_of
         result["style_label"] = label_of(inputs.get("product_style"))
     return result
@@ -149,7 +222,6 @@ def _can_replay_failed_planner(task_dir: Path, state: dict) -> bool:
         # Both paid replies are saved: a retry replays them under the current
         # local rules (a page with an unnamed part is now redrawn, not fatal).
         # Nothing is bought again; a missing reply means no replay at all.
-        from ai_refine_v2.pricing import CostJournal
         try:
             operations = CostJournal(task_dir).load()["operations"]
         except RuntimeError:
@@ -164,7 +236,6 @@ def _can_replay_failed_planner(task_dir: Path, state: dict) -> bool:
     if (_read_json(task_dir / "_quality_policy.json") or {}).get("version") in (10, 11, 12):
         # The independent editor has not run yet. It can read the saved raw
         # draft; recovery must never purchase the first planning call again.
-        from ai_refine_v2.pricing import CostJournal
         from ai_refine_v2 import refine_planner
         try:
             operations = CostJournal(task_dir).load()["operations"]
@@ -189,7 +260,6 @@ def _can_replay_failed_planner(task_dir: Path, state: dict) -> bool:
     schema_error = str(state.get("error") or "").startswith("v2 schema 不合规: [")
     if not (format_error or schema_error):
         return False
-    from ai_refine_v2.pricing import CostJournal
     from ai_refine_v2 import refine_planner
     try:
         operations = CostJournal(task_dir).load()["operations"]
@@ -469,7 +539,8 @@ def list_task_history(user_id, *, is_admin: bool = False, limit: int = 100) -> l
         if len(items) >= max(1, int(limit)):
             break
         try:
-            summary = _read_json(task_dir / "_summary.json")
+            stopped = _read_json(task_dir / "_stopped.json")
+            summary = (_read_json(task_dir / "_recovery.json") or stopped) if stopped else _read_json(task_dir / "_summary.json")
             if not summary or task_dir.name in replaced:
                 continue
             if summary.get("user_id") != user_id and not is_admin:
@@ -477,10 +548,10 @@ def list_task_history(user_id, *, is_admin: bool = False, limit: int = 100) -> l
             blocks = [b for b in (summary.get("blocks") or []) if isinstance(b, dict)]
             detail = [b for b in blocks if b.get("success") and b.get("image_url")
                       and "_square_" not in str(b.get("block_id") or "")]
-            if not detail:
+            if not detail and not stopped:
                 continue
             failed = int(summary.get("failed_count") or 0)
-            finished = (summary.get("terminal_status") in {"success", "partial_success"}
+            finished = (not stopped and summary.get("terminal_status") in {"success", "partial_success"}
                         and (failed == 0 or summary.get("finished_with_missing_screens") is True)
                         and bool(summary.get("assembled_url")))
             reroll = _read_json(task_dir / "_reroll.json")
@@ -492,10 +563,11 @@ def list_task_history(user_id, *, is_admin: bool = False, limit: int = 100) -> l
                 "task_id": task_dir.name,
                 "product_name": name[:60],
                 "created_at_ms": created_ms,
-                "screen_count": len(detail),
+                "screen_count": int(summary.get("success_count") or 0) if stopped else len(detail),
+                **({"stopped": True} if stopped else {}),
                 "finished": finished,
                 "has_long_image": finished,
-                "thumbnail_url": f"/api/ai-refine-v2/thumb/{task_dir.name}",
+                "thumbnail_url": f"/api/ai-refine-v2/thumb/{task_dir.name}" if detail else "",
             })
         except Exception:
             continue
@@ -508,6 +580,8 @@ def task_thumbnail(task_id: str, user_id, *, is_admin: bool = False) -> Path | N
         return None
     task_dir = _OUTPUT_BASE / task_id
     summary = _read_json(task_dir / "_summary.json")
+    if not summary and (task_dir / "_stopped.json").is_file():
+        summary = _read_json(task_dir / "_recovery.json")
     if not summary or (summary.get("user_id") != user_id and not is_admin):
         return None
     thumb = task_dir / "_thumb.jpg"
@@ -550,6 +624,9 @@ def get_task_status(task_id: str) -> dict | None:
 
     # Fallback: only a decodable assembled image plus terminal summary is success.
     task_dir = _OUTPUT_BASE / task_id
+    stopped = _read_json(task_dir / "_stopped.json")
+    if stopped:
+        return _with_costs(task_id, {**stopped, "task_id": task_id})
     summary_data = _read_json(task_dir / "_summary.json")
     if summary_data is not None:
         result = _status_from_record(task_id, summary_data, terminal=True)
@@ -838,6 +915,11 @@ def _download_image(url: str, dst: Path, retries: int = 2,
     )
 
 
+def _block_file(index: int, block_id: str) -> str:
+    safe_id = block_id.replace("/", "_").replace("\\", "_")
+    return f"block_{index:02d}_{safe_id}.jpg"
+
+
 def _make_provider_checkpoint(
     task_dir: Path,
     provider_blocks: list[dict],
@@ -851,8 +933,7 @@ def _make_provider_checkpoint(
     blocks: list[dict] = []
     for idx, source in enumerate(provider_blocks):
         block_id = str(source.get("block_id") or f"block_{idx + 1}")
-        safe_bid = block_id.replace("/", "_").replace("\\", "_")
-        filename = f"block_{idx + 1:02d}_{safe_bid}.jpg"
+        filename = _block_file(idx + 1, block_id)
         blocks.append({
             "block_id": block_id,
             "visual_type": str(source.get("visual_type") or "screen"),
@@ -867,7 +948,7 @@ def _make_provider_checkpoint(
             "error": "",
         })
     existing = {b["block_id"]: b for b in (existing_blocks or [])}
-    blocks = [dict(existing.get(b["block_id"], b)) for b in blocks]
+    blocks = [{**b, **existing.get(b["block_id"], {})} for b in blocks]
     by_id = {block["block_id"]: block for block in blocks}
     _persist_recovery(
         task_dir,
@@ -948,12 +1029,12 @@ def _download_generation_results(
     }
     blocks: list[dict] = []
     for idx, provider_block in enumerate(result_blocks):
-        safe_bid = str(provider_block.block_id).replace("/", "_").replace("\\", "_")
-        filename = f"block_{idx + 1:02d}_{safe_bid}.jpg"
+        filename = _block_file(idx + 1, str(provider_block.block_id))
         raw_url = str(provider_block.image_url or "")
         provider_failed = bool(provider_block.placeholder or not raw_url)
         prior = checkpoint_by_id.get(str(provider_block.block_id), {})
         blocks.append({
+            **({"reused": True} if prior.get("reused") else {}),
             "block_id": provider_block.block_id,
             "visual_type": provider_block.visual_type,
             "is_hero": (idx == 0) if is_v2 else (provider_block.block_id == "hero"),
@@ -965,7 +1046,8 @@ def _download_generation_results(
                 prior.get("download_route")
                 or ai_image_apimart.get_result_route(raw_url)
             ),
-            "success": False,
+            "success": bool(prior.get("success") and raw_url and raw_url == prior.get("raw_url")
+                            and prior.get("file") == filename and (task_dir / filename).is_file()),
             "placeholder": provider_failed,
             "error": str(provider_block.error or ""),
         })
@@ -1074,7 +1156,7 @@ def _run_real_generator(planning: dict, product_image_url: str,
     每个 block 输出 dict 里保留 `raw_url` 字段 — 原始 APIMart CDN URL, 供救图.
     """
     from ai_refine_v2 import refine_generator
-    from ai_refine_v2.pricing import CostJournal, read_quote
+    from ai_refine_v2.pricing import read_quote
 
     task_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1082,8 +1164,9 @@ def _run_real_generator(planning: dict, product_image_url: str,
     plan_section = planning.get("planning") or {}
     total = len(plan_section.get("block_order") or []) or 6
     image_profile = _task_image_profile(task_dir)
-    quote = read_quote(include_planner=False, image_profile=image_profile)
     journal = CostJournal(task_dir)
+    journal.require_active()
+    quote = read_quote(include_planner=False, image_profile=image_profile)
     journal.set_plan(quote, total)
     provider_checkpoint = _make_provider_checkpoint(
         task_dir,
@@ -1105,6 +1188,7 @@ def _run_real_generator(planning: dict, product_image_url: str,
             thinking=thinking,
             size=size,
             image_profile=image_profile,
+            before_submit=journal.require_active,
             lifecycle_callback=lifecycle_callback,
             block_id=block_id,
         )
@@ -1150,6 +1234,80 @@ def _run_real_generator_v2(planning_v2: dict, product_image_url: str,
                                          progress_cb, resume_blocks=resume_blocks)
 
 
+class PreviousResultPending(PricingRequired):
+    """Resume from the new plan once the earlier purchase can be confirmed."""
+    code = "AI_REFINE_PREVIOUS_RESULT_PENDING"
+
+    def __init__(self, message, source=None):
+        super().__init__(message)
+        self.source_id = source.name if source else ""
+
+
+def _stopped_sources(task_dir, *, same_draft=False):
+    """Walk consecutive revisions of this owner's upload, including repeated stops."""
+    if (task_dir / "_reroll.json").exists():
+        return  # An explicit single-screen redo always asks for a new picture.
+    fields = ("image_profile", "product_category")
+    if same_draft:
+        fields += ("product_text", "product_title", "product_style")
+    inputs = _read_json(task_dir / "_input.json") or {}
+    seen = {task_dir.name}
+    source_id = inputs.get("stopped_task_id")
+    while source_id:
+        if not isinstance(source_id, str) or source_id in seen or not re.fullmatch(r"v2_\d{10,16}_[0-9a-f]{4,16}", source_id):
+            raise PreviousResultPending("无法核对原任务编号，未提交新请求。")
+        seen.add(source_id)
+        source = _OUTPUT_BASE / source_id
+        old = _read_json(source / "_input.json")
+        if not old or not CostJournal(source).stop_path.exists() or old.get("user_id") != inputs.get("user_id"):
+            raise PreviousResultPending("无法核对原任务资料，未提交新请求。")
+        if inputs.get("product_image_url") != old.get("product_image_url"):
+            break
+        if all(inputs.get(k) == old.get(k) for k in fields):
+            yield source
+        source_id = old.get("stopped_task_id")
+
+
+def _retained_screens(task_dir, requested):
+    """Only reuse an identical drawing for the same uploaded product, never by position alone."""
+    from ai_refine_v2.refine_generator import _build_blocks_v2
+    retained = {}
+    for source in _stopped_sources(task_dir):
+        plan = _read_json(source / "_planning.json") or {}
+        previous = {b["block_id"]: b for b in _build_blocks_v2(plan)}
+        reroll = _read_json(source / "_reroll.json") or {}
+        saved = {b["block_id"]: b for b in reroll.get("base_blocks", []) if b.get("success")}
+        saved.update({b["block_id"]: b for b in (_read_json(source / "_recovery.json") or {}).get("blocks", [])})
+        operations = CostJournal(source).load()["operations"]
+        purchased = {op.get("block_id"): op for key, op in operations.items()
+                     if key.startswith("image:") and op["status"] != "failed"}
+        if not previous and (purchased or saved):
+            raise PreviousResultPending("无法核对原生图方案，未重复提交。")
+        for index, block in enumerate(requested, 1):
+            bid = block["block_id"]
+            if bid in retained or previous.get(bid) != block:
+                continue
+            item = saved.get(bid, {})
+            receipt = purchased.get(bid, {})
+            url = item.get("raw_url") or receipt.get("raw_url")
+            if not url:
+                if receipt or item.get("success") or (item.get("provider_task_id") and not any(
+                        op.get("block_id") == bid and op["status"] == "failed" for op in operations.values())):
+                    raise PreviousResultPending("有相同图片仍待取回，未重复提交。", source)
+                continue
+            filename = _block_file(index, bid)
+            original = source / Path(str(item.get("file") or "")).name
+            if _valid_local_image(original):
+                shutil.copyfile(original, task_dir / filename)
+            # The source owns the charge. The new task inherits only the asset
+            # and its download fallback, never the old operation or its price.
+            retained[bid] = {"block_id": bid, "raw_url": url, "reused": True,
+                             "success": _valid_local_image(task_dir / filename)}
+        if len(retained) == len(requested):
+            break
+    return list(retained.values())
+
+
 def _generate_and_download_v2(planning_v2: dict, product_image_url: str,
                               gpt_image_key: str, task_dir: Path,
                               progress_cb, *, resume_blocks: list[dict] | None = None) -> tuple[list[dict], float]:
@@ -1163,7 +1321,7 @@ def _generate_and_download_v2(planning_v2: dict, product_image_url: str,
     E 刀 (assembled.png 太小) 在 _run_assembler_v2 里独立守门.
     """
     from ai_refine_v2 import refine_generator
-    from ai_refine_v2.pricing import CostJournal, read_quote
+    from ai_refine_v2.pricing import read_quote
 
     task_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1221,17 +1379,20 @@ def _generate_and_download_v2(planning_v2: dict, product_image_url: str,
             if check_plan_quality(planning_v2, source, grounded_copy=True):
                 raise ValueError("买点仍含无依据承诺或画面问题，尚未提交生图")
     image_profile = _task_image_profile(task_dir)
-    quote = read_quote(include_planner=False, image_profile=image_profile)
     journal = CostJournal(task_dir)
-    completed = {b["block_id"]: b["raw_url"] for b in (resume_blocks or [])
-                 if b.get("success") and b.get("raw_url")}
-    journal.set_plan(quote, total, completed_blocks=completed if resume_blocks is not None else None)
+    journal.require_active()
+    quote = read_quote(include_planner=False, image_profile=image_profile)
+    requested = refine_generator._build_blocks_v2(planning_v2)
+    existing = resume_blocks if resume_blocks is not None else _retained_screens(task_dir, requested)
+    completed = {b["block_id"]: b["raw_url"] for b in existing
+                 if (b.get("success") or b.get("reused")) and b.get("raw_url")}
+    journal.set_plan(quote, total, completed_blocks=completed if existing else None)
     provider_checkpoint = _make_provider_checkpoint(
         task_dir,
-        refine_generator._build_blocks_v2(planning_v2),
+        requested,
         total,
         schema_mode="v2",
-        existing_blocks=resume_blocks,
+        existing_blocks=existing,
     )
 
     completed_count = len(completed)
@@ -1248,6 +1409,7 @@ def _generate_and_download_v2(planning_v2: dict, product_image_url: str,
             thinking=thinking,
             size=size,
             image_profile=image_profile,
+            before_submit=journal.require_active,
             lifecycle_callback=lifecycle_callback,
             block_id=block_id,
             retry_not_submitted=resume_blocks is not None,
@@ -1369,7 +1531,6 @@ def _write_terminal_summary(
     width, height = _validate_assembled_png(task_dir / "assembled.png")
     planned, success, failed = _result_counts(blocks, planned_count)
     if failed:
-        from ai_refine_v2.pricing import CostJournal
         operations = CostJournal(task_dir).load()["operations"].values()
         # Only a paid result that may still be fetched needs the recovery flow: an
         # unknown request, or a generated picture that did not download. A screen
@@ -1418,16 +1579,18 @@ def _record_worker_exception(
     *,
     log_prefix: str,
 ) -> None:
-    from ai_refine_v2.pricing import PricingRequired
+    if isinstance(exc, GenerationStopped) or CostJournal(task_dir).stop_path.exists():
+        return
     if isinstance(exc, PricingRequired):
         state = {"user_id": _task_identity(task_id)[0], "mode": _task_identity(task_id)[1],
                  "error": str(exc), "code": exc.code}
+        if isinstance(exc, PreviousResultPending):
+            state["previous_task_id"] = exc.source_id
         _atomic_write_json(task_dir / "_pricing_required.json", state)
         _set(task_id, status="pricing_required", progress_msg=str(exc), error=str(exc), code=exc.code)
         return
     tb = traceback.format_exc()
     outcome_unknown = bool(getattr(exc, "outcome_unknown", False))
-    from ai_refine_v2.pricing import CostJournal
     operations = {}
     try:
         operations = CostJournal(task_dir).load()["operations"]
@@ -1730,6 +1893,7 @@ def _preflight_before_paid_planner(task_dir: Path, product_image_url: str, image
         # briefly before telling the customer the channel is down (2026-11-06:
         # one transient failure stopped an order before planning).
         for wait in _REFERENCE_UPLOAD_RETRY_WAITS:
+            journal.require_active()
             try:
                 ai_image_apimart.upload_data_url(reference, image_key, force_refresh=True)
                 break
@@ -1747,6 +1911,8 @@ def _preflight_before_paid_planner(task_dir: Path, product_image_url: str, image
                 time.sleep(wait)
         inputs.pop("reference_preflight_required", None)
         _atomic_write_json(task_dir / "_input.json", inputs)
+    except GenerationStopped:
+        raise
     except Exception as exc:
         message = "生图通道未连通，未购买策划。产品资料已保留，请恢复通道后再生成。"
         record = _persist_recovery(task_dir, [], 0.0, 0, status="failed", error=message)
@@ -1781,8 +1947,9 @@ def _worker_v1(task_id: str, product_text: str, product_image_url: str,
             **({"reference_preflight_required": True} if preflight_required else {}),
         })
         existing_planning = _read_json(task_dir / "_planning.json")
-        from ai_refine_v2.pricing import CostJournal, read_quote
+        from ai_refine_v2.pricing import read_quote
         journal = CostJournal(task_dir)
+        journal.require_active()
         saved_response = journal.saved_planner_response()
         if existing_planning:
             planning = existing_planning
@@ -1817,6 +1984,7 @@ def _worker_v1(task_id: str, product_text: str, product_image_url: str,
         _set(task_id, mode=mode, planning=planning, progress_pct=20, progress_msg="planning 已生成")
         _atomic_write_json(task_dir / "_planning.json", planning)
         (task_dir / "_pricing_required.json").unlink(missing_ok=True)
+        journal.require_active()
 
         # ── Stage 2: Generator ──
         _set(task_id, status="running_generator", progress_pct=25,
@@ -1892,6 +2060,18 @@ def _worker_v1(task_id: str, product_text: str, product_image_url: str,
         )
 
 
+def _previous_planner(task_dir):
+    for source in _stopped_sources(task_dir, same_draft=True):
+        prior = CostJournal(source)
+        plan = _read_json(source / "_planning.json")
+        if plan or prior.load()["operations"].get("planner"):
+            policy = _read_json(source / "_quality_policy.json")
+            if policy:
+                _atomic_write_json(task_dir / "_quality_policy.json", policy)
+            return plan, prior
+    return None, None
+
+
 def _worker_v2(task_id: str, product_text: str, product_image_url: str,
                product_title: str, deepseek_key: str, gpt_image_key: str,
                product_category: str | None = None, product_style: str | None = None):
@@ -1928,9 +2108,18 @@ def _worker_v2(task_id: str, product_text: str, product_image_url: str,
             **({"product_style": product_style} if product_style else {}),
         })
         existing_planning = _read_json(task_dir / "_planning.json")
-        from ai_refine_v2.pricing import CostJournal, read_quote
+        from ai_refine_v2.pricing import read_quote
         journal = CostJournal(task_dir)
+        journal.require_active()
+        prior = None
+        if not existing_planning:
+            existing_planning, prior = _previous_planner(task_dir)
         saved_response = journal.saved_planner_response()
+        if prior and not existing_planning and saved_response is None:
+            saved_response = prior.saved_planner_response()
+            entry = prior.load()["operations"].get("planner", {})
+            if saved_response is None and not prior.is_unsubmitted(entry):
+                raise PreviousResultPending("原策划结果待核对，未重新提交。", prior.path.parent)
         if existing_planning:
             planning = existing_planning
         elif deepseek_key or saved_response is not None:
@@ -1945,11 +2134,17 @@ def _worker_v2(task_id: str, product_text: str, product_image_url: str,
                 _atomic_write_json(task_dir / "_quality_policy.json", {"version": 16})
             policy_version = (_read_json(task_dir / "_quality_policy.json") or {}).get("version")
             def semantic_http(body, key):
-                saved_review = journal.saved_planner_response("semantic_review")
-                if saved_review is not None:
+                if journal.saved_planner_response("semantic_review") is not None:
                     return journal.planner_call(None, body, key, operation="semantic_review")
+                # A second stop may leave the review in a newer task than the draft.
+                for source in _stopped_sources(task_dir, same_draft=True):
+                    previous = CostJournal(source)
+                    review = previous.load()["operations"].get("semantic_review")
+                    if review and not previous.is_unsubmitted(review):
+                        if previous.saved_planner_response("semantic_review") is None:
+                            raise PreviousResultPending("原文案审核结果待核对，未重新提交。", source)
+                        return previous.planner_call(None, body, key, operation="semantic_review")
                 if not deepseek_key:
-                    from ai_refine_v2.pricing import PricingRequired
                     raise PricingRequired("语义评审尚未提交，需要恢复有效的策划服务凭据；原回执已保留。")
                 return journal.planner_call(
                     quote or read_quote(image_profile=image_profile), body, deepseek_key,
@@ -1999,7 +2194,7 @@ def _worker_v2(task_id: str, product_text: str, product_image_url: str,
             planning = apply_style(planning, (_read_json(task_dir / "_input.json") or {}).get("product_style"))
 
         actual_mode = _detect_mode(deepseek_key, gpt_image_key, planner_is_real=(
-            journal.load()["operations"].get("planner", {}).get("status") == "completed"
+            (prior or journal).load()["operations"].get("planner", {}).get("status") == "completed"
             if existing_planning else bool(deepseek_key or saved_response is not None)
         ))
         _set(task_id, mode=actual_mode, planning=planning, progress_pct=20,
@@ -2007,6 +2202,7 @@ def _worker_v2(task_id: str, product_text: str, product_image_url: str,
         _atomic_write_json(task_dir / "_planning.json", planning)
         (task_dir / "_pricing_required.json").unlink(missing_ok=True)
 
+        journal.require_active()
         # ── Stage 2: Generator (generate_v2) ──
         n_screens = len(planning.get("screens") or [])
         if not 1 <= n_screens <= refine_planner._MAX_PLANNED_IMAGES_V2:
@@ -2038,6 +2234,7 @@ def _worker_v2(task_id: str, product_text: str, product_image_url: str,
              progress_msg=f"已就绪 {success_count}/{planned_count} 张, 开始 PIL 拼接...")
 
         # ── Stage 3: Assembler (PIL stub, PRD §阶段三正式) ──
+        journal.require_active()
         _set(task_id, status="running_assembler", progress_pct=85,
              progress_msg="PIL 拼接长图中...")
         assembled_url = _run_assembler_v2(task_dir, blocks)
@@ -2077,7 +2274,7 @@ def _worker_v2(task_id: str, product_text: str, product_image_url: str,
             e,
             log_prefix="pipeline_v2",
         )
-        if gpt_image_key and _only_slow_screens_unknown(task_dir, e):
+        if gpt_image_key and not CostJournal(task_dir).stop_path.exists() and _only_slow_screens_unknown(task_dir, e):
             _continue_after_slow_screens(task_id, task_dir, gpt_image_key)
 
 
@@ -2085,7 +2282,6 @@ def _only_slow_screens_unknown(task_dir: Path, exc: Exception) -> bool:
     """True when every uncertain image was submitted and only polled past the limit."""
     if not getattr(exc, "slow_submitted_task", False):
         return False
-    from ai_refine_v2.pricing import CostJournal
     try:
         operations = CostJournal(task_dir).load()["operations"]
     except Exception:
@@ -2153,6 +2349,7 @@ def _reroll_worker(task_id: str, planning: dict, image_path: str, block_index: i
             lambda pct, msg: _set(task_id, progress_pct=pct, progress_msg=msg),
         )
         blocks = _merge_reroll_blocks(task_dir, blocks)
+        CostJournal(task_dir).require_active()
         _persist_recovery(task_dir, blocks, cost, len(blocks), status="ready_for_assembly", schema_mode="v2")
         _set(task_id, status="running_assembler", progress_pct=90)
         assembled = _run_assembler_v2(task_dir, blocks)
@@ -2218,7 +2415,7 @@ def start_screen_reroll(source_task_id: str, block_index: int, user_id: int, gpt
     })
     with _TASKS_LOCK:
         _TASKS[task_id] = TaskState(task_id=task_id, user_id=user_id)
-    threading.Thread(target=_reroll_worker, args=(task_id, planning, image_path, block_index, gpt_image_key), daemon=True).start()
+    threading.Thread(target=_run_generation(_reroll_worker), args=(task_id, planning, image_path, block_index, gpt_image_key), daemon=True).start()
     return task_id
 
 
@@ -2228,7 +2425,7 @@ def _recover_task(task_id: str, gpt_image_key: str, *, continue_missing: bool = 
 
     current = get_task_status(task_id)
     current_status = str((current or {}).get("status") or "")
-    if current_status not in {
+    if not (current_status == "stopped" and not continue_missing) and current_status not in {
         "outcome_unknown", "recovery_required", "running_recovery", "pricing_required",
     }:
         raise ValueError(f"任务 {task_id} 当前状态不可恢复: {current_status or 'missing'}")
@@ -2238,14 +2435,13 @@ def _recover_task(task_id: str, gpt_image_key: str, *, continue_missing: bool = 
         state = get_task_status(task_id)
         if state and state.get("status") in {"success", "partial_success"}:
             return state
-        from ai_refine_v2.pricing import CostJournal, RequestOutcomeUnknown
+        from ai_refine_v2.pricing import RequestOutcomeUnknown
         if CostJournal(task_dir).load()["operations"]:
             raise RequestOutcomeUnknown("原付费请求尚无可用断点，已保留回执，禁止重新提交。")
         raise ValueError(f"任务 {task_id} 没有可恢复断点")
     blocks = record.get("blocks", []) or []
     if not isinstance(blocks, list) or not blocks:
         raise ValueError(f"任务 {task_id} 的恢复断点无效")
-    from ai_refine_v2.pricing import CostJournal
     unknown_errors = CostJournal(task_dir).restore_receipts(blocks, gpt_image_key)
     planning = _read_json(task_dir / "_planning.json") or {}
     planned_count = int(record.get("planned_count", 0) or len(blocks))
@@ -2266,7 +2462,6 @@ def _recover_task(task_id: str, gpt_image_key: str, *, continue_missing: bool = 
         state.planning = planning
 
     def persist(status: str, error: str = "") -> dict:
-        from ai_refine_v2.pricing import CostJournal
         CostJournal(task_dir).reconcile(blocks)
         snapshot = _persist_recovery(
             task_dir,
@@ -2397,6 +2592,9 @@ def _recover_task(task_id: str, gpt_image_key: str, *, continue_missing: bool = 
     if download_errors:
         return persist("recovery_required", "; ".join(download_errors))
 
+    if CostJournal(task_dir).stop_path.exists():
+        return persist("stopped")
+
     # A 1:1 e-commerce image the provider plainly failed is just missing, as in the normal
     # generation path: it never holds back the detail screens or the long image.
     def settled_square_failure(block):
@@ -2407,7 +2605,6 @@ def _recover_task(task_id: str, gpt_image_key: str, *, continue_missing: bool = 
         if not continue_missing:
             return persist("recovery_required", f"尚未完成，已保存 {sum(bool(b.get('success')) for b in blocks)}/{planned_count} 屏。继续原方案只生成未提交的屏，新增屏按报价计费。")
         from ai_refine_v2 import refine_generator
-        from ai_refine_v2.pricing import PricingRequired
         if not _is_real_api_allowed() or not gpt_image_key:
             raise PricingRequired("当前环境未启用付费生成，原方案和图片已保留。")
         if schema_mode != "v2":
@@ -2493,7 +2690,6 @@ class RecoveryConfirmationRequired(ValueError):
 
 
 def _planner_receipt_worker(task_id, deepseek_key):
-    from ai_refine_v2.pricing import CostJournal
     directory = _OUTPUT_BASE / task_id
     try:
         journal = CostJournal(directory)
@@ -2524,7 +2720,6 @@ def _planner_receipt_worker(task_id, deepseek_key):
 
 
 def needs_planner_receipt_query(task_id):
-    from ai_refine_v2.pricing import CostJournal
     directory = _OUTPUT_BASE / task_id
     operations = CostJournal(directory).load()["operations"]
     if _read_json(directory / "_planning.json") or any(name.startswith("image:") for name in operations):
@@ -2540,10 +2735,15 @@ def start_task_recovery(task_id: str, gpt_image_key: str, deepseek_key: str = ""
     if state is None:
         raise ValueError(f"任务不存在或已过期: {task_id}")
     status = str(state.get("status") or "")
+    if status == "stopped":
+        if not query_only:
+            raise RecoveryConfirmationRequired("已停止生成。请确认文案后再生成。")
+        # A stopped order can only collect existing receipts, including after restart.
+        if state.get("collecting") or not (state.get("pending_count") or state.get("uncertain_count") or state.get("planning_pending")):
+            return state
     replay_failed = status == "failed" and _can_replay_failed_planner(_OUTPUT_BASE / task_id, state)
-    if not replay_failed and status not in {"outcome_unknown", "recovery_required", "running_recovery", "pricing_required"}:
+    if not replay_failed and status not in {"stopped", "outcome_unknown", "recovery_required", "running_recovery", "pricing_required"}:
         raise ValueError(f"任务 {task_id} 当前状态不可恢复: {status}")
-    from ai_refine_v2.pricing import CostJournal
     directory = _OUTPUT_BASE / task_id
     operations = CostJournal(directory).load()["operations"]
     image_checkpoint = _read_json(directory / "_recovery.json") or _read_json(directory / "_summary.json") or {}
@@ -2563,7 +2763,7 @@ def start_task_recovery(task_id: str, gpt_image_key: str, deepseek_key: str = ""
         if task_id in _RECOVERY_TASK_IDS:
             return _TASKS[task_id].to_dict()
         current = _TASKS.get(task_id)
-        if current is not None and current.status.startswith("running_") \
+        if status != "stopped" and current is not None and current.status.startswith("running_") \
                 and current.status != "running_recovery":
             raise ValueError("原任务仍在运行，不能并行启动恢复")
         if current is None:
@@ -2593,7 +2793,6 @@ def needs_semantic_review_key(task_id: str) -> bool:
         return False
     if _read_json(directory / "_planning.json"):
         return False
-    from ai_refine_v2.pricing import CostJournal
     return "semantic_review" not in CostJournal(directory).load()["operations"]
 
 
@@ -2601,7 +2800,7 @@ def _pricing_resume_worker(task_id: str, gpt_image_key: str, deepseek_key: str):
     """Continue only work never submitted; a saved plan avoids another planner bill."""
     directory = _OUTPUT_BASE / task_id
     try:
-        from ai_refine_v2.pricing import CostJournal, PricingRequired, RequestOutcomeUnknown
+        from ai_refine_v2.pricing import RequestOutcomeUnknown
         if not _is_real_api_allowed():
             raise PricingRequired("当前环境未启用付费生成，原方案已保留。")
         journal = CostJournal(directory)
@@ -2632,7 +2831,7 @@ def start_task(product_text: str, product_image_url: str,
                gpt_image_key: str, mode: str = "v1",
                user_id: int | None = None,
                product_category: str | None = None,
-               product_style: str | None = None) -> str:
+               product_style: str | None = None, stopped_task_id: str = "") -> str:
     """启动后台管线任务, 立即返回 task_id.
 
     mode='v1' (默认, 向后兼容): plan + generate + Jinja+Playwright
@@ -2652,10 +2851,20 @@ def start_task(product_text: str, product_image_url: str,
         raise ValueError(f"mode 必须 'v1' 或 'v2', 实际 {mode!r}")
     deepseek_key, gpt_image_key = _apply_safety_valve(deepseek_key, gpt_image_key)
     task_id = f"v2_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+    if mode == "v2":
+        # Freeze the customer's draft before the thread starts. Even a stop
+        # while queued must survive a restart on a different localhost port.
+        _freeze_task_input(_OUTPUT_BASE / task_id, {
+            "user_id": user_id, "schema_mode": mode, "product_text": product_text,
+            "product_title": product_title, "product_image_url": product_image_url,
+            "product_category": product_category, "product_style": product_style,
+            "reference_preflight_required": bool(deepseek_key and gpt_image_key),
+            **({"stopped_task_id": stopped_task_id} if stopped_task_id else {}),
+        })
     with _TASKS_LOCK:
         _TASKS[task_id] = TaskState(task_id=task_id, user_id=user_id)
     t = threading.Thread(
-        target=_worker, daemon=True,
+        target=_run_generation(_worker), daemon=True,
         kwargs=dict(
             task_id=task_id, product_text=product_text,
             product_image_url=product_image_url, product_title=product_title,

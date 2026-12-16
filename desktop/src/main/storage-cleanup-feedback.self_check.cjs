@@ -27,6 +27,14 @@ function harness() {
     feedback.onSizes({ sizes: { s_data_generated: 80 }, complete: true });
     assert.deepEqual(logged[1].details, { s_data_generated: 80, complete: true });
   }
+  for (const outcome of ["partial", "failed", "update_running"]) {
+    const { feedback, cards, said, logged } = harness();
+    feedback.onProgress({ stage: "backups", backups: 1 });
+    feedback.onResult({ outcome, freed_mb: 1024 });
+    assert.deepEqual(cards.at(-1), ["storageCleanup", null]);
+    assert.deepEqual(said, ["shown"], "do not announce success while cleanup is incomplete");
+    assert.equal(logged[0].options.code, outcome);
+  }
   // Nothing left over: nothing shown, still reported.
   {
     const { feedback, cards, said, logged } = harness();

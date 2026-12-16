@@ -28,6 +28,7 @@ const workflowPolicies = Object.freeze({
   // The open chat's title is not this person and no 微信号 confirms it on the card: never deleted.
   chat_title_mismatch: { classification: "blocker", attentionScope: "task" },
   // 删除 was pressed and the result could not be read back: unknown, never retried.
+  dry_run_stopped_before_delete: { classification: "blocker", attentionScope: "task" },
   delete_outcome_unknown: { classification: "blocker", attentionScope: "task" },
   // The script stopped before 删除 without a clearer reason (it closes what it opened): may be tried again.
   delete_script_failed: { classification: "recoverable", attentionScope: "task" },
@@ -128,6 +129,7 @@ const workflowPolicies = Object.freeze({
   retry_skipped_poisoned_forbidden: { classification: "blocker", attentionScope: "task" },
   workflow_paused: { classification: "environment", attentionScope: "task" },
   powershell_aborted: { classification: "environment", attentionScope: "task" },
+  wechat_foreground_obstructed: { classification: "environment", attentionScope: "global" },
   wechat_window_unresponsive: { classification: "environment", attentionScope: "global" },
   wechat_response_check_failed: { classification: "environment", attentionScope: "global" },
   user_excluded: { classification: "blocker", attentionScope: "task" },
@@ -162,6 +164,10 @@ const workflowPolicies = Object.freeze({
   powershell_blocked_by_antivirus: { classification: "blocker", attentionScope: "global" },
   powershell_output_invalid: { classification: "blocker", attentionScope: "global" },
   powershell_timeout: { classification: "environment", attentionScope: "global" },
+  operation_timeout: { classification: "blocker", attentionScope: "task" },
+  observer_exception: { classification: "blocker", attentionScope: "task" },
+  wechat_action_after_pause: { classification: "blocker", attentionScope: "global" },
+  wechat_receipt_after_pause: { classification: "blocker", attentionScope: "global" },
   wechat_operation_failed: { classification: "blocker", attentionScope: "global" },
   image_send_pre_click_timeout: { classification: "recoverable", attentionScope: "task" },
   wechat_id_name_conflict: { classification: "blocker", attentionScope: "task" },

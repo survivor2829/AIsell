@@ -447,15 +447,16 @@ function createMomentsCampaignController(options = {}) {
   const stateFile = path.join(baseDir, "state.json");
   const coordinator = options.coordinator;
   const runStep = options.runStep || ((args, runOptions) => runActiveTouchDev(args, runOptions));
+  const logger = options.logger || diagnostics();
+  const { observeWechatAction, beginWechatAction } = require("./wechat-action-observer.cjs");
   const openMoments = require("./wechat-response-guard.cjs").guardMomentsOpen(
-    options.openMoments || openWechatMoments, options.checkWechatResponse);
+    options.openMoments || openWechatMoments, options.checkWechatResponse, logger);
   const scrollMoments = options.scrollMoments || scrollWechatMomentsFeed;
   const generateComment = options.generateComment
     || (typeof options.deepSeekClient?.momentsComment === "function"
       ? (input) => options.deepSeekClient.momentsComment(input)
       : null);
   const emit = typeof options.emit === "function" ? options.emit : () => undefined;
-  const logger = options.logger || diagnostics();
   const passport = options.passport || null;
   const passportFailureSignatures = new Set();
   const now = typeof options.now === "function" ? options.now : () => new Date();
@@ -693,7 +694,13 @@ function createMomentsCampaignController(options = {}) {
       try {
         if (permit.signal.aborted) return { ok: false, status: "blocked", blocked_reason: "workflow_paused", real_action_attempted: false, retry_locked: false };
         // Do not kill an action child. It must close its menu or finish its receipt.
-        const action = await runStep(args, { ...actionOptions, clickPermit: permit.file });
+        const kind = args[0] === "moments-like" ? "like" : "comment";
+        const action = await observeWechatAction(logger, "send", kind, signal, async observer => {
+          observer.step(kind);
+          const result = await runStep(args, { ...actionOptions, clickPermit: permit.file });
+          observer.step(kind, result?.ok ? "ok" : "fail");
+          return result;
+        });
         const reason = action?.primary_reason || action?.blocked_reason || action?.reason;
         if (reason === "wechat_window_unresponsive" && action.real_action_attempted === false
           && action.retry_locked !== true && action.status !== "outcome_unknown" && canContinueExecution()) {
@@ -1668,7 +1675,17 @@ function createMomentsCampaignController(options = {}) {
     if (suppressDaily && !workflowManaged) dailyAutomation.suppressToday(reason);
     if (!loopPromise) return { ok: true, state: snapshot() };
     pendingPauseReason = String(reason || "paused_by_user");
-    preparation?.abort();
+    if (!preparation?.signal.aborted) {
+      const observer = beginWechatAction(logger, "pause", "interact");
+      observer.step("close_permit");
+      preparation?.abort();
+      observer.step("close_permit", "ok");
+      observer.step("wait_step");
+      loopPromise.then(() => {
+        observer.step("wait_step", "ok");
+        observer.finish({ ok: true });
+      }, () => observer.finish({ reason: "observer_exception" }));
+    }
     persist({ last_reason: "pause_requested" });
     return { ok: true, state: snapshot() };
   }

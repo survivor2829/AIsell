@@ -161,9 +161,29 @@ function detail(id, { code = "auto_mix_music_not_audible", module = "content_eng
   assert.match(confirmation, /single.*1\.4\.0.*待复验/);
   assert.doesNotMatch(confirmation, /single.*1\.3\.99.*已验证/);
 
-  // The collector runs remotely with the server's python3; it must at least compile.
+  // Execute the actual collector against an isolated in-memory API. No network is available to this fixture.
   const python = process.env.XIAOXI_SELF_CHECK_PYTHON || "python";
-  try { execFileSync(python, ["-c", `compile(${JSON.stringify(require("./issues-pull.cjs").COLLECTOR)}, "collector", "exec")`], { stdio: "pipe" }); }
+  const capture = String.raw`
+import io, json, sys, urllib.request
+payload = json.load(sys.stdin)
+class Mock:
+    def open(self, request, **kwargs):
+        route = request.full_url.split("8081")[1]
+        assert route in payload["pages"], route
+        return io.BytesIO(json.dumps(payload["pages"][route]).encode())
+urllib.request.build_opener = lambda *args: Mock()
+sys.stdin = io.StringIO('{"ticketsOnly":true,"since":1}')
+exec(compile(payload["source"], "collector", "exec"))
+`;
+  try {
+    const sample = detail(A, { details: { foreground_process: "media_container", foreground_title: "private title" } });
+    const pages = { "/api/capsules?offset=0": { items: [{ id: A, updatedAt: 20, ...sample.client }], total: 1 },
+      ["/api/capsules/" + A]: sample, "/api/health": { scenarioHealth: [] } };
+    const result = execFileSync(python, ["-c", capture], { input: JSON.stringify({ source: require("./issues-pull.cjs").COLLECTOR, pages }),
+      encoding: "utf8", windowsHide: true });
+    assert.match(result, /media_container/);
+    assert.ok(!result.includes(sample.client.installId) && !result.includes(A) && !result.includes("private title"));
+  }
   catch (error) { if (error.code !== "ENOENT" && !/not found|Microsoft Store/i.test(String(error.stderr || ""))) throw error; }
   console.log("issues pull: clustering across computers, feedback join, incremental pull, screenshots, report, capsule view and decision replay passed");
 })().catch(error => { console.error(error); process.exit(1); });

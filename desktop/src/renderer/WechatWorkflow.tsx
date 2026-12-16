@@ -1,7 +1,7 @@
 import { AlertTriangle, ArrowLeft, ArrowRight, Ban, BarChart3, Bot, CalendarClock, Check, CheckCircle2, ChevronRight, CircleHelp, Clock3, ImagePlus, List, ListTodo, MessageSquareText, Pause, Pencil, Play, Plus, Repeat2, Send, ThumbsUp, Trash2, TrendingUp, X } from "lucide-react";
 import { touchPhase } from "./touch-role";
 import { TouchReportPanel, formatReportDuration, formatReportPercent, type TouchReportData, type TouchReportOverview } from "./TouchReportPanel";
-import { UnreachableCleanup, cleanupCount, type UnreachableList } from "./UnreachableCleanup";
+import { UnreachableCleanup, cleanupEntryLabel, type UnreachableList } from "./UnreachableCleanup";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { momentsProgressLabel } from "./MomentsCampaignPanel";
 import { XiaoxiSprite, type SpriteActivity } from "./XiaoxiSprite";
@@ -167,7 +167,7 @@ declare global {
 const EMPTY_WORKFLOW: WorkflowState = { enabled: false, phase: "idle", currentTaskId: null, nextTaskId: null, tasks: [], recipients: [], error: "", replyStatus: "stopped" };
 const TASK_LABELS: Record<WorkflowTaskType, string> = { touch: "精准触达", publish: "发朋友圈", interact: "朋友圈互动" };
 const TASK_ICONS = { touch: Send, publish: ImagePlus, interact: ThumbsUp };
-const TASK_STATUS: Record<WorkflowTask["status"], string> = { pending: "待执行", running: "进行中", completed: "已完成", cancelled: "已取消", needs_attention: "已跳过", missed: "已错过" };
+const TASK_STATUS: Record<WorkflowTask["status"], string> = { pending: "待执行", running: "进行中", completed: "已完成", cancelled: "已取消", needs_attention: "待处理", missed: "已错过" };
 const SYNC_STAGE_LABELS: Record<string, string> = { restarting_wechat: "正在重启微信", waiting_login_window: "请在微信完成登录", waiting_weixin_process: "等待微信启动", waiting_weixin_module: "等待微信加载" };
 const TOUCH_PART_LABELS: Record<string, string> = { text: "文字", image: "图片", link: "网址" };
 const TOUCH_SKIP_LABELS: Record<string, string> = {
@@ -249,7 +249,7 @@ export function workflowStatusText(state: WorkflowState) {
   if (state.contactSync?.running) return "正在同步联系人";
   if (state.phase === "pausing") return "正在暂停";
   if (state.phase === "completed") return "本轮任务已完成";
-  if (state.phase === "needs_attention") return "本轮任务已结束";
+  if (state.phase === "needs_attention") return "有任务需要处理";
   if (state.phase === "idle") return hasRunnablePlan(state) ? "计划已就绪，等待启动" : "本轮没有待执行任务";
   if (!state.enabled) return "已暂停";
   if (state.phase === "waiting_for_idle") return "等待电脑空闲";
@@ -280,7 +280,7 @@ const TASK_ERROR_LABELS: Record<string, string> = {
   wechat_search_identity_circuit_open: "这几位联系人在微信里没有找到唯一匹配，已跳过，没有发送。",
   touch_pre_send_failure_streak: "这几位联系人发送前没有准备好，已跳过，没有发送。",
   touch_early_failure_paused: "这台电脑暂时发不出去，问题已经自动上报，不需要您做别的。软件更新修好后，点「继续」接着发剩下的人。",
-  touch_wechat_window_paused: "没有认出电脑上的微信主窗口，这一位还没有发送。请打开微信并登录，把微信主窗口放在桌面上，再点「继续」。问题已经自动上报。",
+  touch_wechat_window_paused: "已停在当前联系人。请确认已登录目标账号，只保留一个微信主窗口，再点「重新加入并继续」。",
   wechat_send_point_obscured: "已暂停在当前联系人，进度已保存。请移开挡住微信右下角发送按钮的窗口，再点「重新加入并继续」。",
   powershell_blocked_by_antivirus: "电脑的安全/杀毒软件拦截了发送步骤，消息未发出。请联系技术支持处理后再继续。",
   touch_binding_signature_mismatch: "任务内容与已启动的冻结记录不一致，请新建任务继续。",
@@ -300,6 +300,9 @@ const CLASSIFICATION_ERROR_LABELS: Record<string, string> = {
 };
 
 function taskErrorText(reason: string, reasonCode = "", classification = "") {
+  // These two task-level codes cover several different, actionable pause reasons.
+  if ((reasonCode === "touch_early_failure_paused" || reasonCode === "touch_wechat_window_paused")
+    && /\p{Script=Han}/u.test(reason)) return reason;
   if (TASK_ERROR_LABELS[reasonCode] || TASK_ERROR_LABELS[reason]) return TASK_ERROR_LABELS[reasonCode] || TASK_ERROR_LABELS[reason];
   if (reasonCode === "moments_interaction_incomplete") {
     const detail = momentsProgressLabel(reason, "");
@@ -501,7 +504,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
   const [reportActionError, setReportActionError] = useState<Record<string, string>>({});
   const [cleanupOpen, setCleanupOpen] = useState(false);
   // How many blocked/deleted contacts wait to be cleared: an entry on the touch page even after their tasks are deleted.
-  const [cleanupPending, setCleanupPending] = useState(0);
+  const [cleanupEntry, setCleanupEntry] = useState("");
   const editorAnchor = useRef<HTMLDivElement>(null);
   const lastBackgroundReportRefreshAt = useRef(0);
   const { state, loading, busy, error, run } = workflow;
@@ -510,7 +513,9 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
   const touchReportStructureKey = state.tasks.filter((task) => task.type === "touch").map((task) => `${task.id}:${task.status}`).join("|");
   useEffect(() => {
     if (mode !== "touch" || cleanupOpen) return;
-    void api?.unreachableList?.().then((list) => setCleanupPending(cleanupCount(list))).catch(() => undefined);
+    let cancelled = false;
+    void api?.unreachableList?.().then((list) => { if (!cancelled) setCleanupEntry(cleanupEntryLabel(list)); }).catch(() => undefined);
+    return () => { cancelled = true; };
   }, [api, mode, cleanupOpen, touchSignature]);
   useEffect(() => {
     if (mode !== "touch" || !api?.getTouchReport) return;
@@ -638,7 +643,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
     ? state.tasks.find((task) => task.id === savedTask.id && task.status === "pending" && !task.accountMismatch) || null
     : null;
   const runningDetail = state.phase === "completed" ? "本轮已结束，可查看下方结果"
-    : state.phase === "needs_attention" ? "本轮已结束，部分任务已跳过，可查看下方结果"
+    : state.phase === "needs_attention" ? "请查看下方任务的原因和处理方式"
       : state.waitingTaskId ? waitingDetail
       : !state.enabled ? ""
         : executionDetail || (next ? `下一项：${next.title}`
@@ -791,7 +796,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
         <div className="touch-exec-strip">
           <span>已核验发送 {sent}{partial > 0 && ` · 部分发送 ${partial}`}{unconfirmed > 0 && ` · 未核验 ${unconfirmed}`} · 本次跳过 {skipped}{reasonParts.length ? `（${reasonParts.join(" / ")}）` : ""} · 待处理 {waiting}</span>
         </div>
-        {!state.enabled && task.status === "pending" && task.resumeParts && <p className="touch-sum-hint">当前联系人已核验 {task.resumeParts.verified}/{task.resumeParts.total} 段，继续时只发剩余 {task.resumeParts.total - task.resumeParts.verified} 段。</p>}
+        {!state.enabled && (task.status === "pending" || task.canRetry) && task.resumeParts && <p className="touch-sum-hint">当前联系人已核验 {task.resumeParts.verified}/{task.resumeParts.total} 段，继续时只发剩余 {task.resumeParts.total - task.resumeParts.verified} 段。</p>}
         {unknown > 0 && <p className="touch-sum-hint">结果未确认的内容不会自动重发。请展开名单，在微信中核对后再决定是否补发。</p>}
         <div className="touch-sum-actions">
           <button type="button" className="touch-sum-button is-primary" aria-expanded={reportOpen} onClick={() => {
@@ -821,12 +826,15 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
     const canEditStartedTouch = !planLocked && task.type === "touch" && task.status === "pending" && Boolean(task.progress?.done);
     const canEdit = !planLocked && !task.progress.pendingComment && (completedDaily || canEditStartedTouch || ((task.status === "pending" || task.status === "missed") && !task.progress?.done));
     const awaitingComment = task.status === "needs_attention" && task.canRetry && task.progress.pendingComment;
+    const statusLabel = isWaiting ? (task.waitingReason === "touch_safety_interval" ? "安全间隔" : "等待恢复")
+      : awaitingComment ? "待续评" : task.unknownResolution ? "待核对"
+        : task.status === "needs_attention" && task.canRetry ? "已暂停" : TASK_STATUS[task.status];
     const canPauseAndEdit = planLocked && task.type === "touch" && !["completed", "cancelled", "needs_attention"].includes(task.status);
     const canCancel = !planLocked && (completedDaily || ["pending", "missed", "needs_attention"].includes(task.status));
     return <li className={`workflow-task-row ${isCurrent ? "is-current" : ""} ${isWaiting ? "is-waiting" : ""}`} key={task.id}>
       <span className="workflow-task-icon"><Icon size={19} /></span>
       <div className="workflow-task-copy">
-        <div className="workflow-task-title"><strong>{task.title || TASK_LABELS[task.type]}</strong><span className={`workflow-task-status is-${isWaiting ? "waiting" : task.status}`}>{isWaiting ? task.waitingReason === "touch_safety_interval" ? "安全间隔" : "等待恢复" : awaitingComment ? "待续评" : TASK_STATUS[task.status]}</span></div>
+        <div className="workflow-task-title"><strong>{task.title || TASK_LABELS[task.type]}</strong><span className={`workflow-task-status is-${isWaiting ? "waiting" : task.status}`}>{statusLabel}</span></div>
         <div className="workflow-task-meta"><span><Clock3 size={13} />{formatTaskTime(task)}</span>{task.progress?.total > 0 && <span>{task.type === "touch" && "已处理 "}{task.progress.done}/{task.progress.total} {task.type === "touch" ? "人" : "条"}</span>}{task.repeat === "daily" && task.lastCompletedDate && <span>最近完成：{task.lastCompletedDate}</span>}</div>
         {task.type === "touch" && <p className="touch-sum-mode">AI 润色后发送{task.progress?.polishFallback ? `（${task.progress.polishFallback} 条润色没成功，按原文发了）` : ""}</p>}
         {isWaiting && <p className="workflow-small-note">{task.waitingReason !== "touch_safety_interval" && `${recoveryWaitText(task)}。`}{waitingDetail}</p>}
@@ -904,7 +912,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
   // 精准触达 and 朋友圈运营 share the full-width page style; 今日计划 keeps its plain header.
   return <section className={`page workflow-page${mode === "home" ? "" : " is-touch"}`}>
     {cleanupOpen && <UnreachableCleanup onClose={() => setCleanupOpen(false)} />}
-    {mode === "touch" && cleanupPending > 0 && <button type="button" className="touch-sum-button cleanup-entry" onClick={() => setCleanupOpen(true)}><Ban />一键清理无效好友 · {cleanupPending} 人</button>}
+    {mode === "touch" && cleanupEntry && <button type="button" className="touch-sum-button cleanup-entry" onClick={() => setCleanupOpen(true)}><Ban />{cleanupEntry}</button>}
     {mode === "touch" ? <TouchHero tasks={heroTasks} contactCount={contacts.length} planned={activeTasks.length}
       toggle={heroToggle} onAdd={() => void addPlannedTask("touch")} addDisabled={addLocked} reportOverview={reportOverview} />
     : mode === "moments" ? <MomentsHero tasks={heroTasks} planned={activeTasks.length} toggle={heroToggle} onAdd={(type) => void addPlannedTask(type)} addDisabled={addLocked} />

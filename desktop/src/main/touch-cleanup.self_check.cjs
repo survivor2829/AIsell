@@ -39,6 +39,17 @@ try {
   const sync = fs.readFileSync(path.join(__dirname, "../../rpa/contact_sync/contact_sync_cli.cjs"), "utf8");
   assert.equal((sync.match(/withoutRemovedContacts\(baseDir, options, normalizeContacts\(/gu) || []).length, 2, "both sync paths filter the removed");
 
+  // Neither operation may overwrite a damaged list or discard the only saved row.
+  const roster = path.join(dir, "contacts.json");
+  const intact = fs.readFileSync(roster);
+  fs.writeFileSync(roster, '{"contacts":[');
+  assert.throws(() => cleanup.remove([{ accountId: "测试号", key: "wx_c" }]), /无法读取/u);
+  assert.throws(() => cleanup.restore({ accountId: "测试号", key: "wx_b" }), /无法读取/u);
+  assert.equal(fs.readFileSync(roster, "utf8"), '{"contacts":[');
+  assert.ok(registry.removedContact("测试号", "wx_b"));
+  assert.equal(registry.isRemoved(contacts[2]), false);
+  fs.writeFileSync(roster, intact);
+
   // Put one back: it returns to the list, keeps being skipped until released, and can be listed again.
   const restored = cleanup.restore({ accountId: "测试号", key: "wx_b" });
   assert.equal(restored.restored, true);
@@ -82,7 +93,19 @@ async function checkWechatDelete(base) {
   assert.equal((await cleanup.deleteInWechat(plan.wanted, { deleteContact: async () => ({}), currentAccount: "当前号" })).reason, "wechat_delete_unavailable", "no live account check, no delete");
   const lockLog = [];
   const coordinator = { acquire: (value) => { lockLog.push(["acquire", value.phase]); return { ok: true, lock: { owner: "o1" } }; }, release: (owner) => lockLog.push(["release", owner]) };
+  // Independent scenarios below use the same contacts. Only the replay case reuses receipts.
+  const beforeDelete = fs.readFileSync(registry.file);
+  const resetScenario = () => fs.writeFileSync(registry.file, beforeDelete);
   const seen = [], failures = [], waits = [];
+  let eligibleAtCommit;
+  await cleanup.deleteInWechat([plan.wanted[0]], { currentAccount: "当前号", coordinator, verifyLiveAccount: live,
+    deleteContact: async (_, { beforeCommit }) => {
+      if (beforeCommit()) eligibleAtCommit = createTouchCleanup(dir).planWechatDelete([plan.wanted[0]], { currentAccount: "当前号" }).wanted.length;
+      return { outcomeUnknown: true, reason: "delete_outcome_unknown" };
+    } });
+  assert.equal(eligibleAtCommit, 0, "a restart during commit must not reopen the same deletion");
+  resetScenario();
+  lockLog.length = 0;
   const outcomes = { 测试客户一: { ok: true, deleted: true, stage: "done" }, 测试客户二: { ok: false, outcomeUnknown: true, stage: "commit", reason: "powershell_timeout" },
     测试客户三: { ok: false, stage: "confirm", reason: "confirm_text_mismatch" } };
   const done = await cleanup.deleteInWechat(plan.wanted, { coordinator, currentAccount: "当前号", verifyLiveAccount: live,
@@ -107,6 +130,14 @@ async function checkWechatDelete(base) {
   assert.deepEqual(lockLog, [["acquire", "touch:delete-contact"], ["release", "o1"]], "the WeChat lock is held for the run and released");
   assert.equal(cleanup.list().wechatRunning, false);
 
+  const stale = [plan.wanted[0], plan.wanted[1], plan.wanted[1]];
+  assert.deepEqual(cleanup.planWechatDelete(stale, { currentAccount: "当前号" }).wanted, []);
+  assert.equal((await cleanup.deleteInWechat(stale, { currentAccount: "当前号", coordinator, verifyLiveAccount: live,
+    deleteContact: async () => { throw new Error("a stale request must not act"); } })).started, false);
+  assert.equal(cleanup.list().entries.find(e => e.key === "p2").wechatDelete.status, "unknown");
+  resetScenario();
+  assert.equal(cleanup.planWechatDelete(stale, { currentAccount: "当前号" }).wanted.length, 2);
+
   // A search that misses once and then finds the person deletes them; a permanent reason is not retried.
   const flaky = [{ ok: false, stage: "open", reason: "search_result_identity_unverified" }, { ok: true, deleted: true, stage: "done" }];
   let tries = 0;
@@ -114,10 +145,12 @@ async function checkWechatDelete(base) {
     deleteContact: async () => flaky[tries++] });
   assert.deepEqual([tries, recovered.deleted], [2, 1], "a step WeChat was not ready for gets one more try");
   // Deleted although the card's 微信号 could not be confirmed (name unique): reported as degraded with how it was read.
+  resetScenario();
   const degradedLog = [];
   await cleanup.deleteInWechat([plan.wanted[0]], { currentAccount: "当前号", verifyLiveAccount: live, coordinator, wait: async () => {}, onFailure: (item) => degradedLog.push(item),
     deleteContact: async () => ({ ok: true, deleted: true, idCheck: { id_check_state: "degraded_unread", id_label_kind: "inline", shown_length: 5, stored_length: 5 } }) });
   assert.deepEqual(degradedLog.map((item) => [item.reason, item.degraded, item.id_check.id_label_kind]), [["contact_cleanup_id_check_degraded", true, "inline"]]);
+  resetScenario();
   tries = 0;
   await cleanup.deleteInWechat([plan.wanted[0]], { currentAccount: "当前号", verifyLiveAccount: live, coordinator, wait: async () => {},
     deleteContact: async () => { tries += 1; return { ok: false, stage: "open", reason: "search_result_not_found" }; } });
@@ -136,7 +169,7 @@ async function checkWechatDelete(base) {
   assert.equal(halted.failed, plan.wanted.length, "the rest are marked with the same reason, not tried");
   const haltedStatus = cleanup.list().entries.filter((entry) => plan.wanted.some((item) => item.key === entry.key)).map((entry) => entry.wechatDelete?.reason);
   assert.ok(haltedStatus.every((reason) => reason === "wechat_main_window_not_found"));
-  for (const wholeReason of ["personal_wechat_main_window_not_found", "wechat_window_not_found", "wechat_pid_missing", "wechat_login_required"]) {
+  for (const wholeReason of ["personal_wechat_main_window_not_found", "wechat_window_ambiguous", "wechat_window_not_found", "wechat_pid_missing", "wechat_login_required"]) {
     tries = 0;
     const stoppedWhole = await cleanup.deleteInWechat(plan.wanted, { currentAccount: "当前号", verifyLiveAccount: live, coordinator, wait: async () => {},
       deleteContact: async () => { tries += 1; return { ok: false, stage: "window", reason: wholeReason }; } });
@@ -193,6 +226,7 @@ async function checkWechatDelete(base) {
   assert.deepEqual(confirmFailures.map(({ confirm_kind, stage, frame_code }) => [confirm_kind, stage, frame_code]), [
     ["symbol", "confirm", undefined], ["long", "verify", "20261205t112414077-4524-0005-cleanup.stop.jpg"]]);
 
+  resetScenario();
   await cleanup.deleteInWechat(plan.wanted.slice(0, 2), { currentAccount: "当前号", verifyLiveAccount: live, coordinator,
     onVerification: (summary) => confirmSummaries.push(summary),
     deleteContact: async (contact, { onSymbolConfirm }) => {
@@ -203,6 +237,7 @@ async function checkWechatDelete(base) {
   assert.deepEqual([shortSummary.confirm_pass_count, shortSummary.confirm_inconclusive_count, shortSummary.confirm_delete_unknown_count], [1, 1, 2],
     "only the handled popup passes; both single-character deletion results stay unknown");
 
+  resetScenario();
   const pureSymbol = row("p6", "。");
   const contactsFile = path.join(dir, "contacts.json");
   fs.writeFileSync(contactsFile, JSON.stringify([...JSON.parse(fs.readFileSync(contactsFile, "utf8")), pureSymbol]));
@@ -224,6 +259,8 @@ async function checkWechatDelete(base) {
   await cleanup.deleteInWechat([plan.wanted[0]], { currentAccount: "当前号", verifyLiveAccount: live, coordinator: { acquire: () => ({ ok: false, error: "wechat_operation_busy" }), release() {} }, deleteContact: press });
   await cleanup.deleteInWechat([plan.wanted[0]], { currentAccount: "当前号", verifyLiveAccount: async () => ({ ok: false, reason: "wechat_account_changed" }), coordinator, deleteContact: press });
   await cleanup.deleteInWechat([plan.wanted[0]], { currentAccount: "当前号", verifyLiveAccount: async () => { throw new Error("no"); }, coordinator, deleteContact: press });
+  await cleanup.deleteInWechat([plan.wanted[0]], { currentAccount: "当前号", coordinator, deleteContact: press,
+    verifyLiveAccount: async () => ({ ok: false, reason: "wechat_account_directory_missing" }) });
   assert.equal(pressed, 0);
   assert.equal(cleanup.list().entries.find((entry) => entry.key === "p1").wechatDelete.reason, "wechat_account_unverified");
 
@@ -234,6 +271,19 @@ async function checkWechatDelete(base) {
   assert.equal(stopNow.stopping, true);
   assert.deepEqual([stopped.deleted, stopped.failed], [1, 2]);
   assert.equal(cleanup.list().entries.find((entry) => entry.key === "p3").wechatDelete.reason, "stopped_by_user");
+
+  resetScenario();
+  // Two namesakes were both removed locally. One cannot prove the other's identity.
+  const peer = row("p7", people[0].name);
+  fs.writeFileSync(contactsFile, JSON.stringify([peer]));
+  registry.record(peer, "deleted");
+  cleanup.remove([{ accountId: peer.wechatAccountId, key: peer.wxid }]);
+  const unique = [];
+  const switched = await cleanup.deleteInWechat(plan.wanted, { currentAccount: "当前号", coordinator,
+    verifyLiveAccount: async () => unique.length ? { ok: true, accountId: "别的号" } : { ok: true },
+    deleteContact: async (_, opts) => { unique.push(opts.uniqueName); return { reason: "contact_name_not_unique" }; } });
+  assert.deepEqual(unique, [false]);
+  assert.equal(switched.halted, "wechat_account_changed");
 
   await checkDeleteModule();
 }
@@ -292,6 +342,15 @@ async function checkDeleteModule() {
     const result = await deleteWechatContact(contact, { confirm: true, focus, openConversation, runner: runner({ prepare: ready, commit }) });
     assert.equal(result.outcomeUnknown, true, `after the press, ${commit?.reason || "no answer"} is unknown`);
   }
+  for (const after of ["not_friend", null]) {
+    calls.length = 0;
+    const states = ["friend", after];
+    const outcome = await deleteWechatContact(contact, { confirm: true, focus, visualOnly: false,
+      readFriendState: async () => states.shift(), runner: runner({ prepare: ready,
+        commit: { ok: false, stage: "verify", outcomeUnknown: true, reason: "delete_outcome_unknown" } }) });
+    assert.deepEqual([outcome.deleted, outcome.outcomeUnknown], [after === "not_friend", after === null]);
+    assert.equal(calls.filter(c => c.phase === "commit").length, 1);
+  }
   const throwing = await deleteWechatContact(contact, { confirm: true, focus, openConversation, runner: async (_s, env) => { if (env.XIAOXI_DELETE_PHASE === "commit") throw new Error("crash"); return env.XIAOXI_DELETE_PHASE === "open" ? { ok: true, opened: true } : ready; } });
   assert.equal(throwing.outcomeUnknown, true);
   const notPressed = await deleteWechatContact(contact, { confirm: true, focus, openConversation, runner: runner({ prepare: ready, commit: { ok: false, stage: "commit", reason: "confirm_dialog_gone", notClicked: true } }) });
@@ -299,6 +358,13 @@ async function checkDeleteModule() {
   calls.length = 0;
   const look = await deleteWechatContact(contact, { confirm: false, focus, openConversation, runner: runner({ prepare: { ok: false, stage: "confirm", reason: "dry_run_stopped_before_delete", dryRun: true } }) });
   assert.deepEqual([look.dryRun, calls.map((call) => call.phase)], [true, ["open", "prepare"]], "a look-only run never reaches the commit call");
+  for (const confirm of [false, true]) {
+    calls.length = 0;
+    const stopped = await deleteWechatContact(contact, { confirm, focus, runner: runner({ prepare: ready }),
+      beforeCommit: () => { throw new Error("ENOSPC"); } });
+    assert.equal(stopped.reason, confirm ? "prepared_task_persist_failed" : "dry_run_stopped_before_delete");
+    assert.deepEqual(calls.map(c => c.phase), ["open", "prepare"]);
+  }
   // No usable 微信号: refused unless the name is known to be unique.
   assert.equal((await deleteWechatContact({ name: "测试客户" }, { confirm: true, focus, openConversation, runner: runner({}) })).reason, "contact_name_not_unique");
   // Not WeChat 4: nothing is opened.
@@ -310,7 +376,8 @@ async function checkDeleteModule() {
   assert.doesNotMatch(DELETE_SCRIPT, /keybd_event\(0x0D/u, "no Enter key");
   // Keys only into the box named 搜索 while it has the focus (never the chat input with a draft).
   assert.ok(!DELETE_SCRIPT.includes('"Edit" $null "mmui::XValidatorTextEdit"'), "no fallback to another edit box");
-  assert.ok(DELETE_SCRIPT.includes("if (-not $searchBox -or -not $searchBox.Current.HasKeyboardFocus) { return }"));
+  assert.match(DELETE_SCRIPT, /if \(-not \$box.Current.HasKeyboardFocus -or \$box.Current.ProcessId -ne \[long\]\$expectedPid -or \$box.Current.IsOffscreen\) \{ Stop-XiaoxiSearchEdit \}/u);
+  assert.match(DELETE_SCRIPT, /\$box = Find-XiaoxiSearchBox \$main[\s\S]+?if \(-not \$focused\) \{ Out-Result[^\n]+search_box_not_focused[^\n]+\n\s*try \{\s*Set-XiaoxiSearchText \$box \$query/u);
   // The 微信号 patterns keep their backslashes (String.raw): a backslash-s is whitespace, not the letter s.
   const slash = String.fromCharCode(92);
   assert.ok(DELETE_SCRIPT.includes("'^" + slash + "s*微信号" + slash + "s*[:：]?'") && DELETE_SCRIPT.includes("[" + slash + "s" + slash + "u200b-" + slash + "u200f" + slash + "ufeff]"));
@@ -320,7 +387,8 @@ async function checkDeleteModule() {
   // Every element is found by name and pressed at its live centre: no coordinate is written down; the identity
   // checks and the user-input stop are in place.
   assert.doesNotMatch(DELETE_SCRIPT, /SetCursorPos\(\s*\d/u, "never a fixed screen point");
-  assert.ok(DELETE_SCRIPT.includes("SetCursorPos([int]($box.X + $box.Width / 2), [int]($box.Y + $box.Height / 2))"));
+  assert.ok(DELETE_SCRIPT.includes("$cx = [int]($box.X + $box.Width / 2); $cy = [int]($box.Y + $box.Height / 2)"));
+  assert.ok(DELETE_SCRIPT.includes("SetCursorPos($cx,$cy)"));
   for (const check of ["chat_title_mismatch", "chat_member_mismatch", "profile_wechat_id_mismatch", "confirm_text_mismatch", "dry_run_stopped_before_delete", "delete_outcome_unknown", "wechat_external_input_detected"]) {
     assert.ok(DELETE_SCRIPT.includes(check), check);
   }

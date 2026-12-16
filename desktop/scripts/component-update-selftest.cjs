@@ -274,6 +274,66 @@ test("superseded prepared updates do not accumulate complete programs and archiv
   await fs.access(historical);
 });
 
+test("Electron reports occupied generations and retries after a late image release", { skip: process.platform !== "win32" }, async t => {
+  const { root, source, base } = await fixture(t);
+  const profile = path.join(root, "profile"), rootDir = path.join(profile, "data/cloud-maintenance/components");
+  const store = createComponentStore({ rootDir, baseRoot: source, config, transport: {} });
+  const selection = path.join(rootDir, "selection.json"), generations = path.join(rootDir, "generations");
+  const ids = [];
+  for (let sequence = 1; sequence <= 3; sequence++) {
+    const envelope = sign({ ...base.manifest, sequence, version: `1.1.${sequence}` });
+    const { generationRoot } = await store.prepare(envelope);
+    ids.push(path.basename(generationRoot));
+    if (sequence < 3) await fs.writeFile(selection, JSON.stringify({ active: ids.at(-1), previous: ids[0] }));
+    else await fs.writeFile(path.join(rootDir, "../state.json"), JSON.stringify({ pending: { kind: "components", envelope } }));
+    await fs.utimes(generationRoot, 1, 1);
+  }
+  // A fourth generation can be ready before the cloud state switches away from #3.
+  const newer = await store.prepare(sign({ ...base.manifest, sequence: 4, version: "1.1.4" }));
+  await fs.utimes(newer.generationRoot, 1, 1);
+  ids.push(path.basename(newer.generationRoot));
+  const executable = path.join(root, "holder.exe");
+  await fs.copyFile(process.execPath, executable);
+  const obsolete = Array.from("abcdef", digit => path.join(generations, digit.repeat(64)));
+  for (const directory of obsolete) {
+    await fs.mkdir(directory);
+    await fs.link(executable, path.join(directory, "app.exe"));
+    await fs.utimes(directory, 1, 1);
+  }
+  require("../src/shared/artifact-retention.cjs").retainArtifacts(rootDir, "occupied", [], 1, obsolete, { deferCleanup: true });
+  const { spawn, execFile } = require("node:child_process");
+  const holder = spawn(executable, ["-e", "process.stdin.resume();console.log('ready')"], { windowsHide: true });
+  const closed = require("node:events").once(holder, "close");
+  try {
+    await require("node:events").once(holder.stdout, "data");
+    const run = script => require("node:util").promisify(execFile)(require("electron"), ["-e", script], {
+      cwd: path.resolve(__dirname, "../src/main"), env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, timeout: 30000, windowsHide: true
+    });
+    const startup = () => run(`require('./update-startup-maintenance.cjs').maintainAfterStartup(${JSON.stringify(rootDir)},${JSON.stringify({ profile })}).then(r=>console.log(JSON.stringify(r)))`);
+    const first = await startup();
+    assert.match(first.stderr, /EPERM/);
+    for (const directory of obsolete) await fs.access(path.join(directory, "app.exe"));
+    const options = { profile, parentPid: process.pid, parentCreated: "exited-parent", runtimeRoot: path.join(generations, ids[1]) };
+    const exit = run(`require('./update-exit-maintenance.cjs').collectAfterExit(${JSON.stringify(options)}, {snapshot:async()=>[]})`);
+    // Keep the image mapped through the initial cleanup pass, then release it during backoff.
+    exit.child.stderr.once("data", () => setTimeout(() => holder.stdin.end(), 600));
+    assert.match((await exit).stderr, /EPERM/);
+    const status = JSON.parse(await fs.readFile(path.join(rootDir, "exit-maintenance-last.json")));
+    assert.deepEqual([JSON.parse(first.stdout).outcome, JSON.parse(first.stdout).reason, status.state], ["partial", "EPERM", "complete"]);
+    assert.equal(JSON.parse((await startup()).stdout).outcome, "done");
+    assert.deepEqual((await fs.readdir(generations)).sort(), [...ids].sort());
+    for (const id of ids) assert.equal(await fs.readFile(path.join(generations, id, "electron.exe"), "utf8"), "stable electron");
+    // Simulate a historical half-deleted candidate. Its missing marker must not
+    // prevent recording a replacement or accidentally retire the other versions.
+    await fs.unlink(path.join(generations, ids[2], "component-complete.json"));
+    const replacement = await store.prepare(sign({ ...base.manifest, sequence: 5, version: "1.1.5" }));
+    assert.equal(JSON.parse((await startup()).stdout).outcome, "done");
+    assert.deepEqual((await fs.readdir(generations)).sort(), [...ids.slice(0, 3), path.basename(replacement.generationRoot)].sort());
+    await fs.writeFile(path.join(rootDir, ".artifact-retention.json"), "{torn");
+    assert.equal(JSON.parse((await startup()).stdout).outcome, "partial");
+  } finally { holder.stdin.end(); await closed; }
+});
+
 test("exit cleanup waits for the executable hardlink lock and retains active and unique files", { skip: process.platform !== "win32" }, async t => {
   const { root, source, base } = await fixture(t);
   const profile = path.join(root, "exit-profile"), rootDir = path.join(profile, "data/cloud-maintenance/components");

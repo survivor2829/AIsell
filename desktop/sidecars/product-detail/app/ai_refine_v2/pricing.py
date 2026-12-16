@@ -22,6 +22,13 @@ MAX_ATTEMPTS_PER_SCREEN = 2
 _LOCK = threading.RLock()
 
 
+class GenerationStopped(RuntimeError):
+    """The customer closed admission, not the collection of previous receipts."""
+
+    do_not_retry = True
+    not_submitted = True
+
+
 class PricingRequired(RuntimeError):
     code = "AI_REFINE_PRICING_REQUIRED"
     do_not_retry = True
@@ -209,6 +216,19 @@ class CostJournal:
 
     def __init__(self, task_dir: Path):
         self.path = task_dir / "_costs.json"
+        self.stop_path = task_dir / "_stopped.json"
+
+    def stop(self, user_id, mode):
+        # Serialize with begin() and the final check before each POST, not with
+        # the potentially long upload, provider call, poll or download.
+        with _LOCK:
+            if not self.stop_path.exists():
+                _write(self.stop_path, {"user_id": user_id, "mode": mode, "stopped_at": time.time()})
+
+    def require_active(self):
+        with _LOCK:
+            if self.stop_path.exists():
+                raise GenerationStopped("已停止生成，未提交新的请求。")
 
     def load(self):
         if not self.path.exists():
@@ -268,6 +288,7 @@ class CostJournal:
 
     def begin(self, name, quote, reserve, *, retry_not_submitted=False, **context):
         with _LOCK:
+            self.require_active()
             data = self.load()
             previous = data["operations"].get(name)
             if previous and not (retry_not_submitted and self.is_unsubmitted(previous)):
@@ -337,7 +358,11 @@ class CostJournal:
         try:
             # Persist the exact payload, but never the credential, before sending.
             _write(self.path.parent / f"_{operation}_request.json", body)
+            self.require_active()
             response = _http_post_deepseek(body, key, operation_id)
+        except GenerationStopped:
+            self.finish(operation, "failed", not_submitted=True)
+            raise
         except Exception as exc:
             request_error = self._request_error(exc)
             from provider_balance import balance_message, CREDIT_MESSAGE, MEMBER_QUOTA_MESSAGE
@@ -426,7 +451,7 @@ class CostJournal:
             from ai_image_apimart import APIMartNotSubmitted, APIMartTaskFailed
             if getattr(exc, "task_id", ""):
                 receipt.setdefault("provider_task_id", exc.task_id)
-            not_submitted = isinstance(exc, APIMartNotSubmitted) and not any(receipt.get(key) for key in ("provider_task_id", "raw_url"))
+            not_submitted = isinstance(exc, (APIMartNotSubmitted, GenerationStopped)) and not any(receipt.get(key) for key in ("provider_task_id", "raw_url"))
             known_failure = not_submitted or isinstance(exc, APIMartTaskFailed)
             diagnostic = _image_failure_diagnostic(exc)
             unknown = RequestOutcomeUnknown(
