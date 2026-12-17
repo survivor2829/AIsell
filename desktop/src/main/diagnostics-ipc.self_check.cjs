@@ -250,6 +250,15 @@ async function main() {
     const degradedStatus = ipcHandlers.get("diagnostics:status")();
     assert.equal(degradedStatus.ok, true, "a transient auto-reply log read failure must not hide the whole diagnostics page");
     assert.deepEqual(degradedStatus.data.autoReplyLatest, []);
+    const noDownloads = await exportBundle({
+      app: { ...electron.app, getPath() { throw new Error("Failed to get 'downloads' path"); } },
+      dialog: { showSaveDialog: async ({ defaultPath }) => {
+        assert.equal(path.basename(defaultPath), defaultPath);
+        assert.match(defaultPath, /诊断日志-.*\.zip$/u);
+        return { canceled: true };
+      } }, logger
+    });
+    assert.deepEqual(noDownloads, { ok: true, canceled: true });
     const exported = await exportBundle({
       app: electron.app,
       dialog: electron.dialog,

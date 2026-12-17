@@ -109,11 +109,14 @@ async function main() {
         "showSaveDialog"
       ]
     );
+    assert.equal(path.dirname(calls.at(-1)[1].defaultPath), root);
+    electron.app.getPath = () => { throw new Error("Failed to get 'downloads' path"); };
     saveTarget = path.join(root, "我的封面");
     const coverResult = await handlers.get(channel)(null, {
       candidateId: "generated_video_99999999999999999999999999999999", variant: "thumbnail"
     });
     assert.equal(coverResult.ok, true);
+    assert.equal(calls.at(-1)[1].defaultPath, "视频封面.jpg");
     assert.equal(coverResult.data.filename, "我的封面.jpg");
     assert.equal(fs.readFileSync(`${saveTarget}.jpg`, "utf8"), "candidate-cover");
     assert.deepEqual(calls.at(-1)[1].filters, [{ name: "封面图片", extensions: ["jpg"] }]);

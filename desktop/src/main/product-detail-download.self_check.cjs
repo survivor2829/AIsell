@@ -191,6 +191,18 @@ assert.equal(session.listenerCount("will-download"), 0);
   assert.equal(productFolderName("...png"), "未命名产品");
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pd-export-"));
+  const { pictureExportDir, optionalExportPath } = require("./export-paths.cjs");
+  const folders = { pictures: path.join(root, "重定向图片"), downloads: path.join(root, "Downloads"), desktop: path.join(root, "Desktop"), home: root };
+  const app = { getPath(name) {
+    if (!folders[name]) throw new Error(`Failed to get '${name}' path`);
+    return folders[name];
+  } };
+  for (const name of ["pictures", "downloads", "desktop", "home"]) {
+    assert.equal(pictureExportDir(app, EXPORT_ROOT_NAME), path.join(folders[name], EXPORT_ROOT_NAME));
+    delete folders[name];
+  }
+  assert.equal(pictureExportDir(app, "手机矩阵截图"), "");
+  assert.equal(optionalExportPath({ getPath: () => "relative" }, "pictures"), "");
   const exportRoot = path.join(root, "Pictures", EXPORT_ROOT_NAME);
   const exportSession = new EventEmitter();
   const exportSent = [];
@@ -198,7 +210,10 @@ assert.equal(session.listenerCount("will-download"), 0);
   let failFolder = false;
   const exportRegistration = registerProductDetailDownloads({
     session: exportSession, getMainWindow: () => exportWindow, getProductDetailOrigin: () => "http://localhost:43123",
-    getDesktopPath: () => path.join(root, "Desktop"), getExportRoot: () => exportRoot,
+    getDesktopPath: () => {
+      assert.ok(failFolder, "a working custom directory must not depend on Desktop");
+      return optionalExportPath(app, "desktop");
+    }, getExportRoot: () => exportRoot,
     mkdirSync: (dir, options) => { if (failFolder) throw new Error("denied"); return fs.mkdirSync(dir, options); }
   });
   const emit = (filename) => {
@@ -244,6 +259,13 @@ assert.equal(session.listenerCount("will-download"), 0);
 
   // The folder cannot be made: the desktop, as before.
   failFolder = true;
+  const blocked = createDownloadEvent();
+  const noFolder = createItem({ url: "blob:http://localhost:43123/x", filename: "DW100_主图.png" });
+  exportSession.emit("will-download", blocked, noFolder, exportWindow.webContents);
+  assert.equal(blocked.defaultPrevented, true);
+  assert.equal(noFolder.savePath, undefined);
+  assert.equal(exportSent.at(-1).code, "PRODUCT_DETAIL_EXPORT_FOLDER_FAILED");
+  folders.desktop = path.join(root, "Desktop");
   assert.equal(emit("DW100_主图.png").savePath, path.join(root, "Desktop", "DW100_主图.png"));
   assert.equal(exportSent.at(-1).location, undefined);
 
