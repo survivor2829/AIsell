@@ -2,6 +2,7 @@ const { app, dialog, ipcMain, screen, shell } = require("electron");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { optionalExportPath } = require("./export-paths.cjs");
 const JSZip = require("jszip");
 const productBrand = require("../../product-brand.json");
 const { replaceWithRetry, uniqueTemporaryPath } = require("./atomic-file.cjs");
@@ -420,7 +421,7 @@ async function exportBundle(options = {}) {
   const info = appSummary(options.appInfo || {}, appRuntime, options.component);
   const selected = await dialogRuntime.showSaveDialog({
     title: `导出 ${productBrand.displayName} 诊断包`,
-    defaultPath: path.join(appRuntime.getPath("downloads"), `${productBrand.displayName}-${info.version || "unknown"}-${info.data_profile || "unknown"}-诊断日志-${new Date().toISOString().replace(/[:.]/g, "-")}.zip`),
+    defaultPath: path.join(optionalExportPath(appRuntime, "downloads"), `${productBrand.displayName}-${info.version || "unknown"}-${info.data_profile || "unknown"}-诊断日志-${new Date().toISOString().replace(/[:.]/g, "-")}.zip`),
     filters: [{ name: "ZIP 压缩包", extensions: ["zip"] }]
   });
   if (selected.canceled || !selected.filePath) return { ok: true, canceled: true };

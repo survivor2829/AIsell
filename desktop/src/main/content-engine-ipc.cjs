@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { optionalExportPath } = require("./export-paths.cjs");
 const { diagnostics } = require("./diagnostics.cjs");
 const { publicBatch, registerNarratedBatchIpc } = require("./narrated-batch-ipc.cjs");
 const {
@@ -746,12 +747,7 @@ function registerContentEngineIpc(options = {}) {
     const extension = image ? path.extname(trustedPath).toLowerCase() : ".mp4";
     if (image && ![".jpg", ".jpeg", ".png", ".webp"].includes(extension)) invalid("CONTENT_ENGINE_RESPONSE_INVALID");
     const filename = image ? `视频封面${extension}` : safeVideoFilename(path.basename(trustedPath));
-    const downloadsDirectory = typeof app?.getPath === "function"
-      ? app.getPath("downloads")
-      : undefined;
-    const defaultPath = downloadsDirectory
-      ? path.join(downloadsDirectory, filename)
-      : filename;
+    const defaultPath = path.join(optionalExportPath(app, "downloads"), filename);
     const selected = await saveDialog(
       defaultPath,
       [{ name: image ? "封面图片" : "MP4 视频", extensions: [extension.slice(1)] }],

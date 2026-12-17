@@ -81,7 +81,10 @@ function assertMainLifecycleAndNavigation() {
   assert.match(source, /createProductDetailSidecar/, "main must create the sidecar in every edition");
   assert.match(source, /registerProductDetailIpc/, "main must register product-detail IPC in every edition");
   assert.match(source, /registerProductDetailDownloads/, "main must own product-detail file saving");
-  assert.match(source, /app\.getPath\("desktop"\)/, "product-detail downloads must use the Windows desktop path");
+  assert.match(source, /getDesktopPath = \(\) => optionalExportPath\(app, "desktop"\)/, "desktop fallback must tolerate a missing Windows desktop");
+  assert.doesNotMatch(source, /app\.getPath\(["'](?:pictures|downloads)["']\)/, "optional export folders must not block startup");
+  assert.match(source, /configured \|\| pictureExportDir\(app, PRODUCT_DETAIL_EXPORT_ROOT_NAME\)/);
+  assert.match(source, /screenshotDir: pictureExportDir\(app, "手机矩阵截图"\)/);
   assert.match(source, /resolveDevelopmentProductDetailLaunch\(\)/, "main must use the shared development runtime resolver");
   const { resolveDevelopmentProductDetailLaunch } = require("./development-sidecar-runtime.cjs");
   assert.deepEqual(resolveDevelopmentProductDetailLaunch({ environment: { XIAOXI_PRODUCT_DETAIL_SIDECAR: "configured.exe" } }),

@@ -256,20 +256,25 @@ function registerProductDetailDownloads({
     }
 
     // Pictures/小玺产品详情图/<product>; the desktop only if that folder cannot be made.
-    let directory = getDesktopPath();
+    let directory = "";
     let location = "";
     const folder = productFolderName(filename);
     try {
       const exportRoot = typeof getExportRoot === "function" ? String(getExportRoot() || "") : "";
-      if (exportRoot) {
+      if (path.isAbsolute(exportRoot)) {
         mkdirSync(path.join(exportRoot, folder), { recursive: true });
         directory = path.join(exportRoot, folder);
         location = typeof formatLocation === "function" ? formatLocation(exportRoot, folder) : `图片\\${EXPORT_ROOT_NAME}\\${folder}`;
       }
     } catch {
-      directory = getDesktopPath();
+      directory = "";
       location = "";
       record("folder_failed", { code: "PRODUCT_DETAIL_EXPORT_FOLDER_FAILED" }, { level: "warn", code: "PRODUCT_DETAIL_EXPORT_FOLDER_FAILED" });
+    }
+    if (!directory) directory = getDesktopPath();
+    if (!directory || !path.isAbsolute(directory)) {
+      block(event, filename, "PRODUCT_DETAIL_EXPORT_FOLDER_FAILED");
+      return;
     }
     const target = uniqueDownloadPath({
       desktopPath: directory,

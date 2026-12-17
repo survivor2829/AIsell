@@ -13,6 +13,7 @@ const fs = require("node:fs");
 const startupTiming = global.__xiaoxiStartupTiming ||= require('./startup-timing.cjs').createStartupTiming();
 startupTiming.mark('main_loaded');
 const path = require("node:path");
+const { optionalExportPath, pictureExportDir } = require("./export-paths.cjs");
 const { createRendererRecovery, startLocalCrashDumps, pruneCrashDumps } = require("./renderer-recovery.cjs");
 const components = require("./component-paths.cjs");
 const ROLLBACK_REASON_CODES = [
@@ -738,17 +739,17 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     const productDetailDownloadSettingsFile = path.join(productDetailDataDir, "download-settings.json");
     const getProductDetailExportRoot = () => {
       const configured = readDownloadSettings(productDetailDownloadSettingsFile).exportDir;
-      return configured || path.join(app.getPath("pictures"), PRODUCT_DETAIL_EXPORT_ROOT_NAME);
+      return configured || pictureExportDir(app, PRODUCT_DETAIL_EXPORT_ROOT_NAME);
     };
+    const getDesktopPath = () => optionalExportPath(app, "desktop");
+    const formatProductDetailLocation = (rootDir, folderName) => formatFriendlyLocation({
+      rootDir, folderName, picturesDir: optionalExportPath(app, "pictures"), desktopDir: getDesktopPath()
+    });
     const getProductDetailDownloadSettings = () => {
       const settings = readDownloadSettings(productDetailDownloadSettingsFile);
       return {
         exportDir: settings.exportDir,
-        displayLocation: formatFriendlyLocation({
-          rootDir: getProductDetailExportRoot(),
-          picturesDir: app.getPath("pictures"),
-          desktopDir: app.getPath("desktop")
-        }),
+        displayLocation: formatProductDetailLocation(getProductDetailExportRoot()) || "请选择保存文件夹",
         autoOpenFolder: settings.autoOpenFolder
       };
     };
@@ -758,7 +759,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       openFolder: async (filename) => {
         const root = getProductDetailExportRoot();
         const folder = filename ? (productDetailDownloadRegistration?.savedFolder(filename) || root) : root;
-        if (folder === root) {
+        if (root && folder === root) {
           try { fs.mkdirSync(root, { recursive: true }); } catch {}
         }
         return folder ? shell.openPath(folder) : "nothing saved yet";
@@ -974,7 +975,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     // 养号 shares the accounts and hands its day-8 test video to 一键分发.
     // 手机矩阵: Android phones on a USB hub (user project of 2026-10-30).
     phoneMatrixRegistration = registerPhoneMatrixIpc({ ipcMain, dialog, shell, getMainWindow: () => mainWindow, dataDir: path.join(runtime.rootDir, "phone_matrix"),
-      screenshotDir: path.join(app.getPath("pictures"), "手机矩阵截图"), logger,
+      screenshotDir: pictureExportDir(app, "手机矩阵截图"), logger,
       onActivity: (activity) => workflowController?.setExternalActivity?.("phones", activity),
       sayDone: (line) => workflowController?.say?.(line) });
     socialNurtureRegistration = registerSocialNurtureIpc({ ipcMain, getMainWindow: () => mainWindow, accounts: socialAccountsRegistration.accounts,
@@ -1044,7 +1045,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       rootDir: path.join(runtime.rootDir, "product_video"),
       writeStory: (messages) => deepSeekClient.videoStory(messages),
       listVoices: async () => { await contentEngineController.start(); return contentEngineController.listAutoMixVoicePersonas(); },
-      defaultExportDir: app.getPath("downloads"),
+      defaultExportDir: optionalExportPath(app, "downloads"),
       gatewayClient: providerGatewayClient,
       readPrices: readVideoPrices,
       packageVideo: packageWorkbenchVideo,
@@ -1360,14 +1361,9 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       session: mainWindow.webContents.session,
       getMainWindow: () => mainWindow,
       getProductDetailOrigin: () => productDetailController?.status().origin || "",
-      getDesktopPath: () => app.getPath("desktop"),
+      getDesktopPath,
       getExportRoot: getProductDetailExportRoot,
-      formatLocation: (root, folder) => formatFriendlyLocation({
-        rootDir: root,
-        folderName: folder,
-        picturesDir: app.getPath("pictures"),
-        desktopDir: app.getPath("desktop")
-      }),
+      formatLocation: formatProductDetailLocation,
       shouldAutoOpenFolder: () => readDownloadSettings(productDetailDownloadSettingsFile).autoOpenFolder,
       onCompletedFolder: (dir) => { void shell.openPath(dir); },
       onCompletedImages: ({ productTitle, filePaths }) => ingestProductDetailImagesToLibrary({
