@@ -947,8 +947,37 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
     socialAcquisitionRegistration = registerSocialAcquisitionIpc({ ipcMain, dialog, shell, getMainWindow: () => mainWindow,
       dataDir: path.join(runtime.rootDir, "social_acquisition"), accounts: socialAccountsRegistration.accounts,
       logger, evidenceDir: path.join(runtime.rootDir, "failure-evidence") });
-    geoWorkbenchRegistration = registerGeoWorkbenchIpc({ ipcMain, shell, deepSeekClient, getMainWindow: () => mainWindow,
-      dataDir: path.join(runtime.rootDir, "geo_workbench"), logger, evidenceDir: path.join(runtime.rootDir, "failure-evidence") });
+    geoWorkbenchRegistration = registerGeoWorkbenchIpc({
+      ipcMain,
+      shell,
+      clipboard,
+      dialog,
+      BrowserWindow,
+      nativeImage,
+      ffmpegPath: app.isPackaged ? path.join(path.dirname(contentEngineRuntimePath()), "media-tools", "ffmpeg.exe") : process.env.XIAOXI_FFMPEG_PATH || "ffmpeg",
+      providerGatewayClient,
+      listMainLibraryPaths: async () => {
+        if (!contentEngineController) return [];
+        if (contentEngineController.status().state === "stopped" && contentEngineController.status().available) {
+          await contentEngineController.start();
+        }
+        const listed = await contentEngineController.listAssets({ includeArchived: false, limit: 48 });
+        const { resolvedAbsolutePath } = require("./content-engine-ipc.cjs");
+        const paths = [];
+        for (const item of listed?.items || []) {
+          try {
+            const resolved = await contentEngineController.resolveAssetPath(item.id);
+            if (resolved?.asset_id === item.id) paths.push(resolvedAbsolutePath(resolved));
+          } catch {}
+        }
+        return paths;
+      },
+      deepSeekClient,
+      getMainWindow: () => mainWindow,
+      dataDir: path.join(runtime.rootDir, "geo_workbench"),
+      logger,
+      evidenceDir: path.join(runtime.rootDir, "failure-evidence")
+    });
     socialPublishRegistration = registerSocialPublishIpc({ ipcMain, getMainWindow: () => mainWindow, copyClient: deepSeekClient,
       ffmpegPath: app.isPackaged ? path.join(path.dirname(contentEngineRuntimePath()), "media-tools", "ffmpeg.exe") : process.env.XIAOXI_FFMPEG_PATH || "ffmpeg",
       dataDir: path.join(runtime.rootDir, "social_publish"), accounts: socialAccountsRegistration.accounts,

@@ -1,6 +1,9 @@
+const os = require("node:os");
+const fs = require("node:fs");
 const path = require("node:path");
 const { createSocialAccounts } = require("./social-accounts.cjs");
 const { createGeoWorkbench } = require("./geo-workbench.cjs");
+const { createGeoMediaService } = require("./geo-rich-media.cjs");
 const { reportSocialFailure } = require("./social-publish-ipc.cjs");
 const { reportFeatureOutcome } = require("./feature-outcome.cjs");
 const { createGeoBrowserAdapter, geoPlatformSignedOut, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS } = require("./geo-publish-drivers.cjs");
@@ -11,17 +14,88 @@ const VALIDATION_ERROR_CODES = new Set([
   "GEO_BUSY", "GEO_BRAND_REQUIRED", "GEO_ACCOUNT_REQUIRED", "GEO_QUESTION_REQUIRED",
   "GEO_PLAN_NONE", "GEO_PLAN_OPEN", "GEO_STOPPED", "GEO_ACTION_INVALID",
   "GEO_LINK_INVALID", "GEO_PUBLICATION_SETTLED", "GEO_PUBLICATION_OUTCOME",
-  "GEO_TITLE_TOO_LONG", "GEO_PLAN_DAY_MISSING", "GEO_CHANNEL_UNAVAILABLE", "GEO_ANSWER_EMPTY"
+  "GEO_TITLE_TOO_LONG", "GEO_PLAN_DAY_MISSING", "GEO_CHANNEL_UNAVAILABLE", "GEO_ANSWER_EMPTY",
+  "GEO_MEDIA_FOLDER_REQUIRED", "GEO_MEDIA_FOLDER_INVALID", "GEO_MEDIA_FOLDER_SENSITIVE", "GEO_MEDIA_OFFLINE",
+  "GEO_MAIN_LIBRARY_EMPTY", "GEO_VISION_UNAVAILABLE", "GEO_VISION_FAILED", "GEO_CLIPBOARD_UNAVAILABLE",
+  "GEO_AI_IMAGE_LIMIT", "GEO_AI_IMAGE_PENDING", "GEO_AI_IMAGE_UNKNOWN"
 ]);
+
+async function rasterizeSvgWithBrowserWindow(BrowserWindow, svg, pngFile) {
+  if (typeof BrowserWindow !== "function") return;
+  const matchW = svg.match(/\bwidth="(\d+)"/u);
+  const matchH = svg.match(/\bheight="(\d+)"/u);
+  const width = Math.max(400, Math.min(1600, Number(matchW?.[1]) || 820));
+  const height = Math.max(200, Math.min(1600, Number(matchH?.[1]) || 420));
+  const win = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    useContentSize: true,
+    enableLargerThanScreen: true,
+    webPreferences: { offscreen: true, contextIsolation: true, sandbox: true, javascript: false }
+  });
+  try {
+    const html = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:0;background:#ffffff;overflow:hidden">${svg}</body>`;
+    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    await new Promise((r) => setTimeout(r, 120));
+    const image = await win.webContents.capturePage({ x: 0, y: 0, width, height });
+    if (!image.isEmpty()) fs.writeFileSync(pngFile, image.toPNG());
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
+}
 
 // GEO keeps its media accounts apart from the short-video accounts of 一键分发: a separate list and
 // separate Chrome profiles, so these platforms never show up as video publishing targets.
-function registerGeoWorkbenchIpc({ ipcMain, shell, dataDir, deepSeekClient, getMainWindow, logger, evidenceDir, options = {} }) {
+function registerGeoWorkbenchIpc({
+  ipcMain,
+  shell,
+  clipboard = null,
+  dialog = null,
+  BrowserWindow = null,
+  nativeImage = null,
+  ffmpegPath = "ffmpeg",
+  providerGatewayClient = null,
+  listMainLibraryPaths = null,
+  dataDir,
+  deepSeekClient,
+  getMainWindow,
+  logger,
+  evidenceDir,
+  options = {}
+}) {
   let geo, accounts, initializationError;
   const send = (state) => { const window = getMainWindow(); if (window && !window.isDestroyed()) window.webContents.send("geo:update", state); };
   try {
     accounts = options.accounts || createSocialAccounts({ dataDir: path.join(dataDir, "accounts"), platforms: GEO_ACCOUNT_PLATFORMS, probe: options.probe || geoPlatformSignedOut, onChange: () => geo?.emit() });
-    geo = createGeoWorkbench({ dataDir, accounts, channels: GEO_CHANNELS, engines: GEO_ENGINES, adapter: options.adapter || createGeoBrowserAdapter(), onChange: send,
+    const media = options.media || createGeoMediaService({
+      dataDir,
+      ffmpegPath,
+      nativeImage,
+      gatewayClient: providerGatewayClient,
+      rasterizeSvg: BrowserWindow ? (svg, pngFile) => rasterizeSvgWithBrowserWindow(BrowserWindow, svg, pngFile) : null
+    });
+    const chooseMediaFolder = options.chooseMediaFolder || (dialog ? async () => {
+      const parent = getMainWindow();
+      const chosen = await dialog.showOpenDialog(parent && !parent.isDestroyed() ? parent : undefined, {
+        title: "添加本地或共享网盘素材文件夹（只读，不修改原文件）",
+        properties: ["openDirectory"]
+      });
+      return chosen.canceled ? "" : String(chosen.filePaths?.[0] || "");
+    } : null);
+    const chooseMediaFiles = options.chooseMediaFiles || (dialog ? async () => {
+      const parent = getMainWindow();
+      const chosen = await dialog.showOpenDialog(parent && !parent.isDestroyed() ? parent : undefined, {
+        title: "导入实拍照片、视频或笔记文档（只读）",
+        properties: ["openFile", "multiSelections"],
+        filters: [{ name: "图片、视频与笔记", extensions: ["jpg", "jpeg", "png", "webp", "mp4", "mov", "m4v", "txt", "md", "docx"] }]
+      });
+      return chosen.canceled ? [] : (chosen.filePaths || []).map(String);
+    } : null);
+    const copyRichHtml = options.copyRichHtml || (clipboard && typeof clipboard.write === "function"
+      ? ({ html, plainText }) => clipboard.write({ html: String(html || ""), text: String(plainText || "") })
+      : null);
+    geo = createGeoWorkbench({ dataDir, accounts, media, chooseMediaFolder, chooseMediaFiles, listMainLibraryPaths: options.listMainLibraryPaths || listMainLibraryPaths, copyRichHtml, channels: GEO_CHANNELS, engines: GEO_ENGINES, adapter: options.adapter || createGeoBrowserAdapter(), onChange: send,
       // Same log and screenshot folder as 一键分发, which failure capsules and the diagnostic package collect.
       onFailure: (failure) => reportSocialFailure({ logger, evidenceDir }, "geo_publish", failure),
       onSuccess: (info) => reportFeatureOutcome(logger, { module: "geo_publish", taskKind: info?.taskKind || "geo_publish", status: "succeeded" }),

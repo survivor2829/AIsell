@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronRight, ExternalLink, FileText, Globe, LayoutDashboard, Pencil, Plus, RefreshCw, Send, Sparkles, Trash2, Users, X } from "lucide-react";
-import type { GeoAccount, GeoBrand, GeoPlanItem, GeoPublication, GeoResult, GeoState } from "./geo-types";
+import { Check, ChevronRight, Copy, ExternalLink, FileText, FolderOpen, Globe, Image as ImageIcon, LayoutDashboard, Pencil, Plus, RefreshCw, Send, Sparkles, Trash2, Users, X } from "lucide-react";
+import type { GeoAccount, GeoArticle, GeoBrand, GeoCoverMode, GeoMediaAsset, GeoMediaSlot, GeoPlanItem, GeoPublication, GeoResult, GeoState } from "./geo-types";
 import "./GeoPanel.css";
 
 // GEO in the Apple-like layout the user chose (2026-11-26): one thing per screen on the first visit, then one home
@@ -58,6 +58,81 @@ function highlight(text: string, names: string[]): ReactNode[] {
   if (!wanted.length) return [text];
   const pattern = new RegExp(`(${wanted.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
   return text.split(pattern).map((part, index) => (wanted.some((name) => name.toLowerCase() === part.toLowerCase()) ? <mark key={index}>{part}</mark> : <span key={index}>{part}</span>));
+}
+
+function renderInlineBold(text: string): ReactNode[] {
+  return String(text || "").split(/(\*\*[^*]+\*\*)/g).map((part, idx) => (
+    part.startsWith("**") && part.endsWith("**") && part.length > 4
+      ? <strong key={idx}>{part.slice(2, -2)}</strong>
+      : <span key={idx}>{part}</span>
+  ));
+}
+
+const SOURCE_BADGE: Record<GeoMediaSlot["kind"], string> = {
+  library: "实拍素材",
+  chart: "麦肯锡专业图表",
+  table_card: "对比矩阵图",
+  ai: "AI 场景补图"
+};
+
+function articleBadgeSummary(article: GeoArticle): string {
+  const parts: string[] = [`${article.body.length} 字`];
+  const slots = article.mediaSlots || [];
+  const photos = slots.filter((s) => s.kind === "library" || s.kind === "ai").length;
+  const charts = slots.filter((s) => s.kind === "chart" || s.kind === "table_card").length;
+  if (photos > 0) parts.push(`${photos} 张实拍/配图`);
+  if (charts > 0) parts.push(`${charts} 张专业图表`);
+  else if (article.table) parts.push("含对比表");
+  return parts.join(" · ");
+}
+
+function countBrandMentions(text: string, brand: GeoBrand): number {
+  const names = [brand.name, ...brand.aliases].map((n) => n.trim()).filter((n) => n.length >= 2);
+  if (!names.length || !text) return 0;
+  const pattern = new RegExp(names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
+  return (text.match(pattern) || []).length;
+}
+
+function MediaLibraryBar({ state, run, busy }: { state: GeoState; run: Run; busy: boolean }) {
+  const media = state.media;
+  const libAssets = (media?.assets || []).filter((a) => a.kind === "photo" || a.kind === "video_frame");
+  const sources = media?.sources || [];
+  const indexed = media?.visionIndexedCount ?? libAssets.filter((a) => a.visionIndexed).length;
+  const total = media?.visionTotalCount ?? libAssets.length;
+  const unindexed = Math.max(0, total - indexed);
+  const recentFocus = media?.recentFocus || [];
+  const histFocus = media?.historicalFoundation || [];
+  const notesCount = media?.notesCount || 0;
+
+  return <div className="ga-media-bar">
+    <div className="ga-media-top">
+      <div className="ga-media-meta">
+        <b><ImageIcon size={14} style={{ verticalAlign: "-2px", marginRight: 6 }} />多源视觉与笔记素材库：{total > 0 ? `分层精选 ${total} 张最新实拍/视频帧（火山深度视觉已建档 ${indexed}/${total}）` : "支持连接 10T 网盘、本地目录或复用主素材库"}</b>
+        <small>按活跃业务子目录均衡采样（防单一群聊刷屏）并自动读取最新笔记文档；写稿前优先检索最新画面并跨篇自动去重轮换。</small>
+      </div>
+      <div className="ga-actions">
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("choose-media", "choose-media-folder", {}, "已分层提取最新素材并启动视觉建档。")}><FolderOpen size={14} />+ 添加本地/网盘目录</button>
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("import-files", "import-media-files", {}, "已导入所选照片、视频或笔记。")}><Plus size={14} />导入素材/笔记</button>
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("sync-main", "sync-main-library", {}, "已同步软件主素材库并建立视觉索引。") }>复用主素材库</button>
+        {unindexed > 0 && media?.aiAvailable && <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("vision-idx", "index-media-vision", {}, "已完成 AI 深度视觉看图建档。")}><Sparkles size={13} />视觉看图建档（{unindexed}）</button>}
+        {sources.some((s) => s.kind === "folder") && <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => void run("refresh-media", "refresh-media-folder", {}, "已重新扫描最新素材与笔记。")}><RefreshCw size={13} />抓取最新上传</button>}
+      </div>
+    </div>
+    {(recentFocus.length > 0 || notesCount > 0) && <div className="ga-evo-row">
+      {recentFocus.length > 0 && <span>近期最新活跃主题：{recentFocus.slice(0, 5).join("、")}</span>}
+      {histFocus.length > 0 && <span>· 历史业务积淀：{histFocus.slice(0, 3).join("、")}</span>}
+      {notesCount > 0 && <span>· 已读懂 {notesCount} 份最新笔记/文档</span>}
+    </div>}
+    {sources.length > 0 && <div className="ga-source-pills" aria-label="已接入素材来源">
+      {sources.map((src) => (
+        <span key={src.id} className={`ga-source-pill${src.online === false ? " is-offline" : ""}`}>
+          <i className={`ga-dot is-${src.online === false ? "warn" : "ok"}`} />
+          <span>{src.label}（{src.count}）{src.online === false ? " · 离线用本地缓存" : ""}</span>
+          <button type="button" className="ga-icon" style={{ padding: 2 }} aria-label={`移除素材来源 ${src.label}`} disabled={busy} onClick={() => void run(`rm-src-${src.id}`, "remove-media-source", { id: src.id }, "已移除该来源关联。")}><X size={12} /></button>
+        </span>
+      ))}
+    </div>}
+  </div>;
 }
 
 export function GeoPanel() {
@@ -233,7 +308,7 @@ function todayTask(state: GeoState, run: Run, open: Open): Task {
   if (!aiReady(state)) return { title: "登录 AI，开始体检", desc: "豆包、千问、DeepSeek、元宝都能查，扫码登录一个就能开始。", primary: { label: "去扫码", onClick: () => open({ kind: "accounts" }) } };
   if (!state.visibilityRuns.some((row) => row.status === "completed")) return { title: "先做第一次体检", desc: `把 ${state.questions.length} 个问题在 AI 里问一遍，看看现在推荐谁、常看哪些网站。`, primary: check };
   if (!publishingAccounts(state).length) return { title: "登录一个发文章的平台", desc: "头条、知乎、百家号、搜狐号，登录一个就能开始发。", primary: { label: "去扫码", onClick: () => open({ kind: "accounts" }) } };
-  if (!scheduled.length) return { title: "写这一周的内容", desc: state.plan?.status === "stopped" && state.plan.message ? `上次没写成：${state.plan.message}` : `AI 挑还没提到你的问题写 ${state.usage.weekSize} 篇左右，排到接下来 7 天。你确认之后才会发。`, primary: { label: "开始写", onClick: () => void run("plan", "plan-week", {}, "开始写了，写完会提醒你。") }, secondary: check };
+  if (!scheduled.length) return { title: "写这一周的内容", desc: state.plan?.status === "stopped" && state.plan.message ? `上次没写成：${state.plan.message}` : `AI 结合最新素材与公司资料挑高价值问题写 ${state.usage.weekSize} 篇左右，排到接下来 7 天。你确认之后才会发。`, primary: { label: "开始写", onClick: () => void run("plan", "plan-week", { autoSuggestIfEmpty: true }, "开始写了，写完会提醒你。") }, secondary: check };
   const next = scheduled[0];
   return { title: "今天不用做什么", desc: `还有 ${scheduled.length} 篇按计划待发，下一篇${when(next.dueAt)}发到${channelName(state, next.platform)}。软件开着就会自己发。`, primary: { label: "看计划", onClick: () => open({ kind: "plan" }) }, secondary: check };
 }
@@ -406,38 +481,263 @@ function PlanSheet({ state, run, busy, open, close }: { state: GeoState; run: Ru
 }
 function ArticleSheet({ id, state, run, busy, close }: { id: string; state: GeoState; run: Run; busy: boolean; close: () => void }) {
   const article = state.articles.find((item) => item.id === id);
+  const [mode, setMode] = useState<"preview" | "edit">("preview");
   const [title, setTitle] = useState(article?.title || "");
   const [body, setBody] = useState(article?.body || "");
+  const [slots, setSlots] = useState<GeoMediaSlot[]>(article?.mediaSlots || []);
+  const [coverMode, setCoverMode] = useState<GeoCoverMode>(article?.coverMode || "auto");
+  const [sceneHint, setSceneHint] = useState("");
   const [targets, setTargets] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!article) return;
+    setTitle(article.title);
+    setBody(article.body);
+    setSlots(article.mediaSlots || []);
+    setCoverMode(article.coverMode || "auto");
+  }, [article?.id, article?.revision]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!article) return <SheetFrame title="文章" close={close}><p className="ga-muted">这篇文章已经删了。</p></SheetFrame>;
-  const changed = title !== article.title || body !== article.body;
+
+  const assetsById = new Map<string, GeoMediaAsset>((state.media?.assets || []).map((a) => [a.id, a]));
+  const slotsEqual = JSON.stringify(slots) === JSON.stringify(article.mediaSlots || []);
+  const changed = title !== article.title || body !== article.body || !slotsEqual || coverMode !== (article.coverMode || "auto");
   const publications = state.publications.filter((item) => item.articleId === id);
   const accounts = publishingAccounts(state);
   const toggle = (value: string) => { const next = new Set(targets); if (next.has(value)) next.delete(value); else next.add(value); setTargets(next); };
+
+  const validSlotAssets = slots.map((s) => ({ slot: s, asset: assetsById.get(s.assetId) })).filter((x) => x.asset?.previewDataUrl);
+  const coverThumbs = (() => {
+    const urls = [...new Set(validSlotAssets.map((x) => x.asset!.previewDataUrl))];
+    if (coverMode === "none") return [];
+    if (coverMode === "single") return urls.slice(0, 1);
+    return urls.length >= 3 ? urls.slice(0, 3) : urls.slice(0, 1);
+  })();
+
+  const saveChanges = () => {
+    const bodyEdited = body !== article.body;
+    void run("save-article", "save-article", {
+      id,
+      title,
+      body,
+      ...(bodyEdited ? {} : { sections: article.sections, summary: article.summary, table: article.table, chart: article.chart, charts: article.charts, faq: article.faq }),
+      mediaSlots: slots,
+      coverMode
+    }, "保存好了。改过的文章或配图需要重新确认才会发。");
+  };
+
   const publish = () => {
     const chosen = [...targets];
-    if (!chosen.length || !window.confirm(`确认发布？\n\n《${article.title}》会公开发到 ${chosen.length} 个账号。发出后如果要删除，要到平台上自己删。`)) return;
-    void run("publish", "confirm-publish", { articleId: id, targets: chosen.map((value) => { const [platform, accountId] = value.split("|"); return { platform, accountId }; }) }, "开始发了，会弹出浏览器窗口，请不要在窗口里操作。").then((result) => { if (result?.ok) setTargets(new Set()); });
+    if (!chosen.length || !window.confirm(`确认发布？\n\n《${article.title}》将以富文本排版（含 ${slots.length} 张配图）公开发到 ${chosen.length} 个账号。发出后如果要删除，要到平台上自己删。`)) return;
+    void run("publish", "confirm-publish", { articleId: id, targets: chosen.map((value) => { const [platform, accountId] = value.split("|"); return { platform, accountId }; }) }, "开始发了，会弹出浏览器窗口写入图文与表格，请不要在窗口里操作。").then((result) => { if (result?.ok) setTargets(new Set()); });
   };
-  return <SheetFrame wide title="看全文、修改" close={close} footer={<>
+
+  const addAssetSlot = (asset: GeoMediaAsset) => {
+    if (slots.some((s) => s.assetId === asset.id)) {
+      setSlots(slots.filter((s) => s.assetId !== asset.id));
+      return;
+    }
+    if (slots.length >= 8) return;
+    const hasHero = slots.some((s) => s.role === "hero");
+    const kind: GeoMediaSlot["kind"] = asset.kind === "chart" ? "chart" : asset.kind === "table_card" ? "table_card" : asset.kind === "ai" ? "ai" : "library";
+    setSlots([...slots, {
+      slotId: `slot_${Date.now().toString(36)}`,
+      role: hasHero ? "inline" : "hero",
+      afterSection: Math.min(slots.length, Math.max(0, (article.sections?.length || 1) - 1)),
+      kind,
+      assetId: asset.id,
+      caption: asset.visionSummary || asset.label
+    }]);
+  };
+
+  const promoteHero = (index: number) => {
+    const next = slots.map((s, idx) => ({ ...s, role: (idx === index ? "hero" : "inline") as "hero" | "inline" }));
+    const [picked] = next.splice(index, 1);
+    setSlots([picked, ...next]);
+  };
+
+  const imgJob = article.imageJob;
+  const imgUnsettled = Boolean(imgJob && ["outcome_unknown", "submitting", "polling"].includes(imgJob.status));
+  const unknownWithTask = imgUnsettled && Boolean(imgJob?.hasTaskId);
+  const unknownNoTask = imgUnsettled && !imgJob?.hasTaskId;
+  const hasAiSlot = slots.some((s) => s.kind === "ai");
+
+  const renderSlotFigure = (slot: GeoMediaSlot) => {
+    const asset = assetsById.get(slot.assetId);
+    if (!asset?.previewDataUrl) return null;
+    return <figure key={slot.slotId} className={`ga-rich-fig${slot.kind === "chart" || slot.kind === "table_card" ? " is-chart" : ""}`}>
+      {slot.takeaway && <div className="ga-rich-takeaway">图表要点：{slot.takeaway}</div>}
+      <img src={asset.previewDataUrl} alt={slot.caption || asset.label} />
+      <figcaption className="ga-rich-cap">
+        <span>{slot.caption || asset.visionSummary || asset.label}</span>
+        <span className={`ga-src-badge is-${slot.kind}`}>{SOURCE_BADGE[slot.kind]}</span>
+      </figcaption>
+    </figure>;
+  };
+
+  const sections = article.sections && article.sections.length > 0 ? article.sections : [];
+  const heroSlots = slots.filter((s) => s.role === "hero");
+  const inlineSlots = slots.filter((s) => s.role !== "hero");
+  const libraryPool = (state.media?.assets || []).filter((a) => a.kind === "photo" || a.kind === "video_frame");
+  const realPhotoCount = slots.filter((s) => s.kind === "library" || s.kind === "ai").length;
+  const chartSlotCount = slots.filter((s) => s.kind === "chart" || s.kind === "table_card").length;
+  const brandMentions = countBrandMentions(body, state.brand);
+
+  return <SheetFrame wide title="精美图文预览与编辑" close={close} footer={<>
     <button type="button" className="ga-btn is-quiet" disabled={busy} onClick={() => { if (window.confirm(`删除《${article.title}》？`)) void run("remove-article", "remove-article", { id }, "删掉了。").then((result) => { if (result?.ok) close(); }); }}><Trash2 size={15} />删除</button>
-    <button type="button" className="ga-btn" disabled={busy || !changed || !title.trim() || !body.trim()} onClick={() => void run("save-article", "save-article", { id, title, body }, "改好了。改过的文章要重新确认才会发。")}>保存修改</button>
+    <button type="button" className="ga-btn is-quiet" disabled={busy || changed} onClick={() => void run("copy-wx", "copy-wechat-article", { id }, "已复制带排版图文！可直接打开微信公众号后台粘贴。") }><Copy size={15} />复制公众号排版</button>
+    <button type="button" className="ga-btn" disabled={busy || !changed || !title.trim() || !body.trim()} onClick={saveChanges}>保存修改</button>
   </>}>
-    {article.question && <p className="ga-muted">回答：{article.question}</p>}
-    <label className="ga-field"><span>标题<small>{title.length} 字</small></span><input value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-    <label className="ga-field"><span>正文<small>{body.length} 字</small></span><textarea rows={14} value={body} onChange={(event) => setBody(event.target.value)} /></label>
+    <div className="ga-quality-strip" aria-label="GEO 双端质量诊断">
+      <b>GEO 双端就绪度：</b>
+      <span className={!article.summary ? "is-warn" : ""}>{article.summary ? `直答摘要 ${article.summary.length} 字 ✓` : "无独立摘要"}</span>
+      <span className={realPhotoCount < 2 ? "is-warn" : ""}>实拍/场景图 {realPhotoCount} 张{realPhotoCount >= 3 ? " ✓" : ""}</span>
+      <span className={chartSlotCount < 1 && !article.table ? "is-warn" : ""}>专业图表 {chartSlotCount + (article.table ? 1 : 0)} 处 ✓</span>
+      <span className={brandMentions > 4 ? "is-warn" : ""}>品牌提及 {brandMentions} 次{brandMentions <= 3 ? "（防过滤安全区 ✓）" : "（偏多，建议精简）"}</span>
+    </div>
+    <div className="ga-mode-bar">
+      <div className="ga-seg" role="tablist" aria-label="预览与编辑切换">
+        <button type="button" className={mode === "preview" ? "is-on" : ""} onClick={() => setMode("preview")}>精美图文预览</button>
+        <button type="button" className={mode === "edit" ? "is-on" : ""} onClick={() => setMode("edit")}>编辑文字与配图（{slots.length} 图）</button>
+      </div>
+      <div className="ga-seg" role="group" aria-label="信息流封面模式">
+        {([
+          ["auto", "自动三图/单图封面"],
+          ["single", "单图封面"],
+          ["none", "无封面"]
+        ] as const).map(([val, label]) => (
+          <button key={val} type="button" className={coverMode === val ? "is-on" : ""} onClick={() => setCoverMode(val)}>{label}</button>
+        ))}
+      </div>
+    </div>
+
+    {mode === "preview" ? <>
+      <div className="ga-feed-card">
+        <div className="ga-feed-head">
+          <span>信息流推荐卡片预览（今日头条 / 百家号 / 搜狐号）</span>
+          <b>{coverThumbs.length >= 3 ? "三图高点击封面" : coverThumbs.length === 1 ? "单图高清封面" : "无封面（建议关联素材库或生成图表）"}</b>
+        </div>
+        <b>{title}</b>
+        {coverThumbs.length > 0 && <div className={`ga-feed-grid${coverThumbs.length === 1 ? " is-single" : ""}`}>
+          {coverThumbs.map((src, idx) => <img key={idx} src={src} alt={`封面图 ${idx + 1}`} />)}
+        </div>}
+      </div>
+
+      <article className="ga-rich-paper">
+        <h3 className="ga-rich-title">{title}</h3>
+        <div className="ga-rich-meta">
+          {article.updatedLabel && <span>{article.updatedLabel}</span>}
+          {article.question && <span>回答：{article.question}</span>}
+          {article.intentFramework && <span>结构：{article.intentFramework.split("：")[0]}</span>}
+          <span>{slots.length} 处视觉图/表{article.table ? " · 含对比表" : ""}</span>
+        </div>
+
+        {article.summary && <div className="ga-rich-summary">
+          <small>核心结论（AI 检索直引摘要）</small>
+          <p>{renderInlineBold(article.summary)}</p>
+        </div>}
+
+        {heroSlots.map(renderSlotFigure)}
+
+        {sections.length > 0 ? sections.map((sec, idx) => (
+          <div key={idx} style={{ display: "grid", gap: 10 }}>
+            {sec.heading && <h4 className="ga-rich-h3">{sec.heading}</h4>}
+            {(sec.paragraphs || []).map((p, pIdx) => <p key={pIdx} className="ga-rich-p">{renderInlineBold(p)}</p>)}
+            {sec.bullets && sec.bullets.length > 0 && <ul className="ga-rich-bullets">{sec.bullets.map((b, bIdx) => <li key={bIdx}>{renderInlineBold(b)}</li>)}</ul>}
+            {idx === 0 && article.table && <div className="ga-rich-table-wrap">
+              <table className="ga-rich-table">
+                <thead><tr>{article.table.headers.map((h, hIdx) => <th key={hIdx}>{h}</th>)}</tr></thead>
+                <tbody>{article.table.rows.map((row, rIdx) => <tr key={rIdx}>{row.map((cell, cIdx) => <td key={cIdx}>{renderInlineBold(cell)}</td>)}</tr>)}</tbody>
+              </table>
+            </div>}
+            {inlineSlots.filter((s) => Math.min(Math.max(0, sections.length - 1), s.afterSection) === idx).map(renderSlotFigure)}
+          </div>
+        )) : body.split(/\n+/).filter(Boolean).map((line, lIdx) => <p key={lIdx} className="ga-rich-p">{renderInlineBold(line)}</p>)}
+
+        {sections.length === 0 && article.table && <div className="ga-rich-table-wrap">
+          <table className="ga-rich-table">
+            <thead><tr>{article.table.headers.map((h, hIdx) => <th key={hIdx}>{h}</th>)}</tr></thead>
+            <tbody>{article.table.rows.map((row, rIdx) => <tr key={rIdx}>{row.map((cell, cIdx) => <td key={cIdx}>{renderInlineBold(cell)}</td>)}</tr>)}</tbody>
+          </table>
+        </div>}
+
+        {article.faq && article.faq.length > 0 && <>
+          <h4 className="ga-rich-h3">常见问题</h4>
+          <div className="ga-rich-faq">
+            {article.faq.map((f, fIdx) => <div key={fIdx} className="ga-rich-faq-item"><b>问：{f.q}</b><p>答：{f.a}</p></div>)}
+          </div>
+        </>}
+      </article>
+    </> : <>
+      <label className="ga-field"><span>标题<small>{title.length} 字</small></span><input value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+      <label className="ga-field"><span>正文与结构<small>{body.length} 字 · 支持 ## 小标题、**加粗** 与 | Markdown表格 |</small></span><textarea rows={12} value={body} onChange={(event) => setBody(event.target.value)} /></label>
+
+      <div className="ga-slots-editor">
+        <div className="ga-row-head">
+          <b>本文已绑定实拍与专业图表（{slots.length}/8）</b>
+          <div className="ga-actions">
+            <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("rebind-media", "rebind-article-media", { id }, "已按视觉档案与文章主题重新检索实拍与多维图表。") }>重新智能检索与配表</button>
+            <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("choose-media", "choose-media-folder", {}, "目录已添加。")}><FolderOpen size={13} />+ 添加目录/网盘</button>
+          </div>
+        </div>
+
+        {slots.length > 0 ? slots.map((slot, idx) => {
+          const asset = assetsById.get(slot.assetId);
+          return <div key={slot.slotId} className="ga-slot-row">
+            {asset?.previewDataUrl ? <img src={asset.previewDataUrl} alt={slot.caption} /> : <div style={{ width: 76, height: 52, background: "#eef0f4", borderRadius: 6 }} />}
+            <div style={{ display: "grid", gap: 4 }}>
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <span className={`ga-src-badge is-${slot.kind}`}>{SOURCE_BADGE[slot.kind]}</span>
+                <small className="ga-muted">{slot.role === "hero" ? "首图 / 主封面" : `第 ${slot.afterSection + 1} 节后插图`}</small>
+              </div>
+              <input value={slot.caption} placeholder="配图说明（选填）" onChange={(e) => setSlots(slots.map((s, sIdx) => (sIdx === idx ? { ...s, caption: e.target.value } : s)))} style={{ padding: "5px 9px", fontSize: 13 }} />
+            </div>
+            <div className="ga-actions">
+              {slot.role !== "hero" && <button type="button" className="ga-link" onClick={() => promoteHero(idx)}>设为首图</button>}
+              <button type="button" className="ga-icon" aria-label="移除这张配图" onClick={() => setSlots(slots.filter((_, sIdx) => sIdx !== idx))}><Trash2 size={14} /></button>
+            </div>
+          </div>;
+        }) : <p className="ga-muted">当前还没有绑定配图，点击下方素材缩略图或生成 1 张 AI 场景补位图即可。</p>}
+
+        {libraryPool.length > 0 && <>
+          <small className="ga-muted">点击视觉档案库中的实拍图/视频帧加入或移除（最多 8 张图/表混排）</small>
+          <div className="ga-media-thumbs">
+            {libraryPool.slice(0, 24).map((asset) => {
+              const picked = slots.some((s) => s.assetId === asset.id);
+              return <button key={asset.id} type="button" className={`ga-media-thumb${picked ? " is-picked" : ""}`} title={asset.visionSummary || asset.label} onClick={() => addAssetSlot(asset)}>
+                {asset.previewDataUrl && <img src={asset.previewDataUrl} alt={asset.visionSummary || asset.label} />}
+                {asset.categoryLabel && <em className="ga-media-cat" style={{ fontStyle: "normal" }}>{asset.categoryLabel}</em>}
+                <span>{picked ? "✓ " : ""}{asset.visionSummary || asset.label}</span>
+              </button>;
+            })}
+          </div>
+        </>}
+
+        <div className="ga-ai-box">
+          <input value={sceneHint} placeholder="缺少实拍图时，可填一句场景描述（如：地下环氧车库与商超夜间无人洗地实景）" onChange={(e) => setSceneHint(e.target.value)} />
+          {unknownWithTask ? (
+            <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run("ai-img", "generate-scene-image", { id, sceneHint }, "已取回云端场景配图。") }>取回补图结果（不重扣费）</button>
+          ) : unknownNoTask ? (
+            <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run("ai-img", "generate-scene-image", { id, sceneHint, forceNew: true, replaceExisting: true }, "场景补位图已生成并绑定。") }>确认重新生成补景图</button>
+          ) : (
+            <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("ai-img", "generate-scene-image", { id, sceneHint, replaceExisting: hasAiSlot }, "场景补位图已生成并插入文章。") }><Sparkles size={13} />{hasAiSlot ? "重画 1 张 AI 补景图" : "AI 生成 1 张场景补位图"}</button>
+          )}
+        </div>
+      </div>
+    </>}
+
     {publications.length > 0 && <ul className="ga-publist">{publications.map((item) => <li key={item.id}><Mark look={PLATFORM_LOOK[item.platform] || GREY} /><span>{channelName(state, item.platform)} · {item.accountLabel}</span><span className={`ga-pill is-${item.status}`}>{STATUS_TEXT[item.status]}</span><small>{item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.confirmedAt)}</small></li>)}</ul>}
     {accounts.length > 0 && <details className="ga-more"><summary>单独发一次</summary>
       <div className="ga-checks">{accounts.map((account) => { const value = `${account.platform}|${account.id}`; return <label key={account.id} className="ga-check"><input type="checkbox" checked={targets.has(value)} onChange={() => toggle(value)} />{channelName(state, account.platform)} · {account.label}</label>; })}</div>
-      <div><button type="button" className="ga-btn sm" disabled={busy || changed || !targets.size} onClick={publish}>{changed ? "先保存修改" : "确认发布"}</button></div>
+      <div><button type="button" className="ga-btn sm" disabled={busy || changed || !targets.size} onClick={publish}>{changed ? "先保存修改再发布" : "确认发布图文"}</button></div>
     </details>}
   </SheetFrame>;
 }
 function PasteSheet({ run, busy, close }: { run: Run; busy: boolean; close: () => void }) {
   const [title, setTitle] = useState(""), [body, setBody] = useState("");
-  return <SheetFrame wide title="加一篇自己的文章" close={close} footer={<button type="button" className="ga-btn" disabled={busy || !title.trim() || !body.trim()} onClick={() => void run("paste", "add-article", { title, body }, "保存好了。").then((result) => { if (result?.ok) close(); })}>保存</button>}>
+  return <SheetFrame wide title="加一篇自己的文章" close={close} footer={<button type="button" className="ga-btn" disabled={busy || !title.trim() || !body.trim()} onClick={() => void run("paste", "add-article", { title, body }, "保存好了，点开可预览排版和配图。").then((result) => { if (result?.ok) close(); })}>保存</button>}>
     <label className="ga-field"><span>标题</span><input value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-    <label className="ga-field"><span>正文<small>只发文字，图片不会带上</small></span><textarea rows={12} value={body} onChange={(event) => setBody(event.target.value)} /></label>
+    <label className="ga-field"><span>正文<small>自动识别 ## 小标题、| 表格 | 并匹配素材库配图</small></span><textarea rows={12} value={body} onChange={(event) => setBody(event.target.value)} /></label>
   </SheetFrame>;
 }
 function PasteAnswerSheet({ state, run, busy, close, initialQuestionId }: { state: GeoState; run: Run; busy: boolean; close: () => void; initialQuestionId?: string }) {
@@ -741,6 +1041,8 @@ function GeoAccountsTab({ state, run, busy, open, connect }: {
       </div>
     </section>
 
+    <MediaLibraryBar state={state} run={run} busy={busy} />
+
     <div className="ga-accounts-grid">
       <section className="ga-card">
         <div className="ga-row-head"><h3>AI 大模型检测账号</h3><span className="ga-pill">{readyEngines}/{totalEngines} 已登录</span></div>
@@ -835,12 +1137,15 @@ function GeoArticlesTab({ state, run, busy, open }: { state: GeoState; run: Run;
     <header className="ga-tab-head">
       <div>
         <h2>批量生成文章</h2>
-        <p className="ga-muted">针对 AI 未提及的高价值问题批量撰写推广内容，预览并微调后再进入批量发布。</p>
+        <p className="ga-muted">自动读取网盘最新素材、笔记与公司资料，按高意向问题撰写图文并茂且每篇不撞图的深度内容。</p>
       </div>
       <div className="ga-actions">
-        <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run("plan", "plan-week", {}, "开始生成本周文章了。")}>批量生成本周文章（{state.usage.weekSize} 篇）</button>
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("suggest-from-latest", "suggest-questions", {}, "已结合最新素材与公司资料生成新一批客户问题。")}><Sparkles size={14} />按最新素材智能出题</button>
+        <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true }, state.questions.length ? "开始按问题和最新素材生成本周文章了。" : "题库为空，正在先按最新素材出题并生成本周文章…")}>批量生成本周文章（{state.usage.weekSize} 篇）</button>
       </div>
     </header>
+
+    <MediaLibraryBar state={state} run={run} busy={busy} />
 
     {plan && <section className="ga-card">
       <div className="ga-row-head">
@@ -860,10 +1165,10 @@ function GeoArticlesTab({ state, run, busy, open }: { state: GeoState; run: Run;
         <li key={article.id}>
           <button type="button" onClick={() => open({ kind: "article", id: article.id })}>
             <b>{article.title}</b>
-            <small>{article.question ? `回答：${article.question}` : "自备文章"} · {article.body.length} 字 · {when(article.updatedAt || article.createdAt)}</small>
+            <small>{article.question ? `回答：${article.question}` : "自备文章"} · {articleBadgeSummary(article)} · {when(article.updatedAt || article.createdAt)}</small>
           </button>
         </li>
-      ))}</ul> : <p className="ga-muted">还没有文章，点击右上角“批量生成本周文章”即可开始。</p>}
+      ))}</ul> : <p className="ga-muted">还没有文章，先关联上方配图素材库，再点击右上角“批量生成本周文章”即可生成图文并茂的文章。</p>}
     </section>
   </section>;
 }
@@ -962,7 +1267,7 @@ function GeoPublishTab({ state, run, busy, open }: { state: GeoState; run: Run; 
             </li>
           ))}</ul>
           <div className="ga-actions">
-            <button type="button" className="ga-btn sm" disabled={busy || !readyAccounts.length} onClick={() => void run("plan", "plan-week", {}, "开始生成本周文章了。")}>一键排期本周文章（{state.usage.weekSize} 篇）</button>
+            <button type="button" className="ga-btn sm" disabled={busy || !readyAccounts.length} onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true }, "开始生成本周文章了。")}>一键排期本周文章（{state.usage.weekSize} 篇）</button>
             <button type="button" className="ga-btn sm is-quiet" onClick={() => open({ kind: "paste" })}>粘贴自有文章发布</button>
           </div>
         </div>
@@ -970,7 +1275,7 @@ function GeoPublishTab({ state, run, busy, open }: { state: GeoState; run: Run; 
           <p className="ga-muted">{filter === "all" ? "当前还没有待发或已发记录。先批量生成本周文章或粘贴一篇自有文章，即可在这里集中确认发布。" : "当前筛选条件下暂无发布记录。"}</p>
           <div className="ga-actions">
             {filter !== "all" && state.publications.length > 0 && <button type="button" className="ga-btn sm is-quiet" onClick={() => setFilter("all")}>查看全部 {state.publications.length} 条记录</button>}
-            <button type="button" className="ga-btn sm" disabled={busy || !readyAccounts.length} onClick={() => void run("plan", "plan-week", {}, "开始生成本周文章了。")}>批量生成本周文章</button>
+            <button type="button" className="ga-btn sm" disabled={busy || !readyAccounts.length} onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true }, "开始生成本周文章了。")}>批量生成本周文章</button>
             <button type="button" className="ga-btn sm is-quiet" onClick={() => open({ kind: "paste" })}>粘贴自有文章</button>
           </div>
         </div>}

@@ -422,10 +422,11 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
     return keyStore.read();
   };
 
-  async function request({ key, messages, maxTokens = 180, responseFormat, disableThinking = false, temperature = 0.4, billingFeature = "wechat", operationId }) {
+  async function request({ key, messages, maxTokens = 180, responseFormat, disableThinking = false, temperature = 0.4, billingFeature = "wechat", operationId, timeoutMs = 0 }) {
     if (managedGateway && !gatewayReady()) throw gatewayUnavailable();
+    const budgetMs = timeoutMs > 0 ? Math.max(effectiveRequestTimeoutMs, timeoutMs) : effectiveRequestTimeoutMs;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), effectiveRequestTimeoutMs);
+    const timer = setTimeout(() => controller.abort(), budgetMs);
     const useGateway = managedGateway;
     const requestUrl = useGateway
       ? gatewayClient.url("/deepseek/chat/completions")
@@ -443,14 +444,14 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
       temperature,
       response_format: responseFormat?.type || "plain",
       thinking_disabled: disableThinking,
-      timeout_ms: effectiveRequestTimeoutMs
+      timeout_ms: budgetMs
     });
     try {
       const response = await requestFetch(requestUrl, {
         method: "POST",
         redirect: "error",
         signal: controller.signal,
-        ...(useGateway ? { timeoutMs: effectiveRequestTimeoutMs } : {}),
+        ...(useGateway ? { timeoutMs: budgetMs } : {}),
         headers: { "content-type": "application/json", ...requestHeaders },
         body: JSON.stringify({
           model: DEEPSEEK_MODEL,
@@ -763,10 +764,11 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
       return { content: completion.content };
     },
     async geoContent({ prompt }) {
-      if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 30000) throw new DeepSeekApiError('AI_INPUT_INVALID', '请先填写有效的公司资料。');
-      const payload = await request({ key: readCredential(), maxTokens: 4000, responseFormat: { type: 'json_object' }, disableThinking: true, billingFeature: 'geo',
+      if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 40000) throw new DeepSeekApiError('AI_INPUT_INVALID', '请先填写有效的公司资料。');
+      const payload = await request({ key: readCredential(), maxTokens: 8000, responseFormat: { type: 'json_object' }, disableThinking: false, timeoutMs: 240_000, billingFeature: 'geo',
         messages: [{ role: 'system', content: promptRef("geo.article") }, { role: 'user', content: prompt }] });
       const completion = completionChoice(payload);
+      if (completion.finishReason === 'length') throw new DeepSeekApiError('AI_RESPONSE_TRUNCATED', '内容较长未能在单次上限内写完，请再试一次。');
       if (completion.finishReason !== 'stop') throw new DeepSeekApiError('AI_RESPONSE_INCOMPLETE', '这次没有写完，请再试一次。');
       return { content: completion.content, usage: { promptTokens: payload?.usage?.prompt_tokens ?? null, completionTokens: payload?.usage?.completion_tokens ?? null } };
     },

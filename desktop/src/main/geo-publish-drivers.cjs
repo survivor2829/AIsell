@@ -35,6 +35,175 @@ async function typeBody(page, editor, body) {
   }
   await sleep(600);
 }
+
+function mimeForFile(filePath) {
+  const ext = path.extname(String(filePath || "")).toLowerCase();
+  return ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+}
+
+async function moveCaretToEnd(page, editor) {
+  await page.call(editor, `function () {
+    this.focus();
+    const doc = this.ownerDocument;
+    const sel = doc.getSelection();
+    if (!sel) return;
+    const range = doc.createRange();
+    range.selectNodeContents(this);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }`).catch(() => {});
+}
+
+async function countEditorImages(page, editor) {
+  if (typeof page.call !== "function" || !editor) return undefined;
+  const count = await page.call(editor, `function () {
+    const imgs = [...this.querySelectorAll("img")];
+    return imgs.filter((img) => {
+      const src = String(img.getAttribute("src") || img.src || "");
+      return Boolean(src) && !src.startsWith("data:") && !src.startsWith("blob:") && Boolean(img.complete) && Number(img.naturalWidth) > 0;
+    }).length;
+  }`).catch(() => undefined);
+  return typeof count === "number" ? count : undefined;
+}
+
+async function pasteHtmlFragment(page, editor, html, fallbackLines) {
+  await moveCaretToEnd(page, editor);
+  const beforeLen = squash(await page.valueOf(editor)).length;
+  const plain = fallbackLines.join("\n");
+  await page.call(editor, `function () {
+    this.focus();
+    const htmlStr = ${JSON.stringify(html)};
+    const plainStr = ${JSON.stringify(plain)};
+    let handled = false;
+    try {
+      const dt = new DataTransfer();
+      dt.setData("text/html", htmlStr);
+      dt.setData("text/plain", plainStr);
+      const evt = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
+      this.dispatchEvent(evt);
+      handled = evt.defaultPrevented;
+    } catch {}
+    if (!handled) {
+      try { this.ownerDocument.execCommand("insertHTML", false, htmlStr); } catch {}
+    }
+  }`).catch(() => {});
+  await sleep(350);
+  const afterLen = squash(await page.valueOf(editor)).length;
+  if (afterLen > beforeLen) {
+    await moveCaretToEnd(page, editor);
+    await pressEnter(page);
+    await sleep(60);
+    return;
+  }
+  for (const [index, line] of fallbackLines.entries()) {
+    await page.send("Input.insertText", { text: line });
+    if (index < fallbackLines.length - 1) { await pressEnter(page); await sleep(40); }
+  }
+  await pressEnter(page);
+  await sleep(80);
+}
+
+async function insertInlineImage(page, editor, file, shouldStop = () => false) {
+  if (!file || !fs.existsSync(file)) throw fail("GEO_MEDIA_MISSING", "有配图文件不存在，已停止发布。");
+  const stat = fs.statSync(file);
+  if (stat.size <= 0 || stat.size > 12 * 1024 * 1024) throw fail("GEO_MEDIA_INVALID", "配图文件大小超出平台限制。");
+  const beforeCount = (await countEditorImages(page, editor)) ?? 0;
+  const base64 = fs.readFileSync(file).toString("base64");
+  const mime = mimeForFile(file);
+  const fileName = path.basename(file);
+
+  await moveCaretToEnd(page, editor);
+  await page.call(editor, `function () {
+    this.focus();
+    try {
+      const raw = atob(${JSON.stringify(base64)});
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      const f = new File([bytes], ${JSON.stringify(fileName)}, { type: ${JSON.stringify(mime)} });
+      const dt = new DataTransfer();
+      dt.items.add(f);
+      const evt = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
+      this.dispatchEvent(evt);
+    } catch {}
+  }`).catch(() => {});
+
+  await sleep(1800);
+  let nowCount = (await countEditorImages(page, editor)) ?? 0;
+  if (nowCount <= beforeCount && typeof page.setFile === "function") {
+    let fileInput = typeof page.findInJs === "function"
+      ? await page.findInJs(`document.querySelector('input[type="file"][accept*="image"]:not(#bjhNewsCover input):not(.article-cover input)')`).catch(() => null)
+      : null;
+    if (!fileInput && typeof page.tree === "function") {
+      const view = await page.tree();
+      fileInput = view.nodes.find((node) => node.localName === "input" && attr(node, "type") === "file"
+        && /image|\*/i.test(attr(node, "accept") || "image")
+        && !view.ancestors(node).some((anc) => attr(anc, "id") === "bjhNewsCover" || /article-cover|cover/i.test(String(attr(anc, "class") || ""))));
+    }
+    if (fileInput) {
+      await page.setFile(fileInput, file);
+      await sleep(1500);
+    }
+  }
+
+  for (let tries = 0; tries < 18; tries++) {
+    if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
+    nowCount = (await countEditorImages(page, editor)) ?? 0;
+    const text = await shownText(page);
+    const uploading = /图片上传中|正在上传图片|上传中\.\.\./.test(text);
+    if (nowCount > beforeCount && !uploading) break;
+    await sleep(1000);
+  }
+  await moveCaretToEnd(page, editor);
+  await pressEnter(page);
+  await sleep(120);
+}
+
+async function writeRichBody(page, editor, job) {
+  const blocks = job?.richPayload?.blocks;
+  if (!Array.isArray(blocks) || !blocks.length) {
+    return typeBody(page, editor, job.body);
+  }
+  await page.click(editor);
+  await sleep(300);
+  await page.call(editor, `function () {
+    this.focus();
+    const doc = this.ownerDocument;
+    const range = doc.createRange();
+    range.selectNodeContents(this);
+    const selection = doc.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }`);
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+  await sleep(200);
+
+  let htmlBuf = [];
+  let textBuf = [];
+  const flushHtml = async () => {
+    if (!htmlBuf.length) return;
+    const html = htmlBuf.join("");
+    const lines = textBuf.slice();
+    htmlBuf = [];
+    textBuf = [];
+    await pasteHtmlFragment(page, editor, html, lines);
+  };
+
+  for (const block of blocks) {
+    if (job.shouldStop?.()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
+    if (block.type === "image") {
+      await flushHtml();
+      await insertInlineImage(page, editor, block.file, job.shouldStop);
+    } else if (block.html) {
+      htmlBuf.push(block.html);
+      const fb = block.fallbackText || block.text;
+      if (fb) textBuf.push(...String(fb).split("\n").filter(Boolean));
+    }
+  }
+  await flushHtml();
+  await sleep(600);
+}
 // V8-side DOM fast-path walking document + open shadowRoots + same-origin iframes for visible elements,
 // falling back to CDP tree/find when page.findInJs is unavailable or returns null.
 async function findFast(page, jsExpr, predicate) {
@@ -96,10 +265,15 @@ async function pageEvidence(page, step, job) {
   return { ...evidence };
 }
 
-// Both must read back as the confirmed text before the publish button is touched.
-function sameArticle({ title, body }, job) {
-  const wanted = paragraphs(job.body).join("");
-  return squash(title) === squash(job.title) && squash(body) === squash(wanted);
+// Both text and confirmed inline images must read back intact before the publish button is touched (fail-closed).
+function sameArticle({ title, body, imageCount }, job) {
+  const wanted = job?.richPayload?.expectedPlainText
+    ? paragraphs(job.richPayload.expectedPlainText).join("")
+    : paragraphs(job.body).join("");
+  if (squash(title) !== squash(job.title) || squash(body) !== squash(wanted)) return false;
+  const expectedImages = job?.richPayload?.inlineImages?.length || 0;
+  if (expectedImages > 0 && (typeof imageCount !== "number" || imageCount < expectedImages)) return false;
+  return true;
 }
 
 // While a verification is on screen the window comes to the front and the wait goes on; only the person passes it.
@@ -130,8 +304,8 @@ const ZHIHU = {
     await page.type(title, job.title);
     const editor = await findSoon(page, page.byClass("public-DraftEditor-content"), { tries: 10, shouldStop: job.shouldStop });
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到知乎的正文输入框，平台页面可能改版了。");
-    await typeBody(page, editor, job.body);
-    return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor) }) };
+    await writeRichBody(page, editor, job);
+    return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor), imageCount: await countEditorImages(page, editor) }) };
   },
   publishButton: `[...document.querySelectorAll("button")].find((el) => el.innerText.trim() === "发布" && el.className.includes("Button--primary"))`,
   // A published article lands on its own page. The draft autosaved while typing lives at /p/<id>/edit, so
@@ -205,12 +379,8 @@ const TOUTIAO = {
     await page.type(title, job.title);
     const editor = await findSoon(page, page.byClass("ProseMirror"), { tries: 15, shouldStop: job.shouldStop, between: dismiss });
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到头条的正文输入框，平台页面可能改版了。");
-    await typeBody(page, editor, job.body);
-    // 展示封面 is required and defaults to a single image; this version publishes text only.
-    const noCover = await findFast(page, '(el) => el.localName === "label" && String(el.getAttribute("class") || "").includes("byte-radio") && /无封面/.test(el.textContent || "")', (node) => node.localName === "label" && attr(node, "class")?.includes("byte-radio") && /无封面/.test(textOf(node)));
-    if (!noCover) throw fail("GEO_FORM_CHANGED", "没有找到头条的「无封面」选项，平台页面可能改版了。");
-    await page.click(noCover);
-    await sleep(600);
+    await writeRichBody(page, editor, job);
+    await TOUTIAO.applyCover(page, job);
     // User decision 2026-11-02: 发布得更多收益 stays off. It is ticked by default, and an article published with it
     // carried a 首发 mark although it was also on Zhihu. Refusing here beats publishing a claim that is not true.
     const income = () => findFast(page, '(el) => el.localName === "label" && /发布得更多收益/.test(el.textContent || "")', (node) => node.localName === "label" && /发布得更多收益/.test(textOf(node)));
@@ -230,7 +400,84 @@ const TOUTIAO = {
       await page.click(label);
       await sleep(400);
     }
-    return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor) }) };
+    return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor), imageCount: await countEditorImages(page, editor) }) };
+  },
+  async applyCover(page, job) {
+    const coverFiles = (job?.richPayload?.coverFiles || []).filter((f) => f && fs.existsSync(f));
+    const findRadio = (pattern, src) => findFast(
+      page,
+      `(el) => el.localName === "label" && String(el.getAttribute("class") || "").includes("byte-radio") && /${src}/.test(el.textContent || "")`,
+      (node) => node.localName === "label" && attr(node, "class")?.includes("byte-radio") && pattern.test(textOf(node))
+    );
+    if (!coverFiles.length) {
+      const noCover = await findRadio(/无封面/, "无封面");
+      if (!noCover) throw fail("GEO_FORM_CHANGED", "没有找到头条的「无封面」选项，平台页面可能改版了。");
+      await page.click(noCover);
+      await sleep(600);
+      return;
+    }
+    const wantCount = coverFiles.length >= 3 ? 3 : 1;
+    let radio = wantCount === 3 ? await findRadio(/三图/, "三图") : await findRadio(/单图/, "单图");
+    let targetCount = wantCount;
+    if (!radio && wantCount === 3) {
+      radio = await findRadio(/单图/, "单图");
+      targetCount = 1;
+    }
+    if (radio) {
+      await page.click(radio);
+      await sleep(600);
+    }
+    const uploadCoverSlots = async (count) => {
+      for (let idx = 0; idx < count; idx++) {
+        const addSlot = await pointOf(page, `[...document.querySelectorAll(".article-cover-add, .byte-upload-trigger, [class*='cover-add']")].filter((el) => el.getClientRects().length)[0]`);
+        if (addSlot) {
+          await page.mouse(addSlot);
+          await sleep(1000);
+        }
+        const modalFileInput = typeof page.findInJs === "function"
+          ? await page.findInJs(`document.querySelector(".byte-modal input[type='file'], .article-cover input[type='file'], [class*='cover'] input[type='file']")`).catch(() => null)
+          : null;
+        if (modalFileInput && typeof page.setFile === "function") {
+          await page.setFile(modalFileInput, coverFiles[idx]);
+          await sleep(1800);
+          await page.evaluate(`(() => { const btn = [...document.querySelectorAll(".byte-modal button, [role='dialog'] button")].find((b) => /^(确定|确认|完成)$/.test((b.innerText || "").trim()) && b.getClientRects().length && !b.disabled); if (btn) btn.click(); })()`).catch(() => {});
+          await sleep(800);
+        } else {
+          // Pick directly from already-uploaded article body images inside Toutiao's cover picker modal.
+          const pickedFromBody = await page.evaluate(`(() => {
+            const items = [...document.querySelectorAll(".byte-modal img, [role='dialog'] [class*='image-item']")].filter((el) => el.getClientRects().length);
+            if (!items[${idx}]) return false;
+            items[${idx}].click();
+            const btn = [...document.querySelectorAll(".byte-modal button, [role='dialog'] button")].find((b) => /^(确定|确认|完成)$/.test((b.innerText || "").trim()) && b.getClientRects().length && !b.disabled);
+            if (btn) btn.click();
+            return true;
+          })()`).catch(() => false);
+          if (!pickedFromBody) {
+            await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+            await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+            await sleep(300);
+            break;
+          }
+          await sleep(800);
+        }
+      }
+      return Number(await page.evaluate(`document.querySelectorAll(".article-cover img, [class*='article-cover'] img").length`).catch(() => 0)) || 0;
+    };
+
+    let shownCovers = await uploadCoverSlots(targetCount);
+    if (targetCount === 3 && shownCovers < 3) {
+      const singleRadio = await findRadio(/单图/, "单图");
+      if (singleRadio) {
+        await page.click(singleRadio);
+        await sleep(500);
+        if (shownCovers < 1) shownCovers = await uploadCoverSlots(1);
+      }
+    }
+    if (shownCovers < 1) {
+      // Final safe fallback so a cover-picker DOM change never leaves an invalid half-selected cover state.
+      const noCover = await findRadio(/无封面/, "无封面");
+      if (noCover) { await page.click(noCover); await sleep(500); }
+    }
   },
   publishButton: `[...document.querySelectorAll("button")].find((el) => el.innerText.trim() === "预览并发布" && el.getClientRects().length)`,
   // 预览并发布 can stop at a preview with its own confirm button.
@@ -317,13 +564,13 @@ const SOHU = {
     await page.type(title, job.title);
     const editor = await findSoon(page, (node) => attr(node, "contenteditable") === "true" && String(attr(node, "class") || "").includes("ql-editor"), { tries: 10, shouldStop: job.shouldStop, jsExpr: '(el) => el.getAttribute("contenteditable") === "true" && String(el.getAttribute("class") || "").includes("ql-editor")' });
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到搜狐号的正文输入框，平台页面可能和预想的不同。");
-    await typeBody(page, editor, job.body);
+    await writeRichBody(page, editor, job);
     // The required creation statement says what the article is.
     const statement = job.aiWritten ? "含有AI生成内容" : "无需声明";
     if (!await pressByWords(page, [statement])) throw fail("GEO_FORM_CHANGED", `没有找到搜狐号的「${statement}」声明，这篇没有发布。`);
     const chosen = await page.evaluate(`[...document.querySelectorAll("section#info-source-signature label, label[role=radio]")].some((el) => (el.innerText || "").trim() === ${JSON.stringify(statement)} && (el.getAttribute("aria-checked") === "true" || el.querySelector("input:checked") || /checked/i.test(el.className)))`);
     if (!chosen) throw fail("GEO_FORM_CHANGED", `没能选中搜狐号的「${statement}」，这篇没有发布。`);
-    return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor) }) };
+    return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor), imageCount: await countEditorImages(page, editor) }) };
   },
   publishButton: `document.querySelector("li.publish-report-btn.active:not(.disable-button)")`,
   confirmButton: BUTTON("确认发布"),
@@ -353,7 +600,7 @@ const BAIJIAHAO = {
     // The article body is the body of an iframe.
     const editor = await findSoon(page, (node) => node.localName === "body" && attr(node, "contenteditable") === "true", { tries: 10, shouldStop: job.shouldStop, jsExpr: '(el) => el.localName === "body" && el.getAttribute("contenteditable") === "true"' });
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到百家号的正文输入框，平台页面可能和预想的不同。");
-    await typeBody(page, editor, job.body);
+    await writeRichBody(page, editor, job);
     await this.setCover(page, job.coverFile);
     // AI-written articles say so, on the page's own 创作声明.
     if (job.aiWritten) {
@@ -364,7 +611,7 @@ const BAIJIAHAO = {
       const on = await findFast(page, '(el) => el.localName === "label" && /采用AI生成内容/.test(el.textContent || "") && String(el.getAttribute("class") || "").includes("checkbox-wrapper-checked")', (node) => node.localName === "label" && /采用AI生成内容/.test(textOf(node)) && String(attr(node, "class") || "").includes("checkbox-wrapper-checked"));
       if (!on) throw fail("GEO_FORM_CHANGED", "没能勾选百家号的「采用AI生成内容」，这篇没有发布。");
     }
-    return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor) }) };
+    return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor), imageCount: await countEditorImages(page, editor) }) };
   },
   // A cover is required. A missing step stops here, before the publish button is touched.
   async setCover(page, file) {
@@ -528,7 +775,7 @@ async function sendQuestion(page, engine, { waitMs = 15_000, step = 500 } = {}) 
 }
 const sendDoubao = (page, options) => sendQuestion(page, DOUBAO, options);
 
-const coverHtml = (title) => `<!doctype html><meta charset="utf-8"><body style="margin:0;width:800px;height:600px;display:flex;align-items:center;padding:0 70px;box-sizing:border-box;background:linear-gradient(135deg,#fff5f6,#ffe3e6);font-family:'Microsoft YaHei',sans-serif"><h1 style="margin:0;font-size:50px;line-height:1.4;color:#1f2937">${String(title).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`)}</h1></body>`;
+const coverHtml = (title) => `<!doctype html><meta charset="utf-8"><body style="margin:0;width:800px;height:600px;display:flex;align-items:center;justify-content:center;padding:44px;box-sizing:border-box;background:#0f172a;font-family:'Microsoft YaHei',sans-serif"><div style="width:100%;height:100%;background:#ffffff;border-radius:18px;padding:54px 58px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;border-top:10px solid #1d4ed8"><div style="font-size:20px;font-weight:700;color:#1d4ed8;letter-spacing:0.06em">行业选型与实操指南</div><h1 style="margin:0;font-size:46px;line-height:1.38;color:#0f172a;font-weight:800">${String(title).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`)}</h1><div style="height:4px;width:96px;background:#cbd5e1;border-radius:2px"></div></div></body>`;
 async function makeCover(page, title) {
   await page.navigate(`data:text/html;charset=utf-8,${encodeURIComponent(coverHtml(title))}`);
   await sleep(800);
@@ -601,13 +848,14 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
       return await work(makePage(browser, sessionId), browser);
     } finally { open.delete(browser); await browser.close().catch(() => {}); }
   }
-  async function publish({ platform, profileDir, title, body, aiWritten = false, shouldStop = () => false, onDetail = () => {}, beforeClick = () => {} }) {
+  async function publish({ platform, profileDir, title, body, richPayload = null, aiWritten = false, shouldStop = () => false, onDetail = () => {}, beforeClick = () => {} }) {
     const driver = DRIVERS[platform];
     if (!driver) throw fail("GEO_CHANNEL_UNAVAILABLE", "这个平台还没开放发布。");
     return withPage(profileDir, async (page, browser) => {
-      const job = { title, body, aiWritten, shouldStop };
-      const cover = driver.needsCover ? await makeCover(page, title) : null;
-      job.coverFile = cover?.file;
+      const job = { title, body, richPayload, aiWritten, shouldStop };
+      const existingCover = (richPayload?.coverFiles || []).find((f) => f && fs.existsSync(f));
+      const cover = driver.needsCover && !existingCover ? await makeCover(page, title) : null;
+      job.coverFile = existingCover || cover?.file;
       let step = "open";
       try {
       onDetail(`打开${driver.name}的写文章页面`);
@@ -749,4 +997,4 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
   return { publish, check, ask, stop, dispose: stop };
 }
 
-module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, geoPlatformSignedOut, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };
+module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, geoPlatformSignedOut, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, writeRichBody, countEditorImages, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };

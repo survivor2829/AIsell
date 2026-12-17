@@ -387,6 +387,43 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     await DRIVERS.baijiahao.setCover(bjhFallbackPage, "cover2.png");
     assert.equal(bjhFallbackTree, 1, "findInJs 返回 null 时百家号封面回退到 tree()");
     console.log(`[bench] geo-publish findFast RPCs: hit=${0} tree() vs fallback=${1} tree()`);
+
+    // 富文本与内文图片读回核验 + 头条三图封面升级回归
+    const richJob = {
+      title: "机器人选型指南",
+      body: "原始Markdown正文",
+      richPayload: {
+        expectedPlainText: "核心结论：先实操。\n怎么起步？\n路径对比高与低",
+        inlineImages: [{ file: "a.jpg" }, { file: "b.jpg" }]
+      }
+    };
+    assert.equal(sameArticle({ title: "机器人选型指南", body: "核心结论：先实操。\n怎么起步？\n路径对比高与低", imageCount: 2 }, richJob), true);
+    assert.equal(sameArticle({ title: "机器人选型指南", body: "核心结论：先实操。\n怎么起步？\n路径对比高与低", imageCount: 1 }, richJob), false, "少传一张已确认的内文图必须拦截拒发");
+    assert.equal(sameArticle({ title: "机器人选型指南", body: "核心结论：先实操。\n怎么起步？\n路径对比高与低", imageCount: undefined }, richJob), false, "读不到内文图片数量时必须 fail-closed 拒发");
+
+    const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "geo-tt-cover-"));
+    try {
+      const c1 = path.join(tmpDir, "1.jpg"), c2 = path.join(tmpDir, "2.jpg"), c3 = path.join(tmpDir, "3.jpg");
+      for (const f of [c1, c2, c3]) fs.writeFileSync(f, "img");
+      const clickedRadios = [], uploadedCovers = [];
+      const ttCoverPage = {
+        findInJs: async (expr) => {
+          if (expr.includes("三图")) return { radio: "三图" };
+          if (expr.includes("input[type='file']")) return { input: true };
+          return null;
+        },
+        click: async (node) => { if (node?.radio) clickedRadios.push(node.radio); },
+        evaluate: async (expr) => (expr.includes("cover-add") ? { x: 5, y: 5 } : expr.includes(".length") ? uploadedCovers.length : true),
+        mouse: async () => {},
+        setFile: async (_node, file) => { uploadedCovers.push(file); }
+      };
+      await DRIVERS.toutiao.applyCover(ttCoverPage, { richPayload: { coverFiles: [c1, c2, c3] } });
+      assert.deepEqual(clickedRadios, ["三图"], "3 张配图时自动选择三图封面");
+      assert.deepEqual(uploadedCovers, [c1, c2, c3], "按序上传 3 张封面图");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   }
   console.log("geo publish drivers self-check passed");
   process.exit(0);

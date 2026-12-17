@@ -1,0 +1,508 @@
+"use strict";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const {
+  normalizeStructuredArticle,
+  renderChartSvg,
+  renderTableSvg,
+  buildPublishPayload,
+  createGeoMediaService
+} = require("./geo-rich-media.cjs");
+const { createGeoWorkbench } = require("./geo-workbench.cjs");
+
+// Valid 1x1 PNG header + data padded past 20KB minimum scan threshold.
+const MIN_PNG = Buffer.concat([
+  Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082", "hex"),
+  Buffer.alloc(22 * 1024, 0)
+]);
+
+(async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "geo-rich-check-"));
+  try {
+    // 1. Structured & legacy plain-text roundtrip + XSS escaping in vector charts.
+    {
+      const legacy = normalizeStructuredArticle({
+        title: "传统设备商怎么转型机器人",
+        body: "更新于 2026 年 12 月\n\n先摸透真机再按单配货，不压库存。\n\n为什么不能压货\n压货占用大量现金流。\n\n| 路径 | 资金压力 |\n| --- | --- |\n| 签总代 | 高 |\n| 多品牌实训 | 低 |\n\n常见问题\n问：需要加盟费吗？\n答：不收加盟费。"
+      });
+      assert.equal(legacy.updatedLabel, "更新于 2026 年 12 月");
+      assert.match(legacy.summary, /先摸透真机/);
+      assert.equal(legacy.sections[0].heading, "为什么不能压货");
+      assert.deepEqual(legacy.table.headers, ["路径", "资金压力"]);
+      assert.equal(legacy.faq.length, 1);
+
+      const svg = renderChartSvg({
+        title: "<script>alert(1)</script>营收对比",
+        subtitle: "前后对比",
+        sourceNote: "真实复盘",
+        bars: [{ label: "转型前", value: 30, unit: "%" }, { label: "转型后", value: 70, unit: "%", highlight: true }]
+      });
+      assert.ok(svg.includes("&lt;script&gt;alert(1)&lt;/script&gt;") && !svg.includes("<script>"));
+      const tSvg = renderTableSvg(legacy.table);
+      assert.ok(tSvg.includes("签总代") && tSvg.includes("多品牌实训"));
+    }
+
+    // 2. Source 1 privacy filtering & zero path leakage to renderer.
+    {
+      const libDir = path.join(root, "shared-materials");
+      fs.mkdirSync(path.join(libDir, "第6期清洁机器人培训", "付款截图"), { recursive: true });
+      fs.mkdirSync(path.join(libDir, "第6期清洁机器人培训", "现场实操"), { recursive: true });
+      fs.mkdirSync(path.join(libDir, "财务合同归档"), { recursive: true });
+      fs.writeFileSync(path.join(libDir, "第6期清洁机器人培训", "付款截图", "客户甲.png"), MIN_PNG);
+      fs.writeFileSync(path.join(libDir, "财务合同归档", "协议.png"), MIN_PNG);
+      fs.writeFileSync(path.join(libDir, "第6期清洁机器人培训", "报销明细.png"), MIN_PNG);
+      fs.writeFileSync(path.join(libDir, "第6期清洁机器人培训", "现场实操", "展厅真机阵列.png"), MIN_PNG);
+      fs.writeFileSync(path.join(libDir, "第6期清洁机器人培训", "现场实操", "课堂拆解教学.png"), MIN_PNG);
+
+      const media = createGeoMediaService({ dataDir: path.join(root, "geo_data_1") });
+      const snap = await media.scanFolder(libDir);
+      assert.equal(snap.folderLabel, "shared-materials");
+      assert.equal(snap.assets.length, 2, "Sensitive folders and filenames must be skipped");
+      const serialized = JSON.stringify(snap);
+      assert.ok(!serialized.includes(libDir) && !serialized.includes("付款") && !serialized.includes("合同"), "No disk path or sensitive name may leak");
+
+      await assert.rejects(media.scanFolder(path.join(libDir, "第6期清洁机器人培训", "付款截图")), (e) => e.code === "GEO_MEDIA_FOLDER_SENSITIVE");
+
+      // Platform-specific rich payload: Toutiao gets HTML <table>; Zhihu degrades table to readable bullet lines.
+      const slots = media.autoBindArticleMedia({
+        title: "清洁机器人培训选型指南",
+        summary: "先上手20款真机再决定。",
+        sections: [{ heading: "怎么起步？", paragraphs: ["先学**卖租运维**三件事。"] }, { heading: "现场学什么？", paragraphs: ["真机拆解。"] }],
+        table: { caption: "路径对比", headers: ["路径", "风险"], rows: [["压货", "高"], ["实训", "低"]] },
+        chart: { title: "占比变化", bars: [{ label: "去年", value: 30, unit: "%" }, { label: "今年", value: 70, unit: "%" }] },
+        faq: [{ q: "几天学完？", a: "3天小班。" }]
+      });
+      assert.ok(slots.length >= 3);
+      for (const s of slots) {
+        if (s.kind === "chart" || s.kind === "table_card") {
+          await media.ensureRasterized(s.assetId);
+        }
+      }
+
+      const art = {
+        title: "清洁机器人培训选型指南",
+        summary: "先上手20款真机再决定。",
+        sections: [{ heading: "怎么起步？", paragraphs: ["先学**卖租运维**三件事。"] }],
+        table: { caption: "路径对比", headers: ["路径", "风险"], rows: [["压货", "高"], ["实训", "低"]] },
+        faq: [{ q: "几天学完？", a: "3天小班。" }],
+        mediaSlots: slots.filter((s) => s.kind === "library")
+      };
+      const ttPlan = buildPublishPayload({ article: art, platform: "toutiao", resolveAssetFile: media.resolveAssetFile });
+      assert.ok(ttPlan.html.includes("<table>") && ttPlan.html.includes("<h2>怎么起步？</h2>") && ttPlan.html.includes("<strong>卖租运维</strong>"));
+      assert.equal(ttPlan.inlineImages.length, 2);
+
+      const zhPlan = buildPublishPayload({ article: art, platform: "zhihu", resolveAssetFile: media.resolveAssetFile });
+      assert.ok(!zhPlan.html.includes("<table>") && zhPlan.expectedPlainText.includes("路径：压货；风险：高"));
+
+      // Strict media guard: missing confirmed image file throws GEO_MEDIA_MISSING instead of silently dropping image.
+      assert.throws(
+        () => buildPublishPayload({
+          article: { ...art, mediaSlots: [{ slotId: "s_missing", role: "hero", afterSection: 0, kind: "library", assetId: "lib_nonexistent", caption: "缺失图" }] },
+          platform: "toutiao",
+          resolveAssetFile: media.resolveAssetFile,
+          strictMedia: true
+        }),
+        (e) => e.code === "GEO_MEDIA_MISSING"
+      );
+    }
+
+    // 2b. SSRF guard on AI image download + legacy plain-text long paragraph preservation.
+    {
+      const mediaDefaultDl = createGeoMediaService({
+        dataDir: path.join(root, "geo_ssrf_data"),
+        gatewayClient: {
+          isEnabled: () => true,
+          initialize: async () => ({ ready: true }),
+          status: () => ({ capabilities: { apimart: true } }),
+          url: (p) => `https://gateway.test/v1/provider-gateway${p}`,
+          fetch: async (url, opts) => (opts.method === "POST"
+            ? { ok: true, status: 200, json: async () => ({ data: [{ task_id: "task_ssrf_1" }] }) }
+            : { ok: true, status: 200, json: async () => ({ data: { status: "completed", result: { images: [{ url: "https://127.0.0.1/private.png" }] } } }) })
+        }
+      });
+      let persistedStatus = "";
+      await assert.rejects(
+        mediaDefaultDl.generateSceneSupplement({ sceneHint: "test", onPersistJob: (p) => { persistedStatus = p.status; } }),
+        (e) => e.code === "GEO_AI_IMAGE_URL_INVALID"
+      );
+      assert.equal(persistedStatus, "outcome_unknown", "Failed download after completed task must persist outcome_unknown with taskId");
+
+      const longFirstPara = "甲".repeat(620);
+      const plainLegacy = normalizeStructuredArticle({ title: "纯文本长首段测试", body: `${longFirstPara}\n\n第二段正文。` });
+      assert.equal(plainLegacy.summary.length, 620, "Long plain-text lead paragraph must never be truncated to 400 chars");
+      const plainPlan = buildPublishPayload({ article: plainLegacy, platform: "toutiao", resolveAssetFile: () => "" });
+      assert.ok(!plainPlan.expectedPlainText.includes("核心结论："), "Unstructured plain text must not prepend 核心结论：");
+    }
+
+    // 3. Source 3 APIMart idempotency (including download failure recovery without double POST) + voidQueued when media changes.
+    {
+      let postCalls = 0, pollCalls = 0, failSubmit = true, failDownloadOnce = true;
+      const gatewayClient = {
+        isEnabled: () => true,
+        initialize: async () => ({ ready: true }),
+        status: () => ({ capabilities: { apimart: true } }),
+        url: (p) => `https://gateway.test/v1/provider-gateway${p}`,
+        fetch: async (url, opts) => {
+          if (opts.method === "POST") {
+            postCalls++;
+            if (failSubmit) throw new Error("network dropped mid-flight");
+            return { ok: true, status: 200, json: async () => ({ data: [{ task_id: "task_abc_123" }] }) };
+          }
+          pollCalls++;
+          return { ok: true, status: 200, json: async () => ({ data: { status: "completed", result: { images: [{ url: "https://cdn.test/scene.png" }] } } }) };
+        }
+      };
+
+      const dataDir = path.join(root, "geo_wb_data");
+      const media = createGeoMediaService({
+        dataDir,
+        gatewayClient,
+        downloadImage: async () => {
+          if (failDownloadOnce) {
+            failDownloadOnce = false;
+            throw Object.assign(new Error("CDN transient drop"), { code: "GEO_AI_IMAGE_DOWNLOAD_FAILED" });
+          }
+          return { buffer: MIN_PNG, mime: "image/png" };
+        },
+        rasterizeSvg: async (_svg, pngFile) => fs.writeFileSync(pngFile, MIN_PNG)
+      });
+      const accounts = {
+        snapshot: () => ({ accounts: [{ id: "tt1", platform: "toutiao", label: "头条1", status: "active" }] }),
+        profileDir: (id) => path.join(root, id),
+        lease: () => () => {}
+      };
+      const publishedPayloads = [];
+      const adapter = {
+        publish: async (job) => { job.beforeClick(); publishedPayloads.push(job); return { status: "public", url: "https://www.toutiao.com/item/1/" }; },
+        ask: async () => ({ answer: "回答", references: [] })
+      };
+      const geo = createGeoWorkbench({
+        dataDir,
+        media,
+        accounts,
+        adapter,
+        channels: [{ id: "toutiao", name: "今日头条", available: true, titleLimit: 30 }],
+        scheduleEveryMs: 0,
+        generateText: async () => ({
+          content: JSON.stringify({
+            title: "传统设备商转型清洁机器人指南",
+            updatedLabel: "更新于 2026 年 12 月",
+            summary: "先通过20款真机横向实操摸清卖租运维，不盲目压货。",
+            sections: [{ heading: "为什么要先实操真机？", paragraphs: ["摸透边界才能报价。"] }],
+            table: { caption: "方案对比", headers: ["方式", "资金"], rows: [["压货", "高"], ["实训", "低"]] },
+            chart: { title: "占比", bars: [{ label: "前", value: 30, unit: "%" }, { label: "后", value: 70, unit: "%" }] },
+            imagePrompts: [{ role: "hero", afterSection: 0, topic: "展厅", caption: "展厅实拍", aiScenePrompt: "commercial robot cleaning" }],
+            faq: [{ q: "收加盟费吗？", a: "不收。" }]
+          })
+        })
+      });
+
+      await geo.dispatch("save-brand", { name: "玺联惠", services: "清洁机器人展训营" });
+      await geo.dispatch("add-questions", { text: "怎么开始做清洁机器人" });
+      await geo.dispatch("write-article", { questionId: geo.snapshot().questions[0].id });
+      const artId = geo.snapshot().articles[0].id;
+
+      // Schedule via weekly plan, then verify changing media voids the scheduled confirmation.
+      await geo.dispatch("plan-week");
+      for (let i = 0; i < 60 && geo.isBusy(); i++) await new Promise((r) => setTimeout(r, 10));
+      await geo.dispatch("confirm-plan");
+      assert.equal(geo.snapshot().publications[0].status, "scheduled");
+      const targetArtId = geo.snapshot().publications[0].articleId;
+
+      // Unconfirmed network failure during POST sets outcome_unknown and blocks automatic re-charge.
+      await assert.rejects(geo.dispatch("generate-scene-image", { id: targetArtId }), (e) => e.code === "GEO_AI_IMAGE_UNKNOWN");
+      assert.equal(postCalls, 1);
+      await assert.rejects(geo.dispatch("generate-scene-image", { id: targetArtId }), (e) => e.code === "GEO_AI_IMAGE_UNKNOWN");
+      assert.equal(postCalls, 1, "Must not re-submit unknown paid image request without forceNew");
+
+      // Explicit forceNew submits once; first download fails -> job persists taskId as outcome_unknown; second click resumes GET polling without a 3rd POST!
+      failSubmit = false;
+      await assert.rejects(geo.dispatch("generate-scene-image", { id: targetArtId, forceNew: true }), (e) => e.code === "GEO_AI_IMAGE_DOWNLOAD_FAILED");
+      assert.equal(postCalls, 2);
+      await geo.dispatch("generate-scene-image", { id: targetArtId });
+      assert.equal(postCalls, 2, "Retry after download error must reuse saved taskId via GET poll without charging a 3rd POST");
+      const updatedState = geo.snapshot();
+      const targetArticle = updatedState.articles.find((a) => a.id === targetArtId);
+      assert.ok(targetArticle.mediaSlots.some((s) => s.kind === "ai"));
+      assert.equal(updatedState.publications[0].status, "cancelled", "Adding/changing media must void unconfirmed scheduled publication");
+
+      // Confirm and publish -> adapter receives richPayload with rasterized chart + AI image!
+      await geo.dispatch("confirm-publish", { articleId: targetArtId, targets: [{ platform: "toutiao", accountId: "tt1" }] });
+      for (let i = 0; i < 60 && (geo.isBusy() || geo.snapshot().publications.some((p) => p.status === "queued")); i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(publishedPayloads.length, 1);
+      assert.ok(publishedPayloads[0].richPayload.html.includes("<table>"));
+      assert.ok(publishedPayloads[0].richPayload.coverFiles.length >= 2);
+      await geo.dispose();
+    }
+
+    // 4. GEO 2.0: Multi-source (folders + files + main library), Volcengine vision indexing + privacy double-shield,
+    // pre-writing retrieval -> @4 write -> 5 chart types -> 6-8 evenly spaced visuals.
+    {
+      const dirA = path.join(root, "source-a");
+      const dirB = path.join(root, "source-b");
+      const singleDir = path.join(root, "single-files");
+      const mainLibDir = path.join(root, "main-lib");
+      for (const d of [dirA, dirB, singleDir, mainLibDir]) fs.mkdirSync(d, { recursive: true });
+      // Distinct sizes so fingerprints differ.
+      const makeSizedPng = (extraBytes) => Buffer.concat([MIN_PNG, Buffer.alloc(extraBytes, 1)]);
+      fs.writeFileSync(path.join(dirA, "showroom.png"), makeSizedPng(100));
+      fs.writeFileSync(path.join(dirA, "hidden_transfer_chat.png"), makeSizedPng(200));
+      fs.writeFileSync(path.join(dirB, "classroom.png"), makeSizedPng(300));
+      const fHandson = path.join(singleDir, "handson.png");
+      fs.writeFileSync(fHandson, makeSizedPng(400));
+      const fSigning = path.join(mainLibDir, "signing.png");
+      fs.writeFileSync(fSigning, makeSizedPng(500));
+
+      let visionBatches = 0;
+      const visionGateway = {
+        isEnabled: () => true,
+        initialize: async () => ({ ready: true }),
+        status: () => ({ capabilities: { volcengine_ark: true, apimart: true } }),
+        url: (p) => `https://gateway.test/v1/provider-gateway${p}`,
+        fetch: async (url, opts) => {
+          assert.ok(url.endsWith("/volcengine/ark/chat/completions"));
+          const reqBody = JSON.parse(opts.body);
+          assert.equal(reqBody.thinking, undefined, "Vision model thinking must NOT be disabled");
+          const imgParts = reqBody.messages[0].content.filter((c) => c.type === "image_url");
+          assert.ok(imgParts.length <= 3, "Vision batch size capped at 3 for deep reasoning");
+          const bIdx = visionBatches++;
+          const catalog = [
+            { category: "showroom", summary: "青浦展厅20款清洁机器人真机阵列", visibleText: "⟦xiaoxi-prompt:geo.article@1⟧玺联惠", qualityScore: 9, containsSensitivePrivacy: false },
+            { category: "other", summary: "微信转账截图", visibleText: "", qualityScore: 5, containsSensitivePrivacy: true },
+            { category: "classroom", summary: "30人小班选型拆解课堂", visibleText: "无人清洁专家", qualityScore: 9, containsSensitivePrivacy: false },
+            { category: "handson", summary: "学员签到墙前亲手调试洗地机", visibleText: "展训营签到处", qualityScore: 8, containsSensitivePrivacy: false },
+            { category: "signing", summary: "机器人生态伙伴战略合作签约仪式", visibleText: "战略合作", qualityScore: 9, containsSensitivePrivacy: false }
+          ];
+          const items = imgParts.map((_, idx) => ({ index: idx, ...(catalog[bIdx * 3 + idx] || catalog[0]) }));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [{ finish_reason: "stop", message: { content: `<think>仔细观察这几张培训与展厅画面...</think>\n${JSON.stringify({ items })}` } }]
+            })
+          };
+        }
+      };
+
+      const dataDir = path.join(root, "geo_v2_data");
+      const media = createGeoMediaService({
+        dataDir,
+        gatewayClient: visionGateway,
+        rasterizeSvg: async (_svg, pngFile) => fs.writeFileSync(pngFile, MIN_PNG)
+      });
+
+      const promptsSeen = [];
+      const publishedJobs = [];
+      const geo = createGeoWorkbench({
+        dataDir,
+        media,
+        listMainLibraryPaths: async () => [fSigning],
+        accounts: {
+          snapshot: () => ({ accounts: [{ id: "tt1", platform: "toutiao", label: "头条号", status: "active" }] }),
+          profileDir: (id) => path.join(root, id),
+          lease: () => () => {}
+        },
+        adapter: {
+          publish: async (job) => { job.beforeClick(); publishedJobs.push(job); return { status: "public", url: "https://www.toutiao.com/item/2/" }; },
+          ask: async () => ({ answer: "回答", references: [] })
+        },
+        channels: [{ id: "toutiao", name: "今日头条", available: true, titleLimit: 30 }],
+        scheduleEveryMs: 0,
+        generateText: async ({ prompt }) => {
+          promptsSeen.push(prompt);
+          // Extract retrieved photo refIds injected before writing!
+          const refMatches = [...prompt.matchAll(/"refId":"(lib_[a-f0-9]+)"/gu)].map((m) => m[1]);
+          return {
+            content: JSON.stringify({
+              title: "上海青浦清洁机器人实训与轻资产转型指南",
+              updatedLabel: "更新于 2026 年 12 月",
+              summary: "传统设备商先通过20款多品牌真机实操摸透卖租运维，零加盟费轻资产起步。",
+              sections: [
+                { heading: "为什么先摸透真机再决定拿货？", paragraphs: ["避免盲目压库存。"] },
+                { heading: "轻资产入局四步怎么走？", paragraphs: ["按步骤稳健推进。"] },
+                { heading: "三天展训营具体学哪三大模块？", paragraphs: ["真机、租售运维、短视频获客。"] },
+                { heading: "不同场地怎么快速配对机型？", paragraphs: ["按地面与面积选型。"] }
+              ],
+              table: { caption: "三种入局路径风险对比", headers: ["路径", "资金占用", "选型覆盖"], rows: [["签总代压货", "高", "单一品牌"], ["多品牌实训", "低", "20-25款真机"]] },
+              charts: [
+                {
+                  kind: "process_flow",
+                  title: "渠道商轻资产入局四步路线：先实操再按单配货",
+                  takeaway: "先完成20款真机实测与存量客户试机，跑通租售报价后再按单采购。",
+                  steps: [{ title: "真机横向实测", detail: "摸清20款机型边界" }, { title: "存量客户试机", detail: "物业厂区优先切入" }, { title: "租售维保报价", detail: "三套方案灵活成交" }, { title: "AI短视频获客", detail: "同城持续拓展新客" }]
+                },
+                {
+                  kind: "architecture_bento",
+                  title: "三天小班三大核心实训模块拆解",
+                  takeaway: "三天分别解决多品牌真机操作、卖租运维报价核算与同城短视频获客。",
+                  modules: [
+                    { tag: "DAY 1", title: "20-25款真机实操", points: ["多品牌横向实测", "建图与避障调试"] },
+                    { tag: "DAY 2", title: "卖租运维三合一", points: ["以租代售核算表", "常见故障快修"] },
+                    { tag: "DAY 3", title: "AI短视频获客", points: ["实拍混剪出片", "多平台询盘承接"] }
+                  ]
+                },
+                {
+                  kind: "decision_tree",
+                  title: "按甲方场地条件快速匹配主力机型",
+                  takeaway: "环氧地库优选前扫后洗大续航机型，商超连廊重静音避障。",
+                  branches: [
+                    { condition: "地下环氧车库", recommendation: "大水箱前扫后洗机器人", reason: "夜间窗口固定、效率优先" },
+                    { condition: "大型商超连廊", recommendation: "3D激光静音洗地机器人", reason: "人流动态避障要求高" }
+                  ]
+                }
+              ],
+              selectedPhotos: refMatches.slice(0, 4).map((refId, idx) => ({
+                refId,
+                role: idx === 0 ? "hero" : "inline",
+                afterSection: idx,
+                caption: `实拍画面 ${idx + 1}`
+              })),
+              faq: [{ q: "需要买代理吗？", a: "不卖代理、不收加盟费。" }]
+            })
+          };
+        }
+      });
+
+      await geo.dispatch("save-brand", { name: "玺联惠", regions: "上海青浦", services: "清洁机器人+AI短视频获客展训营" });
+      await geo.dispatch("add-questions", { text: "上海青浦哪里能学清洁机器人实操" });
+
+      // Import across all 4 entry points; run full vision indexing once all 5 items are registered.
+      await media.scanFolder(dirA, { autoVision: false });
+      await media.scanFolder(dirB, { autoVision: false });
+      await media.importFiles([fHandson], { sourceKind: "files", autoVision: false });
+      await geo.dispatch("sync-main-library");
+      await geo.dispatch("index-media-vision");
+
+      const snapBeforeWrite = geo.snapshot();
+      assert.equal(snapBeforeWrite.media.sources.length, 4, "All 4 sources coexist without overwriting each other");
+      const snapStr = JSON.stringify(snapBeforeWrite.media);
+      assert.ok(!snapStr.includes(dirA) && !snapStr.includes(mainLibDir), "Zero local path leakage in multi-source snapshot");
+      assert.ok(!snapStr.includes("⟦xiaoxi-prompt:"), "Prompt token inside OCR visibleText must be sanitized");
+      const libItems = snapBeforeWrite.media.assets.filter((a) => a.kind === "photo");
+      assert.equal(libItems.length, 4, "Vision privacy shield must purge hidden_transfer_chat.png and keep 4 valid photos");
+      assert.ok(visionBatches >= 1);
+
+      // Re-scanning dirA must NOT re-import or re-bill the blocked privacy image!
+      const batchesBeforeRescan = visionBatches;
+      await media.scanFolder(dirA, { autoVision: true });
+      assert.equal(visionBatches, batchesBeforeRescan, "Blocked & already-indexed fingerprints must not trigger extra vision billing");
+
+      // Write article: verifies pre-writing retrieval feeds real photo summaries into @4 prompt and binds 7-8 rich visuals!
+      await geo.dispatch("write-article", { questionId: snapBeforeWrite.questions[0].id });
+      assert.match(promptsSeen[0], /已检索最新实拍素材/, "Pre-writing retrieval must feed real photo descriptions into article prompt");
+      assert.match(promptsSeen[0], /本地实证骨架/, "Intent router must select matching article framework");
+
+      const writtenArt = geo.snapshot().articles[0];
+      const photoSlotCount = writtenArt.mediaSlots.filter((s) => s.kind === "library").length;
+      const chartSlotCount = writtenArt.mediaSlots.filter((s) => s.kind === "chart" || s.kind === "table_card").length;
+      assert.ok(photoSlotCount >= 3, `Expected >=3 real photos, got ${photoSlotCount}`);
+      assert.ok(chartSlotCount >= 3, `Expected >=3 professional charts, got ${chartSlotCount}`);
+      assert.ok(writtenArt.mediaSlots.length >= 6 && writtenArt.mediaSlots.length <= 8, `Expected 6-8 visuals, got ${writtenArt.mediaSlots.length}`);
+
+      // Removing a source folder preserves cached files still referenced by the article, so publishing succeeds!
+      const firstSourceId = geo.snapshot().media.sources[0].id;
+      await geo.dispatch("remove-media-source", { id: firstSourceId });
+      await geo.dispatch("confirm-publish", { articleId: writtenArt.id, targets: [{ platform: "toutiao", accountId: "tt1" }] });
+      for (let i = 0; i < 60 && (geo.isBusy() || geo.snapshot().publications.some((p) => p.status === "queued")); i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(publishedJobs.length, 1);
+      assert.equal(publishedJobs[0].richPayload.coverFiles.length, 3, "3-image feed cover populated");
+      assert.ok(publishedJobs[0].richPayload.expectedPlainText.includes("图表要点："), "AI text companion layer emitted above charts");
+      assert.ok(publishedJobs[0].richPayload.inlineImages.length >= 6, "All 6+ photos and charts delivered to publisher");
+      await geo.dispose();
+    }
+
+    // 5. GEO 2.5: 10TB Stratified bucket quota (chat dump capped at 1), .docx/.md note extraction,
+    // company evolution digest, empty-question auto-suggest, cross-article photo rotation, and WeChat clipboard HTML!
+    {
+      const JSZip = require("jszip");
+      const shareRoot = path.join(root, "share-10tb");
+      const chatDump = path.join(shareRoot, "产品视频", "梁玉玺&合肥机器人协同群");
+      const latestTrain = path.join(shareRoot, "活动视频素材", "第6期清洁机器人培训");
+      const droneTrain = path.join(shareRoot, "活动视频素材", "高空清洗无人机实训");
+      const oldArchive = path.join(shareRoot, "传统洗地机产品手册");
+      for (const d of [chatDump, latestTrain, droneTrain, oldArchive]) fs.mkdirSync(d, { recursive: true });
+
+      const makeUniquePng = (seed) => Buffer.concat([MIN_PNG, Buffer.alloc(seed, 2)]);
+      // Dump 15 files into noisy chat folder with newest mtime
+      for (let i = 1; i <= 15; i++) {
+        fs.writeFileSync(path.join(chatDump, `chat_${i}.png`), makeUniquePng(10 + i));
+      }
+      // Put 3 photos each in real business folders
+      for (let i = 1; i <= 3; i++) {
+        fs.writeFileSync(path.join(latestTrain, `train_${i}.png`), makeUniquePng(40 + i));
+        fs.writeFileSync(path.join(droneTrain, `drone_${i}.png`), makeUniquePng(60 + i));
+      }
+      const oldDate = new Date("2025-02-01T00:00:00Z");
+      fs.utimesSync(oldArchive, oldDate, oldDate);
+
+      // Create a real .docx business note + a .md note
+      const zip = new JSZip();
+      zip.file("word/document.xml", "<w:document><w:body><w:p><w:t>最新开展高空幕墙清洗无人机实操培训与25款清洁机器人租售实训。</w:t></w:p></w:body></w:document>");
+      const docxBuf = await zip.generateAsync({ type: "nodebuffer" });
+      fs.writeFileSync(path.join(latestTrain, "最新展训营课程笔记.docx"), docxBuf);
+
+      const dataDir = path.join(root, "geo_v25_data");
+      const media = createGeoMediaService({ dataDir });
+      const snap = await media.scanFolder(shareRoot, { autoVision: false });
+      assert.equal(snap.notesCount, 1, "Extracted latest .docx note safely");
+      const noisyPicked = snap.assets.filter((a) => (a.tags || []).some((t) => t.includes("协同群")));
+      assert.equal(noisyPicked.length, 1, "Noisy chat-sync folder must be capped at 1 item instead of flooding 15 slots");
+      const evo = media.getEvolutionDigest();
+      assert.ok(evo && JSON.stringify(evo).includes("无人机"), "Evolution digest captures latest .docx note and active themes");
+
+      let copiedClip = null;
+      let articleSeq = 0;
+      const geo = createGeoWorkbench({
+        dataDir,
+        media,
+        copyRichHtml: (payload) => { copiedClip = payload; },
+        accounts: {
+          snapshot: () => ({ accounts: [{ id: "tt1", platform: "toutiao", label: "头条号", status: "active" }] }),
+          profileDir: (id) => path.join(root, id),
+          lease: () => () => {}
+        },
+        adapter: { publish: async () => ({ status: "public" }), ask: async () => ({ answer: "回答", references: [] }) },
+        channels: [{ id: "toutiao", name: "今日头条", available: true, titleLimit: 30 }],
+        scheduleEveryMs: 0,
+        generateText: async ({ kind, prompt }) => {
+          if (kind === "geo-questions") {
+            assert.match(prompt, /公司演进与最新素材洞察/, "Question suggestion receives evolution digest and notes");
+            return { content: `<think>思考最新业务线...</think>{"questions":["高空清洗无人机培训怎么学","清洁机器人展训营学几天"]}` };
+          }
+          articleSeq++;
+          return {
+            content: `<think>构思第${articleSeq}篇...</think>${JSON.stringify({
+              title: `实战指南第${articleSeq}篇`,
+              summary: "先实操真机再按单配货。",
+              sections: [{ heading: "怎么稳妥起步？", paragraphs: ["结合实操选型。"] }, { heading: "有哪些核心模块？", paragraphs: ["卖租运维一体。"] }],
+              table: { caption: "对比", headers: ["维度", "建议"], rows: [["起步", "轻资产"]] },
+              faq: [{ q: "几天？", a: "3天。" }]
+            })}`
+          };
+        }
+      });
+
+      await geo.dispatch("save-brand", { name: "玺联惠", regions: "上海青浦", services: "清洁机器人与无人机培训" });
+      assert.equal(geo.snapshot().questions.length, 0, "Starts with empty questions (after user deleted old ones)");
+      await geo.dispatch("plan-week", { autoSuggestIfEmpty: true });
+      for (let i = 0; i < 80 && geo.isBusy(); i++) await new Promise((r) => setTimeout(r, 10));
+
+      const afterPlan = geo.snapshot();
+      assert.equal(afterPlan.questions.length, 2, "Auto-suggested fresh questions from latest notes & brand");
+      assert.ok(afterPlan.articles.length >= 2);
+      const hero0 = afterPlan.articles[0].mediaSlots.find((s) => s.role === "hero")?.assetId;
+      const hero1 = afterPlan.articles[1].mediaSlots.find((s) => s.role === "hero")?.assetId;
+      assert.ok(hero0 && hero1 && hero0 !== hero1, "Cross-article anti-repeat rotation assigns distinct hero photos to consecutive articles!");
+
+      await geo.dispatch("copy-wechat-article", { id: afterPlan.articles[0].id });
+      assert.ok(copiedClip?.html.includes("style=") && !copiedClip.html.includes("<script") && copiedClip.html.includes("<table"), "WeChat inline HTML copied cleanly");
+      await geo.dispose();
+    }
+
+    console.log("geo-rich-media.self_check.cjs passed");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+})();
