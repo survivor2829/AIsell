@@ -57,6 +57,8 @@ function registerGeoWorkbenchIpc({
   ffmpegPath = "ffmpeg",
   providerGatewayClient = null,
   listMainLibraryPaths = null,
+  contentEngineDbPath = "",
+  contentEngineDataDir = "",
   dataDir,
   deepSeekClient,
   getMainWindow,
@@ -73,6 +75,8 @@ function registerGeoWorkbenchIpc({
       ffmpegPath,
       nativeImage,
       gatewayClient: providerGatewayClient,
+      contentEngineDbPath,
+      contentEngineDataDir,
       rasterizeSvg: BrowserWindow ? (svg, pngFile) => rasterizeSvgWithBrowserWindow(BrowserWindow, svg, pngFile) : null
     });
     const chooseMediaFolder = options.chooseMediaFolder || (dialog ? async () => {

@@ -28,6 +28,8 @@ export type GeoArticle = {
   body: string;
   updatedLabel?: string;
   intentFramework?: string;
+  targetPersona?: string;
+  targetPersonaLabel?: string;
   summary?: string;
   sections?: GeoSection[];
   table?: GeoTable | null;

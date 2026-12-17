@@ -32,7 +32,7 @@ const list = (value, max = 200, limit = 30) => [...new Set((Array.isArray(value)
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const dayOf = (iso) => { const date = new Date(iso); return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`; };
 const DAY = 86_400_000;
-const AI_DAILY_LIMIT = 12, PUBLISH_DAILY_LIMIT = 3, MAX_QUESTIONS = 50, WEEK_SIZE = 7, MAX_ASKS = 40, KEEP_RUNS = 1500;
+const AI_DAILY_LIMIT = 60, PUBLISH_DAILY_LIMIT = 3, MAX_QUESTIONS = 120, WEEK_SIZE = 10, MAX_ASKS = 40, KEEP_RUNS = 1500;
 // Scheduled articles go out only in daytime, on their day or later, and expire after a week unsent.
 const PUBLISH_HOURS = [8, 22], SCHEDULE_SLOTS = [[9, 30], [11, 20], [14, 40]], STALE_AFTER = 7 * DAY, PUBLISH_GAP = 20 * 60_000;
 const REPORT_STATUSES = ["public", "reviewing", "failed", "unknown"];
@@ -45,6 +45,38 @@ const INQUIRY_VIA = ["电话", "微信", "抖音私信", "上门", "其他"];
 const INQUIRY_FROM = ["豆包", "千问", "DeepSeek", "元宝", "抖音", "搜公司名", "其他", "不记得"];
 // Customers' questions, easiest to win first: a place and a product before a bare "which brand is best".
 const GROUPS = ["本地", "场景", "价格", "选购", "售后", "大词"];
+const PLATFORM_PERSONAS = {
+  toutiao: { id: "toutiao", label: "头条·豆包短快体", instruction: "今日头条（豆包信源）：标题 ≤26 字直击痛点或算账冲突，极短段落快节奏现场纪实，正文约 750 到 1050 字。" },
+  zhihu: { id: "zhihu", label: "知乎·DeepSeek深度体", instruction: "知乎（DeepSeek/千问信源）：问题拆解式标题，深度逻辑论证与横向参数/模式对比，正文约 1100 到 1450 字。" },
+  baijiahao: { id: "baijiahao", label: "百家号·千问直答体", instruction: "百家号（百度/千问长尾信源）：直白搜索词标题，客观评测指南与清晰步骤编号，正文约 850 到 1150 字。" },
+  wechat_mp: { id: "wechat_mp", label: "公众号·元宝实证体", instruction: "公众号/搜狐（元宝信源）：一手实训/探厂落地复盘叙事与避坑清单，正文约 950 到 1300 字。" }
+};
+const PERSONA_ROTATION = ["toutiao", "zhihu", "baijiahao", "wechat_mp"];
+
+function normalizeQuestionCore(text) {
+  return String(text || "")
+    .replace(/[？?！!。，、；;：:\s]/gu, "")
+    .replace(/(?:请问|一般|怎么|如何|哪里|比较|好不好|有哪些|到底|值得吗|合适吗|可以吗|吗|呢)/gu, "");
+}
+
+function areQuestionsNearDuplicate(a, b) {
+  const ca = normalizeQuestionCore(a);
+  const cb = normalizeQuestionCore(b);
+  if (!ca || !cb) return false;
+  if (ca === cb) return true;
+  if (ca.length >= 6 && cb.length >= 6 && (ca.includes(cb) || cb.includes(ca))) return true;
+  const bigrams = (s) => {
+    const set = new Set();
+    for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2));
+    return set;
+  };
+  const ga = bigrams(ca), gb = bigrams(cb);
+  if (!ga.size || !gb.size) return false;
+  let inter = 0;
+  for (const g of ga) if (gb.has(g)) inter++;
+  const jaccard = inter / (ga.size + gb.size - inter);
+  return jaccard >= 0.56;
+}
 // Where a cited page lives, by the address the AI linked to.
 const SOURCES = [[/toutiao\.com|toutiaocdn|snssdk\.com/, "今日头条"], [/douyin\.com|iesdouyin\.com/, "抖音"], [/zhihu\.com/, "知乎"], [/baijiahao\.baidu\.com|mbd\.baidu\.com/, "百家号"],
   [/sohu\.com/, "搜狐"], [/mp\.weixin\.qq\.com|weixin\.qq\.com/, "公众号"], [/csdn\.net/, "CSDN"], [/163\.com/, "网易"], [/baike\.baidu\.com/, "百度百科"], [/baidu\.com/, "百度"], [/qq\.com/, "腾讯"],
@@ -321,10 +353,11 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     state.brand = { version: state.brand.version + 1, name: str(p.name, 200), aliases: list(p.aliases), regions: list(p.regions), services: str(p.services, 8000), cases: str(p.cases, 8000), restrictions: str(p.restrictions, 4000), updatedAt: stamp() };
   }
   // Only line breaks separate questions: a comma is part of what the customer asks.
-  function addQuestions(texts) {
+  function addQuestions(texts, { semanticDedup = false } = {}) {
     for (const text of list(Array.isArray(texts) ? texts : str(texts).split(/\n+/), 200, MAX_QUESTIONS)) {
       if (state.questions.length >= MAX_QUESTIONS) throw fail("GEO_QUESTION_LIMIT", `问题最多 ${MAX_QUESTIONS} 个，先删掉一些。`);
-      if (!state.questions.some((item) => item.text === text)) state.questions.push({ id: randomUUID(), text, createdAt: stamp() });
+      const dup = state.questions.some((item) => item.text === text || (semanticDedup && areQuestionsNearDuplicate(item.text, text)));
+      if (!dup) state.questions.push({ id: randomUUID(), text, createdAt: stamp() });
     }
   }
   const isUnknownPromptErr = (err) => String(err?.code || "") === "AI_REQUEST_REJECTED" && (err?.httpStatus === 422 || /prompt/i.test(String(err?.message || "")));
@@ -355,43 +388,78 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     return titles;
   };
 
-  async function suggestQuestions() {
+  let preferredQuestionPromptVer = 3;
+  let preferredArticlePromptVer = 5;
+
+  async function suggestQuestions({ countNeeded = 10 } = {}) {
     requireBrand();
+    if (typeof mediaService.syncContentEngineLibrary === "function") {
+      await mediaService.syncContentEngineLibrary({ protectedIds: protectedAssetIds(), autoVision: false }).catch(() => {});
+    }
     const parseQuestions = (content) => {
       const result = parseJson(content);
       if (!Array.isArray(result.questions) || !result.questions.some((item) => typeof item === "string" && item.trim())) throw fail("GEO_AI_INVALID", "AI 没有给出可用的问题，可以再试一次。");
       return result;
     };
     const evo = mediaService.getEvolutionDigest?.() || null;
+    const payloadV3 = {
+      ...brandFacts(),
+      ...(evo ? { 公司演进与最新素材洞察: evo } : {}),
+      已有问题列表: state.questions.map((q) => q.text).slice(-30),
+      需要生成数量: Math.max(6, Math.min(14, Number(countNeeded) || 10))
+    };
     const payloadV2 = evo ? { ...brandFacts(), 公司演进与最新素材洞察: evo } : brandFacts();
     let text;
-    try {
-      text = await generate("geo-questions", "按最新素材与公司资料推荐问题", `${promptRef("geo.questions.p1", 2)}${JSON.stringify(payloadV2)}`, parseQuestions);
-    } catch (err) {
-      if (!isUnknownPromptErr(err)) throw err;
-      text = await generate("geo-questions", "推荐客户问题", `${promptRef("geo.questions.p1", 1)}${JSON.stringify(brandFacts())}`, parseQuestions);
+    for (const ver of [preferredQuestionPromptVer, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
+      try {
+        const body = ver >= 3 ? payloadV3 : ver === 2 ? payloadV2 : brandFacts();
+        text = await generate("geo-questions", "按最新素材与公司资料推荐问题", `${promptRef("geo.questions.p1", ver)}${JSON.stringify(body)}`, parseQuestions);
+        preferredQuestionPromptVer = ver;
+        break;
+      } catch (err) {
+        if (!isUnknownPromptErr(err) || ver === 1) throw err;
+      }
     }
-    addQuestions(text.questions.filter((item) => typeof item === "string"));
+    addQuestions(text.questions.filter((item) => typeof item === "string"), { semanticDedup: true });
   }
-  async function writeFor(question) {
+
+  async function writeFor(question, {
+    lockedPhotos = null,
+    platformPersona = null,
+    siblingQuestions = [],
+    excludedAssetIds = null
+  } = {}) {
     const written = state.articles.filter((item) => item.questionId === question.id).length;
     const now = new Date(clock());
     const intentGroup = groupOf(question.text, state.brand.regions);
     const framework = intentFrameworkForGroup(intentGroup);
     const usedCounts = recentUsedAssetCounts();
-    const retrievedPhotos = mediaService.retrievePhotosForQuestion({
-      questionText: question.text,
-      intentGroup,
-      limit: 5,
-      usedAssetCounts: usedCounts
-    });
+    const retrievedPhotos = Array.isArray(lockedPhotos) && lockedPhotos.length
+      ? lockedPhotos
+      : mediaService.retrievePhotosForQuestion({
+        questionText: question.text,
+        intentGroup,
+        limit: 4,
+        usedAssetCounts: usedCounts,
+        excludedAssetIds
+      });
     const evo = mediaService.getEvolutionDigest?.() || null;
     const citationGaps = citationGapForQuestion(question.id);
+    const persona = platformPersona || PLATFORM_PERSONAS.toutiao;
     const parseArticleOutput = (content) => {
       const parsed = parseJson(content);
       const norm = normalizeStructuredArticle({ ...parsed, intentFramework: parsed?.intentFramework || framework });
       if (!norm.title || !norm.body) throw fail("GEO_AI_INVALID", "AI 没有写完整，这次没有保存。可以再试一次。");
       return norm;
+    };
+    const contextPayload5 = {
+      ...brandFacts(),
+      文章意图骨架: framework,
+      目标平台文体要求: persona.instruction,
+      ...(siblingQuestions.length ? { 同批其余文章题目与切入点: siblingQuestions } : {}),
+      ...(evo ? { 公司演进与最新动态: evo } : {}),
+      ...(retrievedPhotos.length ? { 本篇专属锁定实拍画面: retrievedPhotos } : {}),
+      ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
     };
     const contextPayload4 = {
       ...brandFacts(),
@@ -400,25 +468,30 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
       ...(retrievedPhotos.length ? { 已检索最新实拍素材: retrievedPhotos } : {}),
       ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
     };
-    const buildPrompt = (ver) => `${promptRef("geo.article_request.p1")}${question.text}」。${written ? `这是第 ${written + 1} 版，请换一个角度和结构来写，不要和前面的版本雷同。` : ""}${promptRef("geo.article_request.p2", ver)}${JSON.stringify(ver >= 4 ? contextPayload4 : brandFacts())}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
+    const buildPrompt = (ver) => `${promptRef("geo.article_request.p1")}${question.text}」。${written ? `这是第 ${written + 1} 版，请换一个角度和结构来写，不要和前面的版本雷同。` : ""}${promptRef("geo.article_request.p2", ver)}${JSON.stringify(ver >= 5 ? contextPayload5 : ver >= 4 ? contextPayload4 : brandFacts())}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
     let norm;
-    try {
-      norm = await generate("geo-article", question.text, buildPrompt(4), parseArticleOutput);
-    } catch (err4) {
-      if (!isUnknownPromptErr(err4)) throw err4;
+    for (const ver of [preferredArticlePromptVer, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
       try {
-        norm = await generate("geo-article", question.text, buildPrompt(3), parseArticleOutput);
-      } catch (err3) {
-        if (!isUnknownPromptErr(err3)) throw err3;
-        norm = await generate("geo-article", question.text, buildPrompt(2), parseArticleOutput);
+        norm = await generate("geo-article", question.text, buildPrompt(ver), parseArticleOutput);
+        preferredArticlePromptVer = ver;
+        break;
+      } catch (err) {
+        if (!isUnknownPromptErr(err) || ver === 2) throw err;
       }
     }
-    const autoSlots = mediaService.autoBindArticleMedia(norm, { usedAssetCounts: usedCounts });
+    const autoSlots = mediaService.autoBindArticleMedia(norm, {
+      usedAssetCounts: usedCounts,
+      intentGroup,
+      lockedPhotos: retrievedPhotos,
+      excludedAssetIds
+    });
     const finalNorm = normalizeStructuredArticle({ ...norm, mediaSlots: autoSlots });
     const article = {
       id: randomUUID(),
       revision: 1,
       ...finalNorm,
+      targetPersona: persona.id,
+      targetPersonaLabel: persona.label,
       questionId: question.id,
       question: question.text,
       brandVersion: state.brand.version,
@@ -512,15 +585,26 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     return { added };
   }
 
-  // A week of articles: the questions the assistants do not answer with this company yet, the easy ones first,
-  // one article each, then spread over seven days on the logged-in accounts the assistants cite most.
+  // Never repeat the same or near-duplicate question within a batch; balance intent groups and prioritize fresh media topics.
   function pickQuestions(count) {
     const now = clock(), stats = computeStats(state, now);
     const recentHit = (question) => (stats.questions[question.id] || []).some((rank) => rank === "top" || rank === "mention");
     const versions = (question) => state.articles.filter((item) => item.questionId === question.id).length;
-    const ranked = [...state.questions].sort((a, b) => (versions(a) > 0) - (versions(b) > 0) || recentHit(a) - recentHit(b)
-      || GROUPS.indexOf(groupOf(a.text, state.brand.regions)) - GROUPS.indexOf(groupOf(b.text, state.brand.regions)) || versions(a) - versions(b));
-    return Array.from({ length: Math.min(count, ranked.length * 2) }, (_, index) => ranked[index % ranked.length]);
+    const recentFocus = (mediaService.publicSnapshot?.().recentFocus || []).filter(Boolean);
+    const matchesFocus = (question) => recentFocus.some((topic) => topic.length >= 2 && question.text.includes(topic.replace(/^\d+[.、]/u, ""))) ? 0 : 1;
+    const ranked = [...state.questions].sort((a, b) => (versions(a) > 0) - (versions(b) > 0)
+      || recentHit(a) - recentHit(b)
+      || matchesFocus(a) - matchesFocus(b)
+      || GROUPS.indexOf(groupOf(a.text, state.brand.regions)) - GROUPS.indexOf(groupOf(b.text, state.brand.regions))
+      || versions(a) - versions(b));
+
+    const chosen = [];
+    for (const q of ranked) {
+      if (chosen.length >= count) break;
+      if (chosen.some((item) => item.id === q.id || areQuestionsNearDuplicate(item.text, q.text))) continue;
+      chosen.push(q);
+    }
+    return chosen;
   }
   function publishingAccounts() {
     const cited = computeStats(state, clock()).sources.map((item) => item.name);
@@ -551,46 +635,120 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
   function planWeek(p = {}) {
     if (busy) throw fail("GEO_BUSY", "上一件事还没做完，请稍等。");
     requireBrand();
-    const autoSuggest = p?.autoSuggestIfEmpty === true && !state.questions.length;
-    if (!state.questions.length && !autoSuggest) throw fail("GEO_QUESTION_REQUIRED", "还没有问题，先加几个客户会问的问题。");
+    const targetCount = Math.max(1, Math.min(15, Number(p?.count) || WEEK_SIZE));
+    const autoExpand = p?.autoExpandQuestions === true || (p?.autoSuggestIfEmpty === true && !state.questions.length);
+    if (!state.questions.length && !autoExpand) throw fail("GEO_QUESTION_REQUIRED", "还没有问题，先加几个客户会问的问题。");
     if (!publishingAccounts().length) throw fail("GEO_ACCOUNT_REQUIRED", "还没有登录发文章的平台，先扫码登录一个。");
     if (state.plan && ["writing", "ready"].includes(state.plan.status) && state.plan.items.length) throw fail("GEO_PLAN_OPEN", "上一批内容还没确认，先确认或者放弃它。");
     if (usage().ai >= AI_DAILY_LIMIT) throw fail("GEO_AI_LIMIT", `今天已经用了 ${AI_DAILY_LIMIT} 次 AI 写作，明天再来。`);
-    const initialPicked = state.questions.length ? pickQuestions(WEEK_SIZE) : [];
-    state.plan = { id: randomUUID(), createdAt: stamp(), status: "writing", total: initialPicked.length || WEEK_SIZE, items: [], message: "" };
+    const initialPicked = state.questions.length ? pickQuestions(targetCount) : [];
+    state.plan = { id: randomUUID(), createdAt: stamp(), status: "writing", total: autoExpand ? targetCount : initialPicked.length, items: [], message: "" };
     busy = "planning"; progress = { done: 0, total: state.plan.total }; stopping = false;
     commit();
     running = (async () => {
       try {
+        if (mediaService?.syncContentEngineLibrary) {
+          try { await mediaService.syncContentEngineLibrary(); } catch {}
+        }
         let picked = initialPicked;
-        if (autoSuggest && !picked.length) {
-          try {
-            await suggestQuestions();
-            picked = pickQuestions(WEEK_SIZE);
-            state.plan.total = picked.length;
-            if (progress) progress.total = picked.length;
-            commit();
-          } catch (error) {
-            if (error?.code !== "GEO_STOPPED") {
-              report({ platform: "geo_ai", clickedAt: "" }, /^(GEO|AI|API_KEY|PROVIDER_GATEWAY)_/.test(String(error?.code || "")) ? String(error.code) : "GEO_PLAN_SUGGEST_FAILED", { step: "plan_week_suggest" });
+        if (autoExpand && picked.length < targetCount && !closed && !stopping) {
+          for (let round = 0; round < 2 && picked.length < targetCount && !closed && !stopping; round++) {
+            try {
+              await suggestQuestions();
+              picked = pickQuestions(targetCount);
+              state.plan.total = picked.length;
+              if (progress) progress.total = picked.length;
+              commit();
+            } catch (error) {
+              if (!picked.length) {
+                if (error?.code !== "GEO_STOPPED") {
+                  report({ platform: "geo_ai", clickedAt: "" }, /^(GEO|AI|API_KEY|PROVIDER_GATEWAY)_/.test(String(error?.code || "")) ? String(error.code) : "GEO_PLAN_SUGGEST_FAILED", { step: "plan_week_suggest" });
+                }
+                state.plan.message = /^(GEO_|AI_|API_KEY_|PROVIDER_GATEWAY_)/.test(String(error?.code || "")) ? error.message : "自动生成问题时遇到异常，请稍后再试或先手动添加问题。";
+              }
+              break;
             }
-            state.plan.message = /^(GEO_|AI_|API_KEY_|PROVIDER_GATEWAY_)/.test(String(error?.code || "")) ? error.message : "自动生成问题时遇到异常，请稍后再试或先手动添加问题。";
-            picked = [];
           }
         }
-        for (const question of picked) {
-          if (closed || stopping) { state.plan.message = "你点了停下，写好的几篇留着。"; break; }
-          try {
-            const article = await writeFor(question);
-            state.plan.items.push({ id: randomUUID(), articleId: article.id, accountId: "", platform: "", due: "" });
-          } catch (error) {
-            if (error?.code !== "GEO_STOPPED") {
-              report({ platform: "geo_ai", clickedAt: "" }, /^(GEO|AI|API_KEY|PROVIDER_GATEWAY)_/.test(String(error?.code || "")) ? String(error.code) : "GEO_PLAN_WRITE_FAILED", { step: "plan_week" });
-            }
-            state.plan.message = /^(GEO_|AI_|API_KEY_|PROVIDER_GATEWAY_)/.test(String(error.code || "")) ? error.message : "这次没写完，写好的几篇留着。";
-            break;
+        if (picked.length) {
+          state.plan.total = picked.length;
+          if (progress) progress.total = picked.length;
+          commit();
+
+          const recentCounts = recentUsedAssetCounts();
+          const hardExclude = new Set();
+          const lockedPools = mediaService?.allocateBatchMediaPools
+            ? mediaService.allocateBatchMediaPools(
+                picked.map((q) => ({ questionText: q.text, intentGroup: groupOf(q.text, state.brand.regions) })),
+                { recentUsedAssetCounts: recentCounts, hardExcludeAssetIds: hardExclude, photosPerArticle: 4 }
+              )
+            : picked.map(() => []);
+          for (const pool of lockedPools) {
+            for (const ph of pool) if (ph?.refId) hardExclude.add(ph.refId);
           }
-          progress.done++; commit();
+
+          const activePlatforms = [...new Set(publishingAccounts().map((a) => a.platform).filter((id) => PLATFORM_PERSONAS[id]))];
+          const personaPool = activePlatforms.length > 1
+            ? activePlatforms
+            : Object.keys(PLATFORM_PERSONAS);
+          const explicitPersona = p?.platformPersona && PLATFORM_PERSONAS[p.platformPersona] ? PLATFORM_PERSONAS[p.platformPersona] : null;
+          const allSiblings = picked.map((q) => q.text);
+
+          const resultsByIndex = new Array(picked.length).fill(null);
+          let firstError = null;
+          const concurrency = Math.min(10, picked.length);
+          let cursor = 0;
+
+          const runWorker = async () => {
+            while (cursor < picked.length && !closed && !stopping) {
+              const idx = cursor++;
+              const question = picked[idx];
+              const locked = lockedPools[idx] || [];
+              const lockedSet = new Set(locked.map((lp) => lp.refId));
+              const excludedForThis = new Set([...hardExclude].filter((id) => !lockedSet.has(id)));
+              const persona = explicitPersona || PLATFORM_PERSONAS[personaPool[idx % personaPool.length]] || PLATFORM_PERSONAS.toutiao;
+              const siblingQuestions = allSiblings.filter((_, sIdx) => sIdx !== idx);
+
+              const execWrite = () => writeFor(question, {
+                lockedPhotos: locked,
+                platformPersona: persona,
+                siblingQuestions,
+                excludedAssetIds: excludedForThis
+              });
+
+              try {
+                let article;
+                try {
+                  article = await execWrite();
+                } catch (err) {
+                  if (err?.code === "AI_RATE_LIMITED" && !closed && !stopping) {
+                    await new Promise((r) => setTimeout(r, 1500 + (idx % 4) * 600));
+                    if (closed || stopping) return;
+                    article = await execWrite();
+                  } else {
+                    throw err;
+                  }
+                }
+                resultsByIndex[idx] = { id: randomUUID(), articleId: article.id, accountId: "", platform: "", due: "" };
+                state.plan.items = resultsByIndex.filter(Boolean);
+                if (progress) progress.done++;
+                commit();
+              } catch (error) {
+                if (!firstError) firstError = error;
+                if (error?.code !== "GEO_STOPPED") {
+                  report({ platform: "geo_ai", clickedAt: "" }, /^(GEO|AI|API_KEY|PROVIDER_GATEWAY)_/.test(String(error?.code || "")) ? String(error.code) : "GEO_PLAN_WRITE_FAILED", { step: "plan_week" });
+                }
+              }
+            }
+          };
+
+          await Promise.allSettled(Array.from({ length: concurrency }, () => runWorker()));
+          state.plan.items = resultsByIndex.filter(Boolean);
+          if (closed || stopping) {
+            state.plan.message = "你点了停下，写好的几篇留着。";
+          } else if (firstError) {
+            state.plan.message = /^(GEO_|AI_|API_KEY_|PROVIDER_GATEWAY_)/.test(String(firstError?.code || "")) ? firstError.message : "部分文章生成遇到异常，写好的几篇留着。";
+          }
         }
         state.plan.status = state.plan.items.length ? "ready" : "stopped";
         if (state.plan.items.length) assignPlan();
@@ -945,10 +1103,17 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     backfillArticlesWithoutLibraryMedia();
   }
   async function syncMainLibrary() {
-    if (typeof listMainLibraryPaths !== "function") throw fail("GEO_MAIN_LIBRARY_UNAVAILABLE", "主素材库服务暂不可用，请直接关联文件夹或导入素材。");
-    const paths = await listMainLibraryPaths();
-    if (!Array.isArray(paths) || !paths.length) throw fail("GEO_MAIN_LIBRARY_EMPTY", "软件主素材库里还没有可用照片或视频，请先导入或关联文件夹。");
-    await mediaService.importFiles(paths, { sourceKind: "main_library", protectedIds: protectedAssetIds(), onPrivacyBlocked: purgePrivacyBlockedSlots });
+    let synced = false;
+    if (typeof mediaService.syncContentEngineLibrary === "function") {
+      const snap = await mediaService.syncContentEngineLibrary({ protectedIds: protectedAssetIds(), autoVision: true, onPrivacyBlocked: purgePrivacyBlockedSlots }).catch(() => null);
+      if (snap && (snap.sources || []).some((s) => s.kind === "main_library" && s.count > 0)) synced = true;
+    }
+    if (!synced) {
+      if (typeof listMainLibraryPaths !== "function") throw fail("GEO_MAIN_LIBRARY_UNAVAILABLE", "主素材库服务暂不可用，请直接关联文件夹或导入素材。");
+      const paths = await listMainLibraryPaths();
+      if (!Array.isArray(paths) || !paths.length) throw fail("GEO_MAIN_LIBRARY_EMPTY", "软件主素材库里还没有可用照片或视频，请先导入或关联文件夹。");
+      await mediaService.importFiles(paths, { sourceKind: "main_library", protectedIds: protectedAssetIds(), onPrivacyBlocked: purgePrivacyBlockedSlots });
+    }
     backfillArticlesWithoutLibraryMedia();
   }
   async function refreshMediaFolder() {

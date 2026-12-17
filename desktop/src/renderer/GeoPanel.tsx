@@ -76,7 +76,9 @@ const SOURCE_BADGE: Record<GeoMediaSlot["kind"], string> = {
 };
 
 function articleBadgeSummary(article: GeoArticle): string {
-  const parts: string[] = [`${article.body.length} 字`];
+  const parts: string[] = [];
+  if (article.targetPersonaLabel) parts.push(article.targetPersonaLabel);
+  parts.push(`${article.body.length} 字`);
   const slots = article.mediaSlots || [];
   const photos = slots.filter((s) => s.kind === "library" || s.kind === "ai").length;
   const charts = slots.filter((s) => s.kind === "chart" || s.kind === "table_card").length;
@@ -291,7 +293,7 @@ function todayTask(state: GeoState, run: Run, open: Open): Task {
   const stop = { label: "停下", onClick: () => void run("stop", "stop") };
   const check = { label: "立即体检", onClick: () => void run("check", "check-visibility", {}, "开始体检了，会弹出浏览器窗口去问 AI。") };
   const done = state.progress?.done ?? 0, total = state.progress?.total ?? 0;
-  if (state.busy === "planning") return { tone: "live", title: `正在写这一周的文章 ${done}/${total}`, desc: "每篇大约一分钟，可以先去做别的，写完我会提醒你。", progress: progressOf(state), secondary: stop };
+  if (state.busy === "planning") return { tone: "live", title: `正在写这一周的文章 ${done}/${total}`, desc: "多路并发极速撰写并锁定不重复实拍配图中，通常十几秒到半分钟即可完成。", progress: progressOf(state), secondary: stop };
   if (state.busy === "visibility") return { tone: "live", title: `正在问 AI ${done}/${total}`, desc: "会弹出浏览器窗口，请不要在窗口里操作。", progress: progressOf(state), secondary: stop };
   if (state.busy === "writing") return { tone: "live", title: "AI 正在写…", desc: "大约一分钟。" };
   if (state.busy === "publish") {
@@ -308,7 +310,7 @@ function todayTask(state: GeoState, run: Run, open: Open): Task {
   if (!aiReady(state)) return { title: "登录 AI，开始体检", desc: "豆包、千问、DeepSeek、元宝都能查，扫码登录一个就能开始。", primary: { label: "去扫码", onClick: () => open({ kind: "accounts" }) } };
   if (!state.visibilityRuns.some((row) => row.status === "completed")) return { title: "先做第一次体检", desc: `把 ${state.questions.length} 个问题在 AI 里问一遍，看看现在推荐谁、常看哪些网站。`, primary: check };
   if (!publishingAccounts(state).length) return { title: "登录一个发文章的平台", desc: "头条、知乎、百家号、搜狐号，登录一个就能开始发。", primary: { label: "去扫码", onClick: () => open({ kind: "accounts" }) } };
-  if (!scheduled.length) return { title: "写这一周的内容", desc: state.plan?.status === "stopped" && state.plan.message ? `上次没写成：${state.plan.message}` : `AI 结合最新素材与公司资料挑高价值问题写 ${state.usage.weekSize} 篇左右，排到接下来 7 天。你确认之后才会发。`, primary: { label: "开始写", onClick: () => void run("plan", "plan-week", { autoSuggestIfEmpty: true }, "开始写了，写完会提醒你。") }, secondary: check };
+  if (!scheduled.length) return { title: "写这一周的内容", desc: state.plan?.status === "stopped" && state.plan.message ? `上次没写成：${state.plan.message}` : `AI 结合最新素材与公司资料挑高价值问题写 ${state.usage.weekSize} 篇左右，排到接下来 7 天。你确认之后才会发。`, primary: { label: "开始写", onClick: () => void run("plan", "plan-week", { autoSuggestIfEmpty: true, autoExpandQuestions: true }, "开始写了，写完会提醒你。") }, secondary: check };
   const next = scheduled[0];
   return { title: "今天不用做什么", desc: `还有 ${scheduled.length} 篇按计划待发，下一篇${when(next.dueAt)}发到${channelName(state, next.platform)}。软件开着就会自己发。`, primary: { label: "看计划", onClick: () => open({ kind: "plan" }) }, secondary: check };
 }
@@ -1141,7 +1143,7 @@ function GeoArticlesTab({ state, run, busy, open }: { state: GeoState; run: Run;
       </div>
       <div className="ga-actions">
         <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("suggest-from-latest", "suggest-questions", {}, "已结合最新素材与公司资料生成新一批客户问题。")}><Sparkles size={14} />按最新素材智能出题</button>
-        <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true }, state.questions.length ? "开始按问题和最新素材生成本周文章了。" : "题库为空，正在先按最新素材出题并生成本周文章…")}>批量生成本周文章（{state.usage.weekSize} 篇）</button>
+        <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true, autoExpandQuestions: true }, state.questions.length ? "开始按问题和最新素材生成本周文章了。" : "题库为空，正在先按最新素材出题并生成本周文章…")}>批量生成本周文章（{state.usage.weekSize} 篇）</button>
       </div>
     </header>
 
@@ -1267,7 +1269,7 @@ function GeoPublishTab({ state, run, busy, open }: { state: GeoState; run: Run; 
             </li>
           ))}</ul>
           <div className="ga-actions">
-            <button type="button" className="ga-btn sm" disabled={busy || !readyAccounts.length} onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true }, "开始生成本周文章了。")}>一键排期本周文章（{state.usage.weekSize} 篇）</button>
+            <button type="button" className="ga-btn sm" disabled={busy || !readyAccounts.length} onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true, autoExpandQuestions: true }, "开始生成本周文章了。")}>一键排期本周文章（{state.usage.weekSize} 篇）</button>
             <button type="button" className="ga-btn sm is-quiet" onClick={() => open({ kind: "paste" })}>粘贴自有文章发布</button>
           </div>
         </div>
@@ -1275,7 +1277,7 @@ function GeoPublishTab({ state, run, busy, open }: { state: GeoState; run: Run; 
           <p className="ga-muted">{filter === "all" ? "当前还没有待发或已发记录。先批量生成本周文章或粘贴一篇自有文章，即可在这里集中确认发布。" : "当前筛选条件下暂无发布记录。"}</p>
           <div className="ga-actions">
             {filter !== "all" && state.publications.length > 0 && <button type="button" className="ga-btn sm is-quiet" onClick={() => setFilter("all")}>查看全部 {state.publications.length} 条记录</button>}
-            <button type="button" className="ga-btn sm" disabled={busy || !readyAccounts.length} onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true }, "开始生成本周文章了。")}>批量生成本周文章</button>
+            <button type="button" className="ga-btn sm" disabled={busy || !readyAccounts.length} onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true, autoExpandQuestions: true }, "开始生成本周文章了。")}>批量生成本周文章</button>
             <button type="button" className="ga-btn sm is-quiet" onClick={() => open({ kind: "paste" })}>粘贴自有文章</button>
           </div>
         </div>}

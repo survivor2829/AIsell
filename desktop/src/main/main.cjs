@@ -956,6 +956,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       nativeImage,
       ffmpegPath: app.isPackaged ? path.join(path.dirname(contentEngineRuntimePath()), "media-tools", "ffmpeg.exe") : process.env.XIAOXI_FFMPEG_PATH || "ffmpeg",
       providerGatewayClient,
+      contentEngineDataDir,
+      contentEngineDbPath: path.join(contentEngineDataDir, "content-engine.sqlite3"),
       listMainLibraryPaths: async () => {
         if (!contentEngineController) return [];
         if (contentEngineController.status().state === "stopped" && contentEngineController.status().available) {

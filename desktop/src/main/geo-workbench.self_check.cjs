@@ -470,12 +470,17 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     await geo.dispatch("add-questions", { text: ["成都洗地机哪家好", "商用洗地机哪个牌子好", "洗地机怎么选"] });
     await geo.dispatch("plan-week");
     let state = await w.idle(geo);
-    assert.equal(state.plan.status, "ready"); assert.equal(state.plan.items.length, 6, "三个问题各写两版");
-    assert.deepEqual(state.plan.items.slice(0, 3).map((item) => item.question), ["成都洗地机哪家好", "洗地机怎么选", "商用洗地机哪个牌子好"], "先写容易赢的，大词放最后");
+    assert.equal(state.plan.status, "ready");
+    assert.equal(state.plan.items.length, 3, "默认不循环重复写同一批问题");
+    assert.deepEqual(state.plan.items.map((item) => item.question), ["成都洗地机哪家好", "洗地机怎么选", "商用洗地机哪个牌子好"], "先写容易赢的，大词放最后");
+    assert.match(w.log.ai[0], /当前年月：2026 年 11 月/); assert.match(w.log.ai[0], /常见问题/); assert.match(w.log.ai[0], /不要出现电话/);
+    await geo.dispatch("discard-plan");
+    await geo.dispatch("add-questions", { text: ["商用洗地机多少钱一台", "物业保洁机器人怎么租", "园区清扫车售后哪家强"] });
+    await geo.dispatch("plan-week", { count: 6 });
+    state = await w.idle(geo);
+    assert.equal(state.plan.status, "ready"); assert.equal(state.plan.items.length, 6, "6 个不同问题各写一篇");
     assert.ok(state.plan.items.every((item) => item.accountId === "tt1"), "只排给登录了的、开放的平台");
     assert.equal(new Set(state.plan.items.map((item) => new Date(item.due).getDate())).size, 6, "一天一篇");
-    assert.match(w.log.ai[0], /当前年月：2026 年 11 月/); assert.match(w.log.ai[0], /常见问题/); assert.match(w.log.ai[0], /不要出现电话/);
-    assert.match(w.log.ai[3], /第 2 版/, "同一个问题的第二篇换角度");
     await assert.rejects(geo.dispatch("plan-week"), code("GEO_PLAN_OPEN"), "上一批没确认不能再排");
     geo.tick(); await sleep(5);
     assert.equal(w.log.published.length, 0, "确认前一篇都不发");
@@ -830,6 +835,29 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     } finally {
       global.setTimeout = realSetTimeout;
     }
+  }
+  {
+    // 并发批量生成与自动扩题：6 篇 40ms 模拟耗时并发完成应显著快于串行（< 160ms）且标题不重复。
+    let seq = 0;
+    const w = world({
+      options: { scheduleEveryMs: 0 },
+      generate: async ({ kind }) => {
+        if (kind === "geo-questions") return { content: JSON.stringify({ questions: ["物业洗地机怎么租", "地下车库清洁车选型", "工厂车间扫地机对比", "酒店走廊静音机器人", "医院大堂洗地机方案", "商超保洁设备维保"] }) };
+        await sleep(40);
+        seq++;
+        return { content: JSON.stringify({ title: `并发评测第${seq}篇`, body: `围绕主题的独立回答第${seq}篇。` }) };
+      }
+    });
+    const geo = w.make();
+    await geo.dispatch("save-brand", brand);
+    const t0 = Date.now();
+    await geo.dispatch("plan-week", { autoExpandQuestions: true, count: 6 });
+    const st = await w.idle(geo);
+    const elapsed = Date.now() - t0;
+    assert.equal(st.plan.items.length, 6, "自动扩题并并发写完 6 篇");
+    assert.equal(new Set(st.articles.map((a) => a.title)).size, 6, "6 篇文章标题完全不重复");
+    assert.ok(elapsed < 180, `并发生成耗时应显著低于串行 240ms，实际 ${elapsed}ms`);
+    await geo.dispose();
   }
   console.log("geo workbench self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

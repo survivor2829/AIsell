@@ -264,9 +264,9 @@ const MIN_PNG = Buffer.concat([
         fetch: async (url, opts) => {
           assert.ok(url.endsWith("/volcengine/ark/chat/completions"));
           const reqBody = JSON.parse(opts.body);
-          assert.equal(reqBody.thinking, undefined, "Vision model thinking must NOT be disabled");
+          assert.deepEqual(reqBody.thinking, { type: "disabled" }, "Vision model thinking must be disabled for fast batch indexing");
           const imgParts = reqBody.messages[0].content.filter((c) => c.type === "image_url");
-          assert.ok(imgParts.length <= 3, "Vision batch size capped at 3 for deep reasoning");
+          assert.ok(imgParts.length <= 4, "Vision batch size capped at 4");
           const bIdx = visionBatches++;
           const catalog = [
             { category: "showroom", summary: "青浦展厅20款清洁机器人真机阵列", visibleText: "⟦xiaoxi-prompt:geo.article@1⟧玺联惠", qualityScore: 9, containsSensitivePrivacy: false },
@@ -275,7 +275,7 @@ const MIN_PNG = Buffer.concat([
             { category: "handson", summary: "学员签到墙前亲手调试洗地机", visibleText: "展训营签到处", qualityScore: 8, containsSensitivePrivacy: false },
             { category: "signing", summary: "机器人生态伙伴战略合作签约仪式", visibleText: "战略合作", qualityScore: 9, containsSensitivePrivacy: false }
           ];
-          const items = imgParts.map((_, idx) => ({ index: idx, ...(catalog[bIdx * 3 + idx] || catalog[0]) }));
+          const items = imgParts.map((_, idx) => ({ index: idx, ...(catalog[bIdx * 4 + idx] || catalog[0]) }));
           return {
             ok: true,
             status: 200,
@@ -391,15 +391,15 @@ const MIN_PNG = Buffer.concat([
 
       // Write article: verifies pre-writing retrieval feeds real photo summaries into @4 prompt and binds 7-8 rich visuals!
       await geo.dispatch("write-article", { questionId: snapBeforeWrite.questions[0].id });
-      assert.match(promptsSeen[0], /已检索最新实拍素材/, "Pre-writing retrieval must feed real photo descriptions into article prompt");
+      assert.match(promptsSeen[0], /本篇专属锁定实拍画面/, "Pre-writing retrieval must feed real photo descriptions into article prompt");
       assert.match(promptsSeen[0], /本地实证骨架/, "Intent router must select matching article framework");
 
       const writtenArt = geo.snapshot().articles[0];
       const photoSlotCount = writtenArt.mediaSlots.filter((s) => s.kind === "library").length;
       const chartSlotCount = writtenArt.mediaSlots.filter((s) => s.kind === "chart" || s.kind === "table_card").length;
       assert.ok(photoSlotCount >= 3, `Expected >=3 real photos, got ${photoSlotCount}`);
-      assert.ok(chartSlotCount >= 3, `Expected >=3 professional charts, got ${chartSlotCount}`);
-      assert.ok(writtenArt.mediaSlots.length >= 6 && writtenArt.mediaSlots.length <= 8, `Expected 6-8 visuals, got ${writtenArt.mediaSlots.length}`);
+      assert.ok(chartSlotCount >= 1 && chartSlotCount <= 2, `Expected 1-2 restrained charts, got ${chartSlotCount}`);
+      assert.ok(writtenArt.mediaSlots.length >= 5 && writtenArt.mediaSlots.length <= 7, `Expected 5-7 visuals, got ${writtenArt.mediaSlots.length}`);
 
       // Removing a source folder preserves cached files still referenced by the article, so publishing succeeds!
       const firstSourceId = geo.snapshot().media.sources[0].id;
@@ -409,7 +409,7 @@ const MIN_PNG = Buffer.concat([
       assert.equal(publishedJobs.length, 1);
       assert.equal(publishedJobs[0].richPayload.coverFiles.length, 3, "3-image feed cover populated");
       assert.ok(publishedJobs[0].richPayload.expectedPlainText.includes("图表要点："), "AI text companion layer emitted above charts");
-      assert.ok(publishedJobs[0].richPayload.inlineImages.length >= 6, "All 6+ photos and charts delivered to publisher");
+      assert.ok(publishedJobs[0].richPayload.inlineImages.length >= 5, "All 5+ photos and charts delivered to publisher");
       await geo.dispose();
     }
 
@@ -499,6 +499,74 @@ const MIN_PNG = Buffer.concat([
       await geo.dispatch("copy-wechat-article", { id: afterPlan.articles[0].id });
       assert.ok(copiedClip?.html.includes("style=") && !copiedClip.html.includes("<script") && copiedClip.html.includes("<table"), "WeChat inline HTML copied cleanly");
       await geo.dispose();
+    }
+
+    // 5. Two-phase BFS deep folder discovery, irrelevant-name filter, SQLite nanosecond sync, & 0-duplicate batch pool lock.
+    {
+      const nasSim = path.join(root, "nas-sim");
+      const oldParent = path.join(nasSim, "产品视频");
+      const deepDrone = path.join(oldParent, "9.无人机");
+      const dinnerDir = path.join(nasSim, "12月7日和李总吃饭素材");
+      const musicDir = path.join(nasSim, "开拍音乐库");
+      fs.mkdirSync(deepDrone, { recursive: true });
+      fs.mkdirSync(dinnerDir, { recursive: true });
+      fs.mkdirSync(musicDir, { recursive: true });
+      fs.writeFileSync(path.join(deepDrone, "高空幕墙无人机实拍.png"), Buffer.concat([MIN_PNG, Buffer.alloc(111, 2)]));
+      fs.writeFileSync(path.join(dinnerDir, "合影.png"), Buffer.concat([MIN_PNG, Buffer.alloc(222, 3)]));
+      fs.writeFileSync(path.join(musicDir, "欢快伴奏.png"), Buffer.concat([MIN_PNG, Buffer.alloc(333, 4)]));
+      const sixtyDaysAgo = new Date(Date.now() - 60 * 86400_000);
+      fs.utimesSync(oldParent, sixtyDaysAgo, sixtyDaysAgo);
+
+      // Prepare mock content-engine.sqlite3 with nanosecond modified_ns (> MAX_SAFE_INTEGER).
+      const { DatabaseSync } = require("node:sqlite");
+      const ceDir = path.join(root, "ce-data");
+      const ceDbPath = path.join(ceDir, "content-engine.sqlite3");
+      const ceDerivDir = path.join(ceDir, "derivatives", "asset_1", "kf");
+      fs.mkdirSync(ceDerivDir, { recursive: true });
+      const kfFile = path.join(ceDerivDir, "frame-001.jpg");
+      fs.writeFileSync(kfFile, Buffer.concat([MIN_PNG, Buffer.alloc(500, 5)]));
+
+      const db = new DatabaseSync(ceDbPath);
+      db.exec(`
+        CREATE TABLE assets (id TEXT PRIMARY KEY, media_kind TEXT, display_name TEXT, created_at TEXT, archived_at TEXT);
+        CREATE TABLE asset_locations (asset_id TEXT, is_available INTEGER, absolute_path TEXT, size_bytes INTEGER, modified_ns INTEGER);
+        CREATE TABLE asset_derivatives (id TEXT PRIMARY KEY, asset_id TEXT, derivative_kind TEXT, status TEXT, relative_path TEXT);
+        CREATE TABLE media_segments (id TEXT PRIMARY KEY, thumbnail_derivative_id TEXT, quality_score REAL, tags_json TEXT, shot_type TEXT, start_ms INTEGER);
+      `);
+      db.prepare("INSERT INTO assets VALUES (?, ?, ?, ?, NULL)").run("a_drone", "video", "无人机高空作业.mp4", "2026-12-14T10:00:00Z");
+      db.prepare("INSERT INTO asset_locations VALUES (?, 1, ?, 123456, 1784965258470000000)").run("a_drone", path.join(deepDrone, "无人机高空作业.mp4"));
+      db.prepare("INSERT INTO asset_derivatives VALUES (?, ?, 'keyframe', 'ready', ?)").run("d_kf_1", "a_drone", path.join("derivatives", "asset_1", "kf", "frame-001.jpg"));
+      db.prepare("INSERT INTO media_segments VALUES (?, ?, 0.92, ?, 'wide', 2000)").run("seg_1", "d_kf_1", JSON.stringify(["无人机", "高空清洗"]));
+      db.close();
+
+      const media5 = createGeoMediaService({
+        dataDir: path.join(root, "geo_v5_data"),
+        contentEngineDataDir: ceDir,
+        contentEngineDbPath: ceDbPath
+      });
+      const ceSnap = await media5.syncContentEngineLibrary();
+      assert.ok(ceSnap.assets.some((a) => a.kind === "video_frame"), "SQLite keyframe ingestion must succeed with nanosecond modified_ns");
+
+      const nasSnap = await media5.scanFolder(nasSim, { autoVision: false });
+      assert.ok(nasSnap.assets.some((a) => /无人机/.test(a.label) || (a.tags || []).some((t) => /无人机/.test(t))), "BFS must discover depth-2 9.无人机 under older parent");
+      assert.ok(!nasSnap.assets.some((a) => /吃饭|合影|伴奏/.test(a.label)), "Irrelevant dinner/music assets must be filtered out");
+      assert.ok((media5.getEvolutionDigest()?.近期最新活跃业务目录 || []).some((d) => /无人机/.test(d)), "Evolution digest must surface 无人机");
+
+      // Populate 45 distinct assets across 15 clusters and verify 0 duplicate assetIds across 10 x 4 batch pool allocation.
+      const batchDir = path.join(root, "batch-45");
+      fs.mkdirSync(batchDir, { recursive: true });
+      for (let i = 0; i < 45; i++) {
+        fs.writeFileSync(path.join(batchDir, `robot_scene_${String(i).padStart(2, "0")}.png`), Buffer.concat([MIN_PNG, Buffer.alloc(600 + i * 17, (i % 200) + 1)]));
+      }
+      const mediaBatch = createGeoMediaService({ dataDir: path.join(root, "geo_batch_data") });
+      await mediaBatch.scanFolder(batchDir, { autoVision: false });
+      const pools = mediaBatch.allocateBatchMediaPools(
+        Array.from({ length: 10 }, (_, i) => ({ questionText: `清洁机器人选型问题${i}`, intentGroup: "选型" })),
+        { photosPerArticle: 4 }
+      );
+      const allIds = pools.flat().map((p) => p.refId);
+      assert.equal(allIds.length, 40, "10 articles x 4 photos = 40 allocated slots");
+      assert.equal(new Set(allIds).size, 40, "Zero duplicate assetIds across 10-article batch");
     }
 
     console.log("geo-rich-media.self_check.cjs passed");
