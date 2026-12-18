@@ -1211,18 +1211,23 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
         </div>}
       </div>
       <AddQuestion run={run} busy={busy} />
-      {questions.length ? <ul className="ga-qs">{questions.map((question) => (
-        <li key={question.id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <input type="checkbox" aria-label={`选择问题：${question.text}`} checked={selectedQIds.has(question.id)} onChange={() => toggleQ(question.id)} />
-          <button type="button" style={{ flex: 1 }} onClick={() => open({ kind: "question", id: question.id })}>
-            <Tag group={question.group} />
-            <span className="ga-qtext">{question.text}</span>
-            {articleQIds.has(question.id) && <span className="ga-pill is-public" style={{ marginRight: 6 }}>已写文章</span>}
-            <Dots state={state} ranks={state.stats.questions[question.id]} />
-          </button>
-          <button type="button" className="ga-icon" title="删除这个问题" aria-label={`删除问题：${question.text}`} disabled={busy} onClick={() => void run(`rq-${question.id}`, "remove-question", { id: question.id }, "已删除这个问题。")}><Trash2 size={14} /></button>
-        </li>
-      ))}</ul> : <p className="ga-muted">还没有问题，先在上方输入框添加或点“AI 扩展问题”。</p>}
+      {questions.length ? <ul className="ga-qs">{questions.map((question) => {
+        const checked = selectedQIds.has(question.id);
+        return (
+          <li key={question.id} className={checked ? "is-selected" : undefined}>
+            <input type="checkbox" aria-label={`选择问题：${question.text}`} checked={checked} onChange={() => toggleQ(question.id)} />
+            <button type="button" className="ga-qs-main" onClick={() => open({ kind: "question", id: question.id })}>
+              <Tag group={question.group} />
+              <span className="ga-qtext">{question.text}</span>
+              <span className="ga-qs-meta">
+                {articleQIds.has(question.id) && <span className="ga-pill is-public">已写文章</span>}
+                <Dots state={state} ranks={state.stats.questions[question.id]} />
+              </span>
+            </button>
+            <button type="button" className="ga-icon ga-qs-del" title="删除这个问题" aria-label={`删除问题：${question.text}`} disabled={busy} onClick={() => void run(`rq-${question.id}`, "remove-question", { id: question.id }, "已删除这个问题。")}><Trash2 size={14} /></button>
+          </li>
+        );
+      })}</ul> : <p className="ga-muted">还没有问题，先在上方输入框添加或点“AI 扩展问题”。</p>}
     </section>
 
     <section className="ga-card">

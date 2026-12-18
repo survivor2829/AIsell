@@ -164,6 +164,7 @@ html[data-beat="1"] .ga-live-dot { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .ga-plan-title small { color: var(--mute); }
 .ga-portal .ga-plan select { padding: 7px 10px; border-radius: 10px; font-size: var(--t-body); }
 .ga-plan-where, .ga-plan-end { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--t-body); font-weight: 700; }
+.ga-plan-end .ga-link { white-space: nowrap; }
 .ga-publist { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .ga-publist li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; font-size: var(--t-body); }
 .ga-publist small { color: var(--mute); }
@@ -382,12 +383,20 @@ html[data-beat="1"] .ga-live-dot { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 
 /* 检测记录与文章库紧凑网格 */
 .ga-qs, .ga-events { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.ga-qs li button {
+.ga-qs li {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px;
-  width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 11px;
-  background: #fafafb; color: inherit; text-align: left;
+  padding: 6px 8px 6px 12px; border: 1px solid var(--line); border-radius: 11px;
+  background: #fafafb; transition: border-color .15s ease, background .15s ease;
 }
-.ga-qs li button:hover { border-color: color-mix(in srgb, var(--red) 35%, transparent); background: #fff; }
+.ga-qs li:hover { border-color: color-mix(in srgb, var(--red) 35%, transparent); background: #fff; }
+.ga-qs li.is-selected { border-color: color-mix(in srgb, var(--red) 45%, transparent); background: var(--soft); }
+.ga-qs li input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--red); cursor: pointer; }
+.ga-qs-main {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  width: 100%; min-width: 0; padding: 3px 2px; border: 0; background: none; color: inherit; text-align: left;
+}
+.ga-qs-meta { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.ga-qs-del { flex: none; padding: 6px; border-radius: 8px; }
 .ga-events li {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
   padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fafafb; font-size: 13px;
