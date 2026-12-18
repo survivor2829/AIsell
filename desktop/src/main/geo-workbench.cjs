@@ -176,11 +176,19 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   }
   if (!state.imageJobs || typeof state.imageJobs !== "object" || Array.isArray(state.imageJobs)) state.imageJobs = {};
   const mediaService = media || createGeoMediaService({ dataDir, clock });
-  const needsManualSettle = (platform) => platform === "sohu" || platform === "baijiahao";
   // Cut off mid-way: a click may have happened; before the click nothing went out.
   for (const item of state.publications) if (item.status === "running") {
-    if (item.clickedAt) Object.assign(item, { status: "unknown", ...(needsManualSettle(item.platform) ? { lookupEnded: true } : {}), reason: "软件中断时已经点了发布，软件会去平台后台查，不会重发。" });
+    if (item.clickedAt) Object.assign(item, { status: "unknown", reason: "软件中断时已经点了发布，软件会去平台后台查，不会重发。" });
     else Object.assign(item, { status: "failed", reason: "软件中断，没有发出。" });
+  }
+  let migratedSubmitted = false;
+  for (const item of state.publications) {
+    if (item.status === "unknown" && /^页面显示已提交。/.test(item.reason || "")) {
+      item.status = "reviewing";
+      delete item.lookupEnded;
+      item.reason = "已提交，平台审核通过后公开。";
+      migratedSubmitted = true;
+    }
   }
   // A confirmed weekly article that was about to go out waits for its turn again; a one-off confirmation lapses.
   for (const item of state.publications) if (item.status === "queued") {
@@ -195,6 +203,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   if (state.plan?.status === "writing") Object.assign(state.plan, { status: state.plan.items.length ? "ready" : "stopped", message: "软件中断，写好的几篇留着，没写的不会自动接着写。" });
   let busy = "", progress = null, closed = false, stopping = false, current = null, running = Promise.resolve();
   const save = () => writeJsonAtomic(file, state, { mode: 0o600 });
+  if (migratedSubmitted) save();
   const channelList = () => channels.map(({ id, name, available, reason, trial, titleLimit }) => ({ id, name, available: available === true, reason: reason || "", trial: trial === true, titleLimit: titleLimit || 0 }));
   const usage = () => {
     const today = dayOf(stamp());
@@ -1212,14 +1221,14 @@ const CLIENT_EDITORIAL_GUARD = "【硬性要求】①覆盖商用洗地、工业
       // Sohu and Baijiahao always answer "submitted, please check" after a normal submit: that is not a fault.
       // Only a publish the platform never confirmed carries the page with it, and only that one is reported.
       if (status === "unknown" && result?.evidence) report(item, "GEO_RESULT_UNCONFIRMED", result.evidence);
-      Object.assign(item, { status, ...(status === "unknown" && needsManualSettle(item.platform) ? { lookupEnded: true } : {}), url: /^https?:\/\//.test(result?.url || "") ? str(result.url, 3000) : "", reason: str(result?.reason, 500), finishedAt: stamp() });
+      Object.assign(item, { status, url: /^https?:\/\//.test(result?.url || "") ? str(result.url, 3000) : "", reason: str(result?.reason, 500), finishedAt: stamp() });
       if (status === "public") succeed("geo_publish");
     } catch (error) {
       // The account's window is in use (signing in again, refreshing): nothing was clicked, so a scheduled article just waits.
       const waitable = !item.clickedAt && item.dueAt && error.code === "SOCIAL_ACCOUNT_BUSY";
       if (error.code !== "GEO_STOPPED" && !waitable) report(item, /^GEO_/.test(String(error.code || "")) ? error.code : "GEO_UNEXPECTED", error.evidence);
       if (error.code === "GEO_LOGIN_REQUIRED") accounts.markSignedOut?.(item.accountId);
-      if (item.clickedAt) Object.assign(item, { status: "unknown", ...(needsManualSettle(item.platform) ? { lookupEnded: true } : {}), reason: "已经点了发布，但之后出了问题。软件会去平台后台查，不会重发。", finishedAt: stamp() });
+      if (item.clickedAt) Object.assign(item, { status: "unknown", reason: "已经点了发布，但之后出了问题。软件会去平台后台查，不会重发。", finishedAt: stamp() });
       // A scheduled article that never reached the button keeps its confirmation: after the user signs in again,
       // or the next day when the user stopped it.
       else if (item.dueAt && error.code === "GEO_LOGIN_REQUIRED") Object.assign(item, { status: "scheduled", reason: "账号要重新扫码登录，登录后接着发。" });

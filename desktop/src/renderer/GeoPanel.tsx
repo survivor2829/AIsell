@@ -350,7 +350,8 @@ function recentEvents(state: GeoState) {
   const out: { at: string; text: string }[] = [];
   for (const item of state.publications) {
     if (item.status === "public" && item.finishedAt) out.push({ at: item.finishedAt, text: `《${item.title}》发到了${channelName(state, item.platform)}` });
-    else if ((item.status === "unknown" || item.status === "reviewing") && item.finishedAt) out.push({ at: item.finishedAt, text: `《${item.title}》在${channelName(state, item.platform)}结果不明` });
+    else if (item.status === "reviewing" && item.finishedAt) out.push({ at: item.finishedAt, text: `《${item.title}》已提交到${channelName(state, item.platform)}审核` });
+    else if (item.status === "unknown" && item.finishedAt) out.push({ at: item.finishedAt, text: `《${item.title}》在${channelName(state, item.platform)}结果不明` });
   }
   const seen = new Set<string>();
   for (const row of [...state.visibilityRuns].reverse()) {
@@ -956,8 +957,8 @@ function RecordsSheet({ state, run, busy, open, close }: { state: GeoState; run:
       <Mark look={PLATFORM_LOOK[item.platform] || GREY} />
       <div className="ga-record-main"><b>《{item.title}》</b><small>{channelName(state, item.platform)} · {item.accountLabel} · {item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.clickedAt || item.confirmedAt)}</small>
         {item.status === "failed" && (item.detail || item.reason) && <small>{item.detail || item.reason}</small>}
-        {/* Only where the software cannot settle it: a platform it cannot look up, or a week without a result. */}
-        {item.lookupEnded && (item.status === "unknown" || item.status === "reviewing") && <div className="ga-settle">
+        {/* Only where the software cannot settle it: a week without a result on an unconfirmed click. */}
+        {item.lookupEnded && item.status === "unknown" && <div className="ga-settle">
           <button type="button" className="ga-icon-act is-ok" title="平台已发出（标记成功）" aria-label="标记为已发出" disabled={busy} onClick={() => void run(`ok-${item.id}`, "resolve-publication", { id: item.id, outcome: "public" }, "已标记为成功。")}><Check size={15} strokeWidth={2.6} /></button>
           <button type="button" className="ga-icon-act is-bad" title="平台未发出（标记失败以便重发）" aria-label="标记为未发出" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "已标记为未发出。")}><X size={15} strokeWidth={2.6} /></button>
         </div>}
@@ -989,7 +990,7 @@ function GeoWorkbench({ state, activeTab, setActiveTab, run, busy, open, connect
   const brandReady = Boolean(state.brand.name && state.brand.services);
   const completedChecks = state.visibilityRuns.filter((item) => item.status === "completed").length;
   const scheduledCount = state.publications.filter((item) => item.status === "scheduled" || item.status === "queued" || item.status === "running").length;
-  const attentionCount = state.publications.filter((item) => item.status === "failed" || item.status === "unknown" || item.status === "reviewing").length;
+  const attentionCount = state.publications.filter((item) => item.status === "failed" || item.status === "unknown").length;
 
   const pipelineSteps: Array<{ step: number; tab: GeoTab; label: string; summary: string; done: boolean }> = [
     {
@@ -1604,7 +1605,7 @@ function PublicationRow({ item, state, busy, run }: { item: GeoPublication; stat
       <small>{channelName(state, item.platform)} · {item.accountLabel} · {item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.clickedAt || item.confirmedAt)}{inlineReason ? ` · ${inlineReason}` : ""}</small>
     </div>
     <PubStatusBadge status={item.status} reason={item.reason} detail={item.detail} />
-    {item.lookupEnded && (item.status === "unknown" || item.status === "reviewing") ? <span className="ga-resolve">
+    {item.lookupEnded && item.status === "unknown" ? <span className="ga-resolve">
       <button type="button" className="ga-icon-act is-ok" title="平台已发出（标记成功）" aria-label="标记为已发出" disabled={busy} onClick={() => void run(`ok-${item.id}`, "resolve-publication", { id: item.id, outcome: "public" }, "已标记为成功。")}><Check size={15} strokeWidth={2.6} /></button>
       <button type="button" className="ga-icon-act is-bad" title="平台未发出（标记失败以便重发）" aria-label="标记为未发出" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "已标记为未发出。")}><X size={15} strokeWidth={2.6} /></button>
     </span> : <span />}
@@ -1625,12 +1626,12 @@ function PublicationRow({ item, state, busy, run }: { item: GeoPublication; stat
 function GeoPublishTab({ state, run, busy, open }: { state: GeoState; run: Run; busy: boolean; open: Open }) {
   const [filter, setFilter] = useState<"all" | "scheduled" | "public" | "attention">("all");
   const scheduledRows = state.publications.filter((item) => item.status === "scheduled" || item.status === "queued" || item.status === "running");
-  const publicRows = state.publications.filter((item) => item.status === "public");
-  const attentionRows = state.publications.filter((item) => item.status === "failed" || item.status === "unknown" || item.status === "reviewing");
+  const publicRows = state.publications.filter((item) => item.status === "public" || item.status === "reviewing");
+  const attentionRows = state.publications.filter((item) => item.status === "failed" || item.status === "unknown");
   const rows = [...state.publications].reverse().filter((item) => {
     if (filter === "scheduled") return item.status === "scheduled" || item.status === "queued" || item.status === "running";
-    if (filter === "public") return item.status === "public";
-    if (filter === "attention") return item.status === "failed" || item.status === "unknown" || item.status === "reviewing";
+    if (filter === "public") return item.status === "public" || item.status === "reviewing";
+    if (filter === "attention") return item.status === "failed" || item.status === "unknown";
     return true;
   });
   const plan = state.plan;
@@ -1655,8 +1656,8 @@ function GeoPublishTab({ state, run, busy, open }: { state: GeoState; run: Run; 
       {([
         ["all", "全部记录", state.publications.length],
         ["scheduled", "待发队列", scheduledRows.length],
-        ["public", "已公开发布", publicRows.length],
-        ["attention", "审核 / 待核对", attentionRows.length],
+        ["public", "已发出 / 审核中", publicRows.length],
+        ["attention", "失败 / 待处理", attentionRows.length],
       ] as const).map(([key, label, count]) => (
         <button key={key} type="button" className={`ga-pub-kpi${filter === key ? " is-active" : ""}`} aria-pressed={filter === key} onClick={() => setFilter(key)}>
           <span>{label}</span>

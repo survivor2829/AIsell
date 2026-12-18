@@ -749,7 +749,7 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     assert.ok(geoPanelSrc.includes('open({ kind: "paste-answer" })') && geoPanelSrc.includes('"record-visibility"'), "手动粘回答应打开 paste-answer 并调用 record-visibility");
     assert.ok(!geoPanelSrc.includes('open({ kind: "paste" })}>手动粘回答'), "手动粘回答不得误开文章粘贴弹窗");
     const pubRowBlock = geoPanelSrc.slice(geoPanelSrc.indexOf("function PublicationRow"), geoPanelSrc.indexOf("function GeoPublishTab"));
-    assert.ok(pubRowBlock.includes('item.lookupEnded && (item.status === "unknown" || item.status === "reviewing")'), "PublicationRow 仅在 lookupEnded 且 unknown/reviewing 时显示人工核对按钮");
+    assert.ok(pubRowBlock.includes('item.lookupEnded && item.status === "unknown"'), "PublicationRow 仅在 lookupEnded 且 unknown 时显示人工核对按钮");
     assert.ok(!pubRowBlock.includes('item.status === "failed" || item.status === "unknown"'), "PublicationRow 不得在 failed 行显示 resolve-publication 按钮");
   }
   {
@@ -1180,6 +1180,36 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     const aerialCount = planned5.filter((qid) => /无人机|幕墙|高空|外墙/u.test(qMap.get(qid) || "")).length;
     assert.ok(aerialCount <= 1, `全行业选题时无人机/幕墙题最多占 1 篇，实际占 ${aerialCount} 篇`);
     await geo.dispose();
+  }
+  {
+    // 已提交的搜狐号/百家号旧记录在启动时自动迁移为 reviewing 并清除 lookupEnded，而真实中断的 unknown 保持不动。
+    const migDir = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-geo-mig-"));
+    try {
+      const stateFile = path.join(migDir, "state.json");
+      fs.writeFileSync(stateFile, JSON.stringify({
+        version: 1,
+        publications: [
+          { id: "p-sohu", articleId: "a1", title: "测试搜狐", platform: "sohu", accountId: "acc1", status: "unknown", lookupEnded: true, reason: "页面显示已提交。搜狐号还没有真实验证过，请到平台上看一下是否发出，再告诉软件结果。" },
+          { id: "p-crash", articleId: "a2", title: "测试中断", platform: "toutiao", accountId: "acc2", status: "unknown", reason: "软件中断时已经点了发布，软件会去平台后台查，不会重发。" }
+        ]
+      }));
+      const w = createGeoWorkbench({
+        dataDir: migDir,
+        adapter: { publish: async () => ({ status: "public" }), ask: async () => ({ answer: "" }) },
+        accounts: { snapshot: () => ({ accounts: [] }), lease: () => () => {}, profileDir: () => "" },
+        generateText: async () => "{}",
+        channels: [],
+        engines: ["doubao"],
+        scheduleEveryMs: 0
+      });
+      const pubs = w.snapshot().publications;
+      assert.equal(pubs[0].status, "reviewing");
+      assert.equal(pubs[0].lookupEnded, undefined);
+      assert.equal(pubs[1].status, "unknown");
+      await w.dispose();
+    } finally {
+      fs.rmSync(migDir, { recursive: true, force: true });
+    }
   }
   console.log("geo workbench self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

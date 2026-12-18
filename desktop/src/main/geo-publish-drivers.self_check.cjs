@@ -128,7 +128,7 @@ assert.equal(DRIVERS.zhihu.published("https://zhuanlan.zhihu.com/p/2100538030733
   // 标题只是别的文章标题的一部分：不算。
   assert.equal(tt.published(list, "洗地机怎么选购指南\n11-01 21:52\n已发布", clicked), null, "标题要整行相同");
   assert.ok(GEO_CHANNELS.find((channel) => channel.id === "toutiao").titleLimit === 30);
-  // 搜狐号、百家号应用户要求先开放（2026-11-02）：没有真实发过，必须标成试用，而且永远不能自己报“已发出”。
+  // 搜狐号、百家号：已提交后直接进审核中/已发布，后台自动轮询作品列表，不再要用户手动点“平台已发出”。
   for (const id of ["sohu", "baijiahao"]) {
     const channel = GEO_CHANNELS.find((item) => item.id === id), driver = DRIVERS[id];
     assert.ok(channel.available && !channel.trial, `${id} 开放，不再标试用（用户 2026-11-02）`);
@@ -136,8 +136,11 @@ assert.equal(DRIVERS.zhihu.published("https://zhuanlan.zhihu.com/p/2100538030733
     const lists = id === "sohu" ? "https://mp.sohu.com/mpfe/v4/contentManagement/news/list" : "https://baijiahao.baidu.com/builder/rc/content";
     assert.equal(driver.published(lists, "别的文章\n已发布", { title: "这篇" }), null, "列表里没有这篇不算");
     assert.equal(driver.published(lists, "这篇的后续\n已发布", { title: "这篇" }), null, "标题要整行相同");
-    assert.equal(driver.published(lists, "这篇\n已发布", { title: "这篇" }).status, "unknown", "没验证过的渠道结果一律由用户核对");
-    assert.equal(driver.published(lists, "旧文章\n正在审核中", { title: "这篇" }).status, "unknown", "别的文章的审核状态不能算到这篇头上");
+    assert.equal(driver.published(lists, "这篇\n已发布", { title: "这篇" }).status, "public", "列表里显示已发布应直接标为 public");
+    assert.equal(driver.published(lists, "这篇\n正在审核中", { title: "这篇" }).status, "reviewing", "列表里显示审核中应标为 reviewing");
+    assert.deepEqual(driver.published(lists, "这篇\n审核未通过", { title: "这篇" }).status, "failed", "列表里显示审核未通过应标为 failed");
+    assert.equal(driver.published(lists, "这篇\n审核未通过", { title: "这篇" }).confirmed, true);
+    assert.equal(driver.published(lists, "旧文章\n正在审核中", { title: "这篇" }), null, "别的文章的审核状态不能算到这篇头上");
     assert.equal(driver.published(driver.editorUrl, "这篇", { title: "这篇" }), null, "还在写文章页不算");
   }
   // 搜狐号没实名时，发文地址会跳回首页（2026-11-02 真实账号上看到的）：说清楚原因，不当成页面改版。
@@ -154,7 +157,7 @@ assert.equal(DRIVERS.zhihu.published("https://zhuanlan.zhihu.com/p/2100538030733
   assert.ok(!DRIVERS.sohu.holdText.test("为了账号安全，请不要泄露密码"), "常驻提示不算验证");
   assert.ok(DRIVERS.sohu.holdText.test("为了账号安全，需要短信验证") && DRIVERS.baijiahao.holdText.test("百度安全验证"));
   assert.ok(DRIVERS.sohu.confirmButton.includes("确认发布") && DRIVERS.baijiahao.confirmButton.includes("确认发布"), "点发布后还有一步确认");
-  assert.equal(DRIVERS.baijiahao.published("https://baijiahao.baidu.com/builder/rc/success", "提交成功，正在审核中", { title: "这篇" }).status, "unknown");
+  assert.equal(DRIVERS.baijiahao.published("https://baijiahao.baidu.com/builder/rc/success", "提交成功，正在审核中", { title: "这篇" }).status, "reviewing");
   // 搜狐通行证的 Cookie 不算登录了搜狐号：要等网站自己的登录凭据（2026-11-02 实测）。
   assert.deepEqual(DRIVERS.sohu.loginCookies, ["umab_access_token"]);
   // 百家号的编辑地址会跳回首页，要从首页入口进。
@@ -388,9 +391,10 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     assert.equal((await probe(["共 30 条内容\n别的\n11-01 22:10\n已发布"]).run()).status, "unchecked", "列表没翻到那时候");
     // 标题在，但时间读不出来：不能算没有。
     assert.equal((await probe(["共 1 条内容\n标题\n定时发布\n已发布"]).run()).status, "unchecked", "读不懂的行不算没有");
-    const sohu = probe(["x"]);
-    assert.equal((await sohu.run({ platform: "sohu" })).status, "unsupported", "搜狐后台还查不了，交给人定");
-    assert.equal(sohu.log.launched.length, 0, "查不了就不开浏览器");
+    const sohuPub = probe(["标题\n已发布"]);
+    assert.equal((await sohuPub.run({ platform: "sohu" })).status, "public", "搜狐后台看到已发布应自动转成 public");
+    const sohuEmpty = probe(["列表空"]);
+    assert.equal((await sohuEmpty.run({ platform: "sohu" })).status, "unchecked", "搜狐列表未命中时保持 unchecked，不误判 missing");
   }
   Date.now = realNow;
   DRIVERS.zhihu.fill = realZhihuFill;

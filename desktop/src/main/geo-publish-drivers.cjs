@@ -1006,11 +1006,31 @@ const pressByWords = async (page, words) => {
   if (node) { await page.click(node); await sleep(800); }
   return Boolean(node);
 };
-const submitted = (name) => ({ status: "unknown", reason: `页面显示已提交。${name}还没有真实验证过，请到平台上看一下是否发出，再告诉软件结果。` });
-const listedOrSaid = (pattern, name) => (url, text, job) => {
-  if (!pattern.test(url)) return null;
-  const said = /提交成功|发布成功|正在审核中/.test(text);
-  return said || String(text).split(/\n/).some((line) => line.trim() === job.title) ? submitted(name) : null;
+const listedInPlatform = (name) => (text, job) => {
+  const lines = String(text || "").split(/\n/).map((line) => line.trim()).filter(Boolean);
+  const at = lines.indexOf(job.title);
+  if (at < 0) return null;
+  const near = lines.slice(Math.max(0, at - 2), at + 5).join(" ");
+  if (/未通过|不通过|已退回|审核失败|未过审/.test(near)) {
+    return { status: "failed", confirmed: true, reason: `${name}审核没通过，这篇没有公开。` };
+  }
+  if (/审核/.test(near)) return { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
+  if (/已发布|已发表|已上线/.test(near)) return { status: "public", reason: `已在${name}发布。` };
+  return { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
+};
+const listedOrSaid = (pattern, name) => {
+  const checkListed = listedInPlatform(name);
+  return (url, text, job) => {
+    if (!pattern.test(url)) return null;
+    const fromList = checkListed(text, job);
+    if (fromList) return fromList;
+    if (/提交成功|发布成功/.test(text) || (/\/success\b/i.test(url) && /正在审核中/.test(text))) {
+      return /发布成功/.test(text) && !/审核/.test(text)
+        ? { status: "public", reason: `已在${name}发布。` }
+        : { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
+    }
+    return null;
+  };
 };
 const BUTTON = (label) => `[...document.querySelectorAll("button,[role=button]")].find((el) => (el.innerText || "").trim() === ${JSON.stringify(label)} && el.getClientRects().length)`;
 
@@ -1071,6 +1091,10 @@ const SOHU = {
   },
   publishButton: `document.querySelector("li.publish-report-btn.active:not(.disable-button)")`,
   confirmButton: BUTTON("确认发布"),
+  listUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/page",
+  listReady: /^$/,
+  covers: () => false,
+  listed: listedInPlatform("搜狐号"),
   published: listedOrSaid(/mp\.sohu\.com\/mpfe\/v4\/contentManagement\/(?!news\/addarticle)/, "搜狐号")
 };
 
@@ -1160,6 +1184,10 @@ const BAIJIAHAO = {
   },
   publishButton: `document.querySelector('[data-testid="publish-btn"]')`,
   confirmButton: BUTTON("确认发布"),
+  listUrl: "https://baijiahao.baidu.com/builder/rc/content",
+  listReady: /^$/,
+  covers: () => false,
+  listed: listedInPlatform("百家号"),
   published: listedOrSaid(/baijiahao\.baidu\.com\/builder\/rc\/(?!edit)/, "百家号")
 };
 
