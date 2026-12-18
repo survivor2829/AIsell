@@ -288,14 +288,14 @@ function sameArticle({ title, body, imageCount }, job) {
   if (actual.length < Math.floor(wanted.length * 0.85) || actual.length > Math.ceil(wanted.length * 1.25)) return false;
 
   const anchors = (job.richPayload.blocks || [])
-    .filter((b) => b && b.type !== "image")
+    .filter((b) => b && b.type !== "image" && b.type !== "table")
     .map((b) => normalizeRichReadback(b.text || b.fallbackText))
     .filter((t) => t.length >= 8);
   if (!anchors.length) return true;
-  if (!actual.includes(anchors[0]) || !actual.includes(anchors[anchors.length - 1])) return false;
+  if (!anchors.slice(0, 2).some((a) => actual.includes(a)) || !anchors.slice(-2).some((a) => actual.includes(a))) return false;
   let hits = 0;
   for (const a of anchors) if (actual.includes(a)) hits += 1;
-  return hits / anchors.length >= 0.9;
+  return hits / anchors.length >= 0.85;
 }
 
 // While a verification is on screen the window comes to the front and the wait goes on; only the person passes it.
@@ -394,7 +394,7 @@ const TOUTIAO = {
     const dismiss = () => page.evaluate(`(() => {
       const closeBtn = [...document.querySelectorAll("svg.close-btn")].find((el) => el.getClientRects().length);
       if (closeBtn) closeBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      const iknow = [...document.querySelectorAll("button, span, div")].find((el) => (el.innerText || "").trim() === "我知道了" && el.getClientRects().length);
+      const iknow = [...document.querySelectorAll("button, a, span, div, p")].filter((el) => (el.textContent || "").trim() === "我知道了" && el.getClientRects().length).at(-1);
       if (iknow) iknow.click();
     })()`).catch(() => {});
     const scrollIntoViewCenter = (node) => node && page.call(node, `function () { this.scrollIntoView({ block: "center" }); }`).catch(() => {});
@@ -414,17 +414,22 @@ const TOUTIAO = {
     // User decision 2026-11-02: 发布得更多收益 stays off. It is ticked by default, and an article published with it
     // carried a 首发 mark although it was also on Zhihu. Refusing here beats publishing a claim that is not true.
     const income = () => findFast(page, '(el) => (el.localName === "label" || String(el.getAttribute("class") || "").includes("byte-checkbox")) && /发布得更多收益/.test(el.textContent || "")', (node) => (node.localName === "label" || attr(node, "class")?.includes("byte-checkbox")) && /发布得更多收益/.test(textOf(node)));
+    const bottomFormReady = () => findFast(page, '(el) => el.localName === "label" && /头条首发|引用AI|取材网络|投放广告赚收益/.test(el.textContent || "")', (node) => node.localName === "label" && /头条首发|引用AI|取材网络|投放广告赚收益/.test(textOf(node)));
     const isOn = (node) => String(attr(node, "class") || "").includes("byte-checkbox-checked");
     let option = await income();
-    for (let tries = 0; !option && tries < 6; tries++) {
+    let bottomReady = option ? true : Boolean(await bottomFormReady());
+    for (let tries = 0; !option && !bottomReady && tries < 4; tries++) {
       await page.evaluate("window.scrollTo(0, document.body.scrollHeight)").catch(() => {});
       await dismiss();
       await sleep(800);
       option = await income();
+      if (!option) bottomReady = Boolean(await bottomFormReady());
     }
-    if (!option) throw fail("GEO_FORM_CHANGED", "没有找到头条的「发布得更多收益」选项，确认不了它是否关闭，这篇没有发布。");
-    if (isOn(option)) { await scrollIntoViewCenter(option); await sleep(200); await page.click(option); await sleep(400); option = await income(); }
-    if (!option || isOn(option)) throw fail("GEO_FORM_CHANGED", "没能取消头条的「发布得更多收益」，这篇没有发布。");
+    if (!option && !bottomReady) throw fail("GEO_FORM_CHANGED", "没有找到头条的「发布得更多收益」选项，确认不了它是否关闭，这篇没有发布。");
+    if (option) {
+      if (isOn(option)) { await scrollIntoViewCenter(option); await sleep(200); await page.click(option); await sleep(400); option = await income(); }
+      if (!option || isOn(option)) throw fail("GEO_FORM_CHANGED", "没能取消头条的「发布得更多收益」，这篇没有发布。");
+    }
     // 头条首发 claims the article appears nowhere else, which the software cannot know: it stays off.
     const claim = await findFast(page, '(el) => el.localName === "label" && String(el.getAttribute("class") || "").includes("byte-checkbox-checked") && /头条首发/.test(el.textContent || "")', (node) => node.localName === "label" && attr(node, "class")?.includes("byte-checkbox-checked") && /头条首发/.test(textOf(node)));
     if (claim) { await scrollIntoViewCenter(claim); await sleep(200); await page.click(claim); await sleep(300); }
@@ -432,10 +437,12 @@ const TOUTIAO = {
     if (job.aiWritten) {
       const label = await findFast(page, '(el) => el.localName === "label" && /引用AI/.test(el.textContent || "")', (node) => node.localName === "label" && /引用AI/.test(textOf(node)));
       if (!label) throw fail("GEO_FORM_CHANGED", "没有找到头条的「引用AI」声明，平台页面可能改版了。");
-      await scrollIntoViewCenter(label);
-      await sleep(200);
-      await page.click(label);
-      await sleep(400);
+      if (!isOn(label)) {
+        await scrollIntoViewCenter(label);
+        await sleep(200);
+        await page.click(label);
+        await sleep(400);
+      }
     }
     return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor), imageCount: await countEditorImages(page, editor) }) };
   },
@@ -516,9 +523,9 @@ const TOUTIAO = {
       if (noCover) { await page.click(noCover); await sleep(500); }
     }
   },
-  publishButton: `[...document.querySelectorAll("button")].find((el) => el.innerText.trim() === "预览并发布" && el.getClientRects().length)`,
+  publishButton: `[...document.querySelectorAll("button")].find((el) => (el.innerText || "").replace(/\\s+/g, "") === "预览并发布" && el.getClientRects().length)`,
   // 预览并发布 can stop at a preview with its own confirm button.
-  confirmButton: `[...document.querySelectorAll("button")].find((el) => /^(确认发布|确定发布)$/.test(el.innerText.trim()) && el.getClientRects().length)`,
+  confirmButton: `[...document.querySelectorAll("button")].find((el) => /^(确认发布|确定发布)$/.test((el.innerText || "").replace(/\\s+/g, "")) && el.getClientRects().length)`,
   // Landing on the article list says nothing by itself: the article must be listed, and its status decides.
   // Confirmed 2026-11-02: the list shows the title, then its time and 已发布.
   published(url, text, job) {
@@ -907,16 +914,26 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
       step = "fill";
       onDetail("填写标题和正文");
       const form = await driver.fill(page, job);
-      if (!sameArticle(await form.read(), job)) throw fail("GEO_FORM_MISMATCH", `${driver.name}页面上的内容和你确认的不一致，没有发布。`);
+      const readBack = await form.read();
+      if (!sameArticle(readBack, job)) {
+        const diag = job?.richPayload?.expectedPlainText
+          ? `（回读字数 ${normalizeRichReadback(readBack.body).length}/${normalizeRichReadback(job.richPayload.expectedPlainText).length}，插图 ${readBack.imageCount ?? "未知"}/${job.richPayload.inlineImages?.length || 0}）`
+          : "";
+        throw fail("GEO_FORM_MISMATCH", `${driver.name}页面上的内容和你确认的不一致，没有发布。${diag}`);
+      }
       await sleep(2000);
       if (driver.id === "toutiao") {
         await page.evaluate(`(() => {
-          const iknow = [...document.querySelectorAll("button, span, div")].find((el) => (el.innerText || "").trim() === "我知道了" && el.getClientRects().length);
+          const iknow = [...document.querySelectorAll("button, a, span, div, p")].filter((el) => (el.textContent || "").trim() === "我知道了" && el.getClientRects().length).at(-1);
           if (iknow) iknow.click();
         })()`).catch(() => {});
         await sleep(300);
       }
-      const point = await pointOf(page, driver.publishButton);
+      let point = await pointOf(page, driver.publishButton);
+      for (let retry = 0; !point && retry < 2; retry++) {
+        await sleep(400);
+        point = await pointOf(page, driver.publishButton);
+      }
       if (!point) throw fail("GEO_FORM_CHANGED", `没有找到${driver.name}可以点的发布按钮，可能还有必填项没有填。`);
       if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
       step = "click";

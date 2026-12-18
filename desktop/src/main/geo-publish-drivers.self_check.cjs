@@ -218,6 +218,28 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     const stuck = fake(true);
     await assert.rejects(realFillToutiao(stuck.page), { code: "GEO_FORM_CHANGED" }, "取消不掉就不发");
     await assert.rejects(realFillToutiao(fake(false, true).page), { code: "GEO_FORM_CHANGED" }, "找不到这个选项不能当成已取消");
+
+    // 2026-12-18 实测：长图文/多图文章时头条会隐藏「发布得更多收益」，但底部「头条首发」「引用AI」等设置区正常存在 -> 应继续勾选「引用AI」并放行。
+    const longLog = { clicks: [] };
+    const labelNode = (text, cls) => ({ nodeType: 1, localName: "label", attributes: ["class", cls], children: [{ nodeType: 3, nodeValue: text }] });
+    const longArticlePage = {
+      evaluate: async () => undefined,
+      type: async () => {},
+      click: async (node) => { longLog.clicks.push(node.children?.[0]?.nodeValue || "editor"); return true; },
+      send: async () => {},
+      call: async () => {},
+      valueOf: async () => "",
+      byClass: () => (node) => node.localName === "editor",
+      find: async (predicate) => [
+        { localName: "textarea", attributes: ["placeholder", "请输入文章标题"] },
+        { localName: "editor" },
+        labelNode("无封面", "byte-radio"),
+        labelNode("头条首发", "byte-checkbox"),
+        labelNode("引用AI", "byte-checkbox")
+      ].find((node) => predicate(node)) || null
+    };
+    await DRIVERS.toutiao.fill(longArticlePage, { title: "长图文", body: "正文", aiWritten: true });
+    assert.ok(longLog.clicks.includes("引用AI"), "头条隐藏「发布得更多收益」但底部设置区存在时应正常勾选「引用AI」并完成填表");
   }
   {
     // 页面慢：输入框第三次看才出现，也能找到；一直不出现，找够次数后才放弃；停下了就不再等。
