@@ -21,6 +21,7 @@ export type GeoFaqItem = { q: string; a: string };
 export type GeoMediaSlot = { slotId: string; role: "hero" | "inline"; afterSection: number; kind: "library" | "chart" | "table_card" | "ai"; assetId: string; caption: string; takeaway?: string };
 export type GeoCoverMode = "auto" | "triple" | "single" | "none";
 export type GeoImageJobView = { status: "submitting" | "polling" | "outcome_unknown" | "completed" | "failed" | "not_sent"; hasTaskId: boolean; assetId: string; updatedAt: string };
+export type GeoExpertReview = { plannerThesis?: string; fitFor?: string; notFitFor?: string; visualStrategy?: string; criticChecks?: string[] };
 export type GeoArticle = {
   id: string;
   revision: number;
@@ -30,6 +31,7 @@ export type GeoArticle = {
   intentFramework?: string;
   targetPersona?: string;
   targetPersonaLabel?: string;
+  expertReview?: GeoExpertReview | null;
   summary?: string;
   sections?: GeoSection[];
   table?: GeoTable | null;

@@ -103,7 +103,8 @@ function registerGeoWorkbenchIpc({
       // Same log and screenshot folder as 一键分发, which failure capsules and the diagnostic package collect.
       onFailure: (failure) => reportSocialFailure({ logger, evidenceDir }, "geo_publish", failure),
       onSuccess: (info) => reportFeatureOutcome(logger, { module: "geo_publish", taskKind: info?.taskKind || "geo_publish", status: "succeeded" }),
-      generateText: ({ prompt }) => deepSeekClient.geoContent({ prompt }) });
+      expertPlanText: ({ prompt }) => deepSeekClient.geoExpertPlan({ prompt }),
+      generateText: ({ prompt, expertMode }) => deepSeekClient.geoContent({ prompt, expertMode }) });
   } catch (error) {
     const code = String(error?.code || "GEO_UNAVAILABLE");
     try { logger?.event?.("geo_publish", "init_failed", { error_code: code }, { level: "error", code }); } catch {}

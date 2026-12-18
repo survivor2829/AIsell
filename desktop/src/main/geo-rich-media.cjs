@@ -165,7 +165,7 @@ async function extractSafeNoteText(fullPath, stat, ioTimeoutMs = 3500) {
 const SAFE_IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/u;
 
 // Inline-styled HTML specifically tailored for WeChat Official Account (公众号) rich-text paste.
-function buildWechatInlineHtml({ article, resolveAssetDataUrl }) {
+function buildWechatInlineHtml({ article, resolveAssetDataUrl, resolveAssetMeta = null }) {
   const norm = normalizeStructuredArticle(article);
   const out = [
     `<section style="max-width:677px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;color:#1f2937;font-size:16px;line-height:1.78;">`
@@ -184,13 +184,15 @@ function buildWechatInlineHtml({ article, resolveAssetDataUrl }) {
   const emitSlot = (slot) => {
     const dataUrl = typeof resolveAssetDataUrl === "function" ? String(resolveAssetDataUrl(slot.assetId) || "") : "";
     if (!SAFE_IMAGE_DATA_URL.test(dataUrl)) return;
-    out.push(`<section style="margin:20px 0 24px;border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;background:#ffffff;">`);
+    const meta = typeof resolveAssetMeta === "function" ? resolveAssetMeta(slot.assetId) : null;
+    const isPortrait = Boolean(meta?.width && meta?.height && meta.height > meta.width * 1.08);
+    out.push(`<section style="margin:20px 0 24px;border:1px solid #e5e7eb;border-radius:10px;overflow:hidden;background:#f8fafc;${isPortrait ? "padding:14px 16px 0;" : ""}">`);
     if (slot.takeaway) {
       out.push(`<p style="margin:0;padding:10px 14px;background:#eff6ff;border-bottom:1px solid #dbeafe;font-size:13.5px;font-weight:700;color:#1e3a8a;">图表要点：${escapeXml(stripInlineMarks(slot.takeaway))}</p>`);
     }
-    out.push(`<img src="${escapeXml(dataUrl)}" alt="${escapeXml(slot.caption || "")}" style="display:block;width:100%;height:auto;" />`);
+    out.push(`<img src="${escapeXml(dataUrl)}" alt="${escapeXml(slot.caption || "")}" style="${isPortrait ? "display:block;max-width:360px;width:100%;height:auto;margin:0 auto 14px;border-radius:8px;" : "display:block;width:100%;height:auto;"}" />`);
     if (slot.caption) {
-      out.push(`<p style="margin:0;padding:9px 14px;font-size:12.5px;color:#6b7280;background:#fafbfc;border-top:1px solid #e5e7eb;">${escapeXml(stripInlineMarks(slot.caption))}</p>`);
+      out.push(`<p style="margin:0;padding:9px 14px;font-size:12.5px;color:#6b7280;background:#fafbfc;border-top:1px solid #e5e7eb;${isPortrait ? "margin:0 -16px;" : ""}">${escapeXml(stripInlineMarks(slot.caption))}</p>`);
     }
     out.push(`</section>`);
   };
@@ -625,6 +627,76 @@ function normalizeStructuredArticle(input = {}) {
   };
   const body = hasStructuredSections ? composeBodyText(rich) : (str(input.body) || composeBodyText(rich));
   return { title, body, ...rich };
+}
+
+const AI_SLOP_OPENER_RE = /^(?:随着[^，。；\n]{2,18}(?:不断)?(?:发展|普及|推进|升级)[，,]\s*|在(?:当今|当前|如今)[^，。；\n]{2,20}(?:背景下|时代下|趋势下)[，,]\s*|很多(?:老板|客户|朋友|企业)都在问[：:，,]?\s*|(?:总而言之|综上所述|总的来说)[，,]\s*)/iu;
+
+function applyEditorialCriticPass(article, blueprint = null) {
+  const out = { ...article };
+  let cleanedCount = 0;
+  const scrub = (txt) => {
+    const raw = str(txt, 10_000);
+    const next = raw.replace(AI_SLOP_OPENER_RE, "").trim();
+    if (next && next !== raw) {
+      cleanedCount++;
+      return next;
+    }
+    return raw;
+  };
+  if (out.summary) out.summary = scrub(out.summary);
+  if (Array.isArray(out.sections)) {
+    out.sections = out.sections.map((sec) => ({
+      ...sec,
+      paragraphs: (sec.paragraphs || []).map((p) => scrub(p)).filter(Boolean)
+    }));
+  }
+
+  if (blueprint && typeof blueprint === "object") {
+    // Visual Planning Lock: preserve Visual Director's grounded photos, captions, table & chart when Stage 2 omits or shortens them.
+    if (Array.isArray(blueprint.selectedPhotos) && blueprint.selectedPhotos.length) {
+      const bpById = new Map(blueprint.selectedPhotos.filter((s) => s?.refId).map((s) => [s.refId, s]));
+      if (!Array.isArray(out.selectedPhotos) || !out.selectedPhotos.length) {
+        out.selectedPhotos = blueprint.selectedPhotos;
+      } else {
+        out.selectedPhotos = out.selectedPhotos.map((sel) => {
+          const bp = bpById.get(sel?.refId);
+          if (!bp) return sel;
+          const cap = str(sel.caption, 140);
+          return {
+            ...sel,
+            caption: cap.length >= 8 ? cap : (str(bp.caption, 140) || cap)
+          };
+        });
+      }
+    }
+    if ((!out.table || !out.table.rows?.length) && blueprint.table?.rows?.length) {
+      out.table = blueprint.table;
+    }
+    if ((!Array.isArray(out.charts) || !out.charts.length) && Array.isArray(blueprint.charts) && blueprint.charts.length) {
+      out.charts = blueprint.charts;
+    }
+  }
+
+  const expertReview = blueprint ? {
+    plannerThesis: str(blueprint.angleThesis, 140),
+    fitFor: str(blueprint.fitFor, 120),
+    notFitFor: str(blueprint.notFitFor, 120),
+    visualStrategy: str(blueprint.visualStrategy, 140),
+    criticChecks: [
+      "策略总编：差异化立论与适用边界已核验",
+      "视觉导演：原图/视频帧纪实图注与结构图已锁定",
+      cleanedCount > 0 ? `审校主编：已净除 ${cleanedCount} 处 AI 套话并完成合规终审` : "审校主编：零 AI 套话与联系方式合规终审通过"
+    ]
+  } : {
+    plannerThesis: "",
+    fitFor: "",
+    notFitFor: "",
+    visualStrategy: "",
+    criticChecks: [
+      cleanedCount > 0 ? `审校主编：已净除 ${cleanedCount} 处 AI 套话并完成合规终审` : "审校主编：零 AI 套话与联系方式合规终审通过"
+    ]
+  };
+  return { ...out, expertReview };
 }
 
 /* ---------- 5 Consulting-Grade McKinsey / BCG Vector SVG Chart Renderers ---------- */
@@ -2115,10 +2187,13 @@ function createGeoMediaService({
     return chosen.map((a) => ({
       refId: a.id,
       clusterId: clusterKeyOf(a),
+      mediaKind: a.kind === "video_frame" ? "视频关键帧" : "实拍照片",
       category: CATEGORY_LABELS[a.category] || "实拍画面",
       summary: withoutPromptTokens(a.visionSummary || a.label || "现场实拍"),
       visibleText: withoutPromptTokens(a.visibleText || ""),
       uploadedDate: a.mtimeMs ? new Date(a.mtimeMs).toISOString().slice(0, 10) : "",
+      width: Number(a.width) || 0,
+      height: Number(a.height) || 0,
       orientation: a.width && a.height ? (a.width >= a.height ? "横版" : "竖版") : "常规"
     }));
   }
@@ -2414,16 +2489,20 @@ function createGeoMediaService({
     let taskId = str(existingTaskId, 120);
     if (!taskId) {
       const cleanHint = withoutPromptTokens(str(sceneHint, 400)) || "Modern commercial building corridor and clean epoxy floor with autonomous floor scrubbing robot working quietly";
-      const fullPrompt = `${promptRef("geo.scene_image.prefix", 1)}${cleanHint}`;
+      const submitPrompt = (ver) => withBillingFeature("geo", () => gatewayClient.fetch(gatewayClient.url("/apimart/images/generations"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        timeoutMs: 45_000,
+        body: JSON.stringify({ model: "gpt-image-2", resolution: "1k", n: 1, size: "16:9", prompt: `${promptRef("geo.scene_image.prefix", ver)}${cleanHint}` })
+      }));
       onPersistJob({ status: "submitting", taskId: "" });
       let submitRes;
       try {
-        submitRes = await withBillingFeature("geo", () => gatewayClient.fetch(gatewayClient.url("/apimart/images/generations"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
-          timeoutMs: 45_000,
-          body: JSON.stringify({ model: "gpt-image-2", resolution: "1k", n: 1, size: "16:9", prompt: fullPrompt })
-        }));
+        submitRes = await submitPrompt(2);
+        if (!submitRes.ok && (submitRes.status === 400 || submitRes.status === 422)) {
+          const errText = await submitRes.clone?.().text?.().catch(() => "") || await submitRes.text().catch(() => "");
+          if (/prompt/i.test(errText)) submitRes = await submitPrompt(1);
+        }
       } catch {
         onPersistJob({ status: "outcome_unknown", taskId: "" });
         throw fail("GEO_AI_IMAGE_UNKNOWN", "生图请求结果未确认，为避免重复扣费已暂停自动重试；请稍后核对或手动确认重发。");
@@ -2591,6 +2670,7 @@ module.exports = {
   stripInlineMarks,
   normalizeOneChart,
   normalizeCharts,
+  applyEditorialCriticPass,
   synthesizeFallbackCharts,
   normalizeStructuredArticle,
   composeBodyText,

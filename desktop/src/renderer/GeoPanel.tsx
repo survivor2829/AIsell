@@ -588,9 +588,16 @@ function ArticleSheet({ id, state, run, busy, close }: { id: string; state: GeoS
     if (!imgSrc) return null;
     const origW = full?.width || asset?.width || 0;
     const origH = full?.height || asset?.height || 0;
-    return <figure key={slot.slotId} className={`ga-rich-fig${slot.kind === "chart" || slot.kind === "table_card" ? " is-chart" : ""}`}>
+    const isPortrait = origW > 0 && origH > 0 && origH > origW * 1.08;
+    const isChart = slot.kind === "chart" || slot.kind === "table_card";
+    const nativeCapStyle = origW > 0 && origW < 760 && slot.kind === "library" && !isPortrait
+      ? { maxWidth: `${origW}px` }
+      : undefined;
+    return <figure key={slot.slotId} className={`ga-rich-fig${isChart ? " is-chart" : isPortrait ? " is-portrait" : " is-landscape"}`}>
       {slot.takeaway && <div className="ga-rich-takeaway">图表要点：{slot.takeaway}</div>}
-      <img src={imgSrc} alt={slot.caption || asset?.label || "实拍配图"} />
+      <div className="ga-fig-stage">
+        <img src={imgSrc} alt={slot.caption || asset?.label || "实拍配图"} style={nativeCapStyle} />
+      </div>
       <figcaption className="ga-rich-cap">
         <span>{slot.caption || asset?.visionSummary || asset?.label}</span>
         <span className={`ga-src-badge is-${slot.kind}`}>{SOURCE_BADGE[slot.kind]}{origW > 0 && origH > 0 && slot.kind === "library" ? ` · ${origW}×${origH}` : ""}</span>
@@ -618,6 +625,17 @@ function ArticleSheet({ id, state, run, busy, close }: { id: string; state: GeoS
       <span className={chartSlotCount < 1 && !article.table ? "is-warn" : ""}>专业图表 {chartSlotCount + (article.table ? 1 : 0)} 处 ✓</span>
       <span className={brandMentions > 4 ? "is-warn" : ""}>品牌提及 {brandMentions} 次{brandMentions <= 3 ? "（防过滤安全区 ✓）" : "（偏多，建议精简）"}</span>
     </div>
+    {article.expertReview && <details className="ga-expert-dossier">
+      <summary>四专家协同审校档案（策略总编 · 视觉导演 · 深度主笔 · 审校主编）</summary>
+      <div className="ga-expert-grid">
+        {article.expertReview.plannerThesis && <div><b>策略总编立论：</b>{article.expertReview.plannerThesis}</div>}
+        {article.expertReview.fitFor && <div><b>最适合：</b>{article.expertReview.fitFor}{article.expertReview.notFitFor ? ` ｜ 慎入条件：${article.expertReview.notFitFor}` : ""}</div>}
+        {article.expertReview.visualStrategy && <div><b>视觉导演配图思路：</b>{article.expertReview.visualStrategy}</div>}
+        {Array.isArray(article.expertReview.criticChecks) && article.expertReview.criticChecks.length > 0 && (
+          <div><b>终审校验：</b>{article.expertReview.criticChecks.join(" · ")}</div>
+        )}
+      </div>
+    </details>}
     <div className="ga-mode-bar">
       <div className="ga-seg" role="tablist" aria-label="预览与编辑切换">
         <button type="button" className={mode === "preview" ? "is-on" : ""} onClick={() => setMode("preview")}>精美图文预览</button>
@@ -1064,6 +1082,13 @@ function GeoAccountsTab({ state, run, busy, open, connect }: {
       </div>
     </section>
 
+    <div className="ga-expert-strip" aria-label="GEO 四专家协同机制">
+      <b>GEO 专家工作室：</b>
+      <span className="ga-expert-pill">1. 策略总编定纲立论</span>
+      <span className="ga-expert-pill">2. 视觉导演选原图/视频帧与制表</span>
+      <span className="ga-expert-pill">3. 行业主笔深写 RAG 直答</span>
+      <span className="ga-expert-pill">4. 审校主编去 AI 腔 + 杂志级自适应精排</span>
+    </div>
     <MediaLibraryBar state={state} run={run} busy={busy} />
     <LiveTaskProgressCard state={state} run={run} />
 
@@ -1213,6 +1238,13 @@ function GeoArticlesTab({ state, run, busy, open }: { state: GeoState; run: Run;
       </div>
     </header>
 
+    <div className="ga-expert-strip" aria-label="GEO 四专家协同机制">
+      <b>GEO 专家工作室：</b>
+      <span className="ga-expert-pill">1. 策略总编定纲立论</span>
+      <span className="ga-expert-pill">2. 视觉导演选原图/视频帧与制表</span>
+      <span className="ga-expert-pill">3. 行业主笔深写 RAG 直答</span>
+      <span className="ga-expert-pill">4. 审校主编去 AI 腔 + 杂志级自适应精排</span>
+    </div>
     <MediaLibraryBar state={state} run={run} busy={busy} />
     <LiveTaskProgressCard state={state} run={run} />
 

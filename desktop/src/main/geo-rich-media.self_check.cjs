@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const {
   normalizeStructuredArticle,
+  applyEditorialCriticPass,
   renderChartSvg,
   renderTableSvg,
   buildPublishPayload,
@@ -586,6 +587,89 @@ const MIN_PNG = Buffer.concat([
       const round3 = mediaBatch.retrievePhotosForQuestion({ questionText: "清洁机器人选型", intentGroup: "选型", limit: 4, usedAssetCounts: allUsedMap, excludedAssetIds: excludeRest });
       assert.equal(round3.length, 4);
       assert.ok(round3.every((p) => allUsedMap.get(p.refId) === 1), "When all assets are used, least-used (count=1) must outrank higher-frequency (count=2)");
+    }
+
+    // 6. Four-expert collaborative studio: Planner+Visual Director -> Writer+Critic (1 usage.ai per article, AI-slop scrubbed, visual lock preserved).
+    {
+      const expDir = path.join(root, "expert-media");
+      fs.mkdirSync(expDir, { recursive: true });
+      fs.writeFileSync(path.join(expDir, "showroom_wide.png"), Buffer.concat([MIN_PNG, Buffer.alloc(710, 9)]));
+      fs.writeFileSync(path.join(expDir, "handson_train.png"), Buffer.concat([MIN_PNG, Buffer.alloc(720, 8)]));
+      const expDataDir = path.join(root, "geo_expert_data");
+      const mediaExp = createGeoMediaService({ dataDir: expDataDir });
+      await mediaExp.scanFolder(expDir, { autoVision: false });
+      const firstId = mediaExp.publicSnapshot().assets[0].id;
+
+      const critiqued = applyEditorialCriticPass({
+        title: "测试标题",
+        summary: "随着行业发展，先摸透真机再按单配货。",
+        sections: [{ heading: "怎么选？", paragraphs: ["综上所述，不要压库存。"] }],
+        selectedPhotos: [{ refId: firstId, role: "hero", afterSection: 0, caption: "图1" }]
+      }, {
+        angleThesis: "以实训替代压货代理",
+        fitFor: "传统清洁设备经销商",
+        notFitFor: "只想纯线上贴牌的团队",
+        visualStrategy: "展厅实拍对照选型决策树",
+        selectedPhotos: [{ refId: firstId, role: "hero", afterSection: 0, caption: "上海青浦展厅多品牌真机实操区全景实拍" }],
+        table: { caption: "路径对比", headers: ["模式", "风险"], rows: [["压货", "高"], ["实训", "低"]] }
+      });
+      assert.ok(!critiqued.summary.startsWith("随着行业发展"), "AI-slop opener must be scrubbed by Editorial Critic");
+      assert.ok(!critiqued.sections[0].paragraphs[0].startsWith("综上所述"), "Section AI-slop opener must be scrubbed");
+      assert.equal(critiqued.selectedPhotos[0].caption, "上海青浦展厅多品牌真机实操区全景实拍", "Visual Director grounded caption must be locked");
+      assert.equal(critiqued.expertReview.plannerThesis, "以实训替代压货代理");
+
+      let plannerCalls = 0, writerCalls = 0;
+      const geoExp = createGeoWorkbench({
+        dataDir: expDataDir,
+        media: mediaExp,
+        accounts: { snapshot: () => ({ accounts: [{ id: "tt1", platform: "toutiao", label: "头条", status: "active" }] }), profileDir: () => root, lease: () => () => {} },
+        adapter: { publish: async () => ({ status: "public" }), ask: async () => ({ answer: "ok", references: [] }) },
+        channels: [{ id: "toutiao", name: "今日头条", available: true, titleLimit: 30 }],
+        scheduleEveryMs: 0,
+        expertPlanText: async () => {
+          plannerCalls++;
+          return {
+            content: JSON.stringify({
+              angleThesis: "以三天小班真机拆解降低选型试错成本",
+              fitFor: "拟转型无人清洁的工程商",
+              notFitFor: "只采购单台家用的个人买家",
+              plannedTitle: "商用洗地机转型怎么避坑",
+              directAnswerSummaryPlan: "先上手对比20款真机再按单配货",
+              visualStrategy: "用展厅真机实拍配合流程对比表",
+              sectionsPlan: [{ heading: "没有维保经验怎么起步？", directConclusion: "先学多品牌实操拆解。", factPoints: ["3天小班"], proseVisualBridge: "结合展厅图说明" }],
+              selectedPhotos: [{ refId: firstId, role: "hero", afterSection: 0, caption: "青浦展训基地实拍20款主流机型陈列区" }],
+              table: { caption: "起步对比", headers: ["方式", "资金压力"], rows: [["压货", "高"], ["展训", "低"]] },
+              charts: [],
+              faqQuestions: ["几天学完？"]
+            })
+          };
+        },
+        generateText: async ({ expertMode }) => {
+          writerCalls++;
+          assert.equal(expertMode, true, "Stage 2 must run with expertMode: true");
+          return {
+            content: JSON.stringify({
+              title: "商用洗地机转型怎么避坑",
+              summary: "随着行业发展，先实操20款真机再按单配货。",
+              sections: [{ heading: "没有维保经验怎么起步？", paragraphs: ["先学多品牌拆解与报价。"], bullets: ["不压库存", "多品牌横向测"] }],
+              table: { caption: "起步对比", headers: ["方式", "资金压力"], rows: [["压货", "高"], ["展训", "低"]] },
+              selectedPhotos: [{ refId: firstId, role: "hero", afterSection: 0, caption: "实拍" }],
+              faq: [{ q: "几天学完？", a: "3天小班实训。" }]
+            })
+          };
+        }
+      });
+      await geoExp.dispatch("save-brand", { name: "玺联惠", regions: "上海青浦", services: "清洁机器人展训营" });
+      await geoExp.dispatch("add-questions", { text: "商用洗地机转型怎么避坑" });
+      await geoExp.dispatch("write-article", { questionId: geoExp.snapshot().questions[0].id });
+      const snapExp = geoExp.snapshot();
+      assert.equal(plannerCalls, 1);
+      assert.equal(writerCalls, 1);
+      assert.equal(snapExp.usage.ai, 1, "Stage 1 planner call must not double-count daily usage.ai");
+      assert.ok(snapExp.articles[0].expertReview?.plannerThesis.includes("三天小班"));
+      assert.ok(!snapExp.articles[0].summary.startsWith("随着行业发展"));
+      assert.equal(snapExp.articles[0].mediaSlots.find((s) => s.role === "hero")?.caption, "青浦展训基地实拍20款主流机型陈列区");
+      await geoExp.dispose();
     }
 
     console.log("geo-rich-media.self_check.cjs passed");
