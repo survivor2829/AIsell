@@ -61,12 +61,27 @@ function highlight(text: string, names: string[]): ReactNode[] {
 }
 
 function renderInlineBold(text: string): ReactNode[] {
-  return String(text || "").split(/(\*\*[^*]+\*\*)/g).map((part, idx) => (
-    part.startsWith("**") && part.endsWith("**") && part.length > 4
-      ? <strong key={idx}>{part.slice(2, -2)}</strong>
-      : <span key={idx}>{part}</span>
-  ));
+  return String(text || "").split(/(==[^=\n]{1,60}==|\*\*[^*]+\*\*)/g).map((part, idx) => {
+    if (part.startsWith("==") && part.endsWith("==") && part.length > 4) {
+      return <mark key={idx} className="ga-inline-red">{part.slice(2, -2)}</mark>;
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={idx} className="ga-inline-strong">{part.slice(2, -2)}</strong>;
+    }
+    return <span key={idx}>{part}</span>;
+  });
 }
+
+function expertAsset(file: string) {
+  return new URL(`./geo-experts/${file}`, document.baseURI).toString();
+}
+
+const GEO_EXPERTS = [
+  { key: "planner" as const, title: "选题总编", job: "定好题 · 找角度", file: "planner.png", accent: "#d97706" },
+  { key: "visual" as const, title: "配图导演", job: "挑原图 · AI补图", file: "visual.png", accent: "#0284c7" },
+  { key: "writer" as const, title: "金牌主笔", job: "写好文 · 加Emoji", file: "writer.png", accent: "#7c3aed" },
+  { key: "critic" as const, title: "审校主编", job: "标重点 · 精排版", file: "critic.png", accent: "#c91429" }
+];
 
 const SOURCE_BADGE: Record<GeoMediaSlot["kind"], string> = {
   library: "实拍素材",
@@ -108,29 +123,33 @@ function MediaLibraryBar({ state, run, busy }: { state: GeoState; run: Run; busy
 
   return <div className="ga-media-bar">
     <div className="ga-media-top">
-      <div className="ga-media-meta">
-        <b><ImageIcon size={14} style={{ verticalAlign: "-2px", marginRight: 6 }} />多源视觉与笔记素材库：{total > 0 ? `分层精选 ${total} 张最新实拍/视频帧（火山深度视觉已建档 ${indexed}/${total}）` : "支持连接 10T 网盘、本地目录或复用主素材库"}</b>
-        <small>按活跃业务子目录均衡采样（防单一群聊刷屏）并自动读取最新笔记文档；写稿前优先检索最新画面并跨篇自动去重轮换。</small>
+      <div className="ga-media-stat-row">
+        <span className="ga-media-big-pill" title="已接入的实拍图和视频画面数量">
+          <ImageIcon size={16} />
+          <strong>{total > 0 ? `${total} 张图/视频` : "连接你的图库或网盘"}</strong>
+        </span>
+        {notesCount > 0 && <span className="ga-media-big-pill" title="已读懂的笔记和文档">
+          <FileText size={15} />
+          <strong>{notesCount} 份文档</strong>
+        </span>}
+        {recentFocus.slice(0, 4).map((topic) => (
+          <span key={topic} className="ga-source-pill">{topic.replace(/^\d+[.、]/u, "")}</span>
+        ))}
       </div>
       <div className="ga-actions">
-        <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("choose-media", "choose-media-folder", {}, "已分层提取最新素材并启动视觉建档。")}><FolderOpen size={14} />+ 添加本地/网盘目录</button>
-        <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("import-files", "import-media-files", {}, "已导入所选照片、视频或笔记。")}><Plus size={14} />导入素材/笔记</button>
-        <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("sync-main", "sync-main-library", {}, "已同步软件主素材库并建立视觉索引。") }>复用主素材库</button>
-        {unindexed > 0 && media?.aiAvailable && <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("vision-idx", "index-media-vision", {}, "已完成 AI 深度视觉看图建档。")}><Sparkles size={13} />视觉看图建档（{unindexed}）</button>}
-        {sources.some((s) => s.kind === "folder") && <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => void run("refresh-media", "refresh-media-folder", {}, "已重新扫描最新素材与笔记。")}><RefreshCw size={13} />抓取最新上传</button>}
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="添加本地或共享网盘文件夹" onClick={() => void run("choose-media", "choose-media-folder", {}, "已连上文件夹，正在挑高清图。")}><FolderOpen size={15} /><strong>连文件夹</strong></button>
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="直接导入几张照片、视频或文档" onClick={() => void run("import-files", "import-media-files", {}, "图片和文档已导入。")}><Plus size={15} /><strong>加图</strong></button>
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="复用软件主素材库里的视频和图片" onClick={() => void run("sync-main", "sync-main-library", {}, "主素材库已同步。")}><ImageIcon size={15} /><strong>主素材库</strong></button>
+        {unindexed > 0 && media?.aiAvailable && <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="让 AI 看懂未建档的照片内容" onClick={() => void run("vision-idx", "index-media-vision", {}, "看图建档完成。")}><Sparkles size={14} /><strong>识图 {unindexed}</strong></button>}
+        {sources.some((s) => s.kind === "folder") && <button type="button" className="ga-btn sm is-ghost" disabled={busy} title="扫描网盘或文件夹里刚传的新图新视频" onClick={() => void run("refresh-media", "refresh-media-folder", {}, "已抓取最新上传的图和视频。")}><RefreshCw size={14} /><strong>找新图</strong></button>}
       </div>
     </div>
-    {(recentFocus.length > 0 || notesCount > 0) && <div className="ga-evo-row">
-      {recentFocus.length > 0 && <span>近期最新活跃主题：{recentFocus.slice(0, 5).join("、")}</span>}
-      {histFocus.length > 0 && <span>· 历史业务积淀：{histFocus.slice(0, 3).join("、")}</span>}
-      {notesCount > 0 && <span>· 已读懂 {notesCount} 份最新笔记/文档</span>}
-    </div>}
-    {sources.length > 0 && <div className="ga-source-pills" aria-label="已接入素材来源">
+    {sources.length > 0 && <div className="ga-source-pills" aria-label="已连接目录">
       {sources.map((src) => (
         <span key={src.id} className={`ga-source-pill${src.online === false ? " is-offline" : ""}`}>
           <i className={`ga-dot is-${src.online === false ? "warn" : "ok"}`} />
-          <span>{src.label}（{src.count}）{src.online === false ? " · 离线用本地缓存" : ""}</span>
-          <button type="button" className="ga-icon" style={{ padding: 2 }} aria-label={`移除素材来源 ${src.label}`} disabled={busy} onClick={() => void run(`rm-src-${src.id}`, "remove-media-source", { id: src.id }, "已移除该来源关联。")}><X size={12} /></button>
+          <span>{src.label}（{src.count}）{src.online === false ? " · 离线缓存" : ""}</span>
+          <button type="button" className="ga-icon" style={{ padding: 2 }} aria-label={`移除 ${src.label}`} disabled={busy} onClick={() => void run(`rm-src-${src.id}`, "remove-media-source", { id: src.id }, "已移除。")}><X size={12} /></button>
         </span>
       ))}
     </div>}
@@ -1179,8 +1198,12 @@ function PlanItemRow({ item, state, ready, confirmed, busy, run, open }: {
 }
 
 function LiveTaskProgressCard({ state, run }: { state: GeoState; run: Run }) {
+  return <GeoExpertStudioStage state={state} run={run} />;
+}
+
+function GeoExpertStudioStage({ state, run, alwaysShow = false }: { state: GeoState; run: Run; alwaysShow?: boolean }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const active = state.busy === "planning" || state.busy === "media" || state.busy === "writing";
+  const active = state.busy === "planning" || state.busy === "media" || state.busy === "writing" || state.busy === "imaging";
   useEffect(() => {
     if (!active) return;
     setNowMs(Date.now());
@@ -1188,7 +1211,7 @@ function LiveTaskProgressCard({ state, run }: { state: GeoState; run: Run }) {
     return () => window.clearInterval(t);
   }, [active]);
 
-  if (!active) return null;
+  if (!active && !alwaysShow) return null;
   const p = state.progress;
   const total = p?.total ?? 0;
   const done = p?.done ?? 0;
@@ -1197,28 +1220,56 @@ function LiveTaskProgressCard({ state, run }: { state: GeoState; run: Run }) {
   const startedAt = p?.startedAt || nowMs;
   const sec = Math.max(0, Math.floor((nowMs - startedAt) / 1000));
   const elapsedLabel = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+  const activeExpert = active
+    ? (p?.activeExpert || (state.busy === "media" || state.busy === "imaging" ? "visual" : "writer"))
+    : null;
   const defaultTitle = state.busy === "media"
-    ? "正在同步共享网盘/本地目录并提取高清原图与视频关键帧…"
-    : state.busy === "writing"
-      ? "正在深度思考并撰写单篇高质量 GEO 图文…"
-      : "正在执行批量图文任务…";
+    ? "配图导演正在找高清原图和视频画面…"
+    : state.busy === "imaging"
+      ? "配图导演正在用 AI 画定制场景图…"
+      : state.busy === "writing"
+        ? "四位专家正在精写这一篇…"
+        : "四位专家正在接力创作本周文章…";
 
-  return <section className="ga-live-progress" role="status" aria-live="polite">
-    <div className="ga-live-progress-head">
-      <div className="ga-live-progress-title">
-        <Sparkles size={15} />
-        <span>{p?.stageLabel || defaultTitle}</span>
-      </div>
-      <div className="ga-live-progress-meta">
-        {hasCounts && <span>{done}/{total} 篇（{pct}%）</span>}
-        <span>已耗时 {elapsedLabel}</span>
-        {state.busy === "planning" && <button type="button" className="ga-link" onClick={() => void run("stop", "stop")}>停下</button>}
-      </div>
+  return <section className={`ga-studio-card${active ? " is-live" : ""}`} aria-label="GEO 专家工作室">
+    <div className="ga-studio-crew">
+      {GEO_EXPERTS.map((exp) => {
+        const isWorking = activeExpert === exp.key;
+        const isDimmed = Boolean(activeExpert && !isWorking);
+        return <div
+          key={exp.key}
+          className={`ga-mascot-seat${isWorking ? " is-working" : isDimmed ? " is-dimmed" : ""}`}
+          style={{ "--seat-accent": exp.accent } as CSSProperties}
+        >
+          {isWorking && <span className="ga-mascot-dot" aria-hidden="true" />}
+          <div className="ga-mascot-avatar">
+            <img src={expertAsset(exp.file)} alt={exp.title} />
+          </div>
+          <div className="ga-mascot-info">
+            <b>{exp.title}</b>
+            <span>{isWorking ? "正在干活…" : exp.job}</span>
+          </div>
+        </div>;
+      })}
     </div>
-    <div className="ga-progress-track">
-      <div className={`ga-progress-fill${hasCounts ? "" : " is-indeterminate"}`} style={hasCounts ? { width: `${Math.max(4, pct)}%` } : undefined} />
-    </div>
-    {p?.currentItem && <div className="ga-live-progress-sub">当前处理：{p.currentItem}</div>}
+
+    {active && <div className="ga-live-progress" role="status" aria-live="polite">
+      <div className="ga-live-progress-head">
+        <div className="ga-live-progress-title">
+          <Sparkles size={15} />
+          <span>{p?.stageLabel || defaultTitle}</span>
+        </div>
+        <div className="ga-live-progress-meta">
+          {hasCounts && <span>{done}/{total} 篇（{pct}%）</span>}
+          <span>已耗时 {elapsedLabel}</span>
+          {state.busy === "planning" && <button type="button" className="ga-link" onClick={() => void run("stop", "stop")}>停下</button>}
+        </div>
+      </div>
+      <div className="ga-progress-track">
+        <div className={`ga-progress-fill${hasCounts ? "" : " is-indeterminate"}`} style={hasCounts ? { width: `${Math.max(4, pct)}%` } : undefined} />
+      </div>
+      {p?.currentItem && <div className="ga-live-progress-sub"><strong>{p.currentItem}</strong></div>}
+    </div>}
   </section>;
 }
 
@@ -1226,27 +1277,19 @@ function GeoArticlesTab({ state, run, busy, open }: { state: GeoState; run: Run;
   const plan = state.plan;
   const ready = plan?.status === "ready";
   const confirmed = plan?.status === "confirmed";
-  return <section className="ga-tab" aria-label="批量生成文章">
+  return <section className="ga-tab" aria-label="写文章">
     <header className="ga-tab-head">
       <div>
-        <h2>批量生成文章</h2>
-        <p className="ga-muted">自动读取网盘最新素材、笔记与公司资料，按高意向问题撰写图文并茂且每篇不撞图的深度内容。</p>
+        <h2>写文章</h2>
       </div>
       <div className="ga-actions">
-        <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("suggest-from-latest", "suggest-questions", {}, "已结合最新素材与公司资料生成新一批客户问题。")}><Sparkles size={14} />按最新素材智能出题</button>
-        <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true, autoExpandQuestions: true }, state.questions.length ? "开始按问题和最新素材生成本周文章了。" : "题库为空，正在先按最新素材出题并生成本周文章…")}>批量生成本周文章（{state.usage.weekSize} 篇）</button>
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="结合新图和业务资料换一批客户问题" onClick={() => void run("suggest-from-latest", "suggest-questions", {}, "新一批问题出好了。")}><Sparkles size={15} /><strong>换批新题</strong></button>
+        <button type="button" className="ga-btn sm" disabled={busy} title="四位专家按图出稿，实拍不够自动 AI 补图" onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true, autoExpandQuestions: true }, "四位专家已开工写本周文章。")}><Send size={15} /><strong>一键写 {state.usage.weekSize} 篇</strong></button>
       </div>
     </header>
 
-    <div className="ga-expert-strip" aria-label="GEO 四专家协同机制">
-      <b>GEO 专家工作室：</b>
-      <span className="ga-expert-pill">1. 策略总编定纲立论</span>
-      <span className="ga-expert-pill">2. 视觉导演选原图/视频帧与制表</span>
-      <span className="ga-expert-pill">3. 行业主笔深写 RAG 直答</span>
-      <span className="ga-expert-pill">4. 审校主编去 AI 腔 + 杂志级自适应精排</span>
-    </div>
+    <GeoExpertStudioStage state={state} run={run} alwaysShow />
     <MediaLibraryBar state={state} run={run} busy={busy} />
-    <LiveTaskProgressCard state={state} run={run} />
 
     {plan && <section className="ga-card">
       <div className="ga-row-head">

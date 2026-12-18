@@ -6,6 +6,8 @@ const path = require("node:path");
 const {
   normalizeStructuredArticle,
   applyEditorialCriticPass,
+  formatInlineHtml,
+  stripInlineMarks,
   renderChartSvg,
   renderTableSvg,
   buildPublishPayload,
@@ -670,6 +672,24 @@ const MIN_PNG = Buffer.concat([
       assert.ok(!snapExp.articles[0].summary.startsWith("随着行业发展"));
       assert.equal(snapExp.articles[0].mediaSlots.find((s) => s.role === "hero")?.caption, "青浦展训基地实拍20款主流机型陈列区");
       await geoExp.dispose();
+    }
+
+    // 7. Red-highlight (==...==) HTML/strip marks & Chinese domain-term retrieval over mismatched AGV/handshake photos.
+    {
+      const html = formatInlineHtml("重点==避坑红线==与**核心设备**");
+      assert.ok(html.includes("#c91429") && html.includes("<strong>核心设备</strong>"), "Must emit red highlight and bold HTML");
+      assert.equal(stripInlineMarks("重点==避坑红线==与**核心设备**"), "重点避坑红线与核心设备");
+
+      const zhDir = path.join(root, "zh-match");
+      fs.mkdirSync(path.join(zhDir, "商场商用洗地机实拍"), { recursive: true });
+      fs.mkdirSync(path.join(zhDir, "AGV签约握手合影"), { recursive: true });
+      fs.writeFileSync(path.join(zhDir, "商场商用洗地机实拍", "驾驶式洗地机.png"), Buffer.concat([MIN_PNG, Buffer.alloc(910, 7)]));
+      fs.writeFileSync(path.join(zhDir, "AGV签约握手合影", "签约.png"), Buffer.concat([MIN_PNG, Buffer.alloc(920, 6)]));
+      const mediaZh = createGeoMediaService({ dataDir: path.join(root, "geo_zh_data") });
+      await mediaZh.scanFolder(zhDir, { autoVision: false });
+      const hits = mediaZh.retrievePhotosForQuestion({ questionText: "想给商场选一台商用洗地机怎么选", intentGroup: "选购", limit: 1 });
+      assert.equal(hits.length, 1);
+      assert.ok(/洗地机/.test(hits[0].summary), `Chinese term retrieval must pick 洗地机 over AGV签约, got: ${hits[0].summary}`);
     }
 
     console.log("geo-rich-media.self_check.cjs passed");

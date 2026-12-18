@@ -258,11 +258,16 @@ function buildWechatInlineHtml({ article, resolveAssetDataUrl, resolveAssetMeta 
 
 function formatInlineHtml(text) {
   const escaped = escapeXml(text);
-  return escaped.replace(/\*\*([^*]+)\*\*/gu, "<strong>$1</strong>");
+  return escaped
+    .replace(/==([^=\n]{1,60})==/gu, '<strong style="color:#c91429;background:#fff1f2;padding:1px 5px;border-radius:4px;font-weight:800;">$1</strong>')
+    .replace(/\*\*([^*]+)\*\*/gu, "<strong>$1</strong>");
 }
 
 function stripInlineMarks(text) {
-  return String(text ?? "").replace(/\*\*([^*]+)\*\*/gu, "$1").trim();
+  return String(text ?? "")
+    .replace(/==([^=\n]{1,60})==/gu, "$1")
+    .replace(/\*\*([^*]+)\*\*/gu, "$1")
+    .trim();
 }
 
 function wrapTextLines(text, maxChars, maxLines = 3) {
@@ -696,7 +701,41 @@ function applyEditorialCriticPass(article, blueprint = null) {
       cleanedCount > 0 ? `审校主编：已净除 ${cleanedCount} 处 AI 套话并完成合规终审` : "审校主编：零 AI 套话与联系方式合规终审通过"
     ]
   };
-  return { ...out, expertReview };
+  const aiSceneSupplements = Array.isArray(blueprint?.aiSceneSupplements)
+    ? blueprint.aiSceneSupplements
+      .filter((s) => s && typeof s.sceneHint === "string" && s.sceneHint.trim().length >= 8)
+      .slice(0, 2)
+      .map((s) => ({
+        afterSection: Math.max(0, Math.min(3, Math.round(Number(s.afterSection) || 1))),
+        sceneHint: withoutPromptTokens(str(s.sceneHint, 360)),
+        caption: withoutPromptTokens(str(s.caption, 80))
+      }))
+    : [];
+
+  return { ...out, aiSceneSupplements, expertReview };
+}
+
+const B2B_DOMAIN_KEYWORDS = [
+  "无人机", "高空", "幕墙", "洗地机", "扫地机", "清扫车", "驾驶式", "手推式",
+  "机器人", "实训", "展训", "培训", "拆解", "维修", "维保", "售后", "租赁",
+  "短视频", "获客", "拍摄", "剪辑", "探厂", "展厅", "青浦", "上海",
+  "商场", "商超", "物业", "车库", "地库", "工厂", "车间", "保洁", "酒店", "医院"
+];
+const CJK_STOP_BIGRAMS = new Set(["怎么", "如何", "哪家", "哪个", "什么", "合适", "比较", "有没", "没有", "请问", "想给", "选一", "一台", "多少", "可以", "应该", "到底", "为什么"]);
+
+function extractChineseSearchTerms(text) {
+  const raw = String(text || "");
+  const domainTerms = B2B_DOMAIN_KEYWORDS.filter((kw) => raw.includes(kw));
+  const bigrams = new Set();
+  const cjkRuns = raw.match(/[\u4e00-\u9fa5]{2,}/gu) || [];
+  for (const run of cjkRuns) {
+    for (let i = 0; i <= run.length - 2; i++) {
+      const bg = run.slice(i, i + 2);
+      if (!CJK_STOP_BIGRAMS.has(bg)) bigrams.add(bg);
+    }
+  }
+  const alphaTokens = raw.split(/[\s,，、？?！!]+/u).filter((t) => /^[A-Za-z0-9._-]{2,}$/u.test(t));
+  return { domainTerms, bigrams: [...bigrams].slice(0, 18), alphaTokens };
 }
 
 /* ---------- 5 Consulting-Grade McKinsey / BCG Vector SVG Chart Renderers ---------- */
@@ -2121,7 +2160,8 @@ function createGeoMediaService({
       大词: ["showroom", "signing", "classroom", "handson"]
     };
     const prefCats = preferredByGroup[intentGroup] || preferredByGroup["场景"];
-    const tokens = String(questionText || "").split(/[\s,，、？?！!]+/u).filter((t) => t.length >= 2);
+    const { domainTerms, bigrams, alphaTokens } = extractChineseSearchTerms(questionText);
+    const wantsAgvOrSigning = /AGV|合作|签约|加盟|配送/iu.test(questionText);
 
     const remaining = pool.slice();
     const chosen = [];
@@ -2158,8 +2198,11 @@ function createGeoMediaService({
         score -= usedCat * 22;
 
         const hay = `${a.visionSummary || ""} ${a.visibleText || ""} ${(a.tags || []).join(" ")} ${a.label || ""}`;
-        for (const tok of tokens) if (hay.includes(tok)) score += 12;
+        for (const kw of domainTerms) if (hay.includes(kw)) score += 22;
+        for (const bg of bigrams) if (hay.includes(bg)) score += 6;
+        for (const tok of alphaTokens) if (hay.toLowerCase().includes(tok.toLowerCase())) score += 14;
         for (const tag of a.tags || []) if (tag.length >= 2 && questionText.includes(tag)) score += 16;
+        if (!wantsAgvOrSigning && /AGV|签约|握手|合影|配送机器人/iu.test(hay)) score -= 30;
         if (wantLandscapeHero && a.width > a.height) score += 15;
         // Blend photos and video keyframes per article so multi-TB video + photo libraries work together.
         if (usedPhotos > usedVideos && a.kind === "video_frame") score += 14;
@@ -2342,7 +2385,9 @@ function createGeoMediaService({
     intentGroup = "场景",
     lockedPhotos = null,
     excludedAssetIds = null,
-    excludedClusterIds = null
+    excludedClusterIds = null,
+    strictSelectedOnly = false,
+    allowEmptyLibrarySlots = false
   } = {}) {
     const norm = normalizeStructuredArticle(article);
     const sectionCount = Math.max(1, norm.sections.length);
@@ -2369,41 +2414,43 @@ function createGeoMediaService({
       }
     }
 
-    // 2. Top up from batch-locked exclusive photos first, then retrieve remaining non-excluded photos.
-    for (const lp of lockedPhotos || []) {
-      if (photoSlots.length >= 4) break;
-      if (!usedPhotoIds.has(lp.refId) && libraryById.has(lp.refId)) {
-        usedPhotoIds.add(lp.refId);
-        photoSlots.push({
-          kind: "library",
-          assetId: lp.refId,
-          caption: lp.summary || libraryById.get(lp.refId)?.label || "现场实拍",
-          preferHero: photoSlots.length === 0
-        });
-      }
-    }
-
-    if (photoSlots.length < 4 && libraryById.size > photoSlots.length) {
-      const mergedExcluded = new Set([...(excludedAssetIds || []), ...usedPhotoIds]);
-      const retrieved = retrievePhotosForQuestion({
-        questionText: `${norm.title} ${norm.summary || ""}`,
-        intentGroup,
-        limit: 4 - photoSlots.length,
-        usedAssetCounts,
-        excludedAssetIds: mergedExcluded,
-        excludedClusterIds
-      });
-      for (const r of retrieved) {
+    // 2. Top up from batch-locked exclusive photos only when not strictly curated by Visual Director (or if 0 photos matched and no AI supplements will run).
+    if (!strictSelectedOnly || (photoSlots.length === 0 && !allowEmptyLibrarySlots)) {
+      for (const lp of lockedPhotos || []) {
         if (photoSlots.length >= 4) break;
-        if (!usedPhotoIds.has(r.refId) && libraryById.has(r.refId)) {
-          usedPhotoIds.add(r.refId);
-          const promptCaption = norm.imagePrompts[photoSlots.length]?.caption;
+        if (!usedPhotoIds.has(lp.refId) && libraryById.has(lp.refId)) {
+          usedPhotoIds.add(lp.refId);
           photoSlots.push({
             kind: "library",
-            assetId: r.refId,
-            caption: promptCaption || r.summary,
+            assetId: lp.refId,
+            caption: lp.summary || libraryById.get(lp.refId)?.label || "现场实拍",
             preferHero: photoSlots.length === 0
           });
+        }
+      }
+
+      if (photoSlots.length < 4 && libraryById.size > photoSlots.length) {
+        const mergedExcluded = new Set([...(excludedAssetIds || []), ...usedPhotoIds]);
+        const retrieved = retrievePhotosForQuestion({
+          questionText: `${norm.title} ${norm.summary || ""}`,
+          intentGroup,
+          limit: 4 - photoSlots.length,
+          usedAssetCounts,
+          excludedAssetIds: mergedExcluded,
+          excludedClusterIds
+        });
+        for (const r of retrieved) {
+          if (photoSlots.length >= 4) break;
+          if (!usedPhotoIds.has(r.refId) && libraryById.has(r.refId)) {
+            usedPhotoIds.add(r.refId);
+            const promptCaption = norm.imagePrompts[photoSlots.length]?.caption;
+            photoSlots.push({
+              kind: "library",
+              assetId: r.refId,
+              caption: promptCaption || r.summary,
+              preferHero: photoSlots.length === 0
+            });
+          }
         }
       }
     }

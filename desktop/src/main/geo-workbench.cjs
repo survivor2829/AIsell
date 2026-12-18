@@ -459,7 +459,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     let blueprint = null;
     if (typeof expertPlanText === "function") {
       try {
-        onStage?.("planner_visual", `策略总编 & 视觉导演正在规划《${str(question.text, 22)}》提纲与配图…`);
+        onStage?.("planner", `选题总编正在定纲立论：《${str(question.text, 20)}》`);
         const plannerInput = {
           ...brandFacts(),
           客户问题: question.text,
@@ -471,16 +471,23 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {}),
           ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
         };
-        const plannerPrompt = `${promptRef("geo.expert.planner_visual.user", 1)}${JSON.stringify(plannerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
-        blueprint = await generate("geo-expert-plan", `策略规划：${question.text}`, plannerPrompt, (content) => {
-          const parsed = parseJson(content);
-          if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.sectionsPlan) || !parsed.sectionsPlan.length) {
-            throw fail("GEO_AI_INVALID", "策略总编规划返回不完整。");
+        for (const pVer of [2, 1]) {
+          try {
+            const plannerPrompt = `${promptRef("geo.expert.planner_visual.user", pVer)}${JSON.stringify(plannerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
+            blueprint = await generate("geo-expert-plan", `策略规划：${question.text}`, plannerPrompt, (content) => {
+              const parsed = parseJson(content);
+              if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.sectionsPlan) || !parsed.sectionsPlan.length) {
+                throw fail("GEO_AI_INVALID", "策略总编规划返回不完整。");
+              }
+              return parsed;
+            }, expertPlanText);
+            break;
+          } catch (err) {
+            if (!isUnknownPromptErr(err) || pVer === 1) throw err;
           }
-          return parsed;
-        }, expertPlanText);
+        }
 
-        onStage?.("writer_critic", `深度主笔 & 审校主编正在精写《${str(blueprint.plannedTitle || question.text, 24)}》…`);
+        onStage?.("writer", `金牌主笔正在精写《${str(blueprint.plannedTitle || question.text, 22)}》`);
         const writerInput = {
           ...brandFacts(),
           客户问题: question.text,
@@ -488,19 +495,25 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           专家团锁定规划蓝图: blueprint,
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {})
         };
-        const writerPrompt = `${promptRef("geo.expert.writer_critic.user", 1)}${JSON.stringify(writerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
-        norm = await generate("geo-article", question.text, writerPrompt, parseArticleOutput, generateText, { expertMode: true });
+        for (const wVer of [2, 1]) {
+          try {
+            const writerPrompt = `${promptRef("geo.expert.writer_critic.user", wVer)}${JSON.stringify(writerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
+            norm = await generate("geo-article", question.text, writerPrompt, parseArticleOutput, generateText, { expertMode: true });
+            break;
+          } catch (err) {
+            if (!isUnknownPromptErr(err) || wVer === 1) throw err;
+          }
+        }
       } catch (err) {
         if (!isUnknownPromptErr(err)) {
           if (blueprint) throw err;
-          // If Stage 1 failed with non-prompt error, fall back cleanly to single-stage deep writing.
         }
         blueprint = null;
       }
     }
 
     if (!norm) {
-      onStage?.("writer_critic", `深度主笔正在撰写《${str(question.text, 24)}》…`);
+      onStage?.("writer", `金牌主笔正在撰写《${str(question.text, 22)}》`);
       const contextPayload5 = {
         ...brandFacts(),
         文章意图骨架: framework,
@@ -529,14 +542,46 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       }
     }
 
+    onStage?.("critic", `审校主编正在标红重点、加Emoji并排版…`);
     const critiqued = applyEditorialCriticPass(norm, blueprint);
+    const canAutoAi = Boolean(mediaService.publicSnapshot?.().aiAvailable && typeof mediaService.generateSceneSupplement === "function");
+    const aiSupplements = critiqued.aiSceneSupplements || [];
     const autoSlots = mediaService.autoBindArticleMedia(critiqued, {
       usedAssetCounts: usedCounts,
       intentGroup,
       lockedPhotos: retrievedPhotos,
-      excludedAssetIds
+      excludedAssetIds,
+      strictSelectedOnly: Boolean(blueprint),
+      allowEmptyLibrarySlots: canAutoAi && aiSupplements.length > 0
     });
-    const finalNorm = normalizeStructuredArticle({ ...critiqued, mediaSlots: autoSlots });
+
+    if (canAutoAi && aiSupplements.length > 0) {
+      const currentLibCount = autoSlots.filter((s) => s.kind === "library").length;
+      const maxAi = Math.min(2, aiSupplements.length, Math.max(0, 4 - currentLibCount));
+      for (let aiIdx = 0; aiIdx < maxAi; aiIdx++) {
+        if (closed || stopping) break;
+        const sup = aiSupplements[aiIdx];
+        onStage?.("visual", `配图导演正在用 AI 绘制配图：${str(sup.caption || sup.sceneHint, 16)}`);
+        try {
+          const aiAsset = await mediaService.generateSceneSupplement({ sceneHint: sup.sceneHint });
+          if (aiAsset?.id) {
+            const hasHero = autoSlots.some((s) => s.role === "hero");
+            autoSlots.push({
+              slotId: `slot_ai_${aiIdx + 1}`,
+              role: hasHero ? "inline" : "hero",
+              afterSection: Math.min(Math.max(0, (critiqued.sections?.length || 1) - 1), sup.afterSection || 1),
+              kind: "ai",
+              assetId: aiAsset.id,
+              caption: sup.caption || "AI 定制场景配图"
+            });
+          }
+        } catch {
+          // Graceful skip if AI image fails or times out without blocking the article.
+        }
+      }
+    }
+
+    const finalNorm = normalizeStructuredArticle({ ...critiqued, mediaSlots: autoSlots.slice(0, MAX_MEDIA_SLOTS) });
     const article = {
       id: randomUUID(),
       revision: 1,
@@ -558,12 +603,16 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     requireBrand();
     const q = need(state.questions, p.questionId, "没有找到这个问题。");
     const startedAt = clock();
-    progress = { done: 0, total: 1, stage: "writing_articles", stageLabel: "四专家团队正在深度协作撰写单篇文章…", currentItem: q.text, startedAt };
+    progress = { done: 0, total: 1, activeExpert: "planner", stage: "writing_articles", stageLabel: "四位专家正在接力创作文章…", currentItem: q.text, startedAt };
     emit();
     try {
       await writeFor(q, {
-        onStage: (_stageKey, detailText) => {
-          if (progress) { progress.currentItem = detailText; emit(); }
+        onStage: (expertKey, detailText) => {
+          if (progress) {
+            progress.activeExpert = expertKey;
+            progress.currentItem = detailText;
+            emit();
+          }
         }
       });
     } finally {
@@ -713,8 +762,9 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     progress = {
       done: 0,
       total: state.plan.total,
+      activeExpert: "visual",
       stage: "syncing_media",
-      stageLabel: "1/4 正在同步主素材库与共享网盘高清图片和视频关键帧…",
+      stageLabel: "1/4 配图导演正在整理照片/视频，准备精挑素材…",
       currentItem: "",
       startedAt
     };
@@ -725,13 +775,18 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         if (mediaService?.syncContentEngineLibrary) {
           try { await mediaService.syncContentEngineLibrary(); } catch {}
         }
+        const mediaSnap = mediaService?.publicSnapshot?.();
+        if (mediaSnap?.aiAvailable && (mediaSnap.assets || []).some((a) => (a.kind === "photo" || a.kind === "video_frame") && !a.visionIndexed)) {
+          try { await mediaService.indexUnanalyzedAssets({ maxBatches: 10 }); } catch {}
+        }
         let picked = initialPicked;
         if (autoExpand && picked.length < targetCount && !closed && !stopping) {
           progress = {
             done: 0,
             total: targetCount,
+            activeExpert: "planner",
             stage: "expanding_questions",
-            stageLabel: "2/4 正在结合最新素材与公司业务资料智能扩题…",
+            stageLabel: "2/4 选题总编正在结合新图和业务出好题…",
             currentItem: "",
             startedAt
           };
@@ -759,8 +814,9 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           progress = {
             done: 0,
             total: picked.length,
+            activeExpert: "visual",
             stage: "allocating_media",
-            stageLabel: `3/4 正在为 ${picked.length} 篇文章锁定不重复的高清原图与视频帧…`,
+            stageLabel: `3/4 配图导演正在为 ${picked.length} 篇文章分配不重复的高清图…`,
             currentItem: "",
             startedAt
           };
@@ -795,8 +851,9 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           progress = {
             done: 0,
             total: picked.length,
+            activeExpert: "writer",
             stage: "writing_articles",
-            stageLabel: `4/4 正在深度思考并撰写优质图文（已完成 0/${picked.length} 篇）…`,
+            stageLabel: `4/4 四位专家正在合作写稿与精排（已完成 0/${picked.length} 篇）`,
             currentItem: picked[0]?.text || "",
             startedAt
           };
@@ -817,8 +874,9 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
                 platformPersona: persona,
                 siblingQuestions,
                 excludedAssetIds: excludedForThis,
-                onStage: (_stageKey, detailText) => {
+                onStage: (expertKey, detailText) => {
                   if (progress) {
+                    progress.activeExpert = expertKey;
                     progress.currentItem = detailText;
                     emit();
                   }
@@ -842,8 +900,9 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
                 state.plan.items = resultsByIndex.filter(Boolean);
                 if (progress) {
                   progress.done++;
-                  progress.stageLabel = `4/4 正在深度思考并撰写优质图文（已完成 ${progress.done}/${picked.length} 篇）…`;
-                  progress.currentItem = article.title;
+                  progress.activeExpert = "critic";
+                  progress.stageLabel = `4/4 四位专家正在合作写稿与精排（已完成 ${progress.done}/${picked.length} 篇）`;
+                  progress.currentItem = `审校主编已完成《${str(article.title, 22)}》`;
                 }
                 commit();
               } catch (error) {

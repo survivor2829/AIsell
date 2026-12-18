@@ -765,18 +765,42 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
     },
     async geoExpertPlan({ prompt }) {
       if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 40000) throw new DeepSeekApiError('AI_INPUT_INVALID', '请先填写有效的公司资料。');
-      const payload = await request({ key: readCredential(), maxTokens: 3500, responseFormat: { type: 'json_object' }, disableThinking: true, timeoutMs: 90_000, billingFeature: 'geo',
-        messages: [{ role: 'system', content: promptRef("geo.expert.planner_visual.system", 1) }, { role: 'user', content: prompt }] });
-      const completion = completionChoice(payload);
+      const messages = [{ role: 'system', content: promptRef("geo.expert.planner_visual.system", 1) }, { role: 'user', content: prompt }];
+      let payload = await request({ key: readCredential(), maxTokens: 8000, responseFormat: { type: 'json_object' }, disableThinking: false, timeoutMs: 150_000, billingFeature: 'geo', messages });
+      let completion = completionChoice(payload);
+      if (completion.finishReason === 'length') {
+        payload = await request({ key: readCredential(), maxTokens: 4000, responseFormat: { type: 'json_object' }, disableThinking: true, timeoutMs: 90_000, billingFeature: 'geo', messages });
+        completion = completionChoice(payload);
+      }
       if (completion.finishReason !== 'stop') throw new DeepSeekApiError('AI_RESPONSE_INCOMPLETE', '专家规划提纲未完整返回，请再试一次。');
       return { content: completion.content, usage: { promptTokens: payload?.usage?.prompt_tokens ?? null, completionTokens: payload?.usage?.completion_tokens ?? null } };
     },
     async geoContent({ prompt, expertMode = false }) {
       if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 45000) throw new DeepSeekApiError('AI_INPUT_INVALID', '请先填写有效的公司资料。');
       const systemPrompt = expertMode ? promptRef("geo.expert.writer_critic.system", 1) : promptRef("geo.article");
-      const payload = await request({ key: readCredential(), maxTokens: expertMode ? 7500 : 7000, responseFormat: { type: 'json_object' }, disableThinking: false, timeoutMs: 180_000, billingFeature: 'geo',
-        messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }] });
-      const completion = completionChoice(payload);
+      const messages = [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }];
+      let payload = await request({
+        key: readCredential(),
+        maxTokens: 8000,
+        responseFormat: { type: 'json_object' },
+        disableThinking: expertMode,
+        timeoutMs: expertMode ? 150_000 : 180_000,
+        billingFeature: 'geo',
+        messages
+      });
+      let completion = completionChoice(payload);
+      if (completion.finishReason === 'length' && !expertMode) {
+        payload = await request({
+          key: readCredential(),
+          maxTokens: 8000,
+          responseFormat: { type: 'json_object' },
+          disableThinking: true,
+          timeoutMs: 150_000,
+          billingFeature: 'geo',
+          messages
+        });
+        completion = completionChoice(payload);
+      }
       if (completion.finishReason === 'length') throw new DeepSeekApiError('AI_RESPONSE_TRUNCATED', '内容较长未能在单次上限内写完，请再试一次。');
       if (completion.finishReason !== 'stop') throw new DeepSeekApiError('AI_RESPONSE_INCOMPLETE', '这次没有写完，请再试一次。');
       return { content: completion.content, usage: { promptTokens: payload?.usage?.prompt_tokens ?? null, completionTokens: payload?.usage?.completion_tokens ?? null } };
