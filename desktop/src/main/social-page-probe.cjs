@@ -11,7 +11,16 @@ const UI_TOKENS = Object.freeze([
 ]);
 
 const DOM_PROBE_SCRIPT = `(() => {
-  const shown = (el) => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
+  const shown = (el) => {
+    if (!el || !el.getClientRects || !el.getClientRects().length) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    try {
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse" || Number(cs.opacity ?? 1) <= 0.05) return false;
+    } catch {}
+    return true;
+  };
   const countSel = (sel) => {
     const all = [...document.querySelectorAll(sel)];
     return { total: all.length, visible: all.filter(shown).length };
@@ -66,8 +75,16 @@ const DOM_PROBE_SCRIPT = `(() => {
     viewport: { w: Number(innerWidth) || 0, h: Number(innerHeight) || 0 },
     urlPath,
     signals: {
-      hasCaptchaIframe: [...document.querySelectorAll("iframe")].some((f) => /captcha|verify/i.test(f.src || "") && shown(f)),
-      hasCaptchaClass: [...document.querySelectorAll('[class*="captcha" i],[id*="captcha" i],[class*="verify-" i]')].some(shown),
+      hasCaptchaIframe: [...document.querySelectorAll("iframe")].some((f) => {
+        if (!/captcha|verify/i.test(f.src || "") || !shown(f) || !onScreen(f)) return false;
+        const r = f.getBoundingClientRect();
+        return r.width >= 40 && r.height >= 40;
+      }),
+      hasCaptchaClass: [...document.querySelectorAll('[class*="captcha" i],[id*="captcha" i],[class*="verify-" i]')].some((el) => {
+        if (!shown(el) || !onScreen(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.width >= 40 && r.height >= 40;
+      }),
       hasVerifyText: verifyRe.test(bodyText) || dialogHasVerify || centerVerify,
       hasDialog: dialogs.length > 0,
       hasLoginText: loginRe.test(bodyText),

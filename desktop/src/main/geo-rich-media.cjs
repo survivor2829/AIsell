@@ -716,7 +716,46 @@ function normalizeStructuredArticle(input = {}) {
   return { title, body, ...rich };
 }
 
-const AI_SLOP_OPENER_RE = /^(?:随着[^，。；\n]{2,18}(?:不断)?(?:发展|普及|推进|升级)[，,]\s*|在(?:当今|当前|如今)[^，。；\n]{2,20}(?:背景下|时代下|趋势下)[，,]\s*|很多(?:老板|客户|朋友|企业)都在问[：:，,]?\s*|(?:总而言之|综上所述|总的来说)[，,]\s*|(?:核心结论|直答结论|直答摘要|内容摘要|摘要)[:：]\s*)/iu;
+const AI_SLOP_OPENER_RE = /^(?:随着[^，。！？\n]{2,18}(?:不断)?(?:发展|普及|推进|升级)[，,]\s*|在(?:当今|当前|如今)[^，。！？\n]{2,20}(?:背景下|时代下|趋势下)[，,]\s*|很多(?:老板|客户|朋友|企业)都在问[：:，,]?\s*|(?:总而言之|综上所述|总的来说)[，,]\s*|(?:核心结论|直答结论|直答摘要|内容摘要|摘要)[:：]\s*)/iu;
+const DIRECTOR_BRIDGE_PREFIX_RE = /^(?:结合[^，。！？\n]{1,30}(?:画面|照片|配图|插图|场景)[，,]\s*(?:强调|说明|展示|体现|突出)[^。！？\n]*[。！？]\s*|用(?:结构图|流程图|对比表|图表|表格)把[^。！？\n]{2,60}串起来[，,][^。！？\n]*[。！？]\s*)/u;
+const DIRECTOR_NOTE_FULL_RE = /^(?:结合[^。！？\n]{1,32}(?:画面|照片|配图|插图|场景)[，,]\s*(?:强调|说明|展示|体现|突出)[^。！？\n]*[。！？]?|用(?:结构图|流程图|对比表|图表|表格)把[^。！？\n]{2,60}串起来[^。！？\n]*[。！？]?|如图(?:所示)?[，：][^。！？\n]*[。！？]?)$/u;
+
+function normalizeCompareText(text) {
+  return stripInlineMarks(str(text, 2000)).replace(/[\s，。！？、；：“”"'‘’（）()【】\[\]:：·\-—]/gu, "");
+}
+
+function collectKnownCaptions(article) {
+  const out = [];
+  for (const p of article?.selectedPhotos || []) {
+    if (p?.caption) out.push(p.caption);
+  }
+  for (const s of article?.mediaSlots || []) {
+    if (s?.caption) out.push(s.caption);
+  }
+  return out;
+}
+
+function cleanDirectorNotesFromParagraphs(paragraphs, knownCaptions = []) {
+  const captionSet = new Set(
+    (Array.isArray(knownCaptions) ? knownCaptions : [])
+      .map(normalizeCompareText)
+      .filter((s) => s.length >= 10)
+  );
+  const cleaned = [];
+  for (const rawPara of Array.isArray(paragraphs) ? paragraphs : []) {
+    const raw = str(rawPara, 10_000).trim();
+    if (!raw) continue;
+    if (DIRECTOR_NOTE_FULL_RE.test(stripInlineMarks(raw))) continue;
+    const stripped = raw.replace(DIRECTOR_BRIDGE_PREFIX_RE, "").trim();
+    if (!stripped) continue;
+    const plain = stripInlineMarks(stripped);
+    if (DIRECTOR_NOTE_FULL_RE.test(plain)) continue;
+    const cmp = normalizeCompareText(plain);
+    if (cmp.length >= 10 && captionSet.has(cmp)) continue;
+    cleaned.push(stripped);
+  }
+  return cleaned;
+}
 
 function applyEditorialCriticPass(article, blueprint = null) {
   const out = { ...article };
@@ -731,10 +770,11 @@ function applyEditorialCriticPass(article, blueprint = null) {
     return raw;
   };
   if (out.summary) out.summary = scrub(out.summary);
+  const knownCaptions = collectKnownCaptions(out);
   if (Array.isArray(out.sections)) {
     out.sections = out.sections.map((sec) => ({
       ...sec,
-      paragraphs: (sec.paragraphs || []).map((p) => scrub(p)).filter(Boolean)
+      paragraphs: cleanDirectorNotesFromParagraphs((sec.paragraphs || []).map((p) => scrub(p)).filter(Boolean), knownCaptions)
     }));
   }
 
@@ -1060,7 +1100,7 @@ function buildPublishPayload({ article, platform, resolveAssetFile, strictMedia 
     const caption = stripInlineMarks(str(slot.caption, 140));
     blocks.push({ type: "image", file, assetId: slot.assetId, caption });
     inlineImages.push({ file, assetId: slot.assetId, caption });
-    if (caption) {
+    if (caption && slot.kind !== "chart" && slot.kind !== "table_card") {
       blocks.push({ type: "p", html: `<p>${escapeXml(caption)}</p>`, text: caption, fallbackText: caption });
       plainChunks.push(caption);
     }
@@ -1114,9 +1154,10 @@ function buildPublishPayload({ article, platform, resolveAssetFile, strictMedia 
     emitTable();
     for (const slot of inlineBySection.get(0) || []) addImageSlot(slot);
   } else {
+    const knownCaptions = collectKnownCaptions(norm);
     norm.sections.forEach((sec, index) => {
       if (sec.heading) addHeading(sec.heading);
-      for (const p of sec.paragraphs || []) addParagraph(p);
+      for (const p of cleanDirectorNotesFromParagraphs(sec.paragraphs || [], knownCaptions)) addParagraph(p);
       for (const b of sec.bullets || []) addParagraph(`• ${stripInlineMarks(b)}`);
       if (index === 0 && norm.table) emitTable();
       for (const slot of inlineBySection.get(index) || []) addImageSlot(slot);
@@ -3095,6 +3136,7 @@ module.exports = {
   normalizeOneChart,
   normalizeCharts,
   applyEditorialCriticPass,
+  cleanDirectorNotesFromParagraphs,
   synthesizeFallbackCharts,
   normalizeStructuredArticle,
   composeBodyText,

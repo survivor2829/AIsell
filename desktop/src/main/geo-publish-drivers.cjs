@@ -336,29 +336,58 @@ async function hasEditorImageUploadError(page, editor) {
 }
 
 function prepareUploadImageFile(file) {
-  try {
-    if (!/\.(?:png|webp)$/i.test(file)) return { uploadFile: file, cleanup: () => {} };
-    if (fs.statSync(file).size <= 1_200_000) return { uploadFile: file, cleanup: () => {} };
-    let ni = null;
-    try { ni = require("electron")?.nativeImage || null; } catch {}
-    if (!ni || typeof ni.createFromPath !== "function") return { uploadFile: file, cleanup: () => {} };
-    const img = ni.createFromPath(file);
-    if (!img || img.isEmpty()) return { uploadFile: file, cleanup: () => {} };
-    const tempFile = path.join(os.tmpdir(), `geo-up-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`);
-    fs.writeFileSync(tempFile, img.toJPEG(94));
-    return { uploadFile: tempFile, cleanup: () => { try { fs.unlinkSync(tempFile); } catch {} } };
-  } catch {
+  if (!file || !fs.existsSync(file)) return { uploadFile: file, cleanup: () => {} };
+  const rawStat = fs.statSync(file);
+  if (rawStat.size <= 0 || rawStat.size > 512 * 1024 * 1024) {
+    throw fail("GEO_MEDIA_INVALID", "配图文件损坏或大小异常。");
+  }
+  const isJpeg = /\.(?:jpe?g)$/i.test(file);
+  const isPngOrWebp = /\.(?:png|webp)$/i.test(file);
+  if (isJpeg && rawStat.size <= 4_200_000) return { uploadFile: file, cleanup: () => {} };
+  if (isPngOrWebp && rawStat.size <= 1_200_000) return { uploadFile: file, cleanup: () => {} };
+  if (!isJpeg && !isPngOrWebp && rawStat.size <= 4_200_000) return { uploadFile: file, cleanup: () => {} };
+
+  let ni = null;
+  try { ni = require("electron")?.nativeImage || null; } catch {}
+  if (!ni || typeof ni.createFromPath !== "function") {
     return { uploadFile: file, cleanup: () => {} };
   }
+  let img = ni.createFromPath(file);
+  if (!img || img.isEmpty()) throw fail("GEO_MEDIA_INVALID", "配图文件无法解码。");
+
+  const { width = 0, height = 0 } = typeof img.getSize === "function" ? img.getSize() : {};
+  const maxDim = Math.max(width, height);
+  if (maxDim > 2560 && rawStat.size > 4_200_000 && typeof img.resize === "function") {
+    const scale = 2560 / maxDim;
+    img = img.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: "best" });
+  }
+  let buf = img.toJPEG(92);
+  if (buf.length > 4_500_000) {
+    buf = img.toJPEG(84);
+  }
+  if (buf.length > 4_500_000 && typeof img.resize === "function") {
+    const cur = typeof img.getSize === "function" ? img.getSize() : { width, height };
+    const curMax = Math.max(cur.width || 0, cur.height || 0);
+    if (curMax > 2048) {
+      const scale = 2048 / curMax;
+      img = img.resize({ width: Math.max(1, Math.round(cur.width * scale)), height: Math.max(1, Math.round(cur.height * scale)), quality: "best" });
+    }
+    buf = img.toJPEG(82);
+  }
+  const tempFile = path.join(os.tmpdir(), `geo-up-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`);
+  fs.writeFileSync(tempFile, buf);
+  return { uploadFile: tempFile, cleanup: () => { try { fs.unlinkSync(tempFile); } catch {} } };
 }
 
 async function insertInlineImage(page, editor, file, shouldStop = () => false) {
   if (!file || !fs.existsSync(file)) throw fail("GEO_MEDIA_MISSING", "有配图文件不存在，已停止发布。");
-  const stat = fs.statSync(file);
-  if (stat.size <= 0 || stat.size > 12 * 1024 * 1024) throw fail("GEO_MEDIA_INVALID", "配图文件大小超出平台限制。");
   const prepared = prepareUploadImageFile(file);
   try {
   const uploadFile = prepared.uploadFile;
+  const uploadStat = fs.statSync(uploadFile);
+  if (uploadStat.size <= 0 || uploadStat.size > 12 * 1024 * 1024) {
+    throw fail("GEO_MEDIA_INVALID", "配图文件大小超出平台限制。");
+  }
   const beforeSnap = await editorImageSnapshot(page, editor);
   const beforeCount = beforeSnap.ready;
   const beforeAny = Math.max(beforeCount, beforeSnap.any);
@@ -882,7 +911,12 @@ const TOUTIAO = {
           ? await page.findInJs(`document.querySelector(".byte-modal input[type='file'], .article-cover input[type='file'], [class*='cover'] input[type='file']")`).catch(() => null)
           : null;
         if (modalFileInput && typeof page.setFile === "function") {
-          await page.setFile(modalFileInput, coverFiles[idx]);
+          const preparedCover = prepareUploadImageFile(coverFiles[idx]);
+          try {
+            await page.setFile(modalFileInput, preparedCover.uploadFile);
+          } finally {
+            preparedCover.cleanup();
+          }
           await sleep(1800);
           await page.evaluate(`(() => { const btn = [...document.querySelectorAll(".byte-modal button, [role='dialog'] button")].find((b) => /^(确定|确认|完成)$/.test((b.innerText || "").trim()) && b.getClientRects().length && !b.disabled); if (btn) btn.click(); })()`).catch(() => {});
           await sleep(800);
@@ -1106,7 +1140,12 @@ const BAIJIAHAO = {
       input = view.nodes.find((node) => node.localName === "input" && attr(node, "type") === "file" && view.ancestors(node).some((item) => String(attr(item, "class") || "").includes("cheetah-modal")));
     }
     if (!input) throw fail("GEO_FORM_CHANGED", "没有找到百家号的封面上传入口，平台页面可能和预想的不同。");
-    await page.setFile(input, file);
+    const preparedCover = prepareUploadImageFile(file);
+    try {
+      await page.setFile(input, preparedCover.uploadFile);
+    } finally {
+      preparedCover.cleanup();
+    }
     let pressed = false;
     for (let tries = 0; !pressed && tries < 20; tries++) {
       await sleep(1000);
@@ -1503,4 +1542,4 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
   return { publish, check, ask, stop, dispose: stop };
 }
 
-module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, geoPlatformSignedOut, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, writeRichBody, countEditorImages, insertInlineImage, hasEditorImageUploadError, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };
+module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, geoPlatformSignedOut, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, writeRichBody, countEditorImages, insertInlineImage, prepareUploadImageFile, hasEditorImageUploadError, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };

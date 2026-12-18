@@ -432,6 +432,9 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
 
   let preferredQuestionPromptVer = 4;
   let preferredArticlePromptVer = 9;
+let preferredPlannerPromptVer = 5;
+let preferredWriterPromptVer = 5;
+const CLIENT_EDITORIAL_GUARD = "【硬性要求】①覆盖商用洗地、工业干扫、洗扫一体、园区割草及多品牌供应链租售运维全行业，不窄化成仅做外墙/玻璃幕墙；②严格按当前年月写作，严禁把5月等超过2个月前的旧归档月份写进文章（玻璃幕墙实操按11月或最近表述）；③零“看实力、看售后”等正确废话，讲透工况机理与生意账本；④严禁把“结合…画面，强调…”、“用结构图把…串起来”、“如图所示”或图片图注原文写进正文段落。";
 
   async function suggestQuestions({ countNeeded = 10, refreshBatch = false } = {}) {
     requireBrand();
@@ -495,6 +498,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const evo = mediaService.getEvolutionDigest?.() || null;
     const citationGaps = citationGapForQuestion(question.id);
     const persona = platformPersona || PLATFORM_PERSONAS.toutiao;
+    const guardedPersonaInstruction = `${persona.instruction} ${CLIENT_EDITORIAL_GUARD}`;
     const parseArticleOutput = (content) => {
       const parsed = parseJson(content);
       const norm = normalizeStructuredArticle({ ...parsed, intentFramework: parsed?.intentFramework || framework });
@@ -512,13 +516,13 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           客户问题: question.text,
           ...(written ? { 历史版本提示: `这是第 ${written + 1} 版，请换一个角度与切入点` } : {}),
           文章意图骨架: framework,
-          目标平台文体要求: persona.instruction,
+          目标平台文体要求: guardedPersonaInstruction,
           ...(siblingQuestions.length ? { 同批其余文章题目与切入点: siblingQuestions } : {}),
           ...(evo ? { 公司演进与最新动态: evo } : {}),
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {}),
           ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
         };
-        for (const pVer of [5, 4, 3, 2, 1]) {
+        for (const pVer of [preferredPlannerPromptVer, 4, 3, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
           try {
             const plannerPrompt = `${ideaDirective}${promptRef("geo.expert.planner_visual.user", pVer)}${JSON.stringify(plannerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
             blueprint = await generate("geo-expert-plan", `策略规划：${question.text}`, plannerPrompt, (content) => {
@@ -528,24 +532,29 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
               }
               return parsed;
             }, expertPlanText);
+            preferredPlannerPromptVer = pVer;
             break;
           } catch (err) {
             if (!isUnknownPromptErr(err) || pVer === 1) throw err;
           }
+        }
+        for (const sec of blueprint.sectionsPlan || []) {
+          if (sec && typeof sec === "object") delete sec.proseVisualBridge;
         }
 
         onStage?.("writer", `金牌主笔正在精写《${str(blueprint.plannedTitle || question.text, 22)}》`);
         const writerInput = {
           ...brandFacts(),
           客户问题: question.text,
-          目标平台文体要求: persona.instruction,
+          目标平台文体要求: guardedPersonaInstruction,
           专家团锁定规划蓝图: blueprint,
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {})
         };
-        for (const wVer of [5, 4, 3, 2, 1]) {
+        for (const wVer of [preferredWriterPromptVer, 4, 3, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
           try {
             const writerPrompt = `${ideaDirective}${promptRef("geo.expert.writer_critic.user", wVer)}${JSON.stringify(writerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
             norm = await generate("geo-article", question.text, writerPrompt, parseArticleOutput, generateText, { expertMode: true });
+            preferredWriterPromptVer = wVer;
             break;
           } catch (err) {
             if (!isUnknownPromptErr(err) || wVer === 1) throw err;
@@ -564,7 +573,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       const contextPayload5 = {
         ...brandFacts(),
         文章意图骨架: framework,
-        目标平台文体要求: persona.instruction,
+        目标平台文体要求: guardedPersonaInstruction,
         ...(siblingQuestions.length ? { 同批其余文章题目与切入点: siblingQuestions } : {}),
         ...(evo ? { 公司演进与最新动态: evo } : {}),
         ...(retrievedPhotos.length ? { 本篇专属锁定实拍画面: retrievedPhotos } : {}),
