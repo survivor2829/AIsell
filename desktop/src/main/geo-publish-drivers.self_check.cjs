@@ -9,6 +9,39 @@ assert.ok(sameArticle({ title: "洗地机怎么选", body: "第一段。\n\n第�
 assert.ok(!sameArticle({ title: "洗地机怎么选", body: "第一段。" }, job), "少一段不算一致");
 assert.ok(!sameArticle({ title: "别的标题", body: "第一段。第二段。" }, job));
 
+// 富文本回读：头条 ProseMirror 会在插图下插入“请点击此处输入图片描述”或重排项目符号，正文一致时应放行，截断或少图仍拦截。
+{
+  const richJob = {
+    title: "保洁公司做无人机外墙清洗，去哪学不踩坑",
+    body: "核心结论：先看真机实操。",
+    richPayload: {
+      expectedPlainText: "核心结论：先看真机实操。\n一、培训怎么选\n• 必须有外墙真机实操课\n• 学会安全绳与风速评估",
+      blocks: [
+        { type: "p", text: "核心结论：先看真机实操。" },
+        { type: "h2", text: "一、培训怎么选" },
+        { type: "p", text: "• 必须有外墙真机实操课" },
+        { type: "p", text: "• 学会安全绳与风速评估" }
+      ],
+      inlineImages: [{ file: "a.jpg" }]
+    }
+  };
+  assert.ok(sameArticle({
+    title: richJob.title,
+    body: "核心结论：先看真机实操。\n请点击此处输入图片描述\n一、培训怎么选\n必须有外墙真机实操课\n学会安全绳与风速评估",
+    imageCount: 1
+  }, richJob), "ProseMirror 插入图片描述占位符或去掉项目符号仍应判定为内容一致");
+  assert.ok(!sameArticle({
+    title: richJob.title,
+    body: "核心结论：先看真机实操。",
+    imageCount: 1
+  }, richJob), "正文被截断时仍应严格拦截");
+  assert.ok(!sameArticle({
+    title: richJob.title,
+    body: "核心结论：先看真机实操。\n一、培训怎么选\n必须有外墙真机实操课\n学会安全绳与风速评估",
+    imageCount: 0
+  }, richJob), "内嵌插图数量不足时仍应拦截");
+}
+
 // 只开放真实发布确认过的渠道：开放的必须有驱动。
 for (const channel of GEO_CHANNELS) if (channel.available) assert.ok(DRIVERS[channel.id], `${channel.name} 开放了却没有驱动`);
 assert.ok(DRIVERS.zhihu.published("https://zhuanlan.zhihu.com/p/123?utm=1").url === "https://zhuanlan.zhihu.com/p/123");

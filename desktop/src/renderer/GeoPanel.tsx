@@ -1034,7 +1034,7 @@ function GeoWorkbench({ state, activeTab, setActiveTab, run, busy, open, connect
         {activeTab === "overview" && <Home state={state} run={run} busy={busy} open={open} onTab={setActiveTab} />}
         {activeTab === "accounts" && <GeoAccountsTab state={state} run={run} busy={busy} open={open} connect={connect} />}
         {activeTab === "check" && <GeoCheckTab state={state} run={run} busy={busy} open={open} />}
-        {activeTab === "articles" && <GeoArticlesTab state={state} run={run} busy={busy} open={open} />}
+        {activeTab === "articles" && <GeoArticlesTab state={state} run={run} busy={busy} open={open} onOpenPublish={() => setActiveTab("publish")} />}
         {activeTab === "publish" && <GeoPublishTab state={state} run={run} busy={busy} open={open} />}
       </main>
     </div>
@@ -1284,7 +1284,27 @@ function GeoExpertStudioStage({ state, run, alwaysShow = false }: { state: GeoSt
   </section>;
 }
 
-function GeoArticlesTab({ state, run, busy, open }: { state: GeoState; run: Run; busy: boolean; open: Open }) {
+type ArticlePubSummary = { status: GeoPublication["status"] | "none"; label: string; reason: string };
+
+function articlePublishSummary(state: GeoState, articleId: string): ArticlePubSummary {
+  const pubs = state.publications.filter((p) => p.articleId === articleId);
+  if (!pubs.length) return { status: "none", label: "未发布", reason: "" };
+  const pick = (s: GeoPublication["status"]) => pubs.filter((p) => p.status === s).at(-1);
+  const pub = pick("public") || pick("running") || pick("queued") || pick("scheduled") || pick("reviewing") || pick("unknown") || pick("failed") || pubs.at(-1)!;
+  const labelMap: Record<GeoPublication["status"], string> = {
+    public: "已发布",
+    running: "正在发",
+    queued: "待发出",
+    scheduled: "已排期",
+    reviewing: "审核中",
+    unknown: "待核对",
+    failed: "发布失败",
+    cancelled: "已取消"
+  };
+  return { status: pub.status, label: labelMap[pub.status] || "未发布", reason: pub.reason || "" };
+}
+
+function GeoArticlesTab({ state, run, busy, open, onOpenPublish }: { state: GeoState; run: Run; busy: boolean; open: Open; onOpenPublish?: () => void }) {
   const [articleCount, setArticleCount] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem("xiaoxi_geo_article_count"));
@@ -1365,15 +1385,41 @@ function GeoArticlesTab({ state, run, busy, open }: { state: GeoState; run: Run;
     </section>}
 
     <section className="ga-card">
-      <h3>已生成文章库（{state.articles.length} 篇）</h3>
-      {state.articles.length ? <ul className="ga-artlist">{state.articles.slice(0, 50).map((article) => (
-        <li key={article.id}>
-          <button type="button" onClick={() => open({ kind: "article", id: article.id })}>
-            <b>{article.title}</b>
-            <small>{article.question ? `回答：${article.question}` : "自备文章"} · {articleBadgeSummary(article)} · {when(article.updatedAt || article.createdAt)}</small>
-          </button>
-        </li>
-      ))}</ul> : <p className="ga-muted">还没有文章，先关联上方配图素材库，再点击右上角“批量生成本周文章”即可生成图文并茂的文章。</p>}
+      {(() => {
+        const summaries = new Map(state.articles.map((a) => [a.id, articlePublishSummary(state, a.id)]));
+        const publishedCount = state.articles.filter((a) => summaries.get(a.id)?.status === "public").length;
+        const failedCount = state.articles.filter((a) => summaries.get(a.id)?.status === "failed").length;
+        const protectedSet = new Set(["public", "scheduled", "queued", "running", "reviewing", "unknown"]);
+        const unpublishedCount = state.articles.filter((a) => !protectedSet.has(summaries.get(a.id)?.status || "none")).length;
+        return <>
+          <div className="ga-row-head">
+            <div>
+              <h3>已生成文章库（{state.articles.length} 篇）</h3>
+              {state.articles.length > 0 && <small className="ga-muted">
+                已发布 {publishedCount} 篇 · 未发布 {unpublishedCount} 篇{failedCount > 0 ? ` · 发布失败 ${failedCount} 篇（可点开重发或清理）` : ""}
+              </small>}
+            </div>
+            <div className="ga-actions">
+              {state.publications.length > 0 && onOpenPublish && <button type="button" className="ga-btn sm is-quiet" onClick={onOpenPublish}>查看发布记录</button>}
+              {unpublishedCount > 0 && <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => { if (window.confirm(`确定一键清理这 ${unpublishedCount} 篇未发布的文章？\n\n（已公开发布或排期中的文章会保留）`)) void run("clear-unpub", "remove-articles", { mode: "unpublished" }, "已清理未发布的文章。"); }}><Trash2 size={14} />清理未发布（{unpublishedCount}）</button>}
+              {state.articles.length > 0 && <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => { if (window.confirm(`确定清空文章库里的全部 ${state.articles.length} 篇文章？\n\n（正在发布中的会自动跳过，已发到头条/知乎等平台的文章不受影响）`)) void run("clear-all", "remove-articles", { mode: "all" }, "已清空文章库。"); }}>清空全部</button>}
+            </div>
+          </div>
+          {state.articles.length ? <ul className="ga-artlist">{state.articles.slice(0, 50).map((article) => {
+            const pubInfo = summaries.get(article.id) || { status: "none", label: "未发布", reason: "" };
+            return <li key={article.id}>
+              <button type="button" onClick={() => open({ kind: "article", id: article.id })}>
+                <span className="ga-art-head">
+                  <b>{article.title}</b>
+                  <span className={`ga-pill is-${pubInfo.status}`}>{pubInfo.label}</span>
+                </span>
+                <small>{article.question ? `回答：${article.question}` : "自备文章"} · {articleBadgeSummary(article)} · {when(article.updatedAt || article.createdAt)}</small>
+                {pubInfo.status === "failed" && pubInfo.reason && <small className="ga-art-fail-hint">失败原因：{pubInfo.reason}</small>}
+              </button>
+            </li>;
+          })}</ul> : <p className="ga-muted">还没有文章，先关联上方配图素材库，再点击右上角“开始写”即可生成图文并茂的文章。</p>}
+        </>;
+      })()}
     </section>
   </section>;
 }

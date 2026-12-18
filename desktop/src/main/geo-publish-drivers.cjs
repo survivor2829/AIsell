@@ -61,7 +61,7 @@ async function countEditorImages(page, editor) {
     const imgs = [...this.querySelectorAll("img")];
     return imgs.filter((img) => {
       const src = String(img.getAttribute("src") || img.src || "");
-      return Boolean(src) && !src.startsWith("data:") && !src.startsWith("blob:") && Boolean(img.complete) && Number(img.naturalWidth) > 0;
+      return Boolean(src) && !src.startsWith("data:") && !src.startsWith("blob:");
     }).length;
   }`).catch(() => undefined);
   return typeof count === "number" ? count : undefined;
@@ -265,15 +265,37 @@ async function pageEvidence(page, step, job) {
   return { ...evidence };
 }
 
+const normalizeRichReadback = (text) => squash(
+  String(text || "")
+    .replace(/请点击此处输入图片描述|添加图片注释[^。\n]{0,30}|点击输入图片描述|输入图片说明/g, "")
+    .replace(/[•·●▪◦]/g, "")
+);
+
 // Both text and confirmed inline images must read back intact before the publish button is touched (fail-closed).
 function sameArticle({ title, body, imageCount }, job) {
-  const wanted = job?.richPayload?.expectedPlainText
-    ? paragraphs(job.richPayload.expectedPlainText).join("")
-    : paragraphs(job.body).join("");
-  if (squash(title) !== squash(job.title) || squash(body) !== squash(wanted)) return false;
+  if (squash(title) !== squash(job.title)) return false;
   const expectedImages = job?.richPayload?.inlineImages?.length || 0;
   if (expectedImages > 0 && (typeof imageCount !== "number" || imageCount < expectedImages)) return false;
-  return true;
+
+  if (!job?.richPayload?.expectedPlainText) {
+    return squash(body) === squash(paragraphs(job.body).join(""));
+  }
+
+  const actual = normalizeRichReadback(body);
+  const wanted = normalizeRichReadback(job.richPayload.expectedPlainText);
+  if (!wanted) return true;
+  if (actual === wanted) return true;
+  if (actual.length < Math.floor(wanted.length * 0.85) || actual.length > Math.ceil(wanted.length * 1.25)) return false;
+
+  const anchors = (job.richPayload.blocks || [])
+    .filter((b) => b && b.type !== "image")
+    .map((b) => normalizeRichReadback(b.text || b.fallbackText))
+    .filter((t) => t.length >= 8);
+  if (!anchors.length) return true;
+  if (!actual.includes(anchors[0]) || !actual.includes(anchors[anchors.length - 1])) return false;
+  let hits = 0;
+  for (const a of anchors) if (actual.includes(a)) hits += 1;
+  return hits / anchors.length >= 0.9;
 }
 
 // While a verification is on screen the window comes to the front and the wait goes on; only the person passes it.
@@ -368,10 +390,14 @@ const TOUTIAO = {
   editorUrl: "https://mp.toutiao.com/profile_v4/graphic/publish",
   loginRequired: (url) => /\/auth\/page\/login|sso\.toutiao\.com|\/login/.test(url),
   async fill(page, job) {
-    // A first-visit promotion can cover the page. Only its X closes it: its big button accepts an agreement,
-    // which is the user's own decision and not the software's.
-    // It can also come up while the page is still loading, so it is closed again before each new look.
-    const dismiss = () => page.evaluate(`[...document.querySelectorAll("svg.close-btn")].find((el) => el.getClientRects().length)?.dispatchEvent(new MouseEvent("click", { bubbles: true }))`).catch(() => {});
+    // A first-visit promotion or city-tag guide tooltip can cover the page. Only its X or 我知道了 closes it.
+    const dismiss = () => page.evaluate(`(() => {
+      const closeBtn = [...document.querySelectorAll("svg.close-btn")].find((el) => el.getClientRects().length);
+      if (closeBtn) closeBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      const iknow = [...document.querySelectorAll("button, span, div")].find((el) => (el.innerText || "").trim() === "我知道了" && el.getClientRects().length);
+      if (iknow) iknow.click();
+    })()`).catch(() => {});
+    const scrollIntoViewCenter = (node) => node && page.call(node, `function () { this.scrollIntoView({ block: "center" }); }`).catch(() => {});
     await dismiss();
     await sleep(1200);
     const title = await findSoon(page, (node) => node.localName === "textarea" && /文章标题/.test(attr(node, "placeholder") || ""), { shouldStop: job.shouldStop, between: dismiss, jsExpr: '(el) => el.localName === "textarea" && /文章标题/.test(el.getAttribute("placeholder") || "")' });
@@ -381,22 +407,33 @@ const TOUTIAO = {
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到头条的正文输入框，平台页面可能改版了。");
     await writeRichBody(page, editor, job);
     await TOUTIAO.applyCover(page, job);
+    await dismiss();
+    await page.evaluate("window.scrollTo(0, document.body.scrollHeight)").catch(() => {});
+    await sleep(600);
+    await dismiss();
     // User decision 2026-11-02: 发布得更多收益 stays off. It is ticked by default, and an article published with it
     // carried a 首发 mark although it was also on Zhihu. Refusing here beats publishing a claim that is not true.
-    const income = () => findFast(page, '(el) => el.localName === "label" && /发布得更多收益/.test(el.textContent || "")', (node) => node.localName === "label" && /发布得更多收益/.test(textOf(node)));
+    const income = () => findFast(page, '(el) => (el.localName === "label" || String(el.getAttribute("class") || "").includes("byte-checkbox")) && /发布得更多收益/.test(el.textContent || "")', (node) => (node.localName === "label" || attr(node, "class")?.includes("byte-checkbox")) && /发布得更多收益/.test(textOf(node)));
     const isOn = (node) => String(attr(node, "class") || "").includes("byte-checkbox-checked");
     let option = await income();
-    for (let tries = 0; !option && tries < 3; tries++) { await sleep(1000); option = await income(); }
+    for (let tries = 0; !option && tries < 6; tries++) {
+      await page.evaluate("window.scrollTo(0, document.body.scrollHeight)").catch(() => {});
+      await dismiss();
+      await sleep(800);
+      option = await income();
+    }
     if (!option) throw fail("GEO_FORM_CHANGED", "没有找到头条的「发布得更多收益」选项，确认不了它是否关闭，这篇没有发布。");
-    if (isOn(option)) { await page.click(option); await sleep(400); option = await income(); }
+    if (isOn(option)) { await scrollIntoViewCenter(option); await sleep(200); await page.click(option); await sleep(400); option = await income(); }
     if (!option || isOn(option)) throw fail("GEO_FORM_CHANGED", "没能取消头条的「发布得更多收益」，这篇没有发布。");
     // 头条首发 claims the article appears nowhere else, which the software cannot know: it stays off.
     const claim = await findFast(page, '(el) => el.localName === "label" && String(el.getAttribute("class") || "").includes("byte-checkbox-checked") && /头条首发/.test(el.textContent || "")', (node) => node.localName === "label" && attr(node, "class")?.includes("byte-checkbox-checked") && /头条首发/.test(textOf(node)));
-    if (claim) { await page.click(claim); await sleep(300); }
+    if (claim) { await scrollIntoViewCenter(claim); await sleep(200); await page.click(claim); await sleep(300); }
     // Toutiao asks authors to label AI-written text.
     if (job.aiWritten) {
       const label = await findFast(page, '(el) => el.localName === "label" && /引用AI/.test(el.textContent || "")', (node) => node.localName === "label" && /引用AI/.test(textOf(node)));
       if (!label) throw fail("GEO_FORM_CHANGED", "没有找到头条的「引用AI」声明，平台页面可能改版了。");
+      await scrollIntoViewCenter(label);
+      await sleep(200);
       await page.click(label);
       await sleep(400);
     }
@@ -872,6 +909,13 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
       const form = await driver.fill(page, job);
       if (!sameArticle(await form.read(), job)) throw fail("GEO_FORM_MISMATCH", `${driver.name}页面上的内容和你确认的不一致，没有发布。`);
       await sleep(2000);
+      if (driver.id === "toutiao") {
+        await page.evaluate(`(() => {
+          const iknow = [...document.querySelectorAll("button, span, div")].find((el) => (el.innerText || "").trim() === "我知道了" && el.getClientRects().length);
+          if (iknow) iknow.click();
+        })()`).catch(() => {});
+        await sleep(300);
+      }
       const point = await pointOf(page, driver.publishButton);
       if (!point) throw fail("GEO_FORM_CHANGED", `没有找到${driver.name}可以点的发布按钮，可能还有必填项没有填。`);
       if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");

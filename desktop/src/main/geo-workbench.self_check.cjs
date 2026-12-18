@@ -956,5 +956,38 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     assert.equal(w.log.published.length, 1, "原排期时间到达时不得重复发送");
     await geo.dispose();
   }
+  {
+    // Test D: remove-articles 批量清理未发布文章 / 清空全部（保护已发布与正在发布中的文章）。
+    let seqD = 0;
+    const w = world({
+      options: { scheduleEveryMs: 0 },
+      generate: async () => {
+        seqD++;
+        return { content: JSON.stringify({ title: `清理测试文章第${seqD}篇`, body: `清理测试正文第${seqD}篇。` }) };
+      }
+    });
+    const geo = w.make();
+    await geo.dispatch("save-brand", brand);
+    await geo.dispatch("add-questions", { text: ["商用洗地机选型", "地下车库清扫方案", "无人机外墙清洗培训"] });
+    await geo.dispatch("plan-week", { count: 3 });
+    const st1 = await w.idle(geo);
+    assert.equal(st1.articles.length, 3);
+    // 发布第 1 篇为 public
+    await geo.dispatch("publish-plan-item-now", { id: st1.plan.items[0].id, platform: st1.plan.items[0].platform, accountId: st1.plan.items[0].accountId });
+    const st2 = await w.idle(geo);
+    assert.equal(st2.publications.filter((p) => p.status === "public").length, 1);
+
+    // 清理未发布：应删掉 2 篇未发布，保留 1 篇已发布，同时清空未确认 plan
+    const rUnpub = await geo.dispatch("remove-articles", { mode: "unpublished" });
+    assert.equal(rUnpub.result.removed, 2, "应清理 2 篇未发布文章");
+    assert.equal(rUnpub.articles.length, 1, "已发布的 1 篇应保留");
+    assert.equal(rUnpub.plan, null, "待确认计划中对应文章被清理后空计划应置空");
+
+    // 清空全部：应把剩余 1 篇也删掉
+    const rAll = await geo.dispatch("remove-articles", { mode: "all" });
+    assert.equal(rAll.result.removed, 1, "清空全部应移除剩余文章");
+    assert.equal(rAll.articles.length, 0);
+    await geo.dispose();
+  }
   console.log("geo workbench self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

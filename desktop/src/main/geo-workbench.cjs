@@ -692,6 +692,35 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     if (state.plan && state.plan.status !== "confirmed") state.plan.items = state.plan.items.filter((item) => item.articleId !== article.id);
     state.articles = state.articles.filter((item) => item !== article);
   }
+  function removeArticles(p = {}) {
+    const mode = str(p.mode, 32);
+    const idSet = Array.isArray(p.ids) && p.ids.length ? new Set(p.ids.map((v) => str(v, 80)).filter(Boolean)) : null;
+    const busyIds = new Set(state.publications.filter((item) => ["running", "queued"].includes(item.status)).map((item) => item.articleId));
+    const protectedStatuses = new Set(["public", "scheduled", "queued", "running", "reviewing", "unknown"]);
+    const keepForUnpublished = new Set(state.publications.filter((item) => protectedStatuses.has(item.status)).map((item) => item.articleId));
+
+    const toRemove = new Set();
+    let skippedBusy = 0;
+    for (const article of state.articles) {
+      const matched = idSet ? idSet.has(article.id) : mode === "all" ? true : mode === "unpublished" ? !keepForUnpublished.has(article.id) : false;
+      if (!matched) continue;
+      if (busyIds.has(article.id)) { skippedBusy += 1; continue; }
+      toRemove.add(article.id);
+    }
+    if (toRemove.size) {
+      for (const item of state.publications) {
+        if (toRemove.has(item.articleId) && item.status === "scheduled") {
+          Object.assign(item, { status: "cancelled", reason: "文章已批量清理，这次不发了。", finishedAt: stamp() });
+        }
+      }
+      if (state.plan && state.plan.status !== "confirmed") {
+        state.plan.items = state.plan.items.filter((item) => !toRemove.has(item.articleId));
+        if (state.plan.items.length === 0) state.plan = null;
+      }
+      state.articles = state.articles.filter((item) => !toRemove.has(item.id));
+    }
+    return { removed: toRemove.size, skippedBusy };
+  }
 
   // The user's one confirmation: this exact text, to these accounts. Publishing starts right away.
   function confirmPublish(p) {
@@ -1429,6 +1458,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     "copy-wechat-article": copyWechatArticle,
     "remove-media-source": removeMediaSource,
     "remove-article": removeArticle,
+    "remove-articles": removeArticles,
     "confirm-publish": confirmPublish,
     "resolve-publication": resolvePublication,
     "cancel-scheduled": cancelScheduled,

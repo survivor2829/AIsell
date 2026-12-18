@@ -185,8 +185,11 @@ html[data-beat="1"] .ga-live-dot { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .ga-refs em { min-width: 0; overflow: hidden; font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
 .ga-mine { padding: 0 7px; border-radius: 999px; background: var(--red); color: #fff; font-size: var(--t-tiny); font-weight: 800; white-space: nowrap; }
 .ga-artlist { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.ga-artlist button { display: grid; width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: inherit; text-align: left; }
+.ga-artlist button { display: grid; gap: 4px; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: inherit; text-align: left; }
 .ga-artlist button:hover { border-color: #f0c4c9; }
+.ga-art-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.ga-art-head b { font-size: 14px; line-height: 1.38; min-width: 0; }
+.ga-art-fail-hint { color: var(--red-d) !important; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ga-artlist small { color: var(--mute); }
 .ga-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .ga-option { padding: 7px 14px; border: 1.5px solid var(--line); border-radius: 12px; background: #fff; color: inherit; font-weight: 700; }
