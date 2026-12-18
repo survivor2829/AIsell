@@ -763,6 +763,30 @@ const MIN_PNG = Buffer.concat([
       assert.ok(repSnap.assets[0].width > 0 && repSnap.assets[0].height > 0, "Repaired asset must have non-zero width/height");
     }
 
+    // 9. Video keyframe extraction must store valid cacheFile (cachedJpg, not undefined cachedOrig).
+    {
+      const vidDir = path.join(root, "vid-extract");
+      fs.mkdirSync(vidDir, { recursive: true });
+      fs.writeFileSync(path.join(vidDir, "clip.mp4"), Buffer.alloc(30 * 1024, 3));
+      const vidDataDir = path.join(root, "geo_vid_data");
+      const fakeRun = (_bin, args, _opts, cb) => {
+        if (Array.isArray(args) && args.includes("-frames:v")) {
+          const outFile = args[args.length - 1];
+          fs.writeFileSync(outFile, Buffer.concat([MIN_PNG, Buffer.alloc(16 * 1024, 5)]));
+          cb(null, "", "");
+        } else {
+          cb(null, "", "Duration: 00:00:30.00, start");
+        }
+      };
+      const mediaVid = createGeoMediaService({ dataDir: vidDataDir, ffmpegPath: "ffmpeg", runExec: fakeRun });
+      await mediaVid.scanFolder(vidDir, { autoVision: false });
+      const idx = JSON.parse(fs.readFileSync(path.join(vidDataDir, "media-cache", "index.json"), "utf8"));
+      const frames = (idx.assets || []).filter((a) => a.kind === "video_frame");
+      assert.ok(frames.length >= 1, "Video scan must produce >= 1 video_frame asset");
+      assert.ok(frames[0].cacheFile && fs.existsSync(frames[0].cacheFile), "video_frame cacheFile must exist on disk");
+      assert.ok(String(frames[0].clusterId || "").startsWith("vid_"), "video_frame clusterId must start with vid_");
+    }
+
     console.log("geo-rich-media.self_check.cjs passed");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

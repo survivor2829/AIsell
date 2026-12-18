@@ -1447,7 +1447,7 @@ function createGeoMediaService({
           width: thumb.width,
           height: thumb.height,
           previewDataUrl: thumb.dataUrl,
-          cacheFile: cachedOrig,
+          cacheFile: cachedJpg,
           mtimeMs: stat.mtimeMs,
           createdAt: new Date(stat.mtimeMs || clock()).toISOString()
         });
@@ -1479,7 +1479,7 @@ function createGeoMediaService({
           width: thumb.width,
           height: thumb.height,
           previewDataUrl: thumb.dataUrl,
-          cacheFile: cachedOrig,
+          cacheFile: cachedJpg,
           mtimeMs: stat.mtimeMs,
           createdAt: new Date(stat.mtimeMs || clock()).toISOString()
         });
