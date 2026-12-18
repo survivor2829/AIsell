@@ -1359,6 +1359,39 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     setImmediate(() => void pump());
     return { retried: 1 };
   }
+  function republishAfterPlatformDelete(p = {}) {
+    const item = need(state.publications, p.id, "没有找到这条发布记录。");
+    if (item.status !== "public") throw fail("GEO_PUBLICATION_SETTLED", "只有已公开发布且你已在平台手动删除的文章，才能用此功能重发。");
+    const article = need(state.articles, item.articleId, "这篇文章已经删了，无法重新发布。");
+    const channel = channels.find((row) => row.id === item.platform);
+    if (!channel?.available) throw fail("GEO_CHANNEL_UNAVAILABLE", `《${article.title}》要发的平台还没开放。`);
+    if (channel.titleLimit && article.title.length > channel.titleLimit) throw fail("GEO_TITLE_TOO_LONG", `《${article.title}》在${channel.name}标题最多 ${channel.titleLimit} 个字，请先改短。`);
+    const account = activeAccount(item.accountId, item.platform);
+    const sameDaySlot = item.clickedAt && dayOf(item.clickedAt) === dayOf(stamp()) ? 1 : 0;
+    if (publishedToday(account.id) - sameDaySlot >= PUBLISH_DAILY_LIMIT) {
+      throw fail("GEO_PUBLISH_LIMIT", `这个账号今天已发满 ${PUBLISH_DAILY_LIMIT} 篇，请换一个账号或明天再发。`);
+    }
+    Object.assign(item, { status: "cancelled", reason: "你确认已在平台删除旧稿，重新发布。", clickedAt: "", finishedAt: stamp() });
+    state.publications.push({
+      id: randomUUID(),
+      articleId: article.id,
+      revision: article.revision,
+      title: article.title,
+      platform: account.platform,
+      accountId: account.id,
+      accountLabel: account.label,
+      contentHash: contentHash(article),
+      approved: freezeApproved(article),
+      status: "queued",
+      reason: "",
+      url: "",
+      confirmedAt: stamp(),
+      clickedAt: "",
+      finishedAt: ""
+    });
+    setImmediate(() => void pump());
+    return { queued: 1 };
+  }
 
   // Each logged-in assistant is asked every chosen question in turn; an assistant whose account needs signing
   // in again or shows a check stops being asked this round, the others go on.
@@ -1610,6 +1643,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     "cancel-scheduled": cancelScheduled,
     "publish-scheduled-now": publishScheduledNow,
     "retry-failed-publish": retryFailedPublish,
+    "republish-after-delete": republishAfterPlatformDelete,
     "check-visibility": checkVisibility,
     "record-visibility": recordVisibility,
     "plan-week": planWeek,

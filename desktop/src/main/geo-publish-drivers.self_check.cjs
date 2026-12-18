@@ -510,6 +510,7 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     };
     assert.equal(sameArticle({ title: "机器人选型指南", body: "核心结论：先实操。\n怎么起步？\n路径对比高与低", imageCount: 2 }, richJob), true);
     assert.equal(sameArticle({ title: "机器人选型指南", body: "核心结论：先实操。\n怎么起步？\n路径对比高与低", imageCount: 1 }, richJob), false, "少传一张已确认的内文图必须拦截拒发");
+    assert.equal(sameArticle({ title: "机器人选型指南", body: "核心结论：先实操。\n怎么起步？\n路径对比高与低", imageCount: 4 }, richJob), false, "多传/重复内文图片也必须拦截拒发");
     assert.equal(sameArticle({ title: "机器人选型指南", body: "核心结论：先实操。\n怎么起步？\n路径对比高与低", imageCount: undefined }, richJob), false, "读不到内文图片数量时必须 fail-closed 拒发");
 
     const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
@@ -540,6 +541,51 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     assert.equal(GEO_ACCOUNT_PLATFORMS.sohu.recoverUrl, "https://mp.sohu.com/mpfe/v4/contentManagement/first/page");
     for (const pid of ["toutiao", "zhihu", "baijiahao", "sohu"]) {
       assert.ok(String(GEO_ACCOUNT_PLATFORMS[pid]?.worksUrl || "").startsWith("https://"), `${pid} 必须提供 https:// worksUrl 供后台核实`);
+    }
+
+    // insertInlineImage 慢上传（如知乎 blob: 预览持续 2.5s）绝不能误触发 setFile 二次重复传图；粘贴不支持时才回退 setFile。
+    const { insertInlineImage } = require("./geo-publish-drivers.cjs");
+    const tmpImgDir = fs.mkdtempSync(path.join(os.tmpdir(), "geo-inline-img-"));
+    try {
+      const imgFile = path.join(tmpImgDir, "test.jpg");
+      fs.writeFileSync(imgFile, Buffer.alloc(1024, 9));
+
+      // Case 1: Paste handled (defaultPrevented=true), blob: pending for 5 polls (2.5s > old 1.8s), then ready=1 -> setFileCalls must stay 0.
+      let pollCnt = 0, setFileCalls = 0;
+      const slowPastePage = {
+        call: async (_node, fnStr) => {
+          if (fnStr.includes("ClipboardEvent")) return true;
+          if (fnStr.includes("emptyFigures")) {
+            pollCnt++;
+            return pollCnt < 6 ? { ready: 0, any: 1, pending: true } : { ready: 1, any: 1, pending: false };
+          }
+          return undefined;
+        },
+        evaluate: async () => "",
+        send: async () => {},
+        findInJs: async () => ({ input: true }),
+        setFile: async () => { setFileCalls++; }
+      };
+      await insertInlineImage(slowPastePage, { editor: true }, imgFile);
+      assert.equal(setFileCalls, 0, "粘贴仍在 blob: 上传中时绝不能误触发 setFile 二次传图");
+
+      // Case 2: Paste not handled (defaultPrevented=false, ready=0, any=0, pending=false) -> falls back to setFile once.
+      let fallbackCalls = 0, fallbackUploaded = false;
+      const noPastePage = {
+        call: async (_node, fnStr) => {
+          if (fnStr.includes("ClipboardEvent")) return false;
+          if (fnStr.includes("emptyFigures")) return fallbackUploaded ? { ready: 1, any: 1, pending: false } : { ready: 0, any: 0, pending: false };
+          return undefined;
+        },
+        evaluate: async () => "",
+        send: async () => {},
+        findInJs: async () => ({ input: true }),
+        setFile: async () => { fallbackCalls++; fallbackUploaded = true; }
+      };
+      await insertInlineImage(noPastePage, { editor: true }, imgFile);
+      assert.equal(fallbackCalls, 1, "粘贴无效时应正常回退到 setFile 上传一次");
+    } finally {
+      fs.rmSync(tmpImgDir, { recursive: true, force: true });
     }
   }
   console.log("geo publish drivers self-check passed");

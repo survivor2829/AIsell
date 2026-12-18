@@ -70,7 +70,10 @@ async function moveCaretToEnd(page, editor) {
 async function countEditorImages(page, editor) {
   if (typeof page.call !== "function" || !editor) return undefined;
   const count = await page.call(editor, `function () {
-    const imgs = [...this.querySelectorAll("img")];
+    const imgs = [...this.querySelectorAll("img")].filter((img) => {
+      const r = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+      return !(r.width > 0 && r.height > 0 && r.width <= 36 && r.height <= 36);
+    });
     return imgs.filter((img) => {
       const src = String(img.getAttribute("src") || img.src || "");
       return Boolean(src) && !src.startsWith("data:") && !src.startsWith("blob:");
@@ -88,6 +91,36 @@ async function hasPendingEditorImages(page, editor) {
       return r.width > 0 && r.height > 0;
     });
   }`).catch(() => false));
+}
+
+async function editorImageSnapshot(page, editor) {
+  if (typeof page.call === "function" && editor) {
+    try {
+      const snap = await page.call(editor, `function () {
+        const imgs = [...this.querySelectorAll("img")].filter((img) => {
+          const r = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+          return !(r.width > 0 && r.height > 0 && r.width <= 36 && r.height <= 36);
+        });
+        const ready = imgs.filter((img) => {
+          const src = String(img.getAttribute("src") || img.src || "");
+          return Boolean(src) && !src.startsWith("data:") && !src.startsWith("blob:");
+        }).length;
+        const emptyFigures = [...this.querySelectorAll("figure")].filter((fig) => !fig.querySelector("img")).length;
+        const any = imgs.length + emptyFigures;
+        const pending = Boolean(this.querySelector("img[src^='blob:'], img[src^='data:']"))
+          || [...this.querySelectorAll("[class*='upload' i], [class*='loading' i], [class*='progress' i]")].some((el) => {
+            const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+            return r.width > 0 && r.height > 0;
+          });
+        return { ready, any, pending };
+      }`);
+      if (snap && typeof snap === "object" && typeof snap.ready === "number") {
+        return { ready: snap.ready, any: Number(snap.any) || snap.ready, pending: Boolean(snap.pending) };
+      }
+    } catch {}
+  }
+  const ready = (await countEditorImages(page, editor)) ?? 0;
+  return { ready, any: ready, pending: false };
 }
 
 async function pasteHtmlFragment(page, editor, html, fallbackLines) {
@@ -155,13 +188,15 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
   if (!file || !fs.existsSync(file)) throw fail("GEO_MEDIA_MISSING", "有配图文件不存在，已停止发布。");
   const stat = fs.statSync(file);
   if (stat.size <= 0 || stat.size > 12 * 1024 * 1024) throw fail("GEO_MEDIA_INVALID", "配图文件大小超出平台限制。");
-  const beforeCount = (await countEditorImages(page, editor)) ?? 0;
+  const beforeSnap = await editorImageSnapshot(page, editor);
+  const beforeCount = beforeSnap.ready;
+  const beforeAny = Math.max(beforeCount, beforeSnap.any);
   const base64 = fs.readFileSync(file).toString("base64");
   const mime = mimeForFile(file);
   const fileName = path.basename(file);
 
   await moveCaretToEnd(page, editor);
-  await page.call(editor, `function () {
+  const pastePrevented = Boolean(await page.call(editor, `function () {
     this.focus();
     try {
       const raw = atob(${JSON.stringify(base64)});
@@ -172,35 +207,68 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
       dt.items.add(f);
       const evt = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
       this.dispatchEvent(evt);
-    } catch {}
+      return Boolean(evt.defaultPrevented);
+    } catch { return false; }
+  }`).catch(() => false));
+
+  let uploaded = false;
+  for (let poll = 0; poll < 50; poll++) {
+    await sleep(500);
+    if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
+    const snap = await editorImageSnapshot(page, editor);
+    const uploadingText = /图片上传中|正在上传|上传进度/.test(await shownText(page));
+    const pending = snap.pending || uploadingText || snap.any > snap.ready;
+    if (snap.ready > beforeCount && !pending) {
+      uploaded = true;
+      break;
+    }
+    const hasActivity = snap.ready > beforeCount || snap.any > beforeAny || snap.pending || uploadingText;
+    if (!pastePrevented && !hasActivity && poll >= 3) break;
+    if (pastePrevented && !hasActivity && poll >= 23) break;
+  }
+
+  if (!uploaded && typeof page.setFile === "function") {
+    const checkSnap = await editorImageSnapshot(page, editor);
+    const checkUploading = /图片上传中|正在上传|上传进度/.test(await shownText(page));
+    if (checkSnap.ready <= beforeCount && checkSnap.any <= beforeAny && !checkSnap.pending && !checkUploading) {
+      let fileInput = typeof page.findInJs === "function"
+        ? await page.findInJs(`document.querySelector('input[type="file"][accept*="image"]:not(#bjhNewsCover input):not(.article-cover input)')`).catch(() => null)
+        : null;
+      if (!fileInput && typeof page.tree === "function") {
+        const view = await page.tree();
+        fileInput = view.nodes.find((node) => node.localName === "input" && attr(node, "type") === "file"
+          && /image|\*/i.test(attr(node, "accept") || "image")
+          && !view.ancestors(node).some((anc) => attr(anc, "id") === "bjhNewsCover" || /article-cover|cover/i.test(String(attr(anc, "class") || ""))));
+      }
+      if (fileInput) {
+        await page.setFile(fileInput, file);
+        for (let tries = 0; tries < 50; tries++) {
+          await sleep(500);
+          if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
+          const snap = await editorImageSnapshot(page, editor);
+          const uploadingText = /图片上传中|正在上传|上传进度/.test(await shownText(page));
+          const pending = snap.pending || uploadingText || snap.any > snap.ready;
+          if (snap.ready > beforeCount && !pending) break;
+        }
+      }
+    }
+  }
+
+  // Defensive dedup guard: if an editor double-handled a single paste/upload, trim trailing extras beyond beforeCount + 1.
+  await page.call(editor, `function () {
+    const imgs = [...this.querySelectorAll("img")].filter((img) => {
+      const r = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+      if (r.width > 0 && r.height > 0 && r.width <= 36 && r.height <= 36) return false;
+      const src = String(img.getAttribute("src") || img.src || "");
+      return Boolean(src) && !src.startsWith("data:") && !src.startsWith("blob:");
+    });
+    if (imgs.length > ${beforeCount + 1}) {
+      for (const extra of imgs.slice(${beforeCount + 1})) {
+        try { (extra.closest("figure") || extra).remove(); } catch {}
+      }
+    }
   }`).catch(() => {});
 
-  await sleep(1800);
-  let nowCount = (await countEditorImages(page, editor)) ?? 0;
-  if (nowCount <= beforeCount && typeof page.setFile === "function") {
-    let fileInput = typeof page.findInJs === "function"
-      ? await page.findInJs(`document.querySelector('input[type="file"][accept*="image"]:not(#bjhNewsCover input):not(.article-cover input)')`).catch(() => null)
-      : null;
-    if (!fileInput && typeof page.tree === "function") {
-      const view = await page.tree();
-      fileInput = view.nodes.find((node) => node.localName === "input" && attr(node, "type") === "file"
-        && /image|\*/i.test(attr(node, "accept") || "image")
-        && !view.ancestors(node).some((anc) => attr(anc, "id") === "bjhNewsCover" || /article-cover|cover/i.test(String(attr(anc, "class") || ""))));
-    }
-    if (fileInput) {
-      await page.setFile(fileInput, file);
-      await sleep(1500);
-    }
-  }
-
-  for (let tries = 0; tries < 18; tries++) {
-    if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
-    nowCount = (await countEditorImages(page, editor)) ?? 0;
-    const text = await shownText(page);
-    const uploading = /图片上传中|正在上传/.test(text);
-    if (nowCount > beforeCount && !uploading) break;
-    await sleep(1000);
-  }
   await sleep(450);
   await moveCaretToEnd(page, editor);
   await pressEnter(page);
@@ -317,7 +385,7 @@ async function pageEvidence(page, step, job) {
 function sameArticle({ title, body, imageCount }, job) {
   if (squash(title) !== squash(job.title)) return false;
   const expectedImages = job?.richPayload?.inlineImages?.length || 0;
-  if (expectedImages > 0 && (typeof imageCount !== "number" || imageCount < expectedImages)) return false;
+  if (expectedImages > 0 && (typeof imageCount !== "number" || imageCount !== expectedImages)) return false;
 
   if (!job?.richPayload?.expectedPlainText) {
     return squash(body) === squash(paragraphs(job.body).join(""));
@@ -1121,4 +1189,4 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
   return { publish, check, ask, stop, dispose: stop };
 }
 
-module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, geoPlatformSignedOut, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, writeRichBody, countEditorImages, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };
+module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, geoPlatformSignedOut, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, writeRichBody, countEditorImages, insertInlineImage, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };

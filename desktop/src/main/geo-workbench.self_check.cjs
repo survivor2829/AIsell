@@ -1098,6 +1098,15 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
 
     await geo.dispatch("remove-questions", { mode: "all" });
     assert.equal(geo.snapshot().questions.length, 0, "mode=all 应清空全部问题");
+
+    // republish-after-delete: 已在平台删掉旧稿后重发新稿，旧记录标为 cancelled 并重新发布；非 public 记录拒绝。
+    const pubZh = geo.snapshot().publications.find((p) => p.platform === "zhihu" && p.status === "public");
+    assert.ok(pubZh);
+    await geo.dispatch("republish-after-delete", { id: pubZh.id });
+    const stRepub = await w.idle(geo);
+    assert.equal(stRepub.publications.find((p) => p.id === pubZh.id)?.status, "cancelled", "旧 public 记录应标记为 cancelled");
+    assert.equal(stRepub.publications.filter((p) => p.platform === "zhihu" && p.status === "public").length, 1, "重发后应产生新的 public 记录");
+    await assert.rejects(geo.dispatch("republish-after-delete", { id: pubZh.id }), code("GEO_PUBLICATION_SETTLED"), "非 public 记录不可调用 republish-after-delete");
     await geo.dispose();
   }
   console.log("geo workbench self-check passed");
