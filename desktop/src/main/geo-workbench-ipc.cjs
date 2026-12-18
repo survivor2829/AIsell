@@ -113,7 +113,7 @@ function registerGeoWorkbenchIpc({
   const known = /^(GEO|SOCIAL)_/;
   const accountStep = async (action, payload) => {
     if (action === "account-add") await accounts.add({ platform: String(payload.platform || ""), label: String(payload.label || "") });
-    else if (action === "account-login") await accounts.login(String(payload.id || ""));
+    else if (action === "account-login") await accounts.login(String(payload.id || ""), { target: payload.target === "works" ? "works" : "home" });
     else if (action === "account-refresh") await accounts.refresh();
     else await accounts.remove(String(payload.id || ""));
     return geo.snapshot();

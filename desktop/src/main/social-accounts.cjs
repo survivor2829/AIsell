@@ -174,7 +174,7 @@ function createSocialAccounts({ dataDir, launch = launchBrowser, executable = fi
   }
   // Opens the platform's own creator site in a visible window of this account's
   // profile. The window closes itself shortly after the login cookie appears.
-  async function login(id) {
+  async function login(id, options = {}) {
     const account = find(id);
     if (open.has(id)) return snapshot();
     if (leased.has(id) || removing.has(id)) throw fail("SOCIAL_ACCOUNT_BUSY", "这个账号正在发布或删除，请稍后再打开登录窗口。");
@@ -182,7 +182,9 @@ function createSocialAccounts({ dataDir, launch = launchBrowser, executable = fi
     // Re-check after waiting: a publish may have taken the profile meanwhile.
     if (open.has(id)) return snapshot();
     if (leased.has(id) || removing.has(id)) throw fail("SOCIAL_ACCOUNT_BUSY", "这个账号正在发布或删除，请稍后再打开登录窗口。");
-    const browser = launch({ executable, profileDir: profileOf(account), url: platforms[account.platform].home });
+    const openWorks = options?.target === "works" && Boolean(platforms[account.platform]?.worksUrl);
+    const startUrl = openWorks ? platforms[account.platform].worksUrl : platforms[account.platform].home;
+    const browser = launch({ executable, profileDir: profileOf(account), url: startUrl });
     open.set(id, browser);
     let closing = false;
     // Login cookies already in the profile may belong to a session the platform
@@ -222,9 +224,12 @@ function createSocialAccounts({ dataDir, launch = launchBrowser, executable = fi
         if (closing || !loggedIn(account.platform, cookies, Date.now(), platforms)) { onSite = 0; onGate = 0; return; }
         const renewed = [...fingerprint(cookies)].some((value) => !before.has(value));
         if (renewed) {
-          closing = true; account.lastLoginAt = stamp(); apply(account, cookies); save(); emit();
+          account.lastLoginAt = stamp(); apply(account, cookies); save(); emit();
           report(account, "login_window", "new_login");
-          setTimeout(() => void browser.close(), 1500);
+          if (!openWorks) {
+            closing = true;
+            setTimeout(() => void browser.close(), 1500);
+          }
           return;
         }
         if (!gate) return;

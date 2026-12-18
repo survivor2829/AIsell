@@ -844,10 +844,10 @@ const GEO_CHANNELS = [
 // Assistants the software can ask: each was asked on a real account (豆包 2026-11-09; 千问, DeepSeek, 元宝 2026-11-26).
 const GEO_ENGINES = ["doubao", "qianwen", "deepseek", "yuanbao"];
 const GEO_ACCOUNT_PLATFORMS = {
-  zhihu: { name: "知乎", home: ZHIHU.home, hosts: ZHIHU.hosts, loginCookies: ZHIHU.loginCookies },
-  toutiao: { name: "今日头条", home: TOUTIAO.home, hosts: TOUTIAO.hosts, loginCookies: TOUTIAO.loginCookies },
-  sohu: { name: SOHU.name, home: SOHU.home, hosts: SOHU.hosts, loginCookies: SOHU.loginCookies, recoverUrl: SOHU.recoverUrl },
-  baijiahao: { name: BAIJIAHAO.name, home: BAIJIAHAO.home, hosts: BAIJIAHAO.hosts, loginCookies: BAIJIAHAO.loginCookies },
+  zhihu: { name: "知乎", home: ZHIHU.home, worksUrl: ZHIHU.listUrl, hosts: ZHIHU.hosts, loginCookies: ZHIHU.loginCookies },
+  toutiao: { name: "今日头条", home: TOUTIAO.home, worksUrl: TOUTIAO.listUrl, hosts: TOUTIAO.hosts, loginCookies: TOUTIAO.loginCookies },
+  sohu: { name: SOHU.name, home: SOHU.home, worksUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/page", hosts: SOHU.hosts, loginCookies: SOHU.loginCookies, recoverUrl: SOHU.recoverUrl },
+  baijiahao: { name: BAIJIAHAO.name, home: BAIJIAHAO.home, worksUrl: "https://baijiahao.baidu.com/builder/rc/content", hosts: BAIJIAHAO.hosts, loginCookies: BAIJIAHAO.loginCookies },
   doubao: { name: DOUBAO.name, home: DOUBAO.url, hosts: DOUBAO.hosts, loginCookies: DOUBAO.loginCookies },
   qianwen: { name: QIANWEN.name, home: QIANWEN.url, hosts: QIANWEN.hosts, loginCookies: QIANWEN.loginCookies },
   deepseek: { name: DEEPSEEK.name, home: DEEPSEEK.url, hosts: DEEPSEEK.hosts, loginCookies: DEEPSEEK.loginCookies, loginStorage: DEEPSEEK.loginStorage, gate: DEEPSEEK.gate },

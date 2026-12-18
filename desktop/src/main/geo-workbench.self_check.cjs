@@ -1040,5 +1040,65 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     assert.equal(snapKeep.brand.voice, voiceSample, "save-brand 未传 voice 时应保留原值");
     await geo.dispose();
   }
+  {
+    // Test G: 多渠道发布时仅部分失败 -> 按 articleId 重发只补发失败账号，不重发已公开账号；以及 remove-questions 三种清理模式。
+    const sentTo = [];
+    let failNonZhihu = true;
+    const customAccounts = {
+      snapshot: () => ({ accounts: [
+        { id: "tt1", platform: "toutiao", label: "头条号1", status: "active" },
+        { id: "zh1", platform: "zhihu", label: "知乎号1", status: "active" }
+      ] }),
+      profileDir: () => "C:\\tmp",
+      lease: () => () => {}
+    };
+    const w = world({
+      options: {
+        accounts: customAccounts,
+        channels: [
+          { id: "toutiao", name: "今日头条", available: true, titleLimit: 30 },
+          { id: "zhihu", name: "知乎", available: true, titleLimit: 100 }
+        ],
+        scheduleEveryMs: 0
+      },
+      publish: async (job) => {
+        if (failNonZhihu && job.platform === "toutiao") throw Object.assign(new Error("配图缺失"), { code: "GEO_MEDIA_MISSING" });
+        job.beforeClick();
+        sentTo.push(job.platform);
+        return { status: "public", url: `https://example.com/${job.platform}/1` };
+      }
+    });
+    const geo = w.make();
+    await geo.dispatch("save-brand", brand);
+    await geo.dispatch("add-article", { title: "多渠道补发测试", body: "正文内容" });
+    const artId = geo.snapshot().articles[0].id;
+    await geo.dispatch("confirm-publish", { articleId: artId, targets: [{ platform: "toutiao", accountId: "tt1" }, { platform: "zhihu", accountId: "zh1" }] });
+    const stAfterFirst = await w.idle(geo);
+    assert.deepEqual(sentTo, ["zhihu"], "首次只有知乎成功");
+    assert.equal(stAfterFirst.publications.find((p) => p.platform === "toutiao")?.status, "failed");
+
+    failNonZhihu = false;
+    await geo.dispatch("retry-failed-publish", { articleId: artId });
+    const stAfterRetry = await w.idle(geo);
+    assert.deepEqual(sentTo, ["zhihu", "toutiao"], "按 articleId 重发只补发失败的头条，绝不重发已成功的知乎");
+    assert.ok(stAfterRetry.publications.every((p) => p.status === "public"));
+
+    // remove-questions: ids / unused / all + plannedQuestionIds 同步清理
+    await geo.dispatch("add-questions", { text: ["保留问题_写过文章", "闲置问题A", "闲置问题B", "要单删的问题C"] });
+    const qs1 = geo.snapshot().questions;
+    const qKeep = qs1.find((q) => q.text === "保留问题_写过文章");
+    const qDrop = qs1.find((q) => q.text === "要单删的问题C");
+    await geo.dispatch("write-article", { questionId: qKeep.id });
+
+    await geo.dispatch("remove-questions", { ids: [qDrop.id] });
+    assert.ok(!geo.snapshot().questions.some((q) => q.id === qDrop.id), "按 ids 删除应移除指定问题");
+
+    await geo.dispatch("remove-questions", { mode: "unused" });
+    assert.deepEqual(geo.snapshot().questions.map((q) => q.id), [qKeep.id], "mode=unused 应保留写过文章的问题并清掉闲置问题");
+
+    await geo.dispatch("remove-questions", { mode: "all" });
+    assert.equal(geo.snapshot().questions.length, 0, "mode=all 应清空全部问题");
+    await geo.dispose();
+  }
   console.log("geo workbench self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

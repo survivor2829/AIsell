@@ -1309,16 +1309,39 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       return account.id;
     };
 
+    if (p.articleId && !p.id) {
+      const targetArticleId = str(p.articleId, 80);
+      const seenAcc = new Set();
+      const extraByAcc = new Map();
+      let retried = 0;
+      for (let i = state.publications.length - 1; i >= 0; i--) {
+        const row = state.publications[i];
+        if (row.articleId !== targetArticleId) continue;
+        if (seenAcc.has(row.accountId)) continue;
+        seenAcc.add(row.accountId);
+        if (row.status !== "failed") continue;
+        try {
+          const accId = requeueOne(row, extraByAcc.get(row.accountId) || 0);
+          extraByAcc.set(accId, (extraByAcc.get(accId) || 0) + 1);
+          retried += 1;
+        } catch {
+          // Skip accounts already public via another row, signed out, or at daily limit.
+        }
+      }
+      if (retried > 0) setImmediate(() => void pump());
+      return { retried };
+    }
+
     if (p.allFailed === true) {
       const seenPairs = new Set();
       const extraByAcc = new Map();
       let retried = 0;
       for (let i = state.publications.length - 1; i >= 0; i--) {
         const item = state.publications[i];
-        if (item.status !== "failed") continue;
         const pair = `${item.articleId}|${item.accountId}`;
         if (seenPairs.has(pair)) continue;
         seenPairs.add(pair);
+        if (item.status !== "failed") continue;
         try {
           const accId = requeueOne(item, extraByAcc.get(item.accountId) || 0);
           extraByAcc.set(accId, (extraByAcc.get(accId) || 0) + 1);
@@ -1546,10 +1569,35 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     });
   }
 
+  function removeQuestions(p = {}) {
+    const before = state.questions.length;
+    if (Array.isArray(p.ids)) {
+      const drop = new Set(p.ids.map((x) => str(x, 80)).filter(Boolean));
+      state.questions = state.questions.filter((item) => !drop.has(item.id));
+    } else if (p.mode === "unused") {
+      const keep = new Set([
+        ...state.articles.map((a) => a.questionId).filter(Boolean),
+        ...state.visibilityRuns.filter((r) => r.mentioned === true || r.rank === "top").map((r) => r.questionId).filter(Boolean)
+      ]);
+      state.questions = state.questions.filter((item) => keep.has(item.id));
+    } else if (p.mode === "all") {
+      state.questions = [];
+    }
+    const validIds = new Set(state.questions.map((item) => item.id));
+    if (Array.isArray(state.plannedQuestionIds)) {
+      state.plannedQuestionIds = state.plannedQuestionIds.filter((id) => validIds.has(id));
+    }
+    return { removed: before - state.questions.length };
+  }
+
   const quick = {
     "save-brand": saveBrand,
     "add-questions": (p) => addQuestions(p.text, { freshBatch: Boolean(p?.prioritize) }),
-    "remove-question": (p) => { state.questions = state.questions.filter((item) => item.id !== p.id); },
+    "remove-question": (p) => {
+      state.questions = state.questions.filter((item) => item.id !== p.id);
+      if (Array.isArray(state.plannedQuestionIds)) state.plannedQuestionIds = state.plannedQuestionIds.filter((id) => id !== p.id);
+    },
+    "remove-questions": removeQuestions,
     "add-article": addArticle,
     "save-article": saveArticle,
     "rebind-article-media": rebindArticleMedia,

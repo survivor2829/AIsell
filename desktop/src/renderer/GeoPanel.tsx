@@ -790,8 +790,18 @@ function ArticleSheet({ id, state, run, busy, close }: { id: string; state: GeoS
       </div>
     </>}
 
-    {publications.length > 0 && <ul className="ga-publist">{publications.map((item) => <li key={item.id}><Mark look={PLATFORM_LOOK[item.platform] || GREY} /><span>{channelName(state, item.platform)} · {item.accountLabel}{item.status === "failed" && item.reason ? `（${item.reason}）` : ""}</span><span className={`ga-pill is-${item.status}`}>{STATUS_TEXT[item.status]}</span><span className="ga-plan-end"><small>{item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.confirmedAt)}</small>{item.status === "failed" && <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => void run(`retry-${item.id}`, "retry-failed-publish", { id: item.id }, "已开始重新发布这一篇！")}>重新发布</button>}</span></li>)}</ul>}
+    {publications.length > 0 && <ul className="ga-publist">{publications.map((item) => {
+      const hasAccount = state.accounts.accounts.some((a) => a.id === item.accountId);
+      return <li key={item.id}><Mark look={PLATFORM_LOOK[item.platform] || GREY} /><span>{channelName(state, item.platform)} · {item.accountLabel}{item.status === "failed" && item.reason ? `（${item.reason}）` : ""}</span><span className={`ga-pill is-${item.status}`}>{STATUS_TEXT[item.status]}</span><span className="ga-plan-end"><small>{item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.confirmedAt)}</small>{item.url && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}>查看已发文章</button>}{hasAccount && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`works-${item.accountId}`, "account-login", { id: item.accountId, target: "works" }, `已打开「${item.accountLabel || channelName(state, item.platform)}」作品管理后台，核实完直接关掉窗口即可。`)}>后台核实</button>}{item.status === "failed" && <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => void run(`retry-${item.id}`, "retry-failed-publish", { id: item.id }, "已开始重新发布这一篇！")}>重新发布</button>}</span></li>;
+    })}</ul>}
     {accounts.length > 0 && <details className="ga-more" open={publications.length === 0 || publications.every((p) => p.status === "failed" || p.status === "cancelled")}><summary>选择账号立即发布</summary>
+      <div className="ga-actions" style={{ marginBottom: 8 }}>
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => {
+          const sentOrQueued = new Set(publications.filter((p) => ["public", "queued", "running", "reviewing", "scheduled"].includes(p.status)).map((p) => `${p.platform}|${p.accountId}`));
+          const next = new Set(accounts.filter((a) => !sentOrQueued.has(`${a.platform}|${a.id}`)).map((a) => `${a.platform}|${a.id}`));
+          setTargets(next);
+        }}>全选未发账号</button>
+      </div>
       <div className="ga-checks">{accounts.map((account) => { const value = `${account.platform}|${account.id}`; return <label key={account.id} className="ga-check"><input type="checkbox" checked={targets.has(value)} onChange={() => toggle(value)} />{channelName(state, account.platform)} · {account.label}</label>; })}</div>
       <div><button type="button" className="ga-btn sm" disabled={busy || changed || !targets.size} onClick={publish}>{changed ? "先保存修改再发布" : "确认发布图文"}</button></div>
     </details>}
@@ -1037,7 +1047,7 @@ function GeoWorkbench({ state, activeTab, setActiveTab, run, busy, open, connect
 
       <main className="ga-main">
         {activeTab === "overview" && <Home state={state} run={run} busy={busy} open={open} onTab={setActiveTab} />}
-        {activeTab === "accounts" && <GeoAccountsTab state={state} run={run} busy={busy} open={open} connect={connect} />}
+        {activeTab === "accounts" && <GeoAccountsTab state={state} run={run} busy={busy} open={open} connect={connect} onOpenPublish={() => setActiveTab("publish")} />}
         {activeTab === "check" && <GeoCheckTab state={state} run={run} busy={busy} open={open} />}
         {activeTab === "articles" && <GeoArticlesTab state={state} run={run} busy={busy} open={open} onOpenPublish={() => setActiveTab("publish")} />}
         {activeTab === "publish" && <GeoPublishTab state={state} run={run} busy={busy} open={open} />}
@@ -1046,12 +1056,13 @@ function GeoWorkbench({ state, activeTab, setActiveTab, run, busy, open, connect
   </div>;
 }
 
-function AccountGroupRow({ platform, name, look, available, note, state, run, busy, connect }: {
+function AccountGroupRow({ platform, name, look, available, note, isChannel = false, state, run, busy, connect }: {
   platform: string;
   name: string;
   look: Look;
   available: boolean;
   note?: string;
+  isChannel?: boolean;
   state: GeoState;
   run: Run;
   busy: boolean;
@@ -1062,22 +1073,28 @@ function AccountGroupRow({ platform, name, look, available, note, state, run, bu
     <span className="ga-acc-name"><Mark look={look} dim={!available} /><span><b>{name}</b>{note && <small>{note}</small>}</span></span>
     <span className="ga-acc-list">{list.length === 0
       ? <span className="ga-muted ga-acc-empty">{available ? "未登录" : "暂未开放"}</span>
-      : list.map((account) => <span key={account.id} className="ga-acc-pill">
-        <i className={`ga-dot is-${account.loggingIn ? "warn" : account.status === "active" ? "ok" : "bad"}`} />
-        <span>{account.label || name}</span>
-        {account.status !== "active" && !account.loggingIn && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`login-${account.id}`, "account-login", { id: account.id }, "登录窗口打开了，扫码后会自动认出来。")}>扫码</button>}
-        <button type="button" className="ga-icon" aria-label={`删除账号 ${account.label}`} disabled={busy} onClick={() => { if (window.confirm(`删除账号「${account.label}」？这台电脑上的登录也会退出。`)) void run(`rm-${account.id}`, "account-remove", { id: account.id }); }}><Trash2 size={13} /></button>
-      </span>)}</span>
+      : list.map((account) => {
+        const pubCount = isChannel ? state.publications.filter((p) => p.accountId === account.id && p.status === "public").length : 0;
+        return <span key={account.id} className="ga-acc-pill">
+          <i className={`ga-dot is-${account.loggingIn ? "warn" : account.status === "active" ? "ok" : "bad"}`} />
+          <span>{account.label || name}</span>
+          {pubCount > 0 && <small className="ga-muted">已发 {pubCount} 篇</small>}
+          {account.status !== "active" && !account.loggingIn && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`login-${account.id}`, "account-login", { id: account.id }, "登录窗口打开了，扫码后会自动认出来。")}>扫码</button>}
+          {isChannel && account.status === "active" && !account.loggingIn && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`works-${account.id}`, "account-login", { id: account.id, target: "works" }, `已打开「${account.label || name}」作品管理后台，核实完直接关掉窗口即可。`)}>查看作品后台</button>}
+          <button type="button" className="ga-icon" aria-label={`删除账号 ${account.label}`} disabled={busy} onClick={() => { if (window.confirm(`删除账号「${account.label}」？这台电脑上的登录也会退出。`)) void run(`rm-${account.id}`, "account-remove", { id: account.id }); }}><Trash2 size={13} /></button>
+        </span>;
+      })}</span>
     {available && <button type="button" className="ga-btn sm is-quiet" disabled={busy || state.accounts.browserReady === false} onClick={() => { if (list.length) void run(`add-${platform}`, "account-add", { platform }); else void connect(platform); }}><Plus size={14} />{list.length ? "再加一个" : "扫码登录"}</button>}
   </li>;
 }
 
-function GeoAccountsTab({ state, run, busy, open, connect }: {
+function GeoAccountsTab({ state, run, busy, open, connect, onOpenPublish }: {
   state: GeoState;
   run: Run;
   busy: boolean;
   open: Open;
   connect: (platform: string) => Promise<void>;
+  onOpenPublish?: () => void;
 }) {
   const readyEngines = state.engines.filter((engine) => engine.available && accountsOf(state, engine.id).some((account) => account.status === "active")).length;
   const totalEngines = state.engines.filter((engine) => engine.available).length;
@@ -1132,16 +1149,39 @@ function GeoAccountsTab({ state, run, busy, open, connect }: {
       <section className="ga-card">
         <div className="ga-row-head"><h3>自媒体发布渠道账号</h3><span className="ga-pill">{readyChannels}/{totalChannels} 已登录 · 单号 {state.usage.publishLimit} 篇/天</span></div>
         <ul className="ga-accs">
-          {state.channels.map((channel) => <AccountGroupRow key={channel.id} platform={channel.id} name={channel.name} look={PLATFORM_LOOK[channel.id] || GREY} available={channel.available} note={channel.reason || (channel.titleLimit ? `标题限 ${channel.titleLimit} 字` : undefined)} state={state} run={run} busy={busy} connect={connect} />)}
+          {state.channels.map((channel) => <AccountGroupRow key={channel.id} platform={channel.id} name={channel.name} look={PLATFORM_LOOK[channel.id] || GREY} available={channel.available} note={channel.reason || (channel.titleLimit ? `标题限 ${channel.titleLimit} 字` : undefined)} isChannel state={state} run={run} busy={busy} connect={connect} />)}
         </ul>
       </section>
     </div>
+
+    {state.publications.length > 0 && <section className="ga-card">
+      <div className="ga-row-head">
+        <div>
+          <h3>最近发布核实一览</h3>
+          <small className="ga-muted">点「查看已发文章」直接打开网页，或点「后台核实」打开对应账号的官方作品管理页面确认。</small>
+        </div>
+        {onOpenPublish && <button type="button" className="ga-link" onClick={onOpenPublish}>查看全部发布记录</button>}
+      </div>
+      <ul className="ga-records">{[...state.publications].reverse().slice(0, 10).map((item) => <PublicationRow key={item.id} item={item} state={state} busy={busy} run={run} />)}</ul>
+    </section>}
   </section>;
 }
 
 function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; busy: boolean; open: Open }) {
+  const [selectedQIds, setSelectedQIds] = useState<Set<string>>(new Set());
   const questions = sortedQuestions(state);
   const runs = [...state.visibilityRuns].slice(-8).reverse();
+  const activeSelected = [...selectedQIds].filter((id) => questions.some((q) => q.id === id));
+  const articleQIds = new Set(state.articles.map((a) => a.questionId).filter(Boolean));
+  const mentionedQIds = new Set(state.visibilityRuns.filter((r) => r.mentioned || r.rank === "top").map((r) => r.questionId).filter(Boolean));
+  const unusedCount = questions.filter((q) => !articleQIds.has(q.id) && !mentionedQIds.has(q.id)).length;
+  const allSelected = questions.length > 0 && activeSelected.length === questions.length;
+  const toggleQ = (id: string) => {
+    const next = new Set(selectedQIds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelectedQIds(next);
+  };
   return <section className="ga-tab" aria-label="AI 曝光检测">
     <header className="ga-tab-head">
       <div>
@@ -1149,22 +1189,38 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
         <p className="ga-muted">自动向主流 AI 大模型提问，检查你的品牌是否被提到、排名位置以及引用来源。</p>
       </div>
       <div className="ga-actions">
-        <button type="button" className="ga-btn sm" disabled={busy || !aiReady(state) || !questions.length} onClick={() => void run("check", "check-visibility", {}, "开始体检了，会弹出浏览器窗口去问 AI。")}>开始检测</button>
+        <button type="button" className="ga-btn sm" disabled={busy || !aiReady(state) || !questions.length} onClick={() => activeSelected.length
+          ? void run("check", "check-visibility", { questionIds: activeSelected }, `开始检测你勾选的 ${activeSelected.length} 个问题。`)
+          : void run("check", "check-visibility", {}, "开始体检了，会弹出浏览器窗口去问 AI。")}>{activeSelected.length ? `只检测已选（${activeSelected.length}）` : `开始检测全部（${questions.length}）`}</button>
         <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("suggest", "suggest-questions", {}, "已补充一批客户常问问题。")}><Sparkles size={14} />AI 扩展问题</button>
         <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => open({ kind: "paste-answer" })}>手动粘回答</button>
       </div>
     </header>
 
     <section className="ga-card">
-      <div className="ga-row-head"><h3>客户常问的问题（{questions.length}）</h3><span className="ga-muted">已检测 {state.stats.asked} 次 · 被提及 {state.stats.mentioned} 次</span></div>
+      <div className="ga-row-head">
+        <div>
+          <h3>客户常问的问题（{questions.length}）</h3>
+          <span className="ga-muted">已检测 {state.stats.asked} 次 · 被提及 {state.stats.mentioned} 次</span>
+        </div>
+        {questions.length > 0 && <div className="ga-actions">
+          <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => setSelectedQIds(allSelected ? new Set() : new Set(questions.map((q) => q.id)))}>{allSelected ? "取消全选" : "全选"}</button>
+          {activeSelected.length > 0 && <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => { void run("rm-qs", "remove-questions", { ids: activeSelected }, `已删除 ${activeSelected.length} 个问题。`).then((res) => { if (res?.ok) setSelectedQIds(new Set()); }); }}><Trash2 size={14} />删除已选（{activeSelected.length}）</button>}
+          {unusedCount > 0 && <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => { if (window.confirm(`确定一键清理这 ${unusedCount} 个闲置问题？\n\n（只删除既没写过文章、也没被 AI 提到过的问题；已写过文章的会保留）`)) void run("rm-unused-qs", "remove-questions", { mode: "unused" }, "已清理闲置问题。").then((res) => { if (res?.ok) setSelectedQIds(new Set()); }); }}><Trash2 size={14} />清理闲置问题（{unusedCount}）</button>}
+          <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => { if (window.confirm(`确定清空全部 ${questions.length} 个检测问题？\n\n（写好的文章仍保留在文章库里）`)) void run("rm-all-qs", "remove-questions", { mode: "all" }, "已清空全部检测问题。").then((res) => { if (res?.ok) setSelectedQIds(new Set()); }); }}>清空全部</button>
+        </div>}
+      </div>
       <AddQuestion run={run} busy={busy} />
       {questions.length ? <ul className="ga-qs">{questions.map((question) => (
-        <li key={question.id}>
-          <button type="button" onClick={() => open({ kind: "question", id: question.id })}>
+        <li key={question.id} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <input type="checkbox" aria-label={`选择问题：${question.text}`} checked={selectedQIds.has(question.id)} onChange={() => toggleQ(question.id)} />
+          <button type="button" style={{ flex: 1 }} onClick={() => open({ kind: "question", id: question.id })}>
             <Tag group={question.group} />
             <span className="ga-qtext">{question.text}</span>
+            {articleQIds.has(question.id) && <span className="ga-pill is-public" style={{ marginRight: 6 }}>已写文章</span>}
             <Dots state={state} ranks={state.stats.questions[question.id]} />
           </button>
+          <button type="button" className="ga-icon" title="删除这个问题" aria-label={`删除问题：${question.text}`} disabled={busy} onClick={() => void run(`rq-${question.id}`, "remove-question", { id: question.id }, "已删除这个问题。")}><Trash2 size={14} /></button>
         </li>
       ))}</ul> : <p className="ga-muted">还没有问题，先在上方输入框添加或点“AI 扩展问题”。</p>}
     </section>
@@ -1291,15 +1347,47 @@ function GeoExpertStudioStage({ state, run, alwaysShow = false }: { state: GeoSt
   </section>;
 }
 
-type ArticlePubSummary = { status: GeoPublication["status"] | "none"; label: string; reason: string; publicationId: string };
+type ArticlePubSummary = { status: GeoPublication["status"] | "none"; label: string; reason: string; publicationId: string; failedCount: number; publicCount: number; failedChannels: string[] };
 
 function articlePublishSummary(state: GeoState, articleId: string): ArticlePubSummary {
   const pubs = state.publications.filter((p) => p.articleId === articleId);
-  if (!pubs.length) return { status: "none", label: "未发布", reason: "", publicationId: "" };
-  const pick = (s: GeoPublication["status"]) => pubs.filter((p) => p.status === s).at(-1);
-  const pub = pick("public") || pick("running") || pick("queued") || pick("scheduled") || pick("reviewing") || pick("unknown") || pick("failed") || pubs.at(-1)!;
+  if (!pubs.length) return { status: "none", label: "未发布", reason: "", publicationId: "", failedCount: 0, publicCount: 0, failedChannels: [] };
+  const latestByAcc = new Map<string, GeoPublication>();
+  for (const p of pubs) latestByAcc.set(`${p.platform}|${p.accountId}`, p);
+  const latestList = [...latestByAcc.values()];
+  const publicList = latestList.filter((p) => p.status === "public");
+  const failedList = latestList.filter((p) => p.status === "failed");
+  const failedChannels = failedList.map((f) => channelName(state, f.platform));
+
+  if (publicList.length > 0 && failedList.length > 0) {
+    const lastFail = failedList.at(-1)!;
+    return {
+      status: "failed",
+      label: `已发 ${publicList.length} · 失败 ${failedList.length}`,
+      reason: lastFail.reason || "",
+      publicationId: lastFail.id,
+      failedCount: failedList.length,
+      publicCount: publicList.length,
+      failedChannels
+    };
+  }
+  if (publicList.length === 0 && failedList.length > 0) {
+    const lastFail = failedList.at(-1)!;
+    return {
+      status: "failed",
+      label: failedList.length > 1 ? `发布失败（${failedList.length}个号）` : "发布失败",
+      reason: lastFail.reason || "",
+      publicationId: lastFail.id,
+      failedCount: failedList.length,
+      publicCount: 0,
+      failedChannels
+    };
+  }
+
+  const pick = (s: GeoPublication["status"]) => latestList.filter((p) => p.status === s).at(-1);
+  const pub = pick("running") || pick("queued") || pick("scheduled") || pick("reviewing") || pick("unknown") || pick("public") || latestList.at(-1)!;
   const labelMap: Record<GeoPublication["status"], string> = {
-    public: "已发布",
+    public: publicList.length > 1 ? `已发布（${publicList.length}个号）` : "已发布",
     running: "正在发",
     queued: "待发出",
     scheduled: "已排期",
@@ -1308,7 +1396,15 @@ function articlePublishSummary(state: GeoState, articleId: string): ArticlePubSu
     failed: "发布失败",
     cancelled: "已取消"
   };
-  return { status: pub.status, label: labelMap[pub.status] || "未发布", reason: pub.reason || "", publicationId: pub.id };
+  return {
+    status: pub.status,
+    label: labelMap[pub.status] || "未发布",
+    reason: pub.reason || "",
+    publicationId: pub.id,
+    failedCount: 0,
+    publicCount: publicList.length,
+    failedChannels: []
+  };
 }
 
 function GeoArticlesTab({ state, run, busy, open, onOpenPublish }: { state: GeoState; run: Run; busy: boolean; open: Open; onOpenPublish?: () => void }) {
@@ -1424,8 +1520,8 @@ function GeoArticlesTab({ state, run, busy, open, onOpenPublish }: { state: GeoS
     <section className="ga-card">
       {(() => {
         const summaries = new Map(state.articles.map((a) => [a.id, articlePublishSummary(state, a.id)]));
-        const publishedCount = state.articles.filter((a) => summaries.get(a.id)?.status === "public").length;
-        const failedCount = state.articles.filter((a) => summaries.get(a.id)?.status === "failed").length;
+        const publishedCount = state.articles.filter((a) => (summaries.get(a.id)?.publicCount || 0) > 0).length;
+        const failedCount = state.articles.filter((a) => (summaries.get(a.id)?.failedCount || 0) > 0).length;
         const protectedSet = new Set(["public", "scheduled", "queued", "running", "reviewing", "unknown"]);
         const unpublishedCount = state.articles.filter((a) => !protectedSet.has(summaries.get(a.id)?.status || "none")).length;
         return <>
@@ -1444,8 +1540,8 @@ function GeoArticlesTab({ state, run, busy, open, onOpenPublish }: { state: GeoS
             </div>
           </div>
           {state.articles.length ? <ul className="ga-artlist">{state.articles.slice(0, 50).map((article) => {
-            const pubInfo = summaries.get(article.id) || { status: "none", label: "未发布", reason: "", publicationId: "" };
-            const canRetry = pubInfo.status === "failed" && Boolean(pubInfo.publicationId);
+            const pubInfo = summaries.get(article.id) || { status: "none", label: "未发布", reason: "", publicationId: "", failedCount: 0, publicCount: 0, failedChannels: [] };
+            const canRetry = pubInfo.failedCount > 0 && Boolean(pubInfo.publicationId);
             return <li key={article.id} className={canRetry ? "ga-art-card has-retry" : undefined}>
               <button type="button" onClick={() => open({ kind: "article", id: article.id })}>
                 <span className="ga-art-head">
@@ -1453,10 +1549,10 @@ function GeoArticlesTab({ state, run, busy, open, onOpenPublish }: { state: GeoS
                   <span className={`ga-pill is-${pubInfo.status}`}>{pubInfo.label}</span>
                 </span>
                 <small>{article.question ? `回答：${article.question}` : "自备文章"} · {articleBadgeSummary(article)} · {when(article.updatedAt || article.createdAt)}</small>
-                {pubInfo.status === "failed" && pubInfo.reason && <small className="ga-art-fail-hint">失败原因：{pubInfo.reason}</small>}
+                {canRetry && <small className="ga-art-fail-hint">{pubInfo.failedChannels.length ? `未发成功：${pubInfo.failedChannels.join("、")} · ` : ""}{pubInfo.reason || "点击下方按钮补发"}</small>}
               </button>
               {canRetry && <div className="ga-art-retry-row">
-                <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => void run(`retry-${pubInfo.publicationId}`, "retry-failed-publish", { id: pubInfo.publicationId }, "已开始重新发布这一篇！")}>重新发布</button>
+                <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => void run(`retry-art-${article.id}`, "retry-failed-publish", { articleId: article.id }, "已开始补发未成功的渠道（已发成功的不会重复发）！")}>{pubInfo.publicCount > 0 ? `补发失败渠道（${pubInfo.failedCount}）` : pubInfo.failedCount > 1 ? `重发全部失败（${pubInfo.failedCount}）` : "重新发布"}</button>
               </div>}
             </li>;
           })}</ul> : <p className="ga-muted">还没有文章，先关联上方配图素材库，再点击右上角“开始写”即可生成图文并茂的文章。</p>}
@@ -1467,6 +1563,7 @@ function GeoArticlesTab({ state, run, busy, open, onOpenPublish }: { state: GeoS
 }
 
 function PublicationRow({ item, state, busy, run }: { item: GeoPublication; state: GeoState; busy: boolean; run: Run }) {
+  const hasAccount = state.accounts.accounts.some((a) => a.id === item.accountId);
   return <li className="ga-rec">
     <Mark look={PLATFORM_LOOK[item.platform] || GREY} />
     <div className="ga-rec-main">
@@ -1478,13 +1575,16 @@ function PublicationRow({ item, state, busy, run }: { item: GeoPublication; stat
       <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`ok-${item.id}`, "resolve-publication", { id: item.id, outcome: "public" }, "记下了。")}>已发出</button>
       <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "记下了。")}>没发出</button>
     </span> : item.status === "public" ? <span className="ga-muted">已发布</span> : <span />}
-    {item.url ? <button type="button" className="ga-icon" aria-label="打开文章" onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}><ExternalLink size={15} /></button>
-      : item.status === "scheduled" ? <span className="ga-plan-end">
+    <span className="ga-plan-end">
+      {item.url && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}>查看已发文章</button>}
+      {hasAccount && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`works-${item.accountId}`, "account-login", { id: item.accountId, target: "works" }, `已打开「${item.accountLabel || channelName(state, item.platform)}」作品管理后台，核实完直接关掉窗口即可。`)}>后台核实</button>}
+      {item.status === "scheduled" ? <>
         <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => { if (window.confirm(`不等原定排期，现在立即将《${item.title}》公开发布出去？`)) void run(`pubnow-${item.id}`, "publish-scheduled-now", { id: item.id }, "已转为立即发布，马上发出！"); }}>立即发布</button>
         <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`c-${item.id}`, "cancel-scheduled", { id: item.id }, "这一篇不发了。")}>取消</button>
-      </span>
-      : item.status === "failed" ? <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => void run(`retry-${item.id}`, "retry-failed-publish", { id: item.id }, "已开始重新发布这一篇！")}>重新发布</button>
-      : <span />}
+      </> : item.status === "failed" ? (
+        <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => void run(`retry-${item.id}`, "retry-failed-publish", { id: item.id }, "已开始重新发布这一篇！")}>重新发布</button>
+      ) : null}
+    </span>
   </li>;
 }
 
