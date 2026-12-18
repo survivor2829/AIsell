@@ -170,16 +170,15 @@ function buildWechatInlineHtml({ article, resolveAssetDataUrl, resolveAssetMeta 
   const out = [
     `<section style="max-width:677px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;color:#1f2937;font-size:16px;line-height:1.78;">`
   ];
-  if (norm.updatedLabel) {
-    out.push(`<p style="margin:0 0 14px;font-size:13px;color:#6b7280;">${escapeXml(norm.updatedLabel)}</p>`);
-  }
   if (norm.summary) {
-    out.push(
-      `<section style="margin:0 0 24px;padding:16px 18px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;">`,
-      `<p style="margin:0 0 6px;font-size:13px;font-weight:700;color:#1e3a8a;">核心结论</p>`,
-      `<p style="margin:0;font-size:15.5px;color:#111827;font-weight:600;line-height:1.72;">${formatInlineHtml(norm.summary)}</p>`,
-      `</section>`
-    );
+    const cleanLead = norm.summary.replace(/^(?:核心结论|直答摘要|直答结论|内容摘要|摘要)[:：]\s*/u, "").trim();
+    if (cleanLead) {
+      out.push(
+        `<section style="margin:0 0 24px;padding:15px 18px;background:#f8fafc;border-left:4px solid #1d4ed8;border-radius:6px;">`,
+        `<p style="margin:0;font-size:15.5px;color:#111827;font-weight:600;line-height:1.72;">${formatInlineHtml(cleanLead)}</p>`,
+        `</section>`
+      );
+    }
   }
   const emitSlot = (slot) => {
     const dataUrl = typeof resolveAssetDataUrl === "function" ? String(resolveAssetDataUrl(slot.assetId) || "") : "";
@@ -634,7 +633,7 @@ function normalizeStructuredArticle(input = {}) {
   return { title, body, ...rich };
 }
 
-const AI_SLOP_OPENER_RE = /^(?:随着[^，。；\n]{2,18}(?:不断)?(?:发展|普及|推进|升级)[，,]\s*|在(?:当今|当前|如今)[^，。；\n]{2,20}(?:背景下|时代下|趋势下)[，,]\s*|很多(?:老板|客户|朋友|企业)都在问[：:，,]?\s*|(?:总而言之|综上所述|总的来说)[，,]\s*)/iu;
+const AI_SLOP_OPENER_RE = /^(?:随着[^，。；\n]{2,18}(?:不断)?(?:发展|普及|推进|升级)[，,]\s*|在(?:当今|当前|如今)[^，。；\n]{2,20}(?:背景下|时代下|趋势下)[，,]\s*|很多(?:老板|客户|朋友|企业)都在问[：:，,]?\s*|(?:总而言之|综上所述|总的来说)[，,]\s*|(?:核心结论|直答结论|直答摘要|内容摘要|摘要)[:：]\s*)/iu;
 
 function applyEditorialCriticPass(article, blueprint = null) {
   const out = { ...article };
@@ -984,11 +983,9 @@ function buildPublishPayload({ article, platform, resolveAssetFile, strictMedia 
     }
   };
 
-  if (norm.updatedLabel) addParagraph(norm.updatedLabel);
   if (norm.summary) {
-    const cleanSummary = stripInlineMarks(norm.summary);
-    const summaryLine = norm.explicitSummary && !/^核心结论[:：]/u.test(cleanSummary) ? `核心结论：${cleanSummary}` : cleanSummary;
-    addParagraph(summaryLine, Boolean(norm.explicitSummary));
+    const cleanSummary = stripInlineMarks(norm.summary).replace(/^(?:核心结论|直答摘要|直答结论|内容摘要|摘要)[:：]\s*/u, "").trim();
+    if (cleanSummary) addParagraph(cleanSummary, false);
   }
 
   const heroSlots = norm.mediaSlots.filter((s) => s.role === "hero");

@@ -275,6 +275,27 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     };
     await DRIVERS.toutiao.fill(longArticlePage, { title: "长图文", body: "正文", aiWritten: true });
     assert.ok(longLog.clicks.includes("引用AI"), "头条隐藏「发布得更多收益」但底部设置区存在时应正常勾选「引用AI」并完成填表");
+
+    // 默认不传 aiWritten（或 aiWritten: false）时不得勾选「引用AI」，若草稿预勾选则应取消勾选。
+    const noAiLog = { clicks: [] };
+    const noAiPage = {
+      evaluate: async () => undefined,
+      type: async () => {},
+      click: async (node) => { noAiLog.clicks.push(node.children?.[0]?.nodeValue || "editor"); return true; },
+      send: async () => {},
+      call: async () => {},
+      valueOf: async () => "",
+      byClass: () => (node) => node.localName === "editor",
+      find: async (predicate) => [
+        { localName: "textarea", attributes: ["placeholder", "请输入文章标题"] },
+        { localName: "editor" },
+        labelNode("无封面", "byte-radio"),
+        labelNode("头条首发", "byte-checkbox"),
+        labelNode("引用AI", "byte-checkbox byte-checkbox-checked")
+      ].find((node) => predicate(node)) || null
+    };
+    await DRIVERS.toutiao.fill(noAiPage, { title: "长图文", body: "正文", aiWritten: false });
+    assert.ok(noAiLog.clicks.includes("引用AI"), "aiWritten=false 时若草稿预勾选「引用AI」应主动取消勾选");
   }
   {
     // 页面慢：输入框第三次看才出现，也能找到；一直不出现，找够次数后才放弃；停下了就不再等。

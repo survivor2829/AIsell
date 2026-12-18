@@ -403,7 +403,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   };
 
   let preferredQuestionPromptVer = 3;
-  let preferredArticlePromptVer = 6;
+  let preferredArticlePromptVer = 7;
 
   async function suggestQuestions({ countNeeded = 10, refreshBatch = false } = {}) {
     requireBrand();
@@ -487,7 +487,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {}),
           ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
         };
-        for (const pVer of [2, 1]) {
+        for (const pVer of [3, 2, 1]) {
           try {
             const plannerPrompt = `${promptRef("geo.expert.planner_visual.user", pVer)}${JSON.stringify(plannerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
             blueprint = await generate("geo-expert-plan", `策略规划：${question.text}`, plannerPrompt, (content) => {
@@ -511,7 +511,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           专家团锁定规划蓝图: blueprint,
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {})
         };
-        for (const wVer of [2, 1]) {
+        for (const wVer of [3, 2, 1]) {
           try {
             const writerPrompt = `${promptRef("geo.expert.writer_critic.user", wVer)}${JSON.stringify(writerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
             norm = await generate("geo-article", question.text, writerPrompt, parseArticleOutput, generateText, { expertMode: true });
@@ -547,7 +547,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
       };
       const buildPrompt = (ver) => `${promptRef("geo.article_request.p1")}${question.text}」。${written ? `这是第 ${written + 1} 版，请换一个角度和结构来写，不要和前面的版本雷同。` : ""}${promptRef("geo.article_request.p2", ver)}${JSON.stringify(ver >= 5 ? contextPayload5 : ver >= 4 ? contextPayload4 : brandFacts())}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
-      for (const ver of [preferredArticlePromptVer, 5, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
+      for (const ver of [preferredArticlePromptVer, 6, 5, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
         try {
           norm = await generate("geo-article", question.text, buildPrompt(ver), parseArticleOutput);
           preferredArticlePromptVer = ver;
@@ -1118,7 +1118,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           strictMedia: true
         });
       }
-      const result = await adapter.publish({ platform: item.platform, profileDir: accounts.profileDir(item.accountId), title: item.approved.title, body: item.approved.body, richPayload, aiWritten: Boolean(article.questionId),
+      const result = await adapter.publish({ platform: item.platform, profileDir: accounts.profileDir(item.accountId), title: item.approved.title, body: item.approved.body, richPayload, aiWritten: false,
         shouldStop: () => closed || stopping,
         onDetail: (detail) => { item.detail = str(detail, 200); commit(); },
         beforeClick: () => { item.clickedAt = stamp(); commit(); } });

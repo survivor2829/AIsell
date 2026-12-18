@@ -1500,7 +1500,7 @@ function GeoPublishTab({ state, run, busy, open }: { state: GeoState; run: Run; 
     </div>
 
     <div className="ga-pub-rule">
-      <span>自动发布时段 08:00–22:00 · 单账号上限 {state.usage.publishLimit} 篇/天 · 仅软件开启且经你确认的原文才会发出</span>
+      <span>自动发布时段 08:00–22:00 · 单账号上限 {state.usage.publishLimit} 篇/天 · 获客分工：发「头条」喂豆包 · 发「知乎」喂 DeepSeek · 发「百家/搜狐」喂千问 · 点「复制公众号排版」发公众号喂元宝（默认不挂 AI 声明）</span>
       <span>当前可用发布账号：{readyAccounts.length} 个</span>
     </div>
 

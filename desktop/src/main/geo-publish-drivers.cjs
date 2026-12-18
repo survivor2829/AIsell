@@ -475,7 +475,7 @@ const TOUTIAO = {
     // 头条首发 claims the article appears nowhere else, which the software cannot know: it stays off.
     const claim = await findFast(page, '(el) => el.localName === "label" && String(el.getAttribute("class") || "").includes("byte-checkbox-checked") && /头条首发/.test(el.textContent || "")', (node) => node.localName === "label" && attr(node, "class")?.includes("byte-checkbox-checked") && /头条首发/.test(textOf(node)));
     if (claim) { await scrollIntoViewCenter(claim); await sleep(200); await page.click(claim); await sleep(300); }
-    // Toutiao asks authors to label AI-written text.
+    // User preference 2026-12-18: do not attach AI-generated declaration labels unless explicitly requested.
     if (job.aiWritten) {
       const label = await findFast(page, '(el) => el.localName === "label" && /引用AI/.test(el.textContent || "")', (node) => node.localName === "label" && /引用AI/.test(textOf(node)));
       if (!label) throw fail("GEO_FORM_CHANGED", "没有找到头条的「引用AI」声明，平台页面可能改版了。");
@@ -484,6 +484,14 @@ const TOUTIAO = {
         await sleep(200);
         await page.click(label);
         await sleep(400);
+      }
+    } else {
+      const checkedAi = await findFast(page, '(el) => el.localName === "label" && String(el.getAttribute("class") || "").includes("byte-checkbox-checked") && /引用AI/.test(el.textContent || "")', (node) => node.localName === "label" && attr(node, "class")?.includes("byte-checkbox-checked") && /引用AI/.test(textOf(node)));
+      if (checkedAi) {
+        await scrollIntoViewCenter(checkedAi);
+        await sleep(200);
+        await page.click(checkedAi);
+        await sleep(300);
       }
     }
     return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor), imageCount: await countEditorImages(page, editor) }) };
@@ -688,7 +696,7 @@ const BAIJIAHAO = {
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到百家号的正文输入框，平台页面可能和预想的不同。");
     await writeRichBody(page, editor, job);
     await this.setCover(page, job.coverFile);
-    // AI-written articles say so, on the page's own 创作声明.
+    // User preference 2026-12-18: do not attach AI-generated declaration labels unless explicitly requested.
     if (job.aiWritten) {
       const label = await findFast(page, '(el) => el.localName === "label" && /采用AI生成内容/.test(el.textContent || "")', (node) => node.localName === "label" && /采用AI生成内容/.test(textOf(node)));
       if (!label) throw fail("GEO_FORM_CHANGED", "没有找到百家号的「采用AI生成内容」声明，这篇没有发布。");
@@ -696,6 +704,12 @@ const BAIJIAHAO = {
       await sleep(500);
       const on = await findFast(page, '(el) => el.localName === "label" && /采用AI生成内容/.test(el.textContent || "") && String(el.getAttribute("class") || "").includes("checkbox-wrapper-checked")', (node) => node.localName === "label" && /采用AI生成内容/.test(textOf(node)) && String(attr(node, "class") || "").includes("checkbox-wrapper-checked"));
       if (!on) throw fail("GEO_FORM_CHANGED", "没能勾选百家号的「采用AI生成内容」，这篇没有发布。");
+    } else {
+      const checkedBjhAi = await findFast(page, '(el) => el.localName === "label" && /采用AI生成内容/.test(el.textContent || "") && String(el.getAttribute("class") || "").includes("checkbox-wrapper-checked")', (node) => node.localName === "label" && /采用AI生成内容/.test(textOf(node)) && String(attr(node, "class") || "").includes("checkbox-wrapper-checked"));
+      if (checkedBjhAi) {
+        await page.click(checkedBjhAi);
+        await sleep(300);
+      }
     }
     return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor), imageCount: await countEditorImages(page, editor) }) };
   },
