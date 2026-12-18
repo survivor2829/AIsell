@@ -1514,14 +1514,16 @@ function createGeoMediaService({
       }
     }
     const all = [...byId.values()];
+    const tsOf = (a) => Number(a?.mtimeMs) || Date.parse(a?.createdAt || "") || 0;
+    const newPinnedIds = new Set(newItems.filter((x) => x && x.id && x.kind !== "photo" && x.kind !== "video_frame").map((x) => x.id));
     if (all.length <= MAX_TOTAL_ASSETS) {
       store.assets = all;
       return;
     }
-    const pinned = all.filter((a) => protectedIds.has(a.id));
+    const pinned = all.filter((a) => protectedIds.has(a.id) || newPinnedIds.has(a.id));
     const pinnedSet = new Set(pinned.map((a) => a.id));
-    const rest = all.filter((a) => !pinnedSet.has(a.id)).sort((a, b) => (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0));
-    store.assets = [...pinned, ...rest.slice(0, Math.max(0, MAX_TOTAL_ASSETS - pinned.length))];
+    const rest = all.filter((a) => !pinnedSet.has(a.id)).sort((a, b) => tsOf(b) - tsOf(a));
+    store.assets = pinned.length >= MAX_TOTAL_ASSETS ? pinned : [...pinned, ...rest.slice(0, MAX_TOTAL_ASSETS - pinned.length)];
   }
 
   // Two-phase BFS + O(1) incremental scan for multi-TB network shares:
@@ -2490,8 +2492,79 @@ function createGeoMediaService({
     };
   }
 
+  function recoverOrFindAsset(assetId) {
+    const id = String(assetId || "").trim();
+    if (!id) return null;
+    const found = store.assets.find((a) => a.id === id);
+    if (found) return found;
+    if (!/^(?:chart|table_card|ai|lib)_[a-z0-9_]+$/i.test(id)) return null;
+
+    let recovered = null;
+    if (id.startsWith("chart_") || id.startsWith("table_card_")) {
+      const kind = id.startsWith("table_card_") ? "table_card" : "chart";
+      const svgFile = path.join(chartCacheDir, `${id}.svg`);
+      const pngFile = path.join(chartCacheDir, `${id}.png`);
+      const hasSvg = fs.existsSync(svgFile);
+      const hasPng = fs.existsSync(pngFile) && fs.statSync(pngFile).size > 0;
+      if (!hasSvg && !hasPng) return null;
+      try {
+        const st = fs.statSync(hasSvg ? svgFile : pngFile);
+        const svgText = hasSvg ? fs.readFileSync(svgFile, "utf8") : "";
+        const nowMs = st.mtimeMs || clock();
+        recovered = {
+          id,
+          kind,
+          label: kind === "chart" ? "数据对比图" : "方案对比表",
+          tags: [kind === "chart" ? "专业图表" : "对比表格"],
+          width: 820,
+          height: 360,
+          previewDataUrl: svgText ? svgToDataUrl(svgText) : "",
+          svgFile: hasSvg ? svgFile : "",
+          cacheFile: hasPng ? pngFile : "",
+          mtimeMs: nowMs,
+          createdAt: new Date(nowMs).toISOString()
+        };
+      } catch { return null; }
+    } else if (id.startsWith("ai_") || id.startsWith("lib_")) {
+      const isAi = id.startsWith("ai_");
+      const dir = isAi ? aiCacheDir : libCacheDir;
+      let cand = "";
+      for (const ext of [".png", ".jpg", ".webp"]) {
+        const p = path.join(dir, `${id}${ext}`);
+        try {
+          if (fs.existsSync(p) && fs.statSync(p).size > 0) { cand = p; break; }
+        } catch {}
+      }
+      if (!cand) return null;
+      try {
+        const st = fs.statSync(cand);
+        const thumb = makeThumbDataUrl(cand);
+        const nowMs = st.mtimeMs || clock();
+        recovered = {
+          id,
+          kind: isAi ? "ai" : (/_f\d+$/i.test(id) ? "video_frame" : "photo"),
+          label: isAi ? "AI 场景补位图" : "现场实拍图",
+          tags: [isAi ? "场景示意" : "实拍画面"],
+          visionIndexed: isAi,
+          category: isAi ? "site_operation" : "other",
+          qualityScore: isAi ? 8 : 7,
+          width: thumb.width || (isAi ? 1280 : 0),
+          height: thumb.height || (isAi ? 720 : 0),
+          previewDataUrl: thumb.dataUrl || "",
+          cacheFile: cand,
+          mtimeMs: nowMs,
+          createdAt: new Date(nowMs).toISOString()
+        };
+      } catch { return null; }
+    }
+    if (!recovered) return null;
+    mergeAndPruneAssets([recovered], new Set([...getProtectedIds(), id]));
+    saveStore();
+    return recovered;
+  }
+
   function resolveAssetDataUrl(assetId) {
-    const asset = store.assets.find((a) => a.id === String(assetId || ""));
+    const asset = recoverOrFindAsset(assetId);
     if (!asset) return "";
     const safeFile = resolveAssetFile(assetId);
     if (safeFile) {
@@ -2505,7 +2578,7 @@ function createGeoMediaService({
   }
 
   function resolveAssetPreview(assetId) {
-    const asset = store.assets.find((a) => a.id === String(assetId || ""));
+    const asset = recoverOrFindAsset(assetId);
     if (!asset) return null;
     const dataUrl = resolveAssetDataUrl(assetId);
     if (!dataUrl) return null;
@@ -2526,6 +2599,7 @@ function createGeoMediaService({
     const previewDataUrl = svgToDataUrl(svg);
     let existing = store.assets.find((a) => a.id === id);
     if (!existing) {
+      const nowMs = clock();
       existing = {
         id,
         kind,
@@ -2536,19 +2610,21 @@ function createGeoMediaService({
         previewDataUrl,
         svgFile,
         cacheFile: fs.existsSync(pngFile) ? pngFile : "",
-        createdAt: new Date(clock()).toISOString()
+        mtimeMs: nowMs,
+        createdAt: new Date(nowMs).toISOString()
       };
       mergeAndPruneAssets([existing], getProtectedIds());
       saveStore();
     } else {
       existing.previewDataUrl = previewDataUrl;
       existing.svgFile = svgFile;
+      if (!existing.mtimeMs) existing.mtimeMs = clock();
     }
     return existing;
   }
 
   async function ensureRasterized(assetId) {
-    const asset = store.assets.find((a) => a.id === assetId);
+    const asset = recoverOrFindAsset(assetId);
     if (!asset) return "";
     if (asset.cacheFile && fs.existsSync(asset.cacheFile)) return asset.cacheFile;
     if (!asset.svgFile || !fs.existsSync(asset.svgFile)) return "";
@@ -2574,7 +2650,7 @@ function createGeoMediaService({
   }
 
   function resolveAssetFile(assetId) {
-    const asset = store.assets.find((a) => a.id === String(assetId || ""));
+    const asset = recoverOrFindAsset(assetId);
     if (!asset?.cacheFile) return "";
     const resolved = path.resolve(asset.cacheFile);
     const rootResolved = path.resolve(cacheRoot);
@@ -2816,6 +2892,7 @@ function createGeoMediaService({
           const dest = path.join(aiCacheDir, `${id}.${ext}`);
           fs.writeFileSync(dest, buffer);
           const thumb = await makeThumbAsync(dest);
+          const nowMs = clock();
           const asset = {
             id,
             kind: "ai",
@@ -2830,7 +2907,8 @@ function createGeoMediaService({
             height: thumb.height || 720,
             previewDataUrl: thumb.dataUrl,
             cacheFile: dest,
-            createdAt: new Date(clock()).toISOString()
+            mtimeMs: nowMs,
+            createdAt: new Date(nowMs).toISOString()
           };
           mergeAndPruneAssets([asset], getProtectedIds());
           saveStore();
@@ -2945,6 +3023,7 @@ function createGeoMediaService({
     registerSvgAsset,
     ensureRasterized,
     resolveAssetFile,
+    recoverAsset: recoverOrFindAsset,
     autoBindArticleMedia,
     generateSceneSupplement,
     shotKeyOf,

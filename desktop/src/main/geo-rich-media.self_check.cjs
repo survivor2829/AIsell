@@ -787,6 +787,63 @@ const MIN_PNG = Buffer.concat([
       assert.ok(String(frames[0].clusterId || "").startsWith("vid_"), "video_frame clusterId must start with vid_");
     }
 
+    // 10. Full MAX_TOTAL_ASSETS (3000) index must never evict new chart/table_card/ai assets & must self-heal from disk cache.
+    {
+      const fullDir = path.join(root, "geo_full_3000");
+      const fullLib = path.join(fullDir, "media-cache", "library");
+      const fullAi = path.join(fullDir, "media-cache", "ai");
+      fs.mkdirSync(fullLib, { recursive: true });
+      fs.mkdirSync(fullAi, { recursive: true });
+      const nowMs = Date.now();
+      const dummyLibFile = path.join(fullLib, "lib_dummy.jpg");
+      fs.writeFileSync(dummyLibFile, MIN_PNG);
+      const fullAssets = [];
+      for (let i = 0; i < 3000; i++) {
+        fullAssets.push({ id: `lib_fill_${i}`, kind: "photo", label: `图${i}`, width: 1280, height: 720, cacheFile: dummyLibFile, mtimeMs: nowMs });
+      }
+      fs.writeFileSync(path.join(fullDir, "media-cache", "index.json"), JSON.stringify({ version: 3, sources: [], assets: fullAssets }));
+      const aiFile = path.join(fullAi, "ai_deadbeef1234567890ab.png");
+      fs.writeFileSync(aiFile, MIN_PNG);
+
+      const rasterizeSvg = async (_svg, out) => { fs.writeFileSync(out, MIN_PNG); };
+      const mediaFull = createGeoMediaService({ dataDir: fullDir, getProtectedIds: () => new Set(), rasterizeSvg });
+      const chartAsset = mediaFull.registerSvgAsset("chart", "满库测试图", "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'></svg>");
+      const tableAsset = mediaFull.registerSvgAsset("table_card", "满库对比表", "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='60'></svg>");
+      assert.ok(chartAsset?.id && tableAsset?.id, "Chart and table_card must be registered");
+
+      assert.ok(await mediaFull.ensureRasterized(chartAsset.id), "Chart must rasterize even at 3000 assets");
+      assert.ok(await mediaFull.ensureRasterized(tableAsset.id), "Table card must rasterize even at 3000 assets");
+      assert.ok(fs.existsSync(mediaFull.resolveAssetFile(chartAsset.id)));
+      assert.ok(fs.existsSync(mediaFull.resolveAssetFile(tableAsset.id)));
+      assert.equal(mediaFull.resolveAssetFile("ai_deadbeef1234567890ab"), aiFile, "Disk-only AI image must self-heal");
+
+      const payload = buildPublishPayload({
+        article: {
+          title: "满库发布测试",
+          summary: "摘要",
+          sections: [{ heading: "测试节", paragraphs: ["正文"] }],
+          mediaSlots: [
+            { slotId: "s1", role: "hero", afterSection: 0, kind: "ai", assetId: "ai_deadbeef1234567890ab", caption: "AI图" },
+            { slotId: "s2", role: "inline", afterSection: 0, kind: "chart", assetId: chartAsset.id, caption: "图表" },
+            { slotId: "s3", role: "inline", afterSection: 0, kind: "table_card", assetId: tableAsset.id, caption: "对比表" }
+          ]
+        },
+        platform: "toutiao",
+        resolveAssetFile: mediaFull.resolveAssetFile,
+        strictMedia: true
+      });
+      assert.equal(payload.inlineImages.length, 3, "All 3 images must pass strictMedia publish payload");
+
+      // Delete chart from index.json while .svg remains on disk -> must self-heal on reload
+      const idxPath = path.join(fullDir, "media-cache", "index.json");
+      const rawIdx = JSON.parse(fs.readFileSync(idxPath, "utf8"));
+      rawIdx.assets = rawIdx.assets.filter((a) => a.id !== chartAsset.id);
+      fs.writeFileSync(idxPath, JSON.stringify(rawIdx));
+      const mediaReload = createGeoMediaService({ dataDir: fullDir, getProtectedIds: () => new Set(), rasterizeSvg });
+      assert.ok(await mediaReload.ensureRasterized(chartAsset.id), "Evicted chart must self-heal from .svg on disk");
+      assert.ok(fs.existsSync(mediaReload.resolveAssetFile(chartAsset.id)));
+    }
+
     console.log("geo-rich-media.self_check.cjs passed");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

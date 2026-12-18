@@ -222,14 +222,17 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const ids = new Set();
     for (const art of state.articles) for (const s of art.mediaSlots || []) if (s?.assetId) ids.add(s.assetId);
     for (const pub of state.publications) {
-      if (["queued", "scheduled", "running"].includes(pub.status)) {
+      if (["queued", "scheduled", "running", "failed"].includes(pub.status)) {
         for (const s of pub.approved?.mediaSlots || []) if (s?.assetId) ids.add(s.assetId);
       }
     }
     return ids;
   };
   mediaService.setProtectedIdsProvider?.(protectedAssetIds);
-  for (const article of state.articles) ensureChartAssetsRegistered(article);
+  for (const article of state.articles) {
+    ensureChartAssetsRegistered(article);
+    for (const s of article.mediaSlots || []) if (s?.assetId) mediaService.recoverAsset?.(s.assetId);
+  }
 
   const purgePrivacyBlockedSlots = (blockedIds = []) => {
     const bad = new Set(blockedIds);
