@@ -10,9 +10,25 @@ const { pageFor, attachPage, attr, textOf, sleep } = require("./social-page.cjs"
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const VERIFY = /验证码|安全验证|拖动滑块|完成验证|请按住滑块|点击完成验证/;
-const VERIFY_PROBE = `(() => { const shown = (el) => { const r = el.getBoundingClientRect(); return r.width > 40 && r.height > 40; };
+const VERIFY_PROBE = `(() => {
+  const shown = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 40 || r.height <= 40) return false;
+    if (r.bottom <= 0 || r.right <= 0 || r.top >= innerHeight || r.left >= innerWidth) return false;
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+      const st = getComputedStyle(cur);
+      if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) <= 0.05) return false;
+      if (cur === document.body) break;
+    }
+    return true;
+  };
   return [...document.querySelectorAll("iframe")].some((frame) => /captcha|verify/i.test(frame.src) && shown(frame))
-    || [...document.querySelectorAll('[class*="captcha" i],[id*="captcha" i],[class*="verify-" i]')].some(shown); })()`;
+    || [...document.querySelectorAll('[class*="captcha" i],[id*="captcha" i],[class*="verify-" i]')].some((el) => {
+      if (!shown(el)) return false;
+      if (/验证|滑块|安全|点选|图形/.test(el.innerText || "")) return true;
+      return [...el.querySelectorAll("iframe, canvas")].some(shown);
+    });
+})()`;
 // Compared without whitespace and the zero-width spaces editors insert.
 const squash = (value) => String(value ?? "").replace(/[\s\u200b\u200c\u200d\u2060\ufeff]+/g, "");
 const paragraphs = (body) => String(body || "").split(/\n+/).map((line) => line.trim()).filter(Boolean);
@@ -70,13 +86,26 @@ async function moveCaretToEnd(page, editor) {
 async function countEditorImages(page, editor) {
   if (typeof page.call !== "function" || !editor) return undefined;
   const count = await page.call(editor, `function () {
+    const isFailedWrap = (img, root) => {
+      for (let cur = img; cur && cur !== root; cur = cur.parentElement) {
+        const cls = String(cur.getAttribute?.("class") || "");
+        const st = String(cur.getAttribute?.("data-status") || cur.getAttribute?.("status") || "");
+        if (/upload[-_]?fail|upload[-_]?err|img[-_]?err|is[-_]?error|is[-_]?fail|uploading|^error$|^fail$/i.test(cls + " " + st)) return true;
+        const txt = (cur.innerText || "").trim();
+        if (txt.length <= 60 && /上传失败|重新上传|点击重试|图片异常|上传中/.test(txt)) return true;
+      }
+      return false;
+    };
     const imgs = [...this.querySelectorAll("img")].filter((img) => {
       const r = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
       return !(r.width > 0 && r.height > 0 && r.width <= 36 && r.height <= 36);
     });
     return imgs.filter((img) => {
       const src = String(img.getAttribute("src") || img.src || "");
-      return Boolean(src) && !src.startsWith("data:") && !src.startsWith("blob:");
+      if (!src || src.startsWith("data:") || src.startsWith("blob:")) return false;
+      if (img.complete === true && typeof img.naturalWidth === "number" && img.naturalWidth === 0) return false;
+      if (/statics\\.itc\\.cn|\\b(?:loading|upload[-_]?fail|upload[-_]?err|img[-_]?error|placeholder)\\b/i.test(src)) return false;
+      return !isFailedWrap(img, this);
     }).length;
   }`).catch(() => undefined);
   return typeof count === "number" ? count : undefined;
@@ -86,7 +115,7 @@ async function hasPendingEditorImages(page, editor) {
   if (typeof page.call !== "function" || !editor) return false;
   return Boolean(await page.call(editor, `function () {
     if (this.querySelector("img[src^='blob:'], img[src^='data:']")) return true;
-    return [...this.querySelectorAll("[class*='uploading' i], [class*='loading' i], [class*='progress' i]")].some((el) => {
+    return [...this.querySelectorAll("[class*='uploading' i], [class*='loading' i], [class*='progress' i], [data-status='uploading'], [status='uploading']")].some((el) => {
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
     });
@@ -97,18 +126,31 @@ async function editorImageSnapshot(page, editor) {
   if (typeof page.call === "function" && editor) {
     try {
       const snap = await page.call(editor, `function () {
+        const isFailedWrap = (img, root) => {
+          for (let cur = img; cur && cur !== root; cur = cur.parentElement) {
+            const cls = String(cur.getAttribute?.("class") || "");
+            const st = String(cur.getAttribute?.("data-status") || cur.getAttribute?.("status") || "");
+            if (/upload[-_]?fail|upload[-_]?err|img[-_]?err|is[-_]?error|is[-_]?fail|uploading|^error$|^fail$/i.test(cls + " " + st)) return true;
+            const txt = (cur.innerText || "").trim();
+            if (txt.length <= 60 && /上传失败|重新上传|点击重试|图片异常|上传中/.test(txt)) return true;
+          }
+          return false;
+        };
         const imgs = [...this.querySelectorAll("img")].filter((img) => {
           const r = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
           return !(r.width > 0 && r.height > 0 && r.width <= 36 && r.height <= 36);
         });
         const ready = imgs.filter((img) => {
           const src = String(img.getAttribute("src") || img.src || "");
-          return Boolean(src) && !src.startsWith("data:") && !src.startsWith("blob:");
+          if (!src || src.startsWith("data:") || src.startsWith("blob:")) return false;
+          if (img.complete === true && typeof img.naturalWidth === "number" && img.naturalWidth === 0) return false;
+          if (/statics\\.itc\\.cn|\\b(?:loading|upload[-_]?fail|upload[-_]?err|img[-_]?error|placeholder)\\b/i.test(src)) return false;
+          return !isFailedWrap(img, this);
         }).length;
         const emptyFigures = [...this.querySelectorAll("figure")].filter((fig) => !fig.querySelector("img")).length;
         const any = imgs.length + emptyFigures;
         const pending = Boolean(this.querySelector("img[src^='blob:'], img[src^='data:']"))
-          || [...this.querySelectorAll("[class*='upload' i], [class*='loading' i], [class*='progress' i]")].some((el) => {
+          || [...this.querySelectorAll("[class*='uploading' i], [class*='loading' i], [class*='progress' i], [data-status='uploading'], [status='uploading']")].some((el) => {
             const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
             return r.width > 0 && r.height > 0;
           });
@@ -187,12 +229,27 @@ async function pasteHtmlFragment(page, editor, html, fallbackLines) {
 async function removePendingEditorImages(page, editor) {
   if (typeof page.call !== "function" || !editor) return;
   await page.call(editor, `function () {
+    const removeWrap = (el) => {
+      const wrap = el.closest("figure, [class*='ql-image'], [class*='image-package'], [class*='img-box'], [data-status='error'], [data-status='fail']") || el;
+      try { wrap.querySelector("[class*='del' i], [class*='remove' i], [class*='close' i]")?.click?.(); } catch {}
+      try { wrap.remove(); } catch {}
+    };
     for (const img of [...this.querySelectorAll("img[src^='blob:'], img[src^='data:']")]) {
-      try { (img.closest("figure") || img).remove(); } catch {}
+      removeWrap(img);
     }
-    for (const fig of [...this.querySelectorAll("figure")]) {
-      if (!fig.querySelector("img") && /上传失败|重试|图片上传/.test(fig.innerText || "")) {
-        try { fig.remove(); } catch {}
+    for (const img of [...this.querySelectorAll("img")]) {
+      const src = String(img.getAttribute("src") || img.src || "");
+      const broken = (img.complete === true && typeof img.naturalWidth === "number" && img.naturalWidth === 0)
+        || /statics\\.itc\\.cn|\\b(?:loading|upload[-_]?fail|upload[-_]?err|img[-_]?error|placeholder)\\b/i.test(src);
+      if (broken) removeWrap(img);
+    }
+    for (const el of [...this.querySelectorAll("figure, [class*='ql-image'], [class*='image-package'], [class*='img-box'], [data-status], [status]")]) {
+      const cls = String(el.getAttribute("class") || "");
+      const st = String(el.getAttribute("data-status") || el.getAttribute("status") || "");
+      const txt = (el.innerText || "").trim();
+      if (/upload[-_]?fail|upload[-_]?err|img[-_]?err|is[-_]?error|is[-_]?fail|^error$|^fail$/i.test(cls + " " + st)
+        || (txt.length <= 60 && /上传失败|重新上传|点击重试|图片上传失败|图片异常/.test(txt))) {
+        removeWrap(el);
       }
     }
   }`).catch(() => {});
@@ -201,67 +258,114 @@ async function removePendingEditorImages(page, editor) {
 async function hasEditorImageUploadError(page, editor) {
   if (typeof page.call === "function" && editor) {
     const failedInEditor = await page.call(editor, `function () {
-      return [...this.querySelectorAll("figure")].some((fig) => {
-        if (/上传失败|图片上传失败|点击重试/.test(fig.innerText || "")) return true;
-        return Boolean(fig.querySelector("[class*='error' i], [class*='fail' i]"));
-      });
+      for (const el of this.querySelectorAll("figure, [class*='image' i], [class*='img' i], [class*='upload' i], [data-status], [status], p, div")) {
+        if (el === this) continue;
+        const cls = String(el.getAttribute("class") || "");
+        const st = String(el.getAttribute("data-status") || el.getAttribute("status") || "");
+        if (/upload[-_]?fail|upload[-_]?err|img[-_]?err|is[-_]?error|is[-_]?fail|^error$|^fail$/i.test(cls + " " + st)) return true;
+        const txt = (el.innerText || "").trim();
+        if (txt.length > 0 && txt.length <= 60 && /上传失败|重新上传|点击重试|图片上传失败|图片异常/.test(txt)) return true;
+      }
+      for (const img of this.querySelectorAll("img")) {
+        const src = String(img.getAttribute("src") || img.src || "");
+        if (/statics\\.itc\\.cn|\\b(?:upload[-_]?fail|upload[-_]?err|img[-_]?error)\\b/i.test(src)) return true;
+        if (img.complete === true && typeof img.naturalWidth === "number" && img.naturalWidth === 0 && src && !src.startsWith("blob:") && !src.startsWith("data:")) return true;
+      }
+      return false;
     }`).catch(() => false);
     if (failedInEditor) return true;
   }
   if (typeof page.evaluate === "function") {
-    const toastFailed = await page.evaluate(`(() => /图片上传失败|上传图片失败/.test(document.body?.innerText || ""))()`).catch(() => false);
+    const toastFailed = await page.evaluate(`(() => /有图片\\/视频上传失败|图片上传失败|上传图片失败/.test(document.body?.innerText || ""))()`).catch(() => false);
     if (toastFailed) return true;
   }
   return false;
+}
+
+function prepareUploadImageFile(file) {
+  try {
+    if (!/\.(?:png|webp)$/i.test(file)) return { uploadFile: file, cleanup: () => {} };
+    if (fs.statSync(file).size <= 1_200_000) return { uploadFile: file, cleanup: () => {} };
+    let ni = null;
+    try { const el = require("electron"); ni = el && typeof el === "object" ? el.nativeImage : null; } catch {}
+    if (!ni || typeof ni.createFromPath !== "function") return { uploadFile: file, cleanup: () => {} };
+    const img = ni.createFromPath(file);
+    if (!img || img.isEmpty()) return { uploadFile: file, cleanup: () => {} };
+    const tempFile = path.join(os.tmpdir(), `geo-up-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`);
+    fs.writeFileSync(tempFile, img.toJPEG(94));
+    return { uploadFile: tempFile, cleanup: () => { try { fs.unlinkSync(tempFile); } catch {} } };
+  } catch {
+    return { uploadFile: file, cleanup: () => {} };
+  }
 }
 
 async function insertInlineImage(page, editor, file, shouldStop = () => false) {
   if (!file || !fs.existsSync(file)) throw fail("GEO_MEDIA_MISSING", "有配图文件不存在，已停止发布。");
   const stat = fs.statSync(file);
   if (stat.size <= 0 || stat.size > 12 * 1024 * 1024) throw fail("GEO_MEDIA_INVALID", "配图文件大小超出平台限制。");
+  const prepared = prepareUploadImageFile(file);
+  try {
+  const uploadFile = prepared.uploadFile;
   const beforeSnap = await editorImageSnapshot(page, editor);
   const beforeCount = beforeSnap.ready;
   const beforeAny = Math.max(beforeCount, beforeSnap.any);
-  const base64 = fs.readFileSync(file).toString("base64");
-  const mime = mimeForFile(file);
-  const fileName = path.basename(file);
+  const base64 = fs.readFileSync(uploadFile).toString("base64");
+  const mime = mimeForFile(uploadFile);
+  const fileName = path.basename(uploadFile);
 
-  await moveCaretToEnd(page, editor);
-  const pastePrevented = Boolean(await page.call(editor, `function () {
-    this.focus();
-    try {
-      const raw = atob(${JSON.stringify(base64)});
-      const bytes = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-      const f = new File([bytes], ${JSON.stringify(fileName)}, { type: ${JSON.stringify(mime)} });
-      const dt = new DataTransfer();
-      dt.items.add(f);
-      const evt = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
-      this.dispatchEvent(evt);
-      return Boolean(evt.defaultPrevented);
-    } catch { return false; }
-  }`).catch(() => false));
+  const dispatchImagePaste = async () => {
+    await moveCaretToEnd(page, editor);
+    return Boolean(await page.call(editor, `function () {
+      this.focus();
+      try {
+        const raw = atob(${JSON.stringify(base64)});
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        const f = new File([bytes], ${JSON.stringify(fileName)}, { type: ${JSON.stringify(mime)} });
+        const dt = new DataTransfer();
+        dt.items.add(f);
+        const evt = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
+        this.dispatchEvent(evt);
+        return Boolean(evt.defaultPrevented);
+      } catch { return false; }
+    }`).catch(() => false));
+  };
 
   let uploaded = false;
   let sawUploadError = false;
-  for (let poll = 0; poll < 28; poll++) {
-    await sleep(500);
-    if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
-    const snap = await editorImageSnapshot(page, editor);
-    const uploadingText = /图片上传中|正在上传|上传进度/.test(await shownText(page));
-    const pending = snap.pending || uploadingText || snap.any > snap.ready;
-    if (snap.ready > beforeCount && !pending) {
-      uploaded = true;
-      break;
+  const waitForPasteUpload = async (pastePrevented) => {
+    for (let poll = 0; poll < 45; poll++) {
+      await sleep(500);
+      if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
+      const snap = await editorImageSnapshot(page, editor);
+      const uploadingText = /图片上传中|正在上传|上传进度/.test(await shownText(page));
+      const pending = snap.pending || uploadingText || snap.any > snap.ready;
+      if (snap.ready > beforeCount && !pending) {
+        uploaded = true;
+        return;
+      }
+      if (poll >= 3 && snap.ready <= beforeCount && await hasEditorImageUploadError(page, editor)) {
+        sawUploadError = true;
+        return;
+      }
+      const hasActivity = snap.ready > beforeCount || snap.any > beforeAny || snap.pending || uploadingText;
+      if (!pastePrevented && !hasActivity && poll >= 3) return;
+      if (pastePrevented && !hasActivity && poll >= 11) return;
     }
-    if (poll >= 3 && snap.ready <= beforeCount && await hasEditorImageUploadError(page, editor)) {
-      sawUploadError = true;
-      break;
+  };
+
+  let pastePrevented = await dispatchImagePaste();
+  await waitForPasteUpload(pastePrevented);
+
+  if (!uploaded && pastePrevented) {
+    const midSnap = await editorImageSnapshot(page, editor);
+    if (midSnap.ready <= beforeCount) {
+      await removePendingEditorImages(page, editor);
+      await sleep(600);
+      sawUploadError = false;
+      pastePrevented = await dispatchImagePaste();
+      await waitForPasteUpload(pastePrevented);
     }
-    const hasActivity = snap.ready > beforeCount || snap.any > beforeAny || snap.pending || uploadingText;
-    if (!pastePrevented && !hasActivity && poll >= 3) break;
-    if (pastePrevented && !hasActivity && poll >= 14) break;
-    if (snap.ready <= beforeCount && poll >= 23) break;
   }
 
   if (!uploaded) {
@@ -285,13 +389,25 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
       if (typeof page.setFile === "function") {
         const findInlineFileInput = async () => {
           let input = typeof page.findInJs === "function"
-            ? await page.findInJs(`document.querySelector('input[type="file"][accept*="image"]:not(#bjhNewsCover input):not(.article-cover input), .Modal input[type="file"], [role="dialog"] input[type="file"]')`).catch(() => null)
+            ? await page.findInJs(`(() => {
+                const blockedAnc = '#bjhNewsCover, .article-cover, [class*="cover" i], [id*="cover" i], [class*="video" i], [id*="video" i], [class*="avatar" i], [class*="attach" i]';
+                const inputs = [...document.querySelectorAll('input[type="file"]')];
+                return inputs.find((el) => {
+                  const acc = String(el.getAttribute("accept") || "").toLowerCase();
+                  if (!acc || (!/image|\\.(?:jpe?g|png|webp|gif|bmp)/.test(acc)) || (/video|audio/.test(acc) && !/image/.test(acc))) return false;
+                  return !el.closest(blockedAnc);
+                }) || null;
+              })()`).catch(() => null)
             : null;
           if (!input && typeof page.tree === "function") {
             const view = await page.tree();
-            input = view.nodes.find((node) => node.localName === "input" && attr(node, "type") === "file"
-              && /image|\*/i.test(attr(node, "accept") || "image")
-              && !view.ancestors(node).some((anc) => attr(anc, "id") === "bjhNewsCover" || /article-cover|cover/i.test(String(attr(anc, "class") || ""))));
+            input = view.nodes.find((node) => {
+              if (node.localName !== "input" || attr(node, "type") !== "file") return false;
+              const acc = String(attr(node, "accept") || "").toLowerCase();
+              if (!acc || (!/image|\.(?:jpe?g|png|webp|gif|bmp)/.test(acc)) || (/video|audio/.test(acc) && !/image/.test(acc))) return false;
+              return !view.ancestors(node).some((anc) => /bjhNewsCover/i.test(String(attr(anc, "id") || ""))
+                || /article-cover|cover|video|avatar|attach/i.test(`${attr(anc, "id") || ""} ${attr(anc, "class") || ""}`));
+            });
           }
           return input;
         };
@@ -312,7 +428,7 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
           }
         }
         if (fileInput) {
-          await page.setFile(fileInput, file);
+          await page.setFile(fileInput, uploadFile);
           for (let tries = 0; tries < 36; tries++) {
             await sleep(500);
             if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
@@ -348,8 +464,10 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
   if (finalSnap.ready <= beforeCount) {
     await removePendingEditorImages(page, editor);
     const pageUrl = typeof page.url === "function" ? String(await page.url().catch(() => "")) : "";
-    if (/zhuanlan\.zhihu\.com/.test(pageUrl) || sawUploadError) {
-      throw fail("GEO_MEDIA_UPLOAD_FAILED", "知乎图片上传未成功（常见于新登录知乎号尚未完成实名/创作者认证或平台限制传图）。请点眼睛图标打开知乎后台核实认证状态后再试。");
+    if (/zhuanlan\.zhihu\.com|mp\.sohu\.com/.test(pageUrl) || sawUploadError) {
+      throw fail("GEO_MEDIA_UPLOAD_FAILED", /mp\.sohu\.com/.test(pageUrl)
+        ? "搜狐号有配图上传失败，已在点发布前自动停下以免报错，可直接点重发再试一次。"
+        : "知乎图片上传未成功（常见于新登录知乎号尚未完成实名/创作者认证或平台限制传图）。请点眼睛图标打开知乎后台核实认证状态后再试。");
     }
   }
 
@@ -372,6 +490,9 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
   await moveCaretToEnd(page, editor);
   await pressEnter(page);
   await sleep(120);
+  } finally {
+    prepared.cleanup();
+  }
 }
 
 async function writeRichBody(page, editor, job) {
@@ -825,22 +946,43 @@ const SOHU = {
     return /实名认证可解锁|实名认证后可解锁|您的账号未实名/.test(text) && !/addarticle/.test(url) ? "这个搜狐号还没有实名认证，平台不允许发文章。请先到搜狐号后台完成实名认证。" : "";
   },
   async fill(page, job) {
-    let title = await findSoon(page, (node) => node.localName === "input" && /标题/.test(attr(node, "placeholder") || ""), { tries: 12, shouldStop: job.shouldStop, jsExpr: '(el) => el.localName === "input" && /标题/.test(el.getAttribute("placeholder") || "")' });
+    const dismissSohuTips = () => page.evaluate(`(() => {
+      for (const el of document.querySelectorAll('[role="tooltip"] button, [class*="Popover" i] button, [class*="Tooltip" i] button, [class*="guide" i] button')) {
+        const text = (el.innerText || el.getAttribute("aria-label") || "").trim();
+        if (/我知道了|知道了|关闭|close/i.test(text)) { try { el.click(); } catch {} }
+      }
+    })()`).catch(() => {});
+    await dismissSohuTips();
+    let title = await findSoon(page, (node) => node.localName === "input" && /标题/.test(attr(node, "placeholder") || ""), { tries: 12, shouldStop: job.shouldStop, between: dismissSohuTips, jsExpr: '(el) => el.localName === "input" && /标题/.test(el.getAttribute("placeholder") || "")' });
     // The editor can also be reached from the site's own 发布内容 entry.
     if (!title && await pressByWords(page, ["发布内容"])) await sleep(4000);
     const refusal = this.blocked(String(await page.url()), await shownText(page));
     if (refusal) throw fail("GEO_ACCOUNT_NOT_READY", refusal);
     title = title || await titleField(page, this.name, job.shouldStop);
     await page.type(title, job.title);
-    const editor = await findSoon(page, (node) => attr(node, "contenteditable") === "true" && String(attr(node, "class") || "").includes("ql-editor"), { tries: 10, shouldStop: job.shouldStop, jsExpr: '(el) => el.getAttribute("contenteditable") === "true" && String(el.getAttribute("class") || "").includes("ql-editor")' });
+    const editor = await findSoon(page, (node) => attr(node, "contenteditable") === "true" && String(attr(node, "class") || "").includes("ql-editor"), { tries: 10, shouldStop: job.shouldStop, between: dismissSohuTips, jsExpr: '(el) => el.getAttribute("contenteditable") === "true" && String(el.getAttribute("class") || "").includes("ql-editor")' });
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到搜狐号的正文输入框，平台页面可能和预想的不同。");
     await writeRichBody(page, editor, job);
+    await dismissSohuTips();
+    for (let w = 0; w < 20; w++) {
+      const snap = await editorImageSnapshot(page, editor);
+      if (!snap.pending) break;
+      await sleep(500);
+    }
+    if (await hasEditorImageUploadError(page, editor)) {
+      throw fail("GEO_MEDIA_UPLOAD_FAILED", "搜狐号页面提示有图片上传失败，已停止提交，可直接点重发再试。");
+    }
     // The required creation statement says what the article is.
     const statement = job.aiWritten ? "含有AI生成内容" : "无需声明";
     if (!await pressByWords(page, [statement])) throw fail("GEO_FORM_CHANGED", `没有找到搜狐号的「${statement}」声明，这篇没有发布。`);
     const chosen = await page.evaluate(`[...document.querySelectorAll("section#info-source-signature label, label[role=radio]")].some((el) => (el.innerText || "").trim() === ${JSON.stringify(statement)} && (el.getAttribute("aria-checked") === "true" || el.querySelector("input:checked") || /checked/i.test(el.className)))`);
     if (!chosen) throw fail("GEO_FORM_CHANGED", `没能选中搜狐号的「${statement}」，这篇没有发布。`);
     return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor), imageCount: await countEditorImages(page, editor) }) };
+  },
+  rejected(url, text) {
+    if (!/addarticle/.test(url)) return null;
+    const m = String(text || "").match(/有图片\/视频上传失败[^。\n]{0,20}|标题不能为空|正文不能为空|今日发布额度已用完|账号已被平台禁言/);
+    return m ? { status: "failed", confirmed: true, reason: `搜狐号提示「${m[0]}」，这篇没有发出，可直接点重发图标再试。` } : null;
   },
   publishButton: `document.querySelector("li.publish-report-btn.active:not(.disable-button)")`,
   confirmButton: BUTTON("确认发布"),
@@ -1180,13 +1322,26 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
       beforeClick();
       await page.mouse(point);
       onDetail("已点发布，等平台确认");
+      const checkRejected = async () => (typeof driver.rejected === "function" ? driver.rejected(String(await page.url()), await shownText(page), job) : null);
       if (driver.confirmButton) {
-        await sleep(3000);
-        const confirm = await waitThroughVerify(page, () => pointOf(page, driver.confirmButton), { ms: 12_000, shouldStop, onDetail, hold: driver.holdText });
+        await sleep(1500);
+        const earlyReject = await checkRejected();
+        if (earlyReject) return earlyReject;
+        await sleep(1500);
+        const confirm = await waitThroughVerify(page, async () => {
+          const rej = await checkRejected();
+          if (rej) return { __rejected: rej };
+          return pointOf(page, driver.confirmButton);
+        }, { ms: 12_000, shouldStop, onDetail, hold: driver.holdText });
+        if (confirm?.__rejected) return confirm.__rejected;
         if (confirm) await page.mouse(confirm);
       }
       step = "result";
-      const result = await waitThroughVerify(page, async () => driver.published(String(await page.url()), await shownText(page), job), { ms: 40_000, shouldStop, onDetail, hold: driver.holdText });
+      const result = await waitThroughVerify(page, async () => {
+        const rej = await checkRejected();
+        if (rej) return rej;
+        return driver.published(String(await page.url()), await shownText(page), job);
+      }, { ms: 40_000, shouldStop, onDetail, hold: driver.holdText });
       if (result) return driver.linkOf ? { ...result, url: String(await page.evaluate(driver.linkOf(job)).catch(() => "") || result.url || "") } : result;
       if (driver.listUrl) {
         step = "verify";

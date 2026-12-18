@@ -593,12 +593,12 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
         const stuckPastePage = {
           call: async (_node, fnStr) => {
             if (fnStr.includes("ClipboardEvent")) return true;
-            if (fnStr.includes(".remove()") && fnStr.includes("img[src^='blob:']")) { stuckRemoved = true; return undefined; }
-            if (fnStr.includes("点击重试")) return true;
             if (fnStr.includes("emptyFigures")) {
               if (stuckUploaded) return { ready: 1, any: 1, pending: false };
               return stuckRemoved ? { ready: 0, any: 0, pending: false } : { ready: 0, any: 1, pending: true };
             }
+            if (fnStr.includes(".remove()") && fnStr.includes("img[src^='blob:']")) { stuckRemoved = true; return undefined; }
+            if (fnStr.includes("点击重试")) return true;
             return undefined;
           },
           evaluate: async () => "",
@@ -621,6 +621,69 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
       assert.ok(GEO_ACCOUNT_PLATFORMS.zhihu.gate.test("/signin"));
       assert.ok(!GEO_ACCOUNT_PLATFORMS.zhihu.gate.test("/"));
       assert.equal(GEO_ACCOUNT_PLATFORMS.baijiahao.gate, undefined);
+
+      // Case 4: 搜狐偶发一次传图失败 -> 自动清理失败占位后重贴一次，第二次成功且不碰 setFile。
+      {
+        let pasteCount = 0, removed = false, retrySetFile = 0;
+        const realSetTimeout = global.setTimeout;
+        global.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, Math.min(ms, 1), ...rest);
+        try {
+          const retryPastePage = {
+            call: async (_node, fnStr) => {
+              if (fnStr.includes("ClipboardEvent")) { pasteCount++; return true; }
+              if (fnStr.includes("emptyFigures")) {
+                return pasteCount >= 2 ? { ready: 1, any: 1, pending: false } : { ready: 0, any: 1, pending: false };
+              }
+              if (fnStr.includes(".remove()") && fnStr.includes("img[src^='blob:']")) { removed = true; return undefined; }
+              if (fnStr.includes("点击重试")) return pasteCount === 1;
+              return undefined;
+            },
+            evaluate: async () => "",
+            send: async () => {},
+            setFile: async () => { retrySetFile++; }
+          };
+          await insertInlineImage(retryPastePage, { editor: true }, imgFile);
+          assert.equal(pasteCount, 2, "第一次粘贴失败后应自动清理并重贴一次");
+          assert.equal(removed, true, "重贴前必须清理失败占位节点");
+          assert.equal(retrySetFile, 0, "重贴成功后不再回退 setFile");
+        } finally {
+          global.setTimeout = realSetTimeout;
+        }
+      }
+
+      // Case 5: findInlineFileInput 安全校验：绝不能误选 video/* 输入框，应精确命中 .jpg,.png 图片输入框。
+      {
+        let chosenInput = null;
+        const videoInput = { localName: "input", attributes: ["type", "file", "accept", "video/*"] };
+        const imgInput = { localName: "input", attributes: ["type", "file", "accept", ".jpg,.png"] };
+        const realSetTimeout = global.setTimeout;
+        global.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, Math.min(ms, 1), ...rest);
+        try {
+          const treePage = {
+            call: async (_node, fnStr) => {
+              if (fnStr.includes("ClipboardEvent")) return false;
+              if (fnStr.includes("emptyFigures")) return chosenInput === imgInput ? { ready: 1, any: 1, pending: false } : { ready: 0, any: 0, pending: false };
+              return undefined;
+            },
+            evaluate: async () => "",
+            send: async () => {},
+            tree: async () => ({ nodes: [videoInput, imgInput], ancestors: () => [] }),
+            setFile: async (node) => { chosenInput = node; }
+          };
+          await insertInlineImage(treePage, { editor: true }, imgFile);
+          assert.equal(chosenInput, imgInput, "只能选中图片 file input，绝不能选中 video/*");
+        } finally {
+          global.setTimeout = realSetTimeout;
+        }
+      }
+
+      // Case 6: SOHU.rejected 在点发布后弹出“有图片/视频上传失败”时立即确认失败，不再卡住 40 秒。
+      {
+        const rej = DRIVERS.sohu.rejected("https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle", "有图片/视频上传失败，请处理后再发布");
+        assert.equal(rej?.status, "failed");
+        assert.equal(rej?.confirmed, true);
+        assert.equal(DRIVERS.sohu.rejected("https://mp.sohu.com/mpfe/v4/contentManagement/first/page", "有图片/视频上传失败"), null);
+      }
     } finally {
       fs.rmSync(tmpImgDir, { recursive: true, force: true });
     }
