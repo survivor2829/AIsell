@@ -190,6 +190,9 @@ html[data-beat="1"] .ga-live-dot { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .ga-art-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .ga-art-head b { font-size: 14px; line-height: 1.38; min-width: 0; }
 .ga-art-fail-hint { color: var(--red-d) !important; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ga-art-card.has-retry { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid #fecdd3; border-radius: 12px; background: #fff; }
+.ga-art-card.has-retry > button:first-child { border: 0; padding: 0; border-radius: 0; background: transparent; }
+.ga-art-retry-row { display: flex; justify-content: flex-end; }
 .ga-artlist small { color: var(--mute); }
 .ga-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .ga-option { padding: 7px 14px; border: 1.5px solid var(--line); border-radius: 12px; background: #fff; color: inherit; font-weight: 700; }

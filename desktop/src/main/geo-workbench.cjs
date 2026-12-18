@@ -1238,6 +1238,69 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     Object.assign(item, { status: "queued", reason: "", confirmedAt: stamp() });
     setImmediate(() => void pump());
   }
+  function retryFailedPublish(p = {}) {
+    const requeueOne = (item, extraForAccount = 0) => {
+      if (item.status !== "failed") throw fail("GEO_PUBLICATION_SETTLED", "只有确认没发出去的记录才能重新发布；结果不明或审核中的记录不能重发。");
+      const article = need(state.articles, item.articleId, "这篇文章已经删了，无法重新发布。");
+      const platform = str(p.platform || item.platform, 40);
+      const accountId = str(p.accountId || item.accountId, 80);
+      const channel = channels.find((row) => row.id === platform);
+      if (!channel?.available) throw fail("GEO_CHANNEL_UNAVAILABLE", `《${article.title}》要发的平台还没开放，请换一个账号。`);
+      if (channel.titleLimit && article.title.length > channel.titleLimit) throw fail("GEO_TITLE_TOO_LONG", `《${article.title}》在${channel.name}标题最多 ${channel.titleLimit} 个字，请先改短。`);
+      const account = activeAccount(accountId, platform);
+      if (publishedToday(account.id) + extraForAccount >= PUBLISH_DAILY_LIMIT) throw fail("GEO_PUBLISH_LIMIT", `这个账号今天已发满 ${PUBLISH_DAILY_LIMIT} 篇，请换一个账号或明天再发。`);
+      if (sentBefore(account, article)) throw fail("GEO_ALREADY_SENT", "这篇文章已经发到这个账号或正在等待平台结果，不能重复发送。");
+      delete item.dueAt;
+      delete item.lookupEnded;
+      delete item.checks;
+      delete item.misses;
+      delete item.firstMissAt;
+      delete item.retryAt;
+      Object.assign(item, {
+        revision: article.revision,
+        title: article.title,
+        platform: account.platform,
+        accountId: account.id,
+        accountLabel: account.label,
+        contentHash: contentHash(article),
+        approved: freezeApproved(article),
+        status: "queued",
+        reason: "",
+        url: "",
+        confirmedAt: stamp(),
+        clickedAt: "",
+        finishedAt: ""
+      });
+      return account.id;
+    };
+
+    if (p.allFailed === true) {
+      const seenPairs = new Set();
+      const extraByAcc = new Map();
+      let retried = 0;
+      for (let i = state.publications.length - 1; i >= 0; i--) {
+        const item = state.publications[i];
+        if (item.status !== "failed") continue;
+        const pair = `${item.articleId}|${item.accountId}`;
+        if (seenPairs.has(pair)) continue;
+        seenPairs.add(pair);
+        try {
+          const accId = requeueOne(item, extraByAcc.get(item.accountId) || 0);
+          extraByAcc.set(accId, (extraByAcc.get(accId) || 0) + 1);
+          retried += 1;
+        } catch {
+          // Skip items whose article was deleted, account logged out, or daily limit reached.
+        }
+      }
+      if (retried > 0) setImmediate(() => void pump());
+      return { retried };
+    }
+
+    const item = need(state.publications, p.id, "没有找到这条发布记录。");
+    requeueOne(item);
+    setImmediate(() => void pump());
+    return { retried: 1 };
+  }
 
   // Each logged-in assistant is asked every chosen question in turn; an assistant whose account needs signing
   // in again or shows a check stops being asked this round, the others go on.
@@ -1463,6 +1526,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     "resolve-publication": resolvePublication,
     "cancel-scheduled": cancelScheduled,
     "publish-scheduled-now": publishScheduledNow,
+    "retry-failed-publish": retryFailedPublish,
     "check-visibility": checkVisibility,
     "record-visibility": recordVisibility,
     "plan-week": planWeek,

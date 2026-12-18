@@ -989,5 +989,37 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     assert.equal(rAll.articles.length, 0);
     await geo.dispose();
   }
+  {
+    // Test E: retry-failed-publish 原位重发失败文章（仅允许 failed，严禁重发 public/unknown）。
+    let attempt = 0;
+    const retriedTitles = [];
+    const w = world({
+      options: { scheduleEveryMs: 0 },
+      publish: async (job) => {
+        attempt++;
+        if (attempt === 1) throw Object.assign(new Error("页面临时未找到"), { code: "GEO_FORM_CHANGED" });
+        job.beforeClick();
+        retriedTitles.push(job.title);
+        return { status: "public", url: "https://www.toutiao.com/item/999/" };
+      }
+    });
+    const geo = w.make();
+    await geo.dispatch("save-brand", brand);
+    await geo.dispatch("add-article", { title: "重发测试", body: "正文" });
+    const artId = geo.snapshot().articles[0].id;
+    await geo.dispatch("confirm-publish", { articleId: artId, targets: [{ platform: "toutiao", accountId: "tt1" }] });
+    const stFail = await w.idle(geo);
+    assert.equal(stFail.publications.length, 1);
+    assert.equal(stFail.publications[0].status, "failed");
+    assert.equal(retriedTitles.length, 0);
+
+    await geo.dispatch("retry-failed-publish", { id: stFail.publications[0].id });
+    const stOk = await w.idle(geo);
+    assert.equal(stOk.publications.length, 1, "原位重发不产生重复记录");
+    assert.equal(stOk.publications[0].status, "public");
+    assert.deepEqual(retriedTitles, ["重发测试"]);
+    await assert.rejects(geo.dispatch("retry-failed-publish", { id: stOk.publications[0].id }), code("GEO_PUBLICATION_SETTLED"), "已公开发布的记录严禁重发");
+    await geo.dispose();
+  }
   console.log("geo workbench self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });
