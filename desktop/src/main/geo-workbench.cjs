@@ -389,7 +389,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
   };
 
   let preferredQuestionPromptVer = 3;
-  let preferredArticlePromptVer = 5;
+  let preferredArticlePromptVer = 6;
 
   async function suggestQuestions({ countNeeded = 10 } = {}) {
     requireBrand();
@@ -470,7 +470,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     };
     const buildPrompt = (ver) => `${promptRef("geo.article_request.p1")}${question.text}」。${written ? `这是第 ${written + 1} 版，请换一个角度和结构来写，不要和前面的版本雷同。` : ""}${promptRef("geo.article_request.p2", ver)}${JSON.stringify(ver >= 5 ? contextPayload5 : ver >= 4 ? contextPayload4 : brandFacts())}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
     let norm;
-    for (const ver of [preferredArticlePromptVer, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
+    for (const ver of [preferredArticlePromptVer, 5, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
       try {
         norm = await generate("geo-article", question.text, buildPrompt(ver), parseArticleOutput);
         preferredArticlePromptVer = ver;
@@ -642,8 +642,18 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
     if (state.plan && ["writing", "ready"].includes(state.plan.status) && state.plan.items.length) throw fail("GEO_PLAN_OPEN", "上一批内容还没确认，先确认或者放弃它。");
     if (usage().ai >= AI_DAILY_LIMIT) throw fail("GEO_AI_LIMIT", `今天已经用了 ${AI_DAILY_LIMIT} 次 AI 写作，明天再来。`);
     const initialPicked = state.questions.length ? pickQuestions(targetCount) : [];
+    const startedAt = clock();
     state.plan = { id: randomUUID(), createdAt: stamp(), status: "writing", total: autoExpand ? targetCount : initialPicked.length, items: [], message: "" };
-    busy = "planning"; progress = { done: 0, total: state.plan.total }; stopping = false;
+    busy = "planning";
+    progress = {
+      done: 0,
+      total: state.plan.total,
+      stage: "syncing_media",
+      stageLabel: "1/4 正在同步主素材库与共享网盘高清图片和视频关键帧…",
+      currentItem: "",
+      startedAt
+    };
+    stopping = false;
     commit();
     running = (async () => {
       try {
@@ -652,6 +662,15 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
         }
         let picked = initialPicked;
         if (autoExpand && picked.length < targetCount && !closed && !stopping) {
+          progress = {
+            done: 0,
+            total: targetCount,
+            stage: "expanding_questions",
+            stageLabel: "2/4 正在结合最新素材与公司业务资料智能扩题…",
+            currentItem: "",
+            startedAt
+          };
+          commit();
           for (let round = 0; round < 2 && picked.length < targetCount && !closed && !stopping; round++) {
             try {
               await suggestQuestions();
@@ -672,7 +691,14 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
         }
         if (picked.length) {
           state.plan.total = picked.length;
-          if (progress) progress.total = picked.length;
+          progress = {
+            done: 0,
+            total: picked.length,
+            stage: "allocating_media",
+            stageLabel: `3/4 正在为 ${picked.length} 篇文章锁定不重复的高清原图与视频帧…`,
+            currentItem: "",
+            startedAt
+          };
           commit();
 
           const recentCounts = recentUsedAssetCounts();
@@ -696,8 +722,18 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
 
           const resultsByIndex = new Array(picked.length).fill(null);
           let firstError = null;
-          const concurrency = Math.min(10, picked.length);
+          const concurrency = Math.min(3, picked.length);
           let cursor = 0;
+
+          progress = {
+            done: 0,
+            total: picked.length,
+            stage: "writing_articles",
+            stageLabel: `4/4 正在深度思考并撰写优质图文（已完成 0/${picked.length} 篇）…`,
+            currentItem: picked[0]?.text || "",
+            startedAt
+          };
+          commit();
 
           const runWorker = async () => {
             while (cursor < picked.length && !closed && !stopping) {
@@ -731,7 +767,11 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
                 }
                 resultsByIndex[idx] = { id: randomUUID(), articleId: article.id, accountId: "", platform: "", due: "" };
                 state.plan.items = resultsByIndex.filter(Boolean);
-                if (progress) progress.done++;
+                if (progress) {
+                  progress.done++;
+                  progress.stageLabel = `4/4 正在深度思考并撰写优质图文（已完成 ${progress.done}/${picked.length} 篇）…`;
+                  progress.currentItem = article.title;
+                }
                 commit();
               } catch (error) {
                 if (!firstError) firstError = error;
@@ -1225,6 +1265,17 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
   async function dispatch(action, payload = {}) {
     if (closed) throw fail("GEO_CLOSED", "GEO 已关闭。");
     if (action === "status") return snapshot();
+    if (action === "get-asset-previews") {
+      const ids = Array.isArray(payload?.assetIds) ? payload.assetIds.slice(0, 20) : [];
+      const previews = {};
+      for (const rawId of ids) {
+        const id = str(rawId, 80);
+        if (!id) continue;
+        const pv = mediaService.resolveAssetPreview?.(id);
+        if (pv?.dataUrl) previews[id] = pv;
+      }
+      return { ...snapshot(), result: { previews } };
+    }
     if (quick[action]) { const result = quick[action](payload); commit(); return { ...snapshot(), result }; }
     if (!slow[action]) throw fail("GEO_ACTION_INVALID", "不支持这个操作。");
     if (busy) throw fail("GEO_BUSY", "上一件事还没做完，请稍等。");

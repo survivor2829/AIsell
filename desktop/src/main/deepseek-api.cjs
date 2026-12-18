@@ -765,7 +765,7 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
     },
     async geoContent({ prompt }) {
       if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 40000) throw new DeepSeekApiError('AI_INPUT_INVALID', '请先填写有效的公司资料。');
-      const payload = await request({ key: readCredential(), maxTokens: 4500, responseFormat: { type: 'json_object' }, disableThinking: true, timeoutMs: 90_000, billingFeature: 'geo',
+      const payload = await request({ key: readCredential(), maxTokens: 7000, responseFormat: { type: 'json_object' }, disableThinking: false, timeoutMs: 180_000, billingFeature: 'geo',
         messages: [{ role: 'system', content: promptRef("geo.article") }, { role: 'user', content: prompt }] });
       const completion = completionChoice(payload);
       if (completion.finishReason === 'length') throw new DeepSeekApiError('AI_RESPONSE_TRUNCATED', '内容较长未能在单次上限内写完，请再试一次。');

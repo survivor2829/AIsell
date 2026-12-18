@@ -31,8 +31,8 @@ const MAX_SCAN_DEPTH = 4;
 const MAX_VISITED_DIRS = 480;
 const MAX_LSTAT_CALLS = 9000;
 const MAX_SCAN_DURATION_MS = 45_000;
-const MAX_PER_SOURCE = 180;
-const MAX_TOTAL_ASSETS = 420;
+const MAX_PER_SOURCE = 240;
+const MAX_TOTAL_ASSETS = 600;
 const MAX_MEDIA_SLOTS = 8;
 const MAX_AI_DOWNLOAD_BYTES = 15 * 1024 * 1024;
 const VISION_MODEL = "doubao-seed-2-1-pro-260628";
@@ -1177,27 +1177,23 @@ function createGeoMediaService({
     const defaultLabel = tags.at(-1) || (isVideo ? "活动视频抽帧" : "现场实拍图");
 
     if (!isVideo) {
-      const cachedJpg = path.join(libCacheDir, `${baseId}.jpg`);
-      if (nativeImage && typeof nativeImage.createFromBuffer === "function") {
-        const raw = await withTimeout(fsp.readFile(fullPath), ioTimeoutMs, "GEO_MEDIA_OFFLINE", "素材读取超时");
-        const img = nativeImage.createFromBuffer(raw);
-        if (!img.isEmpty()) {
-          const sz = img.getSize();
-          const out = sz.width > 1400 ? img.resize({ width: 1400 }) : img;
-          fs.writeFileSync(cachedJpg, out.toJPEG(86));
+      // Preserve original pixels & format without resizing or JPEG recompression.
+      const rawExt = path.extname(fullPath).toLowerCase();
+      const origExt = /^\.(jpe?g|png|webp)$/i.test(rawExt) ? (rawExt === ".jpeg" ? ".jpg" : rawExt) : ".jpg";
+      const cachedOrig = path.join(libCacheDir, `${baseId}${origExt}`);
+      await withTimeout(fsp.copyFile(fullPath, cachedOrig), ioTimeoutMs, "GEO_MEDIA_OFFLINE", "素材读取超时");
+      const head = fs.readFileSync(cachedOrig).subarray(0, 64);
+      if (!detectImageMime(head)) {
+        try { fs.unlinkSync(cachedOrig); } catch {}
+        if (nativeImage && typeof nativeImage.createFromPath === "function") {
+          const img = nativeImage.createFromPath(fullPath);
+          if (!img.isEmpty()) fs.writeFileSync(cachedOrig, img.toJPEG(95));
+          else throw fail("GEO_MEDIA_UNREADABLE", "图片无法读取。");
         } else {
-          await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-i", fullPath, "-frames:v", "1", "-vf", "scale='min(1400,iw)':-2", "-q:v", "3", cachedJpg], runExec);
-        }
-      } else {
-        try {
-          await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-i", fullPath, "-frames:v", "1", "-vf", "scale='min(1400,iw)':-2", "-q:v", "3", cachedJpg], runExec);
-        } catch {
-          const raw = await withTimeout(fsp.readFile(fullPath), ioTimeoutMs, "GEO_MEDIA_OFFLINE", "素材读取超时");
-          if (!detectImageMime(raw)) throw fail("GEO_MEDIA_UNREADABLE", "图片无法读取。");
-          fs.writeFileSync(cachedJpg, raw);
+          throw fail("GEO_MEDIA_UNREADABLE", "图片无法读取。");
         }
       }
-      const thumb = makeThumbDataUrl(cachedJpg);
+      const thumb = makeThumbDataUrl(cachedOrig);
       const rawStem = path.basename(fullPath, path.extname(fullPath)).trim();
       const isCameraRollStem = /^(img|dsc|dji|pxl|mvimg|dcim|vid|mmexport|wx_camera|wechatimg|微信图片|图片|截图|screenshot|photo|image|pic)?[\s_()\-]*\d[\d\s_()\-]*$/iu.test(rawStem);
       const clusterId = isCameraRollStem
@@ -1222,7 +1218,7 @@ function createGeoMediaService({
         width: thumb.width,
         height: thumb.height,
         previewDataUrl: thumb.dataUrl,
-        cacheFile: cachedJpg,
+        cacheFile: cachedOrig,
         mtimeMs: stat.mtimeMs,
         createdAt: new Date(stat.mtimeMs || clock()).toISOString()
       }];
@@ -1242,7 +1238,7 @@ function createGeoMediaService({
       const frameId = fIdx === 0 ? baseId : `${baseId}_f${fIdx}`;
       const cachedJpg = path.join(libCacheDir, `${frameId}.jpg`);
       try {
-        await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-ss", String(offsets[fIdx]), "-i", fullPath, "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", cachedJpg], runExec);
+        await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-ss", String(offsets[fIdx]), "-i", fullPath, "-frames:v", "1", "-q:v", "1", cachedJpg], runExec);
         if (!fs.existsSync(cachedJpg)) continue;
         const size = fs.statSync(cachedJpg).size;
         if (size < MIN_VIDEO_FRAME_BYTES) {
@@ -1269,7 +1265,7 @@ function createGeoMediaService({
           width: thumb.width,
           height: thumb.height,
           previewDataUrl: thumb.dataUrl,
-          cacheFile: cachedJpg,
+          cacheFile: cachedOrig,
           mtimeMs: stat.mtimeMs,
           createdAt: new Date(stat.mtimeMs || clock()).toISOString()
         });
@@ -1278,7 +1274,7 @@ function createGeoMediaService({
 
     if (!outItems.length) {
       const cachedJpg = path.join(libCacheDir, `${baseId}.jpg`);
-      await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-ss", "0", "-i", fullPath, "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2", "-q:v", "3", cachedJpg], runExec);
+      await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-ss", "0", "-i", fullPath, "-frames:v", "1", "-q:v", "1", cachedJpg], runExec);
       if (fs.existsSync(cachedJpg) && fs.statSync(cachedJpg).size > 0) {
         const thumb = makeThumbDataUrl(cachedJpg);
         const lowQuality = fs.statSync(cachedJpg).size < MIN_VIDEO_FRAME_BYTES;
@@ -1301,7 +1297,7 @@ function createGeoMediaService({
           width: thumb.width,
           height: thumb.height,
           previewDataUrl: thumb.dataUrl,
-          cacheFile: cachedJpg,
+          cacheFile: cachedOrig,
           mtimeMs: stat.mtimeMs,
           createdAt: new Date(stat.mtimeMs || clock()).toISOString()
         });
@@ -1766,6 +1762,16 @@ function createGeoMediaService({
           const tags = [...new Set([baseLabel, ...(Array.isArray(parsedTags) ? parsedTags.map((t) => str(t, 20)) : [])].filter(Boolean))].slice(0, 5);
           const cachedJpg = path.join(libCacheDir, `${id}.jpg`);
           try {
+            if (nativeImage && typeof nativeImage.createFromPath === "function") {
+              const probe = nativeImage.createFromPath(fr.absFrame);
+              if (!probe.isEmpty()) {
+                const psz = probe.getSize();
+                if (Math.max(psz.width, psz.height) < 720 && row.absolute_path && fs.existsSync(row.absolute_path)) {
+                  if (!fallbackFiles.includes(row.absolute_path)) fallbackFiles.push(row.absolute_path);
+                  continue;
+                }
+              }
+            }
             fs.copyFileSync(fr.absFrame, cachedJpg);
             if (fs.statSync(cachedJpg).size < MIN_VIDEO_FRAME_BYTES) { fs.unlinkSync(cachedJpg); continue; }
             const thumb = makeThumbDataUrl(cachedJpg);
@@ -1881,7 +1887,7 @@ function createGeoMediaService({
       (a.kind === "photo" || a.kind === "video_frame")
       && !a.visionIndexed
       && a.previewDataUrl
-      && a.previewDataUrl.startsWith("data:image/jp")
+      && SAFE_IMAGE_DATA_URL.test(a.previewDataUrl)
       && (manual || a.visionState !== "outcome_unknown")
     ));
     if (!pending.length) return { indexed: 0, blocked: 0 };
@@ -2050,6 +2056,9 @@ function createGeoMediaService({
     const catCounts = new Map();
     const usedClustersInArticle = new Set();
 
+    let usedPhotos = 0;
+    let usedVideos = 0;
+
     const pickOne = (enforceClusterExclusion, allowSameBurstIfStarved = false) => {
       const wantLandscapeHero = chosen.length === 0;
       let bestIdx = -1, bestScore = -Infinity;
@@ -2080,7 +2089,10 @@ function createGeoMediaService({
         for (const tok of tokens) if (hay.includes(tok)) score += 12;
         for (const tag of a.tags || []) if (tag.length >= 2 && questionText.includes(tag)) score += 16;
         if (wantLandscapeHero && a.width > a.height) score += 15;
-        if (a.kind === "photo") score += 2;
+        // Blend photos and video keyframes per article so multi-TB video + photo libraries work together.
+        if (usedPhotos > usedVideos && a.kind === "video_frame") score += 14;
+        else if (usedVideos > usedPhotos && a.kind === "photo") score += 14;
+        else if (a.kind === "photo") score += 2;
         if (score > bestScore) { bestScore = score; bestIdx = i; }
       }
       return bestIdx;
@@ -2093,6 +2105,8 @@ function createGeoMediaService({
       if (bestIdx < 0) break;
       const [winner] = remaining.splice(bestIdx, 1);
       chosen.push(winner);
+      if (winner.kind === "video_frame") usedVideos++;
+      else usedPhotos++;
       usedClustersInArticle.add(clusterKeyOf(winner));
       const cKey = winner.category || "other";
       catCounts.set(cKey, (catCounts.get(cKey) || 0) + 1);
@@ -2162,10 +2176,22 @@ function createGeoMediaService({
       try {
         const bytes = fs.readFileSync(safeFile);
         const mime = detectImageMime(bytes) || "image/jpeg";
-        if (bytes.length <= 2_500_000) return `data:${mime};base64,${bytes.toString("base64")}`;
+        if (bytes.length <= 15_000_000) return `data:${mime};base64,${bytes.toString("base64")}`;
       } catch {}
     }
     return SAFE_IMAGE_DATA_URL.test(String(asset.previewDataUrl || "")) ? asset.previewDataUrl : "";
+  }
+
+  function resolveAssetPreview(assetId) {
+    const asset = store.assets.find((a) => a.id === String(assetId || ""));
+    if (!asset) return null;
+    const dataUrl = resolveAssetDataUrl(assetId);
+    if (!dataUrl) return null;
+    return {
+      dataUrl,
+      width: Number(asset.width) || 0,
+      height: Number(asset.height) || 0
+    };
   }
 
   function registerSvgAsset(kind, title, svg) {
@@ -2544,6 +2570,7 @@ function createGeoMediaService({
     allocateBatchMediaPools,
     getEvolutionDigest,
     resolveAssetDataUrl,
+    resolveAssetPreview,
     currentFolderPath,
     registerSvgAsset,
     ensureRasterized,

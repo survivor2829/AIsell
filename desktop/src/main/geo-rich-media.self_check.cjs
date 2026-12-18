@@ -275,7 +275,8 @@ const MIN_PNG = Buffer.concat([
             { category: "handson", summary: "学员签到墙前亲手调试洗地机", visibleText: "展训营签到处", qualityScore: 8, containsSensitivePrivacy: false },
             { category: "signing", summary: "机器人生态伙伴战略合作签约仪式", visibleText: "战略合作", qualityScore: 9, containsSensitivePrivacy: false }
           ];
-          const items = imgParts.map((_, idx) => ({ index: idx, ...(catalog[bIdx * 4 + idx] || catalog[0]) }));
+          const offset = imgParts.length === 1 ? 4 : 0;
+          const items = imgParts.map((_, idx) => ({ index: idx, ...(catalog[offset + idx] || catalog[0]) }));
           return {
             ok: true,
             status: 200,

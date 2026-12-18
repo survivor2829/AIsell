@@ -150,6 +150,7 @@ SIZES = {
  "geo.article_request.p2@3": 2560,
  "geo.article_request.p2@4": 4239,
  "geo.article_request.p2@5": 3514,
+ "geo.article_request.p2@6": 4130,
  "geo.questions.p1@1": 248,
  "geo.questions.p1@2": 895,
  "geo.questions.p1@3": 991,

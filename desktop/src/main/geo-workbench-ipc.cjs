@@ -134,7 +134,7 @@ function registerGeoWorkbenchIpc({
       if (ACCOUNT_ACTIONS.has(action)) return { ok: true, state: await accountStep(action, payload) };
       if (action === "open-link") return { ok: true, state: await openLink(payload) };
       const state = await geo.dispatch(action, payload);
-      return { ok: true, state };
+      return { ok: true, state, ...(state?.result ? { result: state.result } : {}) };
     } catch (error) {
       const code = String(error?.code || "GEO_OPERATION_FAILED");
       if (!VALIDATION_ERROR_CODES.has(code)) {

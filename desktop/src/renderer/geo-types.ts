@@ -93,8 +93,8 @@ export type GeoState = {
   stats: GeoStats; engines: GeoEngine[]; pausedToday: boolean;
   usage: { ai: number; aiLimit: number; publishLimit: number; weekSize: number }; channels: GeoChannel[]; aiPending: { id: string; kind: string; label: string; startedAt: string }[];
   media?: GeoMediaState;
-  busy: string; progress: { done: number; total: number } | null; accounts: { browserReady: boolean; accounts: GeoAccount[] };
+  busy: string; progress: { done: number; total: number; stage?: string; stageLabel?: string; currentItem?: string; startedAt?: number } | null; accounts: { browserReady: boolean; accounts: GeoAccount[] };
 };
-export type GeoResult = { ok: boolean; code?: string; error?: string; state?: GeoState };
+export type GeoResult = { ok: boolean; code?: string; error?: string; state?: GeoState; result?: Record<string, unknown> };
 type GeoApi = { invoke: (action: string, payload?: Record<string, unknown>) => Promise<GeoResult>; onUpdate: (callback: (state: GeoState) => void) => () => void };
 declare global { interface Window { xiaoxiGeo?: GeoApi } }

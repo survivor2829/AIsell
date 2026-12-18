@@ -293,7 +293,7 @@ function todayTask(state: GeoState, run: Run, open: Open): Task {
   const stop = { label: "停下", onClick: () => void run("stop", "stop") };
   const check = { label: "立即体检", onClick: () => void run("check", "check-visibility", {}, "开始体检了，会弹出浏览器窗口去问 AI。") };
   const done = state.progress?.done ?? 0, total = state.progress?.total ?? 0;
-  if (state.busy === "planning") return { tone: "live", title: `正在写这一周的文章 ${done}/${total}`, desc: "多路并发极速撰写并锁定不重复实拍配图中，通常十几秒到半分钟即可完成。", progress: progressOf(state), secondary: stop };
+  if (state.busy === "planning") return { tone: "live", title: `正在深度撰写本周文章 ${done}/${total}`, desc: state.progress?.stageLabel || "多阶段深度思考并锁定高清实拍与视频帧中，可在下方查看实时进度。", progress: progressOf(state), secondary: stop };
   if (state.busy === "visibility") return { tone: "live", title: `正在问 AI ${done}/${total}`, desc: "会弹出浏览器窗口，请不要在窗口里操作。", progress: progressOf(state), secondary: stop };
   if (state.busy === "writing") return { tone: "live", title: "AI 正在写…", desc: "大约一分钟。" };
   if (state.busy === "publish") {
@@ -490,6 +490,7 @@ function ArticleSheet({ id, state, run, busy, close }: { id: string; state: GeoS
   const [coverMode, setCoverMode] = useState<GeoCoverMode>(article?.coverMode || "auto");
   const [sceneHint, setSceneHint] = useState("");
   const [targets, setTargets] = useState<Set<string>>(new Set());
+  const [fullPreviews, setFullPreviews] = useState<Record<string, { dataUrl: string; width: number; height: number }>>({});
 
   useEffect(() => {
     if (!article) return;
@@ -498,6 +499,22 @@ function ArticleSheet({ id, state, run, busy, close }: { id: string; state: GeoS
     setSlots(article.mediaSlots || []);
     setCoverMode(article.coverMode || "auto");
   }, [article?.id, article?.revision]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const slotAssetKey = slots.filter((s) => s.kind === "library" || s.kind === "ai").map((s) => s.assetId).join(",");
+  useEffect(() => {
+    const api = window.xiaoxiGeo;
+    if (!api || !slotAssetKey) return;
+    let alive = true;
+    const ids = slotAssetKey.split(",").filter(Boolean);
+    void api.invoke("get-asset-previews", { assetIds: ids }).then((res) => {
+      if (!alive || !res?.ok) return;
+      const previews = (res.result?.previews || (res.state as { result?: { previews?: Record<string, { dataUrl: string; width: number; height: number }> } } | undefined)?.result?.previews);
+      if (previews && typeof previews === "object") {
+        setFullPreviews(previews as Record<string, { dataUrl: string; width: number; height: number }>);
+      }
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [id, slotAssetKey]);
 
   if (!article) return <SheetFrame title="文章" close={close}><p className="ga-muted">这篇文章已经删了。</p></SheetFrame>;
 
@@ -508,9 +525,9 @@ function ArticleSheet({ id, state, run, busy, close }: { id: string; state: GeoS
   const accounts = publishingAccounts(state);
   const toggle = (value: string) => { const next = new Set(targets); if (next.has(value)) next.delete(value); else next.add(value); setTargets(next); };
 
-  const validSlotAssets = slots.map((s) => ({ slot: s, asset: assetsById.get(s.assetId) })).filter((x) => x.asset?.previewDataUrl);
+  const validSlotAssets = slots.map((s) => ({ slot: s, asset: assetsById.get(s.assetId), full: fullPreviews[s.assetId] })).filter((x) => x.full?.dataUrl || x.asset?.previewDataUrl);
   const coverThumbs = (() => {
-    const urls = [...new Set(validSlotAssets.map((x) => x.asset!.previewDataUrl))];
+    const urls = [...new Set(validSlotAssets.map((x) => x.full?.dataUrl || x.asset!.previewDataUrl))];
     if (coverMode === "none") return [];
     if (coverMode === "single") return urls.slice(0, 1);
     return urls.length >= 3 ? urls.slice(0, 3) : urls.slice(0, 1);
@@ -566,13 +583,17 @@ function ArticleSheet({ id, state, run, busy, close }: { id: string; state: GeoS
 
   const renderSlotFigure = (slot: GeoMediaSlot) => {
     const asset = assetsById.get(slot.assetId);
-    if (!asset?.previewDataUrl) return null;
+    const full = fullPreviews[slot.assetId];
+    const imgSrc = full?.dataUrl || asset?.previewDataUrl;
+    if (!imgSrc) return null;
+    const origW = full?.width || asset?.width || 0;
+    const origH = full?.height || asset?.height || 0;
     return <figure key={slot.slotId} className={`ga-rich-fig${slot.kind === "chart" || slot.kind === "table_card" ? " is-chart" : ""}`}>
       {slot.takeaway && <div className="ga-rich-takeaway">图表要点：{slot.takeaway}</div>}
-      <img src={asset.previewDataUrl} alt={slot.caption || asset.label} />
+      <img src={imgSrc} alt={slot.caption || asset?.label || "实拍配图"} />
       <figcaption className="ga-rich-cap">
-        <span>{slot.caption || asset.visionSummary || asset.label}</span>
-        <span className={`ga-src-badge is-${slot.kind}`}>{SOURCE_BADGE[slot.kind]}</span>
+        <span>{slot.caption || asset?.visionSummary || asset?.label}</span>
+        <span className={`ga-src-badge is-${slot.kind}`}>{SOURCE_BADGE[slot.kind]}{origW > 0 && origH > 0 && slot.kind === "library" ? ` · ${origW}×${origH}` : ""}</span>
       </figcaption>
     </figure>;
   };
@@ -1044,6 +1065,7 @@ function GeoAccountsTab({ state, run, busy, open, connect }: {
     </section>
 
     <MediaLibraryBar state={state} run={run} busy={busy} />
+    <LiveTaskProgressCard state={state} run={run} />
 
     <div className="ga-accounts-grid">
       <section className="ga-card">
@@ -1131,6 +1153,50 @@ function PlanItemRow({ item, state, ready, confirmed, busy, run, open }: {
   </li>;
 }
 
+function LiveTaskProgressCard({ state, run }: { state: GeoState; run: Run }) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const active = state.busy === "planning" || state.busy === "media" || state.busy === "writing";
+  useEffect(() => {
+    if (!active) return;
+    setNowMs(Date.now());
+    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [active]);
+
+  if (!active) return null;
+  const p = state.progress;
+  const total = p?.total ?? 0;
+  const done = p?.done ?? 0;
+  const hasCounts = total > 0 && p?.stage === "writing_articles";
+  const pct = hasCounts ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  const startedAt = p?.startedAt || nowMs;
+  const sec = Math.max(0, Math.floor((nowMs - startedAt) / 1000));
+  const elapsedLabel = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+  const defaultTitle = state.busy === "media"
+    ? "正在同步共享网盘/本地目录并提取高清原图与视频关键帧…"
+    : state.busy === "writing"
+      ? "正在深度思考并撰写单篇高质量 GEO 图文…"
+      : "正在执行批量图文任务…";
+
+  return <section className="ga-live-progress" role="status" aria-live="polite">
+    <div className="ga-live-progress-head">
+      <div className="ga-live-progress-title">
+        <Sparkles size={15} />
+        <span>{p?.stageLabel || defaultTitle}</span>
+      </div>
+      <div className="ga-live-progress-meta">
+        {hasCounts && <span>{done}/{total} 篇（{pct}%）</span>}
+        <span>已耗时 {elapsedLabel}</span>
+        {state.busy === "planning" && <button type="button" className="ga-link" onClick={() => void run("stop", "stop")}>停下</button>}
+      </div>
+    </div>
+    <div className="ga-progress-track">
+      <div className={`ga-progress-fill${hasCounts ? "" : " is-indeterminate"}`} style={hasCounts ? { width: `${Math.max(4, pct)}%` } : undefined} />
+    </div>
+    {p?.currentItem && <div className="ga-live-progress-sub">当前处理：{p.currentItem}</div>}
+  </section>;
+}
+
 function GeoArticlesTab({ state, run, busy, open }: { state: GeoState; run: Run; busy: boolean; open: Open }) {
   const plan = state.plan;
   const ready = plan?.status === "ready";
@@ -1148,6 +1214,7 @@ function GeoArticlesTab({ state, run, busy, open }: { state: GeoState; run: Run;
     </header>
 
     <MediaLibraryBar state={state} run={run} busy={busy} />
+    <LiveTaskProgressCard state={state} run={run} />
 
     {plan && <section className="ga-card">
       <div className="ga-row-head">
@@ -1239,6 +1306,8 @@ function GeoPublishTab({ state, run, busy, open }: { state: GeoState; run: Run; 
       <span>自动发布时段 08:00–22:00 · 单账号上限 {state.usage.publishLimit} 篇/天 · 仅软件开启且经你确认的原文才会发出</span>
       <span>当前可用发布账号：{readyAccounts.length} 个</span>
     </div>
+
+    <LiveTaskProgressCard state={state} run={run} />
 
     {(planReady || planWriting) && plan && <section className="ga-card">
       <div className="ga-row-head">
