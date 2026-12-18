@@ -184,6 +184,37 @@ async function pasteHtmlFragment(page, editor, html, fallbackLines) {
   await sleep(80);
 }
 
+async function removePendingEditorImages(page, editor) {
+  if (typeof page.call !== "function" || !editor) return;
+  await page.call(editor, `function () {
+    for (const img of [...this.querySelectorAll("img[src^='blob:'], img[src^='data:']")]) {
+      try { (img.closest("figure") || img).remove(); } catch {}
+    }
+    for (const fig of [...this.querySelectorAll("figure")]) {
+      if (!fig.querySelector("img") && /上传失败|重试|图片上传/.test(fig.innerText || "")) {
+        try { fig.remove(); } catch {}
+      }
+    }
+  }`).catch(() => {});
+}
+
+async function hasEditorImageUploadError(page, editor) {
+  if (typeof page.call === "function" && editor) {
+    const failedInEditor = await page.call(editor, `function () {
+      return [...this.querySelectorAll("figure")].some((fig) => {
+        if (/上传失败|图片上传失败|点击重试/.test(fig.innerText || "")) return true;
+        return Boolean(fig.querySelector("[class*='error' i], [class*='fail' i]"));
+      });
+    }`).catch(() => false);
+    if (failedInEditor) return true;
+  }
+  if (typeof page.evaluate === "function") {
+    const toastFailed = await page.evaluate(`(() => /图片上传失败|上传图片失败/.test(document.body?.innerText || ""))()`).catch(() => false);
+    if (toastFailed) return true;
+  }
+  return false;
+}
+
 async function insertInlineImage(page, editor, file, shouldStop = () => false) {
   if (!file || !fs.existsSync(file)) throw fail("GEO_MEDIA_MISSING", "有配图文件不存在，已停止发布。");
   const stat = fs.statSync(file);
@@ -212,7 +243,8 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
   }`).catch(() => false));
 
   let uploaded = false;
-  for (let poll = 0; poll < 50; poll++) {
+  let sawUploadError = false;
+  for (let poll = 0; poll < 28; poll++) {
     await sleep(500);
     if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
     const snap = await editorImageSnapshot(page, editor);
@@ -222,35 +254,102 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
       uploaded = true;
       break;
     }
+    if (poll >= 3 && snap.ready <= beforeCount && await hasEditorImageUploadError(page, editor)) {
+      sawUploadError = true;
+      break;
+    }
     const hasActivity = snap.ready > beforeCount || snap.any > beforeAny || snap.pending || uploadingText;
     if (!pastePrevented && !hasActivity && poll >= 3) break;
-    if (pastePrevented && !hasActivity && poll >= 23) break;
+    if (pastePrevented && !hasActivity && poll >= 14) break;
+    if (snap.ready <= beforeCount && poll >= 23) break;
   }
 
-  if (!uploaded && typeof page.setFile === "function") {
+  if (!uploaded) {
     const checkSnap = await editorImageSnapshot(page, editor);
-    const checkUploading = /图片上传中|正在上传|上传进度/.test(await shownText(page));
-    if (checkSnap.ready <= beforeCount && checkSnap.any <= beforeAny && !checkSnap.pending && !checkUploading) {
-      let fileInput = typeof page.findInJs === "function"
-        ? await page.findInJs(`document.querySelector('input[type="file"][accept*="image"]:not(#bjhNewsCover input):not(.article-cover input)')`).catch(() => null)
-        : null;
-      if (!fileInput && typeof page.tree === "function") {
-        const view = await page.tree();
-        fileInput = view.nodes.find((node) => node.localName === "input" && attr(node, "type") === "file"
-          && /image|\*/i.test(attr(node, "accept") || "image")
-          && !view.ancestors(node).some((anc) => attr(anc, "id") === "bjhNewsCover" || /article-cover|cover/i.test(String(attr(anc, "class") || ""))));
-      }
-      if (fileInput) {
-        await page.setFile(fileInput, file);
-        for (let tries = 0; tries < 50; tries++) {
-          await sleep(500);
-          if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
-          const snap = await editorImageSnapshot(page, editor);
-          const uploadingText = /图片上传中|正在上传|上传进度/.test(await shownText(page));
-          const pending = snap.pending || uploadingText || snap.any > snap.ready;
-          if (snap.ready > beforeCount && !pending) break;
+    if (checkSnap.ready > beforeCount) {
+      for (let wait = 0; wait < 10; wait++) {
+        await sleep(500);
+        if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
+        const snap = await editorImageSnapshot(page, editor);
+        const uploadingText = /图片上传中|正在上传|上传进度/.test(await shownText(page));
+        if (snap.ready > beforeCount && !snap.pending && !uploadingText && snap.any <= snap.ready) {
+          uploaded = true;
+          break;
         }
       }
+      if (!uploaded) uploaded = true;
+    } else {
+      await removePendingEditorImages(page, editor);
+      await sleep(200);
+      await moveCaretToEnd(page, editor);
+      if (typeof page.setFile === "function") {
+        const findInlineFileInput = async () => {
+          let input = typeof page.findInJs === "function"
+            ? await page.findInJs(`document.querySelector('input[type="file"][accept*="image"]:not(#bjhNewsCover input):not(.article-cover input), .Modal input[type="file"], [role="dialog"] input[type="file"]')`).catch(() => null)
+            : null;
+          if (!input && typeof page.tree === "function") {
+            const view = await page.tree();
+            input = view.nodes.find((node) => node.localName === "input" && attr(node, "type") === "file"
+              && /image|\*/i.test(attr(node, "accept") || "image")
+              && !view.ancestors(node).some((anc) => attr(anc, "id") === "bjhNewsCover" || /article-cover|cover/i.test(String(attr(anc, "class") || ""))));
+          }
+          return input;
+        };
+        let fileInput = await findInlineFileInput();
+        if (!fileInput && typeof page.evaluate === "function") {
+          const openedPicker = await page.evaluate(`(() => {
+            const btn = [...document.querySelectorAll("button")].find((b) => {
+              const label = (b.getAttribute("aria-label") || b.innerText || "").trim();
+              return (label === "图片" || label.includes("图片")) && !b.disabled && b.getClientRects().length;
+            });
+            if (!btn) return false;
+            btn.click();
+            return true;
+          })()`).catch(() => false);
+          if (openedPicker) {
+            await sleep(600);
+            fileInput = await findInlineFileInput();
+          }
+        }
+        if (fileInput) {
+          await page.setFile(fileInput, file);
+          for (let tries = 0; tries < 36; tries++) {
+            await sleep(500);
+            if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
+            if (typeof page.evaluate === "function") {
+              await page.evaluate(`(() => {
+                const btn = [...document.querySelectorAll(".Modal button, [role='dialog'] button")].find((b) => /^(插入图片|确定|确认)$/.test((b.innerText || "").trim()) && !b.disabled && b.getClientRects().length);
+                if (btn) btn.click();
+              })()`).catch(() => {});
+            }
+            const snap = await editorImageSnapshot(page, editor);
+            const uploadingText = /图片上传中|正在上传|上传进度/.test(await shownText(page));
+            const pending = snap.pending || uploadingText || snap.any > snap.ready;
+            if (snap.ready > beforeCount && !pending) {
+              uploaded = true;
+              break;
+            }
+            if (tries >= 4 && snap.ready <= beforeCount && await hasEditorImageUploadError(page, editor)) {
+              sawUploadError = true;
+              break;
+            }
+          }
+          if (!uploaded && typeof page.send === "function") {
+            await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+            await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+            await sleep(200);
+          }
+        }
+      }
+    }
+  }
+
+  const finalSnap = await editorImageSnapshot(page, editor);
+  if (finalSnap.ready <= beforeCount) {
+    await removePendingEditorImages(page, editor);
+    const pageUrl = typeof page.url === "function" ? String(await page.url().catch(() => "")) : "";
+    if (/zhuanlan\.zhihu\.com/.test(pageUrl) || sawUploadError) {
+      throw fail("GEO_MEDIA_UPLOAD_FAILED", "知乎图片上传未成功（常见于新登录知乎号尚未完成实名/创作者认证或平台限制传图）。请点眼睛图标打开知乎后台核实认证状态后再试。");
     }
   }
 
@@ -431,10 +530,19 @@ const ZHIHU = {
   editorUrl: "https://zhuanlan.zhihu.com/write",
   loginRequired: (url) => /\/signin|\/signup/.test(url),
   async fill(page, job) {
-    const title = await findSoon(page, (node) => node.localName === "textarea" && /标题/.test(attr(node, "placeholder") || ""), { shouldStop: job.shouldStop, jsExpr: '(el) => el.localName === "textarea" && /标题/.test(el.getAttribute("placeholder") || "")' });
+    const dismissZhihuTips = () => page.evaluate(`(() => {
+      for (const el of document.querySelectorAll('[role="tooltip"] button, .Popover-content button, [class*="Popover"] button, [class*="Tooltip"] button')) {
+        const text = (el.innerText || el.getAttribute("aria-label") || "").trim();
+        if (!text || /关闭|知道了|我知道了|close/i.test(text) || el.querySelector("svg")) {
+          try { el.click(); } catch {}
+        }
+      }
+    })()`).catch(() => {});
+    const title = await findSoon(page, (node) => node.localName === "textarea" && /标题/.test(attr(node, "placeholder") || ""), { shouldStop: job.shouldStop, between: dismissZhihuTips, jsExpr: '(el) => el.localName === "textarea" && /标题/.test(el.getAttribute("placeholder") || "")' });
     if (!title) throw fail("GEO_FORM_CHANGED", "没有找到知乎的标题输入框，平台页面可能改版了。");
     await page.type(title, job.title);
-    const editor = await findSoon(page, page.byClass("public-DraftEditor-content"), { tries: 10, shouldStop: job.shouldStop });
+    await dismissZhihuTips();
+    const editor = await findSoon(page, page.byClass("public-DraftEditor-content"), { tries: 10, shouldStop: job.shouldStop, between: dismissZhihuTips });
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到知乎的正文输入框，平台页面可能改版了。");
     await writeRichBody(page, editor, job);
     return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor), imageCount: await countEditorImages(page, editor) }) };
@@ -912,9 +1020,9 @@ const GEO_CHANNELS = [
 // Assistants the software can ask: each was asked on a real account (豆包 2026-11-09; 千问, DeepSeek, 元宝 2026-11-26).
 const GEO_ENGINES = ["doubao", "qianwen", "deepseek", "yuanbao"];
 const GEO_ACCOUNT_PLATFORMS = {
-  zhihu: { name: "知乎", home: ZHIHU.home, worksUrl: ZHIHU.listUrl, hosts: ZHIHU.hosts, loginCookies: ZHIHU.loginCookies },
-  toutiao: { name: "今日头条", home: TOUTIAO.home, worksUrl: TOUTIAO.listUrl, hosts: TOUTIAO.hosts, loginCookies: TOUTIAO.loginCookies },
-  sohu: { name: SOHU.name, home: SOHU.home, worksUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/page", hosts: SOHU.hosts, loginCookies: SOHU.loginCookies, recoverUrl: SOHU.recoverUrl },
+  zhihu: { name: "知乎", home: ZHIHU.home, worksUrl: ZHIHU.listUrl, hosts: ZHIHU.hosts, loginCookies: ZHIHU.loginCookies, gate: /^\/(signin|signup)/ },
+  toutiao: { name: "今日头条", home: TOUTIAO.home, worksUrl: TOUTIAO.listUrl, hosts: TOUTIAO.hosts, loginCookies: TOUTIAO.loginCookies, gate: /\/login/ },
+  sohu: { name: SOHU.name, home: SOHU.home, worksUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/page", hosts: SOHU.hosts, loginCookies: SOHU.loginCookies, recoverUrl: SOHU.recoverUrl, gate: /\/login/ },
   baijiahao: { name: BAIJIAHAO.name, home: BAIJIAHAO.home, worksUrl: "https://baijiahao.baidu.com/builder/rc/content", hosts: BAIJIAHAO.hosts, loginCookies: BAIJIAHAO.loginCookies },
   doubao: { name: DOUBAO.name, home: DOUBAO.url, hosts: DOUBAO.hosts, loginCookies: DOUBAO.loginCookies },
   qianwen: { name: QIANWEN.name, home: QIANWEN.url, hosts: QIANWEN.hosts, loginCookies: QIANWEN.loginCookies },

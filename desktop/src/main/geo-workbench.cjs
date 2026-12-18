@@ -204,10 +204,16 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   const planView = () => {
     if (!state.plan) return null;
     const plan = state.plan;
+    const list = accountList();
     return { ...plan, items: plan.items.map((item) => {
       const article = state.articles.find((row) => row.id === item.articleId);
       const publication = state.publications.find((row) => row.planItemId === item.id && row.status !== "cancelled") || state.publications.filter((row) => row.planItemId === item.id).at(-1);
-      return { ...item, title: article?.title || "（文章已删除）", question: article?.question || "", accountLabel: accountList().find((row) => row.id === item.accountId)?.label || "",
+      let resolvedAcc = list.find((row) => row.id === item.accountId);
+      if (!resolvedAcc && plan.status === "ready") {
+        resolvedAcc = list.find((row) => row.platform === item.platform && row.status === "active") || publishingAccounts()[0];
+        if (resolvedAcc) Object.assign(item, { accountId: resolvedAcc.id, platform: resolvedAcc.platform });
+      }
+      return { ...item, title: article?.title || "（文章已删除）", question: article?.question || "", accountLabel: resolvedAcc?.label || "",
         publicationId: publication?.id || "", status: publication?.status || "", reason: publication?.reason || "", url: publication?.url || "" };
     }) };
   };
@@ -270,7 +276,21 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   const commit = () => { save(); emit(); };
   commit();
   const need = (items, id, message) => { const found = items.find((item) => item.id === id); if (!found) throw fail("GEO_NOT_FOUND", message); return found; };
-  const activeAccount = (id, platform) => { const account = accountList().find((item) => item.id === id && item.platform === platform); if (!account || account.status !== "active") throw fail("GEO_ACCOUNT_REQUIRED", "这个账号还没登录，请先扫码。"); return account; };
+  const resolveAccount = (id, platform, { allowPlatformFallback = false, article = null } = {}) => {
+    const list = accountList();
+    const exact = list.find((item) => item.id === id && item.platform === platform);
+    if (exact) {
+      if (exact.status !== "active") throw fail("GEO_ACCOUNT_REQUIRED", "这个账号还没登录，请先扫码。");
+      return exact;
+    }
+    if (allowPlatformFallback) {
+      const fallback = list.find((item) => item.platform === platform && item.status === "active" && (!article || !sentBefore(item, article)))
+        || list.find((item) => item.platform === platform && item.status === "active");
+      if (fallback) return fallback;
+    }
+    throw fail("GEO_ACCOUNT_REQUIRED", "这个账号还没登录，请先扫码。");
+  };
+  const activeAccount = (id, platform) => resolveAccount(id, platform);
   const freezeApproved = (article) => {
     const hasExplicitRich = Boolean(
       article.richStructured
@@ -1026,7 +1046,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       if (!Number.isFinite(Date.parse(item.due))) throw fail("GEO_PLAN_DAY_MISSING", `《${article.title}》还没排上哪天发，请重新排一次。`);
       if (!channel?.available) throw fail("GEO_CHANNEL_UNAVAILABLE", `《${article.title}》要发的平台还没开放，请换一个账号。`);
       if (channel.titleLimit && article.title.length > channel.titleLimit) throw fail("GEO_TITLE_TOO_LONG", `《${article.title}》在${channel.name}标题最多 ${channel.titleLimit} 个字，请先改短。`);
-      return { item, article, account: activeAccount(item.accountId, item.platform) };
+      return { item, article, account: resolveAccount(item.accountId, item.platform, { allowPlatformFallback: true, article }) };
     });
     for (const { item, article, account } of checked) {
       if (sentBefore(account, article)) continue;
@@ -1047,7 +1067,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const channel = channels.find((row) => row.id === platform);
     if (!channel?.available) throw fail("GEO_CHANNEL_UNAVAILABLE", `《${article.title}》要发的平台还没开放，请换一个账号。`);
     if (channel.titleLimit && article.title.length > channel.titleLimit) throw fail("GEO_TITLE_TOO_LONG", `《${article.title}》在${channel.name}标题最多 ${channel.titleLimit} 个字，请先改短。`);
-    const account = activeAccount(accountId, platform);
+    const account = resolveAccount(accountId, platform, { allowPlatformFallback: true, article });
     if (publishedToday(account.id) >= PUBLISH_DAILY_LIMIT) throw fail("GEO_PUBLISH_LIMIT", `这个账号今天已发满 ${PUBLISH_DAILY_LIMIT} 篇，请换一个账号或按排期明天发。`);
     let added = 0;
     if (!sentBefore(account, article)) {
@@ -1092,7 +1112,14 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       changed = true;
     }
     if (hour >= publishHours[0] && hour < publishHours[1] && state.pausedDay !== dayOf(stamp())) {
-      const active = new Set(accountList().filter((account) => account.status === "active").map((account) => account.id));
+      const list = accountList();
+      for (const item of state.publications) {
+        if (item.status === "scheduled" && !list.some((acc) => acc.id === item.accountId)) {
+          const fallback = list.find((acc) => acc.platform === item.platform && acc.status === "active");
+          if (fallback) { item.accountId = fallback.id; item.accountLabel = fallback.label; changed = true; }
+        }
+      }
+      const active = new Set(list.filter((account) => account.status === "active").map((account) => account.id));
       // After days with the software closed, overdue articles go out one by one with a gap per account, not in a burst.
       const recent = (accountId) => state.publications.some((row) => row.accountId === accountId && row.finishedAt && now - Date.parse(row.finishedAt) < PUBLISH_GAP);
       const due = state.publications.filter((item) => item.status === "scheduled" && Date.parse(item.dueAt) <= now && active.has(item.accountId) && publishedToday(item.accountId) < PUBLISH_DAILY_LIMIT && !recent(item.accountId))
@@ -1189,7 +1216,13 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   const MAX_CONCURRENT_RECHECKS = 3;
   function recheck() {
     if (closed || busy || checking || typeof adapter?.check !== "function") return;
-    const now = clock(), active = new Set(accountList().filter((account) => account.status === "active").map((account) => account.id));
+    const now = clock(), list = accountList(), active = new Set(list.filter((account) => account.status === "active").map((account) => account.id));
+    for (const row of state.publications) {
+      if ((row.status === "unknown" || row.status === "reviewing") && !list.some((acc) => acc.id === row.accountId)) {
+        const fallback = list.find((acc) => acc.platform === row.platform && acc.status === "active");
+        if (fallback) { row.accountId = fallback.id; row.accountLabel = fallback.label; }
+      }
+    }
     const due = state.publications.filter((row) => (row.status === "unknown" || row.status === "reviewing") && row.clickedAt && active.has(row.accountId)
       && !row.lookupEnded && (!row.retryAt || Date.parse(row.retryAt) <= now) && checkDueAt(row) <= now);
     // An account whose window is in use (signing in, publishing) waits; the others are looked up meanwhile.
@@ -1267,7 +1300,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     if (item.status !== "scheduled") throw fail("GEO_PUBLICATION_SETTLED", "这篇已经不在待发排期里了。");
     const article = need(state.articles, item.articleId, "这篇文章已经删了，无法发布。");
     if (contentHash(article) !== item.contentHash) throw fail("GEO_ARTICLE_CHANGED", "文章改过了，请打开文章重新确认发布。");
-    const account = activeAccount(item.accountId, item.platform);
+    const account = resolveAccount(item.accountId, item.platform, { allowPlatformFallback: true, article });
     if (publishedToday(account.id) >= PUBLISH_DAILY_LIMIT) throw fail("GEO_PUBLISH_LIMIT", `这个账号今天已发满 ${PUBLISH_DAILY_LIMIT} 篇，请明天再发。`);
     delete item.dueAt;
     Object.assign(item, { status: "queued", reason: "", confirmedAt: stamp() });
@@ -1282,7 +1315,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       const channel = channels.find((row) => row.id === platform);
       if (!channel?.available) throw fail("GEO_CHANNEL_UNAVAILABLE", `《${article.title}》要发的平台还没开放，请换一个账号。`);
       if (channel.titleLimit && article.title.length > channel.titleLimit) throw fail("GEO_TITLE_TOO_LONG", `《${article.title}》在${channel.name}标题最多 ${channel.titleLimit} 个字，请先改短。`);
-      const account = activeAccount(accountId, platform);
+      const account = resolveAccount(accountId, platform, { allowPlatformFallback: true, article });
       if (publishedToday(account.id) + extraForAccount >= PUBLISH_DAILY_LIMIT) throw fail("GEO_PUBLISH_LIMIT", `这个账号今天已发满 ${PUBLISH_DAILY_LIMIT} 篇，请换一个账号或明天再发。`);
       if (sentBefore(account, article)) throw fail("GEO_ALREADY_SENT", "这篇文章已经发到这个账号或正在等待平台结果，不能重复发送。");
       delete item.dueAt;
@@ -1366,7 +1399,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const channel = channels.find((row) => row.id === item.platform);
     if (!channel?.available) throw fail("GEO_CHANNEL_UNAVAILABLE", `《${article.title}》要发的平台还没开放。`);
     if (channel.titleLimit && article.title.length > channel.titleLimit) throw fail("GEO_TITLE_TOO_LONG", `《${article.title}》在${channel.name}标题最多 ${channel.titleLimit} 个字，请先改短。`);
-    const account = activeAccount(item.accountId, item.platform);
+    const account = resolveAccount(item.accountId, item.platform, { allowPlatformFallback: true, article });
     const sameDaySlot = item.clickedAt && dayOf(item.clickedAt) === dayOf(stamp()) ? 1 : 0;
     if (publishedToday(account.id) - sameDaySlot >= PUBLISH_DAILY_LIMIT) {
       throw fail("GEO_PUBLISH_LIMIT", `这个账号今天已发满 ${PUBLISH_DAILY_LIMIT} 篇，请换一个账号或明天再发。`);

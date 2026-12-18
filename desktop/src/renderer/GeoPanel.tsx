@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronRight, Copy, ExternalLink, FileText, FolderOpen, Globe, Image as ImageIcon, LayoutDashboard, Pencil, Plus, RefreshCw, Send, Sparkles, Trash2, Users, X } from "lucide-react";
+import { AlertCircle, Ban, Check, CheckCircle2, ChevronRight, Clock, Copy, ExternalLink, Eye, FileText, FolderOpen, Globe, Image as ImageIcon, LayoutDashboard, Loader2, Pencil, Plus, RefreshCw, RotateCcw, Send, Sparkles, Trash2, Users, X } from "lucide-react";
 import type { GeoAccount, GeoArticle, GeoBrand, GeoCoverMode, GeoMediaAsset, GeoMediaSlot, GeoPlanItem, GeoPublication, GeoResult, GeoState } from "./geo-types";
 import "./GeoPanel.css";
 
@@ -43,6 +43,22 @@ const engineName = (state: GeoState, id = "doubao") => state.engines.find((item)
 const accountsOf = (state: GeoState, platform: string) => state.accounts.accounts.filter((account) => account.platform === platform);
 const publishingAccounts = (state: GeoState) => state.accounts.accounts.filter((account) => account.status === "active" && state.channels.some((item) => item.id === account.platform && item.available));
 const aiReady = (state: GeoState) => state.engines.some((engine) => engine.available && accountsOf(state, engine.id).some((account) => account.status === "active"));
+function resolveVerifyAccountId(state: GeoState, item: { accountId: string; platform: string }): string {
+  const list = state.accounts.accounts;
+  return list.find((a) => a.id === item.accountId)?.id
+    || list.find((a) => a.platform === item.platform && a.status === "active")?.id
+    || list.find((a) => a.platform === item.platform)?.id
+    || "";
+}
+function PubStatusBadge({ status, reason, detail }: { status: GeoPublication["status"]; reason?: string; detail?: string }) {
+  const tip = [STATUS_TEXT[status], detail || reason].filter(Boolean).join(" · ");
+  const icon = status === "public" ? <CheckCircle2 size={16} />
+    : status === "failed" ? <AlertCircle size={16} />
+      : status === "running" || status === "queued" ? <Loader2 size={16} className="ga-spin" />
+        : status === "cancelled" ? <Ban size={15} />
+          : <Clock size={16} />;
+  return <span className={`ga-status-icon is-${status}`} title={tip} aria-label={STATUS_TEXT[status]}>{icon}</span>;
+}
 const sortedQuestions = (state: GeoState) => [...state.questions].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group));
 const brandNames = (brand: GeoBrand) => [brand.name, ...brand.aliases].filter(Boolean);
 const brandForm = (brand: GeoBrand) => ({ name: brand.name, services: brand.services, regions: brand.regions.join("、"), cases: brand.cases, aliases: brand.aliases.join("、"), restrictions: brand.restrictions, voice: brand.voice || "" });
@@ -791,8 +807,19 @@ function ArticleSheet({ id, state, run, busy, close }: { id: string; state: GeoS
     </>}
 
     {publications.length > 0 && <ul className="ga-publist">{publications.map((item) => {
-      const hasAccount = state.accounts.accounts.some((a) => a.id === item.accountId);
-      return <li key={item.id}><Mark look={PLATFORM_LOOK[item.platform] || GREY} /><span>{channelName(state, item.platform)} · {item.accountLabel}{item.status === "failed" && item.reason ? `（${item.reason}）` : ""}</span><span className={`ga-pill is-${item.status}`}>{STATUS_TEXT[item.status]}</span><span className="ga-plan-end"><small>{item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.confirmedAt)}</small>{item.url && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}>查看已发文章</button>}{hasAccount && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`works-${item.accountId}`, "account-login", { id: item.accountId, target: "works" }, `已打开「${item.accountLabel || channelName(state, item.platform)}」作品管理后台，核实完直接关掉窗口即可。`)}>后台核实</button>}{item.status === "public" && hasAccount && <button type="button" className="ga-link" disabled={busy} onClick={() => { if (window.confirm(`确认你已经在${channelName(state, item.platform)}后台把旧的那篇《${item.title}》删掉了？\n\n确认后将为你重新发布一篇新的。`)) void run(`repub-${item.id}`, "republish-after-delete", { id: item.id }, "已开始重新发布新的一篇！"); }}>已在平台删掉，重发</button>}{item.status === "failed" && <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => void run(`retry-${item.id}`, "retry-failed-publish", { id: item.id }, "已开始重新发布这一篇！")}>重新发布</button>}</span></li>;
+      const verifyAccountId = resolveVerifyAccountId(state, item);
+      return <li key={item.id} title={item.reason || STATUS_TEXT[item.status]}>
+        <Mark look={PLATFORM_LOOK[item.platform] || GREY} />
+        <span>{channelName(state, item.platform)} · {item.accountLabel}{item.status === "failed" && item.reason ? `（${item.reason}）` : ""}</span>
+        <PubStatusBadge status={item.status} reason={item.reason} detail={item.detail} />
+        <span className="ga-plan-end">
+          <small>{item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.confirmedAt)}</small>
+          {item.url && <button type="button" className="ga-icon-act" title="打开已发文章" aria-label="打开已发文章" disabled={busy} onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}><ExternalLink size={15} /></button>}
+          {verifyAccountId && <button type="button" className="ga-icon-act" title="打开平台作品后台核实" aria-label="打开平台作品后台核实" disabled={busy} onClick={() => void run(`works-${verifyAccountId}`, "account-login", { id: verifyAccountId, target: "works" }, `已打开「${item.accountLabel || channelName(state, item.platform)}」作品管理后台，核实完直接关掉窗口即可。`)}><Eye size={15} /></button>}
+          {item.status === "public" && verifyAccountId && <button type="button" className="ga-icon-act" title="已在平台删掉旧稿，重新发布" aria-label="已在平台删掉旧稿，重新发布" disabled={busy} onClick={() => { if (window.confirm(`确认你已经在${channelName(state, item.platform)}后台把旧的那篇《${item.title}》删掉了？\n\n确认后将为你重新发布一篇新的。`)) void run(`repub-${item.id}`, "republish-after-delete", { id: item.id }, "已开始重新发布新的一篇！"); }}><RotateCcw size={15} /></button>}
+          {item.status === "failed" && <button type="button" className="ga-icon-act is-now" title="重新发布" aria-label="重新发布" disabled={busy} onClick={() => void run(`retry-${item.id}`, "retry-failed-publish", { id: item.id }, "已开始重新发布这一篇！")}><RotateCcw size={15} /></button>}
+        </span>
+      </li>;
     })}</ul>}
     {accounts.length > 0 && <details className="ga-more" open={publications.length === 0 || publications.every((p) => p.status === "failed" || p.status === "cancelled")}><summary>选择账号立即发布</summary>
       <div className="ga-actions" style={{ marginBottom: 8 }}>
@@ -928,14 +955,14 @@ function RecordsSheet({ state, run, busy, open, close }: { state: GeoState; run:
     {publications.length ? <ul className="ga-records">{publications.map((item) => <li key={item.id}>
       <Mark look={PLATFORM_LOOK[item.platform] || GREY} />
       <div className="ga-record-main"><b>《{item.title}》</b><small>{channelName(state, item.platform)} · {item.accountLabel} · {item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.clickedAt || item.confirmedAt)}</small>
-        {(item.detail || item.reason) && <small>{item.detail || item.reason}</small>}
+        {item.status === "failed" && (item.detail || item.reason) && <small>{item.detail || item.reason}</small>}
         {/* Only where the software cannot settle it: a platform it cannot look up, or a week without a result. */}
         {item.lookupEnded && (item.status === "unknown" || item.status === "reviewing") && <div className="ga-settle">
-          <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`ok-${item.id}`, "resolve-publication", { id: item.id, outcome: "public" }, "记下了。")}>已发出</button>
-          <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "记下了。")}>没发出</button>
+          <button type="button" className="ga-icon-act is-ok" title="平台已发出（标记成功）" aria-label="标记为已发出" disabled={busy} onClick={() => void run(`ok-${item.id}`, "resolve-publication", { id: item.id, outcome: "public" }, "已标记为成功。")}><Check size={15} strokeWidth={2.6} /></button>
+          <button type="button" className="ga-icon-act is-bad" title="平台未发出（标记失败以便重发）" aria-label="标记为未发出" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "已标记为未发出。")}><X size={15} strokeWidth={2.6} /></button>
         </div>}
       </div>
-      <span className={`ga-pill is-${item.status}`}>{STATUS_TEXT[item.status]}</span>
+      <PubStatusBadge status={item.status} reason={item.reason} detail={item.detail} />
       {item.url ? <button type="button" className="ga-icon" aria-label="打开文章" onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}><ExternalLink size={15} /></button>
         : item.status === "scheduled" ? <span className="ga-plan-end">
           <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => { if (window.confirm(`不等原定排期，现在立即将《${item.title}》公开发布出去？`)) void run(`pubnow-${item.id}`, "publish-scheduled-now", { id: item.id }, "已转为立即发布，马上发出！"); }}>立即发布</button>
@@ -1568,27 +1595,28 @@ function GeoArticlesTab({ state, run, busy, open, onOpenPublish }: { state: GeoS
 }
 
 function PublicationRow({ item, state, busy, run }: { item: GeoPublication; state: GeoState; busy: boolean; run: Run }) {
-  const hasAccount = state.accounts.accounts.some((a) => a.id === item.accountId);
-  return <li className="ga-rec">
+  const verifyAccountId = resolveVerifyAccountId(state, item);
+  const inlineReason = item.status === "failed" ? item.reason : item.status === "running" || item.status === "queued" ? (item.detail || "") : "";
+  return <li className="ga-rec" title={item.reason || STATUS_TEXT[item.status]}>
     <Mark look={PLATFORM_LOOK[item.platform] || GREY} />
     <div className="ga-rec-main">
       <b>《{item.title}》</b>
-      <small>{channelName(state, item.platform)} · {item.accountLabel} · {item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.clickedAt || item.confirmedAt)}{item.reason ? ` · ${item.reason}` : ""}</small>
+      <small>{channelName(state, item.platform)} · {item.accountLabel} · {item.status === "scheduled" ? `计划${when(item.dueAt)}` : when(item.finishedAt || item.clickedAt || item.confirmedAt)}{inlineReason ? ` · ${inlineReason}` : ""}</small>
     </div>
-    <span className={`ga-pill is-${item.status}`}>{STATUS_TEXT[item.status]}</span>
+    <PubStatusBadge status={item.status} reason={item.reason} detail={item.detail} />
     {item.lookupEnded && (item.status === "unknown" || item.status === "reviewing") ? <span className="ga-resolve">
-      <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`ok-${item.id}`, "resolve-publication", { id: item.id, outcome: "public" }, "记下了。")}>已发出</button>
-      <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "记下了。")}>没发出</button>
-    </span> : item.status === "public" ? <span className="ga-muted">已发布</span> : <span />}
+      <button type="button" className="ga-icon-act is-ok" title="平台已发出（标记成功）" aria-label="标记为已发出" disabled={busy} onClick={() => void run(`ok-${item.id}`, "resolve-publication", { id: item.id, outcome: "public" }, "已标记为成功。")}><Check size={15} strokeWidth={2.6} /></button>
+      <button type="button" className="ga-icon-act is-bad" title="平台未发出（标记失败以便重发）" aria-label="标记为未发出" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "已标记为未发出。")}><X size={15} strokeWidth={2.6} /></button>
+    </span> : <span />}
     <span className="ga-plan-end">
-      {item.url && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}>查看已发文章</button>}
-      {hasAccount && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`works-${item.accountId}`, "account-login", { id: item.accountId, target: "works" }, `已打开「${item.accountLabel || channelName(state, item.platform)}」作品管理后台，核实完直接关掉窗口即可。`)}>后台核实</button>}
-      {item.status === "public" && hasAccount && <button type="button" className="ga-link" disabled={busy} onClick={() => { if (window.confirm(`确认你已经在${channelName(state, item.platform)}后台把旧的那篇《${item.title}》删掉了？\n\n确认后将为你重新发布一篇新的。`)) void run(`repub-${item.id}`, "republish-after-delete", { id: item.id }, "已开始重新发布新的一篇！"); }}>已在平台删掉，重发</button>}
+      {item.url && <button type="button" className="ga-icon-act" title="打开已发文章" aria-label="打开已发文章" disabled={busy} onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}><ExternalLink size={15} /></button>}
+      {verifyAccountId && <button type="button" className="ga-icon-act" title="打开平台作品后台核实" aria-label="打开平台作品后台核实" disabled={busy} onClick={() => void run(`works-${verifyAccountId}`, "account-login", { id: verifyAccountId, target: "works" }, `已打开「${item.accountLabel || channelName(state, item.platform)}」作品管理后台，核实完直接关掉窗口即可。`)}><Eye size={15} /></button>}
+      {item.status === "public" && verifyAccountId && <button type="button" className="ga-icon-act" title="已在平台删掉旧稿，重新发布" aria-label="已在平台删掉旧稿，重新发布" disabled={busy} onClick={() => { if (window.confirm(`确认你已经在${channelName(state, item.platform)}后台把旧的那篇《${item.title}》删掉了？\n\n确认后将为你重新发布一篇新的。`)) void run(`repub-${item.id}`, "republish-after-delete", { id: item.id }, "已开始重新发布新的一篇！"); }}><RotateCcw size={15} /></button>}
       {item.status === "scheduled" ? <>
-        <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => { if (window.confirm(`不等原定排期，现在立即将《${item.title}》公开发布出去？`)) void run(`pubnow-${item.id}`, "publish-scheduled-now", { id: item.id }, "已转为立即发布，马上发出！"); }}>立即发布</button>
-        <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`c-${item.id}`, "cancel-scheduled", { id: item.id }, "这一篇不发了。")}>取消</button>
+        <button type="button" className="ga-icon-act is-now" title="立即发布" aria-label="立即发布" disabled={busy} onClick={() => { if (window.confirm(`不等原定排期，现在立即将《${item.title}》公开发布出去？`)) void run(`pubnow-${item.id}`, "publish-scheduled-now", { id: item.id }, "已转为立即发布，马上发出！"); }}><Send size={14} /></button>
+        <button type="button" className="ga-icon-act" title="取消排期" aria-label="取消排期" disabled={busy} onClick={() => void run(`c-${item.id}`, "cancel-scheduled", { id: item.id }, "这一篇不发了。")}><X size={15} /></button>
       </> : item.status === "failed" ? (
-        <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => void run(`retry-${item.id}`, "retry-failed-publish", { id: item.id }, "已开始重新发布这一篇！")}>重新发布</button>
+        <button type="button" className="ga-icon-act is-now" title="重新发布" aria-label="重新发布" disabled={busy} onClick={() => void run(`retry-${item.id}`, "retry-failed-publish", { id: item.id }, "已开始重新发布这一篇！")}><RotateCcw size={15} /></button>
       ) : null}
     </span>
   </li>;

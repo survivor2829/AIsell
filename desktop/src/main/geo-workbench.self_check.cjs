@@ -1109,5 +1109,61 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     await assert.rejects(geo.dispatch("republish-after-delete", { id: pubZh.id }), code("GEO_PUBLICATION_SETTLED"), "非 public 记录不可调用 republish-after-delete");
     await geo.dispose();
   }
+
+  // 删除旧账号并重添同平台新账号后，失败记录重发与未确认计划自动回退到同平台已登录账号（现有未删但未登录账号仍严格拦截）。
+  {
+    const accs = [
+      { id: "sohu-old", platform: "sohu", label: "搜狐号账号1", status: "active" },
+      { id: "zh-expired", platform: "zhihu", label: "知乎账号1", status: "expired" }
+    ];
+    const customAccounts = {
+      snapshot: () => ({ accounts: accs }),
+      profileDir: () => "C:\\tmp",
+      lease: () => () => {}
+    };
+    let failSohu = true;
+    const sentAccs = [];
+    const w = world({
+      options: {
+        accounts: customAccounts,
+        channels: [
+          { id: "sohu", name: "搜狐号", available: true, titleLimit: 72 },
+          { id: "zhihu", name: "知乎", available: true, titleLimit: 100 }
+        ],
+        scheduleEveryMs: 0
+      },
+      publish: async (job) => {
+        if (failSohu) throw Object.assign(new Error("浏览器已关闭。"), { code: "GEO_BROWSER_CLOSED" });
+        job.beforeClick();
+        sentAccs.push(job.platform);
+        return { status: "unknown", reason: "页面显示已提交。" };
+      }
+    });
+    const geo = w.make();
+    await geo.dispatch("save-brand", brand);
+    await geo.dispatch("add-article", { title: "搜狐账号替换回退测试", body: "正文内容" });
+    const artId = geo.snapshot().articles[0].id;
+    await geo.dispatch("confirm-publish", { articleId: artId, targets: [{ platform: "sohu", accountId: "sohu-old" }] });
+    const afterFail = await w.idle(geo);
+    const failedPubId = afterFail.publications[0].id;
+    assert.equal(afterFail.publications[0].status, "failed");
+
+    // 用户删掉旧搜狐号并重新添加登录新搜狐号
+    accs.splice(0, 1, { id: "sohu-new", platform: "sohu", label: "搜狐号账号1", status: "active" }, { id: "zh-expired", platform: "zhihu", label: "知乎账号1", status: "expired" });
+    failSohu = false;
+    await geo.dispatch("retry-failed-publish", { id: failedPubId });
+    const afterRetry = await w.idle(geo);
+    assert.equal(afterRetry.publications[0].accountId, "sohu-new", "旧账号删除重添后重发应自动改用同平台新账号");
+    assert.equal(afterRetry.publications[0].status, "unknown");
+    assert.deepEqual(sentAccs, ["sohu"]);
+
+    // 未删除但未登录的知乎账号仍必须拦截 GEO_ACCOUNT_REQUIRED
+    await assert.rejects(
+      geo.dispatch("confirm-publish", { articleId: artId, targets: [{ platform: "zhihu", accountId: "zh-expired" }] }),
+      code("GEO_ACCOUNT_REQUIRED"),
+      "未删除的未登录账号仍必须提示扫码"
+    );
+    await geo.dispose();
+  }
   console.log("geo workbench self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

@@ -584,6 +584,43 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
       };
       await insertInlineImage(noPastePage, { editor: true }, imgFile);
       assert.equal(fallbackCalls, 1, "粘贴无效时应正常回退到 setFile 上传一次");
+
+      // Case 3: Paste inserts stuck blob: preview with error bar -> cleans dead blob: figure and falls back to setFile once.
+      let stuckFallbackCalls = 0, stuckRemoved = false, stuckUploaded = false;
+      const realSetTimeout = global.setTimeout;
+      global.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, Math.min(ms, 1), ...rest);
+      try {
+        const stuckPastePage = {
+          call: async (_node, fnStr) => {
+            if (fnStr.includes("ClipboardEvent")) return true;
+            if (fnStr.includes(".remove()") && fnStr.includes("img[src^='blob:']")) { stuckRemoved = true; return undefined; }
+            if (fnStr.includes("点击重试")) return true;
+            if (fnStr.includes("emptyFigures")) {
+              if (stuckUploaded) return { ready: 1, any: 1, pending: false };
+              return stuckRemoved ? { ready: 0, any: 0, pending: false } : { ready: 0, any: 1, pending: true };
+            }
+            return undefined;
+          },
+          evaluate: async () => "",
+          send: async () => {},
+          findInJs: async () => ({ input: true }),
+          setFile: async () => { stuckFallbackCalls++; stuckUploaded = true; }
+        };
+        await insertInlineImage(stuckPastePage, { editor: true }, imgFile);
+        assert.equal(stuckRemoved, true, "粘贴卡在失败的 blob: 预览时必须先清理残留节点");
+        assert.equal(stuckFallbackCalls, 1, "清理失败预览后应回退到 setFile 上传一次");
+      } finally {
+        global.setTimeout = realSetTimeout;
+      }
+
+      // gate 配置回归：搜狐/头条/知乎应配置 gate 以便已登录重开窗口自动识别 still_signed_in；百家号不得配置。
+      assert.ok(GEO_ACCOUNT_PLATFORMS.sohu.gate.test("/login"));
+      assert.ok(!GEO_ACCOUNT_PLATFORMS.sohu.gate.test("/mpfe/v4/contentManagement/first/page"));
+      assert.ok(GEO_ACCOUNT_PLATFORMS.toutiao.gate.test("/auth/page/login"));
+      assert.ok(!GEO_ACCOUNT_PLATFORMS.toutiao.gate.test("/profile_v4/graphic/publish"));
+      assert.ok(GEO_ACCOUNT_PLATFORMS.zhihu.gate.test("/signin"));
+      assert.ok(!GEO_ACCOUNT_PLATFORMS.zhihu.gate.test("/"));
+      assert.equal(GEO_ACCOUNT_PLATFORMS.baijiahao.gate, undefined);
     } finally {
       fs.rmSync(tmpImgDir, { recursive: true, force: true });
     }
