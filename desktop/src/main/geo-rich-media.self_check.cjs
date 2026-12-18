@@ -567,6 +567,24 @@ const MIN_PNG = Buffer.concat([
       const allIds = pools.flat().map((p) => p.refId);
       assert.equal(allIds.length, 40, "10 articles x 4 photos = 40 allocated slots");
       assert.equal(new Set(allIds).size, 40, "Zero duplicate assetIds across 10-article batch");
+
+      // Cross-batch low-frequency rotation: unused assets (0) strictly outrank used (1), and used (1) outranks (2).
+      const eightPool = pools.slice(0, 2).flat();
+      assert.equal(eightPool.length, 8);
+      const usedOnceMap = new Map(eightPool.slice(0, 4).map((p) => [p.refId, 1]));
+      const round2 = mediaBatch.retrievePhotosForQuestion({ questionText: "清洁机器人选型", intentGroup: "选型", limit: 4, usedAssetCounts: usedOnceMap });
+      assert.equal(round2.length, 4);
+      assert.ok(round2.every((p) => !usedOnceMap.has(p.refId)), "Unused assets (count=0) must be chosen before previously used assets (count=1)");
+
+      const allUsedMap = new Map([
+        ...eightPool.slice(0, 4).map((p) => [p.refId, 2]),
+        ...eightPool.slice(4, 8).map((p) => [p.refId, 1])
+      ]);
+      const onlyEightIds = new Set(eightPool.map((p) => p.refId));
+      const excludeRest = new Set(mediaBatch.publicSnapshot().assets.map((a) => a.id).filter((id) => !onlyEightIds.has(id)));
+      const round3 = mediaBatch.retrievePhotosForQuestion({ questionText: "清洁机器人选型", intentGroup: "选型", limit: 4, usedAssetCounts: allUsedMap, excludedAssetIds: excludeRest });
+      assert.equal(round3.length, 4);
+      assert.ok(round3.every((p) => allUsedMap.get(p.refId) === 1), "When all assets are used, least-used (count=1) must outrank higher-frequency (count=2)");
     }
 
     console.log("geo-rich-media.self_check.cjs passed");

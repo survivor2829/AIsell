@@ -363,7 +363,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, channels
   const isUnknownPromptErr = (err) => String(err?.code || "") === "AI_REQUEST_REJECTED" && (err?.httpStatus === 422 || /prompt/i.test(String(err?.message || "")));
   const recentUsedAssetCounts = (excludeArticleId = "") => {
     const counts = new Map();
-    for (const art of state.articles.slice(0, 16)) {
+    for (const art of state.articles) {
       if (art.id === excludeArticleId) continue;
       for (const s of art.mediaSlots || []) {
         if (s?.kind === "library" && s.assetId) counts.set(s.assetId, (counts.get(s.assetId) || 0) + 1);

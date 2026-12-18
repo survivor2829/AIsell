@@ -2068,7 +2068,7 @@ function createGeoMediaService({
 
         if (a.isNoisyBucket) score -= 24;
         const priorUses = Number(usedAssetCounts?.get?.(a.id)) || 0;
-        score -= priorUses * 70;
+        score -= priorUses * 220;
         if (excludedClusterIds?.has(cKey)) score -= 35;
 
         const catRank = prefCats.indexOf(a.category || "other");
