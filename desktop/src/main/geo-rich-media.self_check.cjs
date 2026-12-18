@@ -844,6 +844,17 @@ const MIN_PNG = Buffer.concat([
       assert.ok(fs.existsSync(mediaReload.resolveAssetFile(chartAsset.id)));
     }
 
+    // 10. PII/irrelevant notes filtered & stale archive dates stripped from evolution digest and old assets
+    {
+      const { isValidBusinessNoteText, stripStaleArchiveDates } = require("./geo-rich-media.cjs");
+      assert.equal(isValidBusinessNoteText("运维花名册", "13800138000\n13900139000\n13700137000\n13600136000"), false, "Phone roster note must be rejected");
+      assert.equal(isValidBusinessNoteText("整理说明", "全家福合照 01_灰色长袖针织连衣裙"), false, "Family photo note must be rejected");
+      assert.equal(isValidBusinessNoteText("第6期清洁机器人培训招生文案", "面向物业保洁与渠道商，20+主流品牌真机实操。"), true);
+      const decMs = Date.parse("2026-12-18T10:00:00Z");
+      assert.equal(stripStaleArchiveDates("26.5.22-23无人机培训", decMs), "高空清洗实训");
+      assert.equal(stripStaleArchiveDates("12月10号苏州展训", decMs), "12月10号苏州展训");
+    }
+
     console.log("geo-rich-media.self_check.cjs passed");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

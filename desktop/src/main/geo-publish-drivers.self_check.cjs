@@ -684,6 +684,31 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
         assert.equal(rej?.confirmed, true);
         assert.equal(DRIVERS.sohu.rejected("https://mp.sohu.com/mpfe/v4/contentManagement/first/page", "有图片/视频上传失败"), null);
       }
+
+      // Case 7: 隐藏的 Vue upload-fail 模板或 statics.itc.cn 图标不得在刚粘贴时误杀图片上传。
+      {
+        const { hasEditorImageUploadError } = require("./geo-publish-drivers.cjs");
+        const fakeEditorWithHiddenFail = {
+          querySelectorAll: (sel) => {
+            if (sel.includes("figure")) return [{ innerText: "上传失败", getBoundingClientRect: () => ({ width: 0, height: 0 }) }];
+            if (sel === "img") return [{ src: "https://statics.itc.cn/mp-fe/icon.png", getAttribute: () => "https://statics.itc.cn/mp-fe/icon.png", getBoundingClientRect: () => ({ width: 20, height: 20 }) }];
+            return [];
+          }
+        };
+        const fakePage = {
+          call: async (_ed, fnStr) => {
+            // Simulate hidden (width=0) error node and small 20x20 statics.itc.cn icon inside Sohu editor
+            if (fnStr.includes("isShown")) {
+              const fn = new Function("return " + fnStr)();
+              return fn.call(fakeEditorWithHiddenFail);
+            }
+            return false;
+          },
+          evaluate: async () => false
+        };
+        const err = await hasEditorImageUploadError(fakePage, { editor: true });
+        assert.equal(err, false, "隐藏的错误模板或小图标不得误判为传图失败");
+      }
     } finally {
       fs.rmSync(tmpImgDir, { recursive: true, force: true });
     }

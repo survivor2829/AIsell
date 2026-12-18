@@ -430,8 +430,8 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     return titles;
   };
 
-  let preferredQuestionPromptVer = 3;
-  let preferredArticlePromptVer = 8;
+  let preferredQuestionPromptVer = 4;
+  let preferredArticlePromptVer = 9;
 
   async function suggestQuestions({ countNeeded = 10, refreshBatch = false } = {}) {
     requireBrand();
@@ -455,7 +455,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     };
     const payloadV2 = evo ? { ...brandFacts(), 公司演进与最新素材洞察: evo } : brandFacts();
     let text;
-    for (const ver of [preferredQuestionPromptVer, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
+    for (const ver of [preferredQuestionPromptVer, 3, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
       try {
         const body = ver >= 3 ? payloadV3 : ver === 2 ? payloadV2 : brandFacts();
         text = await generate("geo-questions", "按最新素材与公司资料推荐问题", `${promptRef("geo.questions.p1", ver)}${JSON.stringify(body)}`, parseQuestions);
@@ -518,7 +518,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {}),
           ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
         };
-        for (const pVer of [4, 3, 2, 1]) {
+        for (const pVer of [5, 4, 3, 2, 1]) {
           try {
             const plannerPrompt = `${ideaDirective}${promptRef("geo.expert.planner_visual.user", pVer)}${JSON.stringify(plannerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
             blueprint = await generate("geo-expert-plan", `策略规划：${question.text}`, plannerPrompt, (content) => {
@@ -542,7 +542,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           专家团锁定规划蓝图: blueprint,
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {})
         };
-        for (const wVer of [4, 3, 2, 1]) {
+        for (const wVer of [5, 4, 3, 2, 1]) {
           try {
             const writerPrompt = `${ideaDirective}${promptRef("geo.expert.writer_critic.user", wVer)}${JSON.stringify(writerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
             norm = await generate("geo-article", question.text, writerPrompt, parseArticleOutput, generateText, { expertMode: true });
@@ -578,7 +578,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
       };
       const buildPrompt = (ver) => `${ideaDirective}${promptRef("geo.article_request.p1")}${question.text}」。${written ? `这是第 ${written + 1} 版，请换一个角度和结构来写，不要和前面的版本雷同。` : ""}${promptRef("geo.article_request.p2", ver)}${JSON.stringify(ver >= 5 ? contextPayload5 : ver >= 4 ? contextPayload4 : brandFacts())}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
-      for (const ver of [preferredArticlePromptVer, 7, 6, 5, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
+      for (const ver of [preferredArticlePromptVer, 8, 7, 6, 5, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
         try {
           norm = await generate("geo-article", question.text, buildPrompt(ver), parseArticleOutput);
           preferredArticlePromptVer = ver;
@@ -814,11 +814,23 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       || GROUPS.indexOf(groupOf(a.text, state.brand.regions)) - GROUPS.indexOf(groupOf(b.text, state.brand.regions))
       || versions(a) - versions(b));
 
+    const isNicheAerial = (text) => /无人机|幕墙|高空|外墙/u.test(String(text || ""));
+    const maxAerial = count >= 5 ? 1 : 0;
     const chosen = [];
+    let aerialUsed = 0;
     for (const q of ranked) {
       if (chosen.length >= count) break;
       if (chosen.some((item) => item.id === q.id || areQuestionsNearDuplicate(item.text, q.text))) continue;
+      if (isNicheAerial(q.text) && aerialUsed >= maxAerial) continue;
       chosen.push(q);
+      if (isNicheAerial(q.text)) aerialUsed += 1;
+    }
+    if (chosen.length < count) {
+      for (const q of ranked) {
+        if (chosen.length >= count) break;
+        if (chosen.some((item) => item.id === q.id || areQuestionsNearDuplicate(item.text, q.text))) continue;
+        chosen.push(q);
+      }
     }
     return chosen;
   }

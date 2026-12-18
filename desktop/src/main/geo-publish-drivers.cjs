@@ -86,13 +86,25 @@ async function moveCaretToEnd(page, editor) {
 async function countEditorImages(page, editor) {
   if (typeof page.call !== "function" || !editor) return undefined;
   const count = await page.call(editor, `function () {
+    const canCheckStyle = typeof getComputedStyle === "function";
+    const isShown = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      if (typeof el.getBoundingClientRect !== "function") return true;
+      const r = el.getBoundingClientRect();
+      if (r.width < 6 || r.height < 6) return false;
+      if (!canCheckStyle) return true;
+      for (let c = el; c && c.nodeType === 1; c = c.parentElement) {
+        const st = getComputedStyle(c);
+        if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) <= 0.05) return false;
+        if (c === document.body) break;
+      }
+      return true;
+    };
     const isFailedWrap = (img, root) => {
       for (let cur = img; cur && cur !== root; cur = cur.parentElement) {
-        const cls = String(cur.getAttribute?.("class") || "");
-        const st = String(cur.getAttribute?.("data-status") || cur.getAttribute?.("status") || "");
-        if (/upload[-_]?fail|upload[-_]?err|img[-_]?err|is[-_]?error|is[-_]?fail|uploading|^error$|^fail$/i.test(cls + " " + st)) return true;
+        if (!isShown(cur)) continue;
         const txt = (cur.innerText || "").trim();
-        if (txt.length <= 60 && /上传失败|重新上传|点击重试|图片异常|上传中/.test(txt)) return true;
+        if (txt.length >= 2 && txt.length <= 40 && /^(?:图片)?上传失败|重新上传|点击重试|图片异常|上传中/.test(txt)) return true;
       }
       return false;
     };
@@ -104,7 +116,7 @@ async function countEditorImages(page, editor) {
       const src = String(img.getAttribute("src") || img.src || "");
       if (!src || src.startsWith("data:") || src.startsWith("blob:")) return false;
       if (img.complete === true && typeof img.naturalWidth === "number" && img.naturalWidth === 0) return false;
-      if (/statics\\.itc\\.cn|\\b(?:loading|upload[-_]?fail|upload[-_]?err|img[-_]?error|placeholder)\\b/i.test(src)) return false;
+      if (/\\b(?:loading|upload[-_]?fail|upload[-_]?err|img[-_]?error|placeholder)\\b/i.test(src)) return false;
       return !isFailedWrap(img, this);
     }).length;
   }`).catch(() => undefined);
@@ -126,13 +138,25 @@ async function editorImageSnapshot(page, editor) {
   if (typeof page.call === "function" && editor) {
     try {
       const snap = await page.call(editor, `function () {
+        const canCheckStyle = typeof getComputedStyle === "function";
+        const isShown = (el) => {
+          if (!el || el.nodeType !== 1) return false;
+          if (typeof el.getBoundingClientRect !== "function") return true;
+          const r = el.getBoundingClientRect();
+          if (r.width < 6 || r.height < 6) return false;
+          if (!canCheckStyle) return true;
+          for (let c = el; c && c.nodeType === 1; c = c.parentElement) {
+            const st = getComputedStyle(c);
+            if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) <= 0.05) return false;
+            if (c === document.body) break;
+          }
+          return true;
+        };
         const isFailedWrap = (img, root) => {
           for (let cur = img; cur && cur !== root; cur = cur.parentElement) {
-            const cls = String(cur.getAttribute?.("class") || "");
-            const st = String(cur.getAttribute?.("data-status") || cur.getAttribute?.("status") || "");
-            if (/upload[-_]?fail|upload[-_]?err|img[-_]?err|is[-_]?error|is[-_]?fail|uploading|^error$|^fail$/i.test(cls + " " + st)) return true;
+            if (!isShown(cur)) continue;
             const txt = (cur.innerText || "").trim();
-            if (txt.length <= 60 && /上传失败|重新上传|点击重试|图片异常|上传中/.test(txt)) return true;
+            if (txt.length >= 2 && txt.length <= 40 && /^(?:图片)?上传失败|重新上传|点击重试|图片异常|上传中/.test(txt)) return true;
           }
           return false;
         };
@@ -144,16 +168,14 @@ async function editorImageSnapshot(page, editor) {
           const src = String(img.getAttribute("src") || img.src || "");
           if (!src || src.startsWith("data:") || src.startsWith("blob:")) return false;
           if (img.complete === true && typeof img.naturalWidth === "number" && img.naturalWidth === 0) return false;
-          if (/statics\\.itc\\.cn|\\b(?:loading|upload[-_]?fail|upload[-_]?err|img[-_]?error|placeholder)\\b/i.test(src)) return false;
+          if (/\\b(?:loading|upload[-_]?fail|upload[-_]?err|img[-_]?error|placeholder)\\b/i.test(src)) return false;
           return !isFailedWrap(img, this);
         }).length;
         const emptyFigures = [...this.querySelectorAll("figure")].filter((fig) => !fig.querySelector("img")).length;
         const any = imgs.length + emptyFigures;
-        const pending = Boolean(this.querySelector("img[src^='blob:'], img[src^='data:']"))
-          || [...this.querySelectorAll("[class*='uploading' i], [class*='loading' i], [class*='progress' i], [data-status='uploading'], [status='uploading']")].some((el) => {
-            const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
-            return r.width > 0 && r.height > 0;
-          });
+        const loadingImg = imgs.some((img) => /loading/i.test(String(img.getAttribute("src") || img.src || "")));
+        const pending = loadingImg || Boolean(this.querySelector("img[src^='blob:'], img[src^='data:']"))
+          || [...this.querySelectorAll("[class*='uploading' i], [class*='loading' i], [class*='progress' i], [data-status='uploading'], [status='uploading']")].some((el) => isShown(el));
         return { ready, any, pending };
       }`);
       if (snap && typeof snap === "object" && typeof snap.ready === "number") {
@@ -229,6 +251,20 @@ async function pasteHtmlFragment(page, editor, html, fallbackLines) {
 async function removePendingEditorImages(page, editor) {
   if (typeof page.call !== "function" || !editor) return;
   await page.call(editor, `function () {
+    const canCheckStyle = typeof getComputedStyle === "function";
+    const isShown = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      if (typeof el.getBoundingClientRect !== "function") return true;
+      const r = el.getBoundingClientRect();
+      if (r.width < 6 || r.height < 6) return false;
+      if (!canCheckStyle) return true;
+      for (let c = el; c && c.nodeType === 1; c = c.parentElement) {
+        const st = getComputedStyle(c);
+        if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) <= 0.05) return false;
+        if (c === document.body) break;
+      }
+      return true;
+    };
     const removeWrap = (el) => {
       const wrap = el.closest("figure, [class*='ql-image'], [class*='image-package'], [class*='img-box'], [data-status='error'], [data-status='fail']") || el;
       try { wrap.querySelector("[class*='del' i], [class*='remove' i], [class*='close' i]")?.click?.(); } catch {}
@@ -238,17 +274,17 @@ async function removePendingEditorImages(page, editor) {
       removeWrap(img);
     }
     for (const img of [...this.querySelectorAll("img")]) {
+      const r = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+      if (r.width > 0 && r.height > 0 && r.width <= 36 && r.height <= 36) continue;
       const src = String(img.getAttribute("src") || img.src || "");
       const broken = (img.complete === true && typeof img.naturalWidth === "number" && img.naturalWidth === 0)
-        || /statics\\.itc\\.cn|\\b(?:loading|upload[-_]?fail|upload[-_]?err|img[-_]?error|placeholder)\\b/i.test(src);
+        || /\\b(?:upload[-_]?fail|upload[-_]?err|img[-_]?error|placeholder)\\b/i.test(src);
       if (broken) removeWrap(img);
     }
-    for (const el of [...this.querySelectorAll("figure, [class*='ql-image'], [class*='image-package'], [class*='img-box'], [data-status], [status]")]) {
-      const cls = String(el.getAttribute("class") || "");
-      const st = String(el.getAttribute("data-status") || el.getAttribute("status") || "");
+    for (const el of [...this.querySelectorAll("figure, [class*='ql-image'], [class*='image-package'], [class*='img-box']")]) {
+      if (!isShown(el)) continue;
       const txt = (el.innerText || "").trim();
-      if (/upload[-_]?fail|upload[-_]?err|img[-_]?err|is[-_]?error|is[-_]?fail|^error$|^fail$/i.test(cls + " " + st)
-        || (txt.length <= 60 && /上传失败|重新上传|点击重试|图片上传失败|图片异常/.test(txt))) {
+      if (txt.length >= 2 && txt.length <= 40 && /^(?:图片)?上传失败|重新上传|点击重试|图片异常/.test(txt)) {
         removeWrap(el);
       }
     }
@@ -258,17 +294,34 @@ async function removePendingEditorImages(page, editor) {
 async function hasEditorImageUploadError(page, editor) {
   if (typeof page.call === "function" && editor) {
     const failedInEditor = await page.call(editor, `function () {
-      for (const el of this.querySelectorAll("figure, [class*='image' i], [class*='img' i], [class*='upload' i], [data-status], [status], p, div")) {
-        if (el === this) continue;
-        const cls = String(el.getAttribute("class") || "");
-        const st = String(el.getAttribute("data-status") || el.getAttribute("status") || "");
-        if (/upload[-_]?fail|upload[-_]?err|img[-_]?err|is[-_]?error|is[-_]?fail|^error$|^fail$/i.test(cls + " " + st)) return true;
+      const canCheckStyle = typeof getComputedStyle === "function";
+      const isShown = (el) => {
+        if (!el || el.nodeType !== 1) return false;
+        if (typeof el.getBoundingClientRect !== "function") return true;
+        const r = el.getBoundingClientRect();
+        if (r.width < 6 || r.height < 6) return false;
+        if (!canCheckStyle) return true;
+        for (let c = el; c && c.nodeType === 1; c = c.parentElement) {
+          const st = getComputedStyle(c);
+          if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) <= 0.05) return false;
+          if (c === document.body) break;
+        }
+        return true;
+      };
+      for (const el of this.querySelectorAll("figure, [class*='image' i], [class*='img' i], [class*='upload' i], [data-status], [status], p, div, span")) {
+        if (el === this || !isShown(el)) continue;
         const txt = (el.innerText || "").trim();
-        if (txt.length > 0 && txt.length <= 60 && /上传失败|重新上传|点击重试|图片上传失败|图片异常/.test(txt)) return true;
+        if (txt.length >= 2 && txt.length <= 40 && /^(?:图片)?上传失败|重新上传|点击重试|图片上传失败|图片异常/.test(txt)) return true;
+      }
+      for (const fig of this.querySelectorAll("figure")) {
+        if (!isShown(fig)) continue;
+        if ([...fig.querySelectorAll("[class*='error' i], [class*='fail' i]")].some(isShown)) return true;
       }
       for (const img of this.querySelectorAll("img")) {
+        const r = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+        if (r.width > 0 && r.height > 0 && r.width <= 36 && r.height <= 36) continue;
         const src = String(img.getAttribute("src") || img.src || "");
-        if (/statics\\.itc\\.cn|\\b(?:upload[-_]?fail|upload[-_]?err|img[-_]?error)\\b/i.test(src)) return true;
+        if (/\\b(?:upload[-_]?fail|upload[-_]?err|img[-_]?error)\\b/i.test(src)) return true;
         if (img.complete === true && typeof img.naturalWidth === "number" && img.naturalWidth === 0 && src && !src.startsWith("blob:") && !src.startsWith("data:")) return true;
       }
       return false;
@@ -287,7 +340,7 @@ function prepareUploadImageFile(file) {
     if (!/\.(?:png|webp)$/i.test(file)) return { uploadFile: file, cleanup: () => {} };
     if (fs.statSync(file).size <= 1_200_000) return { uploadFile: file, cleanup: () => {} };
     let ni = null;
-    try { const el = require("electron"); ni = el && typeof el === "object" ? el.nativeImage : null; } catch {}
+    try { ni = require("electron")?.nativeImage || null; } catch {}
     if (!ni || typeof ni.createFromPath !== "function") return { uploadFile: file, cleanup: () => {} };
     const img = ni.createFromPath(file);
     if (!img || img.isEmpty()) return { uploadFile: file, cleanup: () => {} };
@@ -947,10 +1000,8 @@ const SOHU = {
   },
   async fill(page, job) {
     const dismissSohuTips = () => page.evaluate(`(() => {
-      for (const el of document.querySelectorAll('[role="tooltip"] button, [class*="Popover" i] button, [class*="Tooltip" i] button, [class*="guide" i] button')) {
-        const text = (el.innerText || el.getAttribute("aria-label") || "").trim();
-        if (/我知道了|知道了|关闭|close/i.test(text)) { try { el.click(); } catch {} }
-      }
+      const iknow = [...document.querySelectorAll("button, a, span, div")].filter((el) => /^(我知道了|知道了)$/.test((el.textContent || "").trim()) && el.getClientRects().length).at(-1);
+      if (iknow) { try { iknow.click(); } catch {} }
     })()`).catch(() => {});
     await dismissSohuTips();
     let title = await findSoon(page, (node) => node.localName === "input" && /标题/.test(attr(node, "placeholder") || ""), { tries: 12, shouldStop: job.shouldStop, between: dismissSohuTips, jsExpr: '(el) => el.localName === "input" && /标题/.test(el.getAttribute("placeholder") || "")' });
@@ -1452,4 +1503,4 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
   return { publish, check, ask, stop, dispose: stop };
 }
 
-module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, geoPlatformSignedOut, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, writeRichBody, countEditorImages, insertInlineImage, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };
+module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, geoPlatformSignedOut, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, writeRichBody, countEditorImages, insertInlineImage, hasEditorImageUploadError, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };

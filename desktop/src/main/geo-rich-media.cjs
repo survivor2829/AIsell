@@ -15,11 +15,11 @@ const str = (value, max = 50_000) => String(value ?? "").trim().slice(0, max);
 const sha = (value) => createHash("sha256").update(String(value)).digest("hex");
 
 // Privacy boundary: folders or files with payment receipts, contracts, IDs or accounting records are never indexed.
-const SENSITIVE_NAME = /付款|转账|收款|账单|报销|财务|发票|税号|身份证|护照|银行卡|合同|协议|报价单|隐私|密码|密钥|工资|薪资|薪酬|通讯录|#recycle|\$recycle\.bin/iu;
+const SENSITIVE_NAME = /付款|转账|收款|账单|报销|财务|发票|税号|身份证|护照|银行卡|合同|协议|报价单|隐私|密码|密钥|工资|薪资|薪酬|通讯录|花名册|名单|电话本|手机号|openid|md5|sha256|#recycle|\$recycle\.bin/iu;
 // Noisy chat-sync or decorative folders are deprioritized and capped at 1 sample per bucket so real training/product shoots lead.
 const NOISY_BUCKET_NAME = /协同群|微信群|群聊|截图|好评|表情|图标|logo|二维码|片头|名牌|铭牌/iu;
 // Non-business dining/music folders are excluded from article photo pools.
-const IRRELEVANT_MEDIA_NAME = /吃饭|聚餐|饭局|酒桌|开拍音乐库|音乐库|伴奏|音效/iu;
+const IRRELEVANT_MEDIA_NAME = /吃饭|聚餐|饭局|酒桌|开拍音乐库|音乐库|伴奏|音效|全家福|个人专辑|连衣裙|穿搭/iu;
 const IMAGE_EXT = /\.(jpe?g|png|webp)$/iu;
 const VIDEO_EXT = /\.(mp4|mov|m4v)$/iu;
 const NOTE_EXT = /\.(txt|md|docx)$/iu;
@@ -158,9 +158,43 @@ function parseModelJsonObject(rawText) {
   }
 }
 
+function isValidBusinessNoteText(title, text) {
+  const t = String(title || "").trim();
+  const body = String(text || "").trim();
+  if (!body || body.length < 12) return false;
+  if (SENSITIVE_NAME.test(t) || IRRELEVANT_MEDIA_NAME.test(t) || SENSITIVE_NAME.test(body.slice(0, 5000)) || IRRELEVANT_MEDIA_NAME.test(body.slice(0, 5000))) return false;
+  const redacted = body.replace(/(?<!\d)1[3-9]\d{9}(?!\d)/gu, "[号码已脱敏]");
+  const lines = redacted.split(/\n+/u).map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return false;
+  const bareCodeLines = lines.filter((l) => /^(?:\[号码已脱敏\]|[0-9a-f]{16,64}|\d{6,15})$/iu.test(l)).length;
+  if (bareCodeLines / lines.length > 0.3) return false;
+  return true;
+}
+
+function stripStaleArchiveDates(label, nowMs = Date.now()) {
+  const raw = String(label || "").trim();
+  if (!raw) return "";
+  const curMonth = new Date(nowMs).getMonth() + 1;
+  const curYear2 = new Date(nowMs).getFullYear() % 100;
+  const isStaleMonth = (y2, m) => {
+    if (!Number.isFinite(m) || m < 1 || m > 12) return false;
+    if (Number.isFinite(y2) && y2 < curYear2) return true;
+    const diff = curMonth - m;
+    return diff >= 2 && diff <= 10;
+  };
+  let out = raw
+    .replace(/^(?:20)?(\d{2})[-_./年](\d{1,2})[-_./月](\d{1,2}(?:[-~至到]\d{1,2})?)日?\s*/u, (full, y2, m) => (isStaleMonth(Number(y2), Number(m)) ? "" : full))
+    .replace(/^(\d{1,2})[./月](\d{1,2}(?:[-~至到]\d{1,2})?)日?\s*/u, (full, m) => (isStaleMonth(curYear2, Number(m)) ? "" : full))
+    .replace(/^[-_./\s]+/u, "")
+    .trim();
+  if (/无人机培训/u.test(out) && !/清洁|清洗|幕墙|高空/u.test(out)) out = out.replace(/无人机培训/u, "高空清洗实训");
+  return out || raw;
+}
+
 async function extractSafeNoteText(fullPath, stat, ioTimeoutMs = 3500) {
   if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.size <= 0 || stat.size > MAX_NOTE_FILE_BYTES) return "";
-  if (SENSITIVE_NAME.test(fullPath)) return "";
+  const baseTitle = path.basename(fullPath, path.extname(fullPath));
+  if (SENSITIVE_NAME.test(fullPath) || IRRELEVANT_MEDIA_NAME.test(fullPath)) return "";
   const ext = path.extname(fullPath).toLowerCase();
   const raw = await withTimeout(fsp.readFile(fullPath), ioTimeoutMs, "GEO_MEDIA_OFFLINE", "文档读取超时");
   let plain = "";
@@ -205,8 +239,9 @@ async function extractSafeNoteText(fullPath, stat, ioTimeoutMs = 3500) {
     .map((l) => l.replace(/\s+/gu, " ").trim())
     .filter((l) => l.length >= 2)
     .join("\n")
+    .replace(/(?<!\d)1[3-9]\d{9}(?!\d)/gu, "[号码已脱敏]")
     .slice(0, 800);
-  if (cleaned.length < 12 || SENSITIVE_NAME.test(plain.slice(0, 5000)) || SENSITIVE_NAME.test(cleaned)) return "";
+  if (!isValidBusinessNoteText(baseTitle, cleaned)) return "";
   return cleaned;
 }
 
@@ -1275,6 +1310,13 @@ function createGeoMediaService({
   } catch { /* broken cache index starts clean */ }
 
   const saveStore = () => writeJsonAtomic(indexFile, store);
+  if (Array.isArray(store.notes) && store.notes.length) {
+    const cleanNotes = store.notes.filter((n) => n && isValidBusinessNoteText(n.title, n.snippet));
+    if (cleanNotes.length !== store.notes.length) {
+      store.notes = cleanNotes;
+      try { saveStore(); } catch {}
+    }
+  }
   const blockedSet = () => new Set(store.blockedFingerprints || []);
 
   function makeThumbDataUrl(filePath) {
@@ -2429,15 +2471,16 @@ function createGeoMediaService({
       catCounts.set(cKey, (catCounts.get(cKey) || 0) + 1);
     }
 
+    const nowMs = clock();
     return chosen.map((a) => ({
       refId: a.id,
       clusterId: clusterKeyOf(a),
       shotKey: shotKeyOf(a),
       mediaKind: a.kind === "video_frame" ? "视频关键帧" : "实拍照片",
       category: CATEGORY_LABELS[a.category] || "实拍画面",
-      summary: withoutPromptTokens(a.visionSummary || a.label || "现场实拍"),
+      summary: withoutPromptTokens(stripStaleArchiveDates(a.visionSummary || a.label || "现场实拍", nowMs)),
       visibleText: withoutPromptTokens(a.visibleText || ""),
-      uploadedDate: a.mtimeMs ? new Date(a.mtimeMs).toISOString().slice(0, 10) : "",
+      uploadedDate: a.mtimeMs && (nowMs - Number(a.mtimeMs)) <= 35 * 86_400_000 ? new Date(a.mtimeMs).toISOString().slice(0, 10) : "",
       width: Number(a.width) || 0,
       height: Number(a.height) || 0,
       orientation: a.width && a.height ? (a.width >= a.height ? "横版" : "竖版") : "常规"
@@ -2469,24 +2512,33 @@ function createGeoMediaService({
   }
 
   function getEvolutionDigest() {
+    const nowMs = clock();
     const libAssets = store.assets
       .filter((a) => (a.kind === "photo" || a.kind === "video_frame") && !a.isNoisyBucket)
       .sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
     const latestVisualHighlights = [...new Set(
       libAssets.slice(0, 12)
-        .map((a) => withoutPromptTokens(a.visionSummary || (a.tags || []).slice(-2).join("·") || a.label))
-        .filter((s) => s && s.length >= 3)
+        .map((a) => withoutPromptTokens(stripStaleArchiveDates(a.visionSummary || (a.tags || []).slice(-2).join("·") || a.label, nowMs)))
+        .filter((s) => s && s.length >= 3 && !IRRELEVANT_MEDIA_NAME.test(s) && !/^DJI_?\d+$/iu.test(s))
     )].slice(0, 8);
-    const notesDigest = (store.notes || []).slice(0, 5).map((n) => ({
-      标题: withoutPromptTokens(str(n.title, 40)),
-      要点: withoutPromptTokens(str(n.snippet, 360))
-    }));
+    const notesDigest = (store.notes || [])
+      .filter((n) => n && isValidBusinessNoteText(n.title, n.snippet))
+      .slice(0, 5)
+      .map((n) => ({
+        标题: withoutPromptTokens(str(stripStaleArchiveDates(n.title, nowMs), 40)),
+        要点: withoutPromptTokens(str(n.snippet, 360))
+      }));
+    const cleanTopics = (arr) => [...new Set((arr || [])
+      .map((s) => withoutPromptTokens(stripStaleArchiveDates(s, nowMs)))
+      .filter((s) => s && s.length >= 3 && !IRRELEVANT_MEDIA_NAME.test(s) && !SENSITIVE_NAME.test(s) && !/^(?:DJI|IMG|VID|DSC)[_-]?\d+$/iu.test(s)))];
     const evo = store.evolution || { recentFocus: [], historicalFoundation: [] };
-    const hasAny = Boolean(evo.recentFocus?.length || evo.historicalFoundation?.length || latestVisualHighlights.length || notesDigest.length);
+    const recentFocus = cleanTopics(evo.recentFocus);
+    const historicalFoundation = cleanTopics(evo.historicalFoundation);
+    const hasAny = Boolean(recentFocus.length || historicalFoundation.length || latestVisualHighlights.length || notesDigest.length);
     if (!hasAny) return null;
     return {
-      ...(evo.historicalFoundation?.length ? { 历史业务积淀目录: evo.historicalFoundation } : {}),
-      ...(evo.recentFocus?.length ? { 近期最新活跃业务目录: evo.recentFocus } : {}),
+      ...(historicalFoundation.length ? { 历史业务积淀目录: historicalFoundation } : {}),
+      ...(recentFocus.length ? { 近期最新活跃业务目录: recentFocus } : {}),
       ...(latestVisualHighlights.length ? { 最新上传实拍画面主题: latestVisualHighlights } : {}),
       ...(notesDigest.length ? { 最新上传笔记与文档摘要: notesDigest } : {})
     };
@@ -3055,6 +3107,8 @@ module.exports = {
   svgToDataUrl,
   parseModelJsonObject,
   extractSafeNoteText,
+  isValidBusinessNoteText,
+  stripStaleArchiveDates,
   buildWechatInlineHtml,
   buildPublishPayload,
   createGeoMediaService

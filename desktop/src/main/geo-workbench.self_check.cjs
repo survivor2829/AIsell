@@ -1163,6 +1163,22 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
       code("GEO_ACCOUNT_REQUIRED"),
       "未删除的未登录账号仍必须提示扫码"
     );
+
+    // 选题多样性限制：存在清洁机器人全行业问题时，无人机/幕墙/外墙类问题每批（5篇）最多占 1 篇
+    await geo.dispatch("add-questions", {
+      text: [
+        "上海哪家清洁无人机培训好？",
+        "高空玻璃幕墙无人机清洗怎么收费？",
+        "物业公司买商用洗地机器人怎么算回本？",
+        "工厂车间木屑粉尘多选工业清扫机器人还是洗地机？",
+        "传统清洁设备经销商怎么转型做清洁机器人租赁？",
+        "园区割草机器人租给物业一个月多少钱？"
+      ]
+    });
+    const planned5 = geo.snapshot().plannedQuestionIds.slice(0, 5);
+    const qMap = new Map(geo.snapshot().questions.map((q) => [q.id, q.text]));
+    const aerialCount = planned5.filter((qid) => /无人机|幕墙|高空|外墙/u.test(qMap.get(qid) || "")).length;
+    assert.ok(aerialCount <= 1, `全行业选题时无人机/幕墙题最多占 1 篇，实际占 ${aerialCount} 篇`);
     await geo.dispose();
   }
   console.log("geo workbench self-check passed");
