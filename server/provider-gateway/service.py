@@ -1969,7 +1969,7 @@ class Handler(BaseHTTPRequestHandler):
                     usage = billing.team_usage([row["subject"] for row in rows])
                     for row in rows:
                         row["usage"] = usage[row["subject"]]
-                        if not row["parentId"] and not row["isAdmin"] and not accounts.is_demo(row["subject"]):
+                        if not row["parentId"] and (not row["isAdmin"] or row["id"] == me["id"]) and not accounts.is_demo(row["subject"]):
                             row["balance"] = billing.peek_balance(row["subject"])
                         del row["subject"]
                         if role != "admin":
@@ -2027,11 +2027,13 @@ class Handler(BaseHTTPRequestHandler):
             if action in ("quota", "recharge"):
                 # A sub-account's top-up lands in its main account, so that account is checked too.
                 pool = accounts.team(target["subject"], usable=False)[0] if action == "recharge" else target
-                for checked in (target, pool):
-                    if checked["subject"] == subject:
-                        raise AccountError("cannot_change_self", 400)
-                    if checked["is_admin"]:
-                        raise AccountError("admin_protected", 403)
+                admin_self_recharge = action == "recharge" and role == "admin" and target["subject"] == subject and pool["subject"] == subject
+                if not admin_self_recharge:
+                    for checked in (target, pool):
+                        if checked["subject"] == subject:
+                            raise AccountError("cannot_change_self", 400)
+                        if checked["is_admin"]:
+                            raise AccountError("admin_protected", 403)
             if action == "quota":
                 body = self._read_json()
                 accounts.set_quota(subject, account_id, body.get("quotaPoints"))

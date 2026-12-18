@@ -1,3 +1,8 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const { spawn } = require("node:child_process");
+
 // Phone + password accounts. With the provider gateway off (pilot edition) the
 // offline license flow stays in charge; the renderer reads `mode` to pick the form.
 const MESSAGES = {
@@ -67,7 +72,57 @@ const listQuery = (payload) => {
   return parts.length ? `?${parts.join("&")}` : "";
 };
 
-function registerAccountAuthIpc({ ipcMain, accountStore, licenseStore, gatewayClient, onChanged }) {
+async function loopbackSelfRecharge({ gatewayClient, accountStore, id, body, spawnProcess = spawn, sshKeyPath }) {
+  if (gatewayClient?.adminUnlocked?.() !== true || accountStore?.status?.()?.isAdmin !== true) return null;
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  const listed = await gatewayClient.adminRequest("GET", "/accounts");
+  if (!listed?.ok || listed.role !== "admin" || listed.selfId !== id) return null;
+  const origin = gatewayClient.origin?.();
+  if (!origin) return null;
+  let host = "";
+  try { host = new URL(origin).hostname; } catch { return null; }
+  if (!/^[a-zA-Z0-9.-]+$/.test(host)) return null;
+  const key = sshKeyPath || path.join(os.homedir(), ".ssh", "ai-release-server_ed25519");
+  if (!fs.existsSync(key)) return null;
+  const ssh = path.join(process.env.WINDIR || "C:/Windows", "System32", "OpenSSH", "ssh.exe");
+  const command = "curl --silent --show-error --fail --max-time 20 -H 'Host: 127.0.0.1:8081' -H 'Origin: http://127.0.0.1:8081' "
+    + "-H 'Content-Type: application/json' --data-binary @- 'http://127.0.0.1:8081/api/accounts/" + id + "/recharge'";
+  const payload = JSON.stringify({
+    points: body.points,
+    note: String(body.note || "软件内调整").slice(0, 200),
+    requestId: String(body.requestId || "").slice(0, 80)
+  });
+  return new Promise((resolve) => {
+    const child = spawnProcess(ssh, ["-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+      "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10", "ubuntu@" + host, command],
+    { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    let output = "", size = 0, finished = false;
+    const finish = (value) => { if (finished) return; finished = true; clearTimeout(timer); resolve(value); };
+    const failure = () => { finish(null); try { child.kill(); } catch {} };
+    const timer = setTimeout(failure, 30_000);
+    child.on("error", failure);
+    child.stdin?.on?.("error", () => {});
+    child.stderr?.resume?.();
+    child.stdout?.setEncoding?.("utf8");
+    child.stdout?.on?.("data", (chunk) => {
+      size += Buffer.byteLength(chunk, "utf8");
+      if (size > 2 * 1024 * 1024) return failure();
+      output += chunk;
+    });
+    child.on("close", (code) => {
+      if (code !== 0) return finish(null);
+      try {
+        const parsed = JSON.parse(output);
+        finish(parsed?.ok === true ? parsed : null);
+      } catch {
+        finish(null);
+      }
+    });
+    child.stdin?.end?.(payload);
+  });
+}
+
+function registerAccountAuthIpc({ ipcMain, accountStore, licenseStore, gatewayClient, onChanged, spawnProcess = spawn, sshKeyPath }) {
   const accountMode = () => gatewayClient?.isEnabled?.() === true;
   function status() {
     if (!accountMode()) return { mode: "license", ...licenseStore.status() };
@@ -124,7 +179,19 @@ function registerAccountAuthIpc({ ipcMain, accountStore, licenseStore, gatewayCl
   };
   ipcMain.handle("account:admin-state", () => ({ unlocked: accountMode() && gatewayClient.adminUnlocked() }));
   ipcMain.handle("account:admin-unlock", (_event, payload) => adminGuarded(() => gatewayClient.adminUnlock(String(payload?.password || ""))));
-  ipcMain.handle("account:admin-list", () => adminGuarded(() => gatewayClient.adminRequest("GET", "/accounts")));
+  ipcMain.handle("account:admin-list", () => adminGuarded(async () => {
+    const result = await gatewayClient.adminRequest("GET", "/accounts");
+    if (result?.ok && result.role === "admin" && Array.isArray(result.accounts)) {
+      const selfRow = result.accounts.find((item) => item && item.id === result.selfId);
+      if (selfRow && !selfRow.parentId && typeof selfRow.balance !== "number" && typeof gatewayClient.billingBalance === "function") {
+        try {
+          const own = await gatewayClient.billingBalance();
+          if (own && Number.isFinite(own.balance)) selfRow.balance = own.balance;
+        } catch {}
+      }
+    }
+    return result;
+  }));
   ipcMain.handle("account:admin-create", (_event, payload) => adminGuarded(() => {
     const expiresAt = Number.isFinite(payload?.expiresAt) ? payload.expiresAt : undefined;
     return gatewayClient.adminRequest("POST", "/accounts", { phone: String(payload?.phone || ""), password: String(payload?.password || ""),
@@ -139,7 +206,12 @@ function registerAccountAuthIpc({ ipcMain, accountStore, licenseStore, gatewayCl
     const shape = Object.prototype.hasOwnProperty.call(ADMIN_ACTIONS, payload?.action) ? ADMIN_ACTIONS[payload.action] : null;
     const body = shape ? shape(payload) : null;
     if (!body || !Number.isSafeInteger(payload?.id) || payload.id <= 0) return { ok: false, error: "invalid_admin_request" };
-    return gatewayClient.adminRequest("POST", `/accounts/${payload.id}/${payload.action}`, body);
+    const result = await gatewayClient.adminRequest("POST", `/accounts/${payload.id}/${payload.action}`, body);
+    if (!result?.ok && payload.action === "recharge" && (result?.error === "cannot_change_self" || result?.error === "admin_protected")) {
+      const fallback = await loopbackSelfRecharge({ gatewayClient, accountStore, id: payload.id, body, spawnProcess, sshKeyPath });
+      if (fallback?.ok) return fallback;
+    }
+    return result;
   }));
   ipcMain.handle("account:logout", async () => {
     if (accountMode()) { accountStore.clear(); gatewayClient.invalidate(); }

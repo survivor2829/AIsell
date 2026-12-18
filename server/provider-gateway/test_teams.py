@@ -161,9 +161,12 @@ class TeamTest(unittest.TestCase):
         status, body = self.app(f"/accounts/{member_id}/recharge", {"points": 300, "note": "补算力"}, admin_token, admin_ticket)
         self.assertEqual(200, status, body)
         self.assertEqual(before + 300, self.balance(token)["balance"])
-        self.assertEqual("cannot_change_self", self.app(f"/accounts/{admin_id}/recharge", {"points": 300}, admin_token, admin_ticket)[1]["error"])
+        admin_before = self.balance(admin_token)["balance"]
+        self.assertEqual((200, {"ok": True, "balance": admin_before + 300}),
+                         self.app(f"/accounts/{admin_id}/recharge", {"points": 300}, admin_token, admin_ticket))
+        self.assertEqual("cannot_change_self", self.app(f"/accounts/{admin_id}/status", {"status": "disabled"}, admin_token, admin_ticket)[1]["error"])
         listed = self.listed(admin_token, admin_ticket)
-        self.assertNotIn("balance", listed[admin_id])
+        self.assertEqual(admin_before + 300, listed[admin_id]["balance"])
         charges = self.app("/charges", token=admin_token, ticket=admin_ticket)
         self.assertEqual(200, charges[0], "an administrator reads everyone's charges without a filter")
         everything = self.app("/events", token=admin_token, ticket=admin_ticket)[1]["events"]
