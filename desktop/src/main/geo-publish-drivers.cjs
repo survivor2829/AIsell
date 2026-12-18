@@ -41,14 +41,26 @@ function mimeForFile(filePath) {
   return ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
 }
 
+const normalizeRichReadback = (text) => squash(
+  String(text || "")
+    .replace(/请点击此处输入图片描述|添加图片注释[^。\n]{0,30}|点击输入图片描述|输入图片说明/g, "")
+    .replace(/[•·●▪◦]/g, "")
+);
+
 async function moveCaretToEnd(page, editor) {
   await page.call(editor, `function () {
     this.focus();
     const doc = this.ownerDocument;
     const sel = doc.getSelection();
     if (!sel) return;
+    let target = this.lastElementChild;
+    if (!target || target.tagName !== "P" || target.getAttribute("contenteditable") === "false" || target.querySelector("img, [contenteditable='false']")) {
+      target = doc.createElement("p");
+      target.appendChild(doc.createElement("br"));
+      this.appendChild(target);
+    }
     const range = doc.createRange();
-    range.selectNodeContents(this);
+    range.selectNodeContents(target);
     range.collapse(false);
     sel.removeAllRanges();
     sel.addRange(range);
@@ -67,11 +79,23 @@ async function countEditorImages(page, editor) {
   return typeof count === "number" ? count : undefined;
 }
 
+async function hasPendingEditorImages(page, editor) {
+  if (typeof page.call !== "function" || !editor) return false;
+  return Boolean(await page.call(editor, `function () {
+    if (this.querySelector("img[src^='blob:'], img[src^='data:']")) return true;
+    return [...this.querySelectorAll("[class*='uploading' i], [class*='loading' i], [class*='progress' i]")].some((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+  }`).catch(() => false));
+}
+
 async function pasteHtmlFragment(page, editor, html, fallbackLines) {
   await moveCaretToEnd(page, editor);
-  const beforeLen = squash(await page.valueOf(editor)).length;
+  const beforeNorm = normalizeRichReadback(await page.valueOf(editor));
   const plain = fallbackLines.join("\n");
-  await page.call(editor, `function () {
+  const expectedGain = normalizeRichReadback(plain).length;
+  const dispatchPaste = () => page.call(editor, `function () {
     this.focus();
     const htmlStr = ${JSON.stringify(html)};
     const plainStr = ${JSON.stringify(plain)};
@@ -88,17 +112,40 @@ async function pasteHtmlFragment(page, editor, html, fallbackLines) {
       try { this.ownerDocument.execCommand("insertHTML", false, htmlStr); } catch {}
     }
   }`).catch(() => {});
-  await sleep(350);
-  const afterLen = squash(await page.valueOf(editor)).length;
-  if (afterLen > beforeLen) {
+
+  await dispatchPaste();
+  await sleep(400);
+  let afterNorm = normalizeRichReadback(await page.valueOf(editor));
+  const neededGain = expectedGain > 0 ? Math.max(1, Math.floor(expectedGain * 0.72)) : 0;
+  if (neededGain === 0 || afterNorm.length - beforeNorm.length >= neededGain) {
     await moveCaretToEnd(page, editor);
     await pressEnter(page);
     await sleep(60);
     return;
   }
-  for (const [index, line] of fallbackLines.entries()) {
+
+  if (afterNorm.length - beforeNorm.length <= 6) {
+    await moveCaretToEnd(page, editor);
+    await sleep(150);
+    await dispatchPaste();
+    await sleep(400);
+    afterNorm = normalizeRichReadback(await page.valueOf(editor));
+    if (afterNorm.length - beforeNorm.length >= neededGain) {
+      await moveCaretToEnd(page, editor);
+      await pressEnter(page);
+      await sleep(60);
+      return;
+    }
+  }
+
+  const missingLines = fallbackLines.filter((line) => {
+    const normLine = normalizeRichReadback(line);
+    return normLine.length > 0 && !afterNorm.includes(normLine);
+  });
+  await moveCaretToEnd(page, editor);
+  for (const [index, line] of missingLines.entries()) {
     await page.send("Input.insertText", { text: line });
-    if (index < fallbackLines.length - 1) { await pressEnter(page); await sleep(40); }
+    if (index < missingLines.length - 1) { await pressEnter(page); await sleep(40); }
   }
   await pressEnter(page);
   await sleep(80);
@@ -150,10 +197,11 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
     if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
     nowCount = (await countEditorImages(page, editor)) ?? 0;
     const text = await shownText(page);
-    const uploading = /图片上传中|正在上传图片|上传中\.\.\./.test(text);
+    const uploading = /图片上传中|正在上传/.test(text);
     if (nowCount > beforeCount && !uploading) break;
     await sleep(1000);
   }
+  await sleep(450);
   await moveCaretToEnd(page, editor);
   await pressEnter(page);
   await sleep(120);
@@ -264,12 +312,6 @@ async function pageEvidence(page, step, job) {
   clearTimeout(timer);
   return { ...evidence };
 }
-
-const normalizeRichReadback = (text) => squash(
-  String(text || "")
-    .replace(/请点击此处输入图片描述|添加图片注释[^。\n]{0,30}|点击输入图片描述|输入图片说明/g, "")
-    .replace(/[•·●▪◦]/g, "")
-);
 
 // Both text and confirmed inline images must read back intact before the publish button is touched (fail-closed).
 function sameArticle({ title, body, imageCount }, job) {

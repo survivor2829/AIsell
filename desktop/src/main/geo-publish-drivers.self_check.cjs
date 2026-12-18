@@ -41,6 +41,41 @@ assert.ok(!sameArticle({ title: "别的标题", body: "第一段。第二段。"
     imageCount: 0
   }, richJob), "内嵌插图数量不足时仍应拦截");
 }
+// pasteHtmlFragment：若插图后 ProseMirror 吞掉整段粘贴且仅多出图片描述占位符，应自动重设光标并兜底补打缺失段落且不重复已有段落。
+(async () => {
+  const { writeRichBody } = require("./geo-publish-drivers.cjs");
+  let editorText = "已粘贴首段。";
+  const inserted = [];
+  const fakePage = {
+    click: async () => true,
+    call: async (_node, fn) => {
+      if (fn.includes("ClipboardEvent")) {
+        // 模拟头条插图后吞掉整段粘贴，只增加了“请点击此处输入图片描述”占位符。
+        if (!editorText.includes("请点击此处输入图片描述")) editorText += "\n请点击此处输入图片描述";
+      }
+      return false;
+    },
+    valueOf: async () => editorText,
+    send: async (method, params) => {
+      if (method === "Input.insertText") {
+        inserted.push(params.text);
+        editorText += `\n${params.text}`;
+      }
+      return {};
+    }
+  };
+  await writeRichBody(fakePage, { localName: "editor" }, {
+    body: "兜底",
+    richPayload: {
+      blocks: [
+        { type: "p", html: "<p>已粘贴首段。</p>", text: "已粘贴首段。", fallbackText: "已粘贴首段。" },
+        { type: "p", html: "<p>想入行清洁无人机，第一步怎么走？</p>", text: "想入行清洁无人机，第一步怎么走？", fallbackText: "想入行清洁无人机，第一步怎么走？" }
+      ]
+    }
+  });
+  assert.ok(inserted.includes("想入行清洁无人机，第一步怎么走？"), "被吞掉的段落应自动兜底键入");
+  assert.ok(!inserted.includes("已粘贴首段。"), "已存在的段落不得重复键入");
+})();
 
 // 只开放真实发布确认过的渠道：开放的必须有驱动。
 for (const channel of GEO_CHANNELS) if (channel.available) assert.ok(DRIVERS[channel.id], `${channel.name} 开放了却没有驱动`);
