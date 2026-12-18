@@ -258,7 +258,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const job = state.imageJobs[article.id] || null;
     return { ...article, ...norm, imageJob: job ? { status: job.status, hasTaskId: Boolean(job.taskId), assetId: job.assetId || "", updatedAt: job.updatedAt || "" } : null };
   };
-  const snapshot = () => clone({ brand: state.brand, questions: state.questions.map((question) => ({ ...question, group: groupOf(question.text, state.brand.regions) })), articles: state.articles.map(articleView),
+  const snapshot = () => clone({ brand: state.brand, questions: state.questions.map((question) => ({ ...question, group: groupOf(question.text, state.brand.regions) })), plannedQuestionIds: pickQuestions(15).map((q) => q.id), articles: state.articles.map(articleView),
     publications: state.publications.map(({ approved, ...item }) => item), visibilityRuns: state.visibilityRuns.slice(-120), inquiries: state.inquiries.slice(-200), plan: planView(),
     stats: computeStats(state, clock()), engines: ENGINES.map((engine) => ({ ...engine, available: engines.includes(engine.id) })), pausedToday: state.pausedDay === dayOf(stamp()),
     usage: usage(), channels: channelList(), aiPending: state.ledger.filter((entry) => entry.status === "outcome_unknown").map(({ id, kind, label, startedAt }) => ({ id, kind, label, startedAt })),
@@ -354,11 +354,24 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     state.brand = { version: state.brand.version + 1, name: str(p.name, 200), aliases: list(p.aliases), regions: list(p.regions), services: str(p.services, 8000), cases: str(p.cases, 8000), restrictions: str(p.restrictions, 4000), updatedAt: stamp() };
   }
   // Only line breaks separate questions: a comma is part of what the customer asks.
-  function addQuestions(texts, { semanticDedup = false } = {}) {
-    for (const text of list(Array.isArray(texts) ? texts : str(texts).split(/\n+/), 200, MAX_QUESTIONS)) {
+  function addQuestions(texts, { semanticDedup = false, freshBatch = false } = {}) {
+    const incoming = list(Array.isArray(texts) ? texts : str(texts).split(/\n+/), 200, MAX_QUESTIONS);
+    if (freshBatch && state.questions.length + incoming.length > MAX_QUESTIONS) {
+      const needFree = state.questions.length + incoming.length - MAX_QUESTIONS;
+      const usedQIds = new Set([
+        ...state.articles.map((a) => a.questionId).filter(Boolean),
+        ...state.visibilityRuns.map((r) => r.questionId).filter(Boolean)
+      ]);
+      let removed = 0;
+      state.questions = state.questions.filter((q) => {
+        if (removed < needFree && !usedQIds.has(q.id)) { removed += 1; return false; }
+        return true;
+      });
+    }
+    for (const text of incoming) {
       if (state.questions.length >= MAX_QUESTIONS) throw fail("GEO_QUESTION_LIMIT", `问题最多 ${MAX_QUESTIONS} 个，先删掉一些。`);
       const dup = state.questions.some((item) => item.text === text || (semanticDedup && areQuestionsNearDuplicate(item.text, text)));
-      if (!dup) state.questions.push({ id: randomUUID(), text, createdAt: stamp() });
+      if (!dup) state.questions.push({ id: randomUUID(), text, createdAt: stamp(), ...(freshBatch ? { freshAt: clock() } : {}) });
     }
   }
   const isUnknownPromptErr = (err) => String(err?.code || "") === "AI_REQUEST_REJECTED" && (err?.httpStatus === 422 || /prompt/i.test(String(err?.message || "")));
@@ -392,7 +405,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   let preferredQuestionPromptVer = 3;
   let preferredArticlePromptVer = 6;
 
-  async function suggestQuestions({ countNeeded = 10 } = {}) {
+  async function suggestQuestions({ countNeeded = 10, refreshBatch = false } = {}) {
     requireBrand();
     if (typeof mediaService.syncContentEngineLibrary === "function") {
       await mediaService.syncContentEngineLibrary({ protectedIds: protectedAssetIds(), autoVision: false }).catch(() => {});
@@ -403,11 +416,14 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       return result;
     };
     const evo = mediaService.getEvolutionDigest?.() || null;
+    const wantedCount = Math.max(6, Math.min(15, Number(countNeeded) || 10));
+    const currentQueue = refreshBatch ? pickQuestions(wantedCount).map((q) => q.text) : [];
     const payloadV3 = {
       ...brandFacts(),
       ...(evo ? { 公司演进与最新素材洞察: evo } : {}),
+      ...(currentQueue.length ? { 当前待换掉的旧问题_请务必避开这些角度换一批全新的客户常问真问题: currentQueue } : {}),
       已有问题列表: state.questions.map((q) => q.text).slice(-30),
-      需要生成数量: Math.max(6, Math.min(14, Number(countNeeded) || 10))
+      需要生成数量: wantedCount
     };
     const payloadV2 = evo ? { ...brandFacts(), 公司演进与最新素材洞察: evo } : brandFacts();
     let text;
@@ -421,7 +437,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         if (!isUnknownPromptErr(err) || ver === 1) throw err;
       }
     }
-    addQuestions(text.questions.filter((item) => typeof item === "string"), { semanticDedup: true });
+    addQuestions(text.questions.filter((item) => typeof item === "string"), { semanticDedup: true, freshBatch: Boolean(refreshBatch) });
   }
 
   async function writeFor(question, {
@@ -707,6 +723,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const recentFocus = (mediaService.publicSnapshot?.().recentFocus || []).filter(Boolean);
     const matchesFocus = (question) => recentFocus.some((topic) => topic.length >= 2 && question.text.includes(topic.replace(/^\d+[.、]/u, ""))) ? 0 : 1;
     const ranked = [...state.questions].sort((a, b) => (versions(a) > 0) - (versions(b) > 0)
+      || (Number(b.freshAt) || 0) - (Number(a.freshAt) || 0)
       || recentHit(a) - recentHit(b)
       || matchesFocus(a) - matchesFocus(b)
       || GROUPS.indexOf(groupOf(a.text, state.brand.regions)) - GROUPS.indexOf(groupOf(b.text, state.brand.regions))
@@ -955,6 +972,47 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     Object.assign(plan, { status: "confirmed", confirmedAt: stamp(), message: "" });
     setImmediate(tick);
   }
+  // Publish a single ready plan item immediately without waiting for its scheduled day; remaining items stay in the plan.
+  function publishPlanItemNow(p = {}) {
+    const plan = state.plan;
+    if (!plan || plan.status !== "ready") throw fail("GEO_PLAN_NONE", "没有等你确认的内容。");
+    const item = need(plan.items, p.id, "没有找到这一篇。");
+    const article = need(state.articles, item.articleId, "没有找到这篇文章。");
+    const platform = str(p.platform || item.platform, 40);
+    const accountId = str(p.accountId || item.accountId, 80);
+    const channel = channels.find((row) => row.id === platform);
+    if (!channel?.available) throw fail("GEO_CHANNEL_UNAVAILABLE", `《${article.title}》要发的平台还没开放，请换一个账号。`);
+    if (channel.titleLimit && article.title.length > channel.titleLimit) throw fail("GEO_TITLE_TOO_LONG", `《${article.title}》在${channel.name}标题最多 ${channel.titleLimit} 个字，请先改短。`);
+    const account = activeAccount(accountId, platform);
+    if (publishedToday(account.id) >= PUBLISH_DAILY_LIMIT) throw fail("GEO_PUBLISH_LIMIT", `这个账号今天已发满 ${PUBLISH_DAILY_LIMIT} 篇，请换一个账号或按排期明天发。`);
+    let added = 0;
+    if (!sentBefore(account, article)) {
+      state.publications.push({
+        id: randomUUID(),
+        articleId: article.id,
+        revision: article.revision,
+        title: article.title,
+        platform: account.platform,
+        accountId: account.id,
+        accountLabel: account.label,
+        contentHash: contentHash(article),
+        approved: freezeApproved(article),
+        status: "queued",
+        planId: plan.id,
+        planItemId: item.id,
+        reason: "",
+        url: "",
+        confirmedAt: stamp(),
+        clickedAt: "",
+        finishedAt: ""
+      });
+      added = 1;
+    }
+    plan.items = plan.items.filter((row) => row.id !== item.id);
+    if (plan.items.length === 0) state.plan = null;
+    setImmediate(() => void pump());
+    return { added };
+  }
   function discardPlan() {
     if (!state.plan || state.plan.status === "confirmed") throw fail("GEO_PLAN_NONE", "没有等你确认的内容。");
     if (state.plan.status === "writing") throw fail("GEO_BUSY", "正在写，先点停下。");
@@ -1139,6 +1197,17 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const item = need(state.publications, p.id, "没有找到这条发布记录。");
     if (item.status !== "scheduled") throw fail("GEO_PUBLICATION_SETTLED", "这篇已经不在计划里了。");
     Object.assign(item, { status: "cancelled", reason: "你取消了这一篇。", finishedAt: stamp() });
+  }
+  function publishScheduledNow(p = {}) {
+    const item = need(state.publications, p.id, "没有找到这条发布记录。");
+    if (item.status !== "scheduled") throw fail("GEO_PUBLICATION_SETTLED", "这篇已经不在待发排期里了。");
+    const article = need(state.articles, item.articleId, "这篇文章已经删了，无法发布。");
+    if (contentHash(article) !== item.contentHash) throw fail("GEO_ARTICLE_CHANGED", "文章改过了，请打开文章重新确认发布。");
+    const account = activeAccount(item.accountId, item.platform);
+    if (publishedToday(account.id) >= PUBLISH_DAILY_LIMIT) throw fail("GEO_PUBLISH_LIMIT", `这个账号今天已发满 ${PUBLISH_DAILY_LIMIT} 篇，请明天再发。`);
+    delete item.dueAt;
+    Object.assign(item, { status: "queued", reason: "", confirmedAt: stamp() });
+    setImmediate(() => void pump());
   }
 
   // Each logged-in assistant is asked every chosen question in turn; an assistant whose account needs signing
@@ -1352,7 +1421,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
 
   const quick = {
     "save-brand": saveBrand,
-    "add-questions": (p) => addQuestions(p.text),
+    "add-questions": (p) => addQuestions(p.text, { freshBatch: Boolean(p?.prioritize) }),
     "remove-question": (p) => { state.questions = state.questions.filter((item) => item.id !== p.id); },
     "add-article": addArticle,
     "save-article": saveArticle,
@@ -1363,10 +1432,12 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     "confirm-publish": confirmPublish,
     "resolve-publication": resolvePublication,
     "cancel-scheduled": cancelScheduled,
+    "publish-scheduled-now": publishScheduledNow,
     "check-visibility": checkVisibility,
     "record-visibility": recordVisibility,
     "plan-week": planWeek,
     "set-plan-item": setPlanItem,
+    "publish-plan-item-now": publishPlanItemNow,
     "confirm-plan": confirmPlan,
     "discard-plan": discardPlan,
     "add-inquiry": addInquiry,

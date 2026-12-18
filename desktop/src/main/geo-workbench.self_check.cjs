@@ -859,5 +859,102 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     assert.ok(elapsed < 180, `并发生成耗时应显著低于串行 240ms，实际 ${elapsed}ms`);
     await geo.dispose();
   }
+  {
+    // Test A: 自定义生成篇数 + 重新生成这批客户问题优先排入队列。
+    let round = 0;
+    const w = world({
+      options: { scheduleEveryMs: 0 },
+      generate: async ({ kind }) => {
+        if (kind === "geo-questions") {
+          round++;
+          return { content: JSON.stringify({ questions: [`新换问题A-${round}`, `新换问题B-${round}`, `新换问题C-${round}`] }) };
+        }
+        return { content: JSON.stringify({ title: `新题文章-${Math.random().toString(36).slice(2, 7)}`, body: "实测内容正文。" }) };
+      }
+    });
+    const geo = w.make();
+    await geo.dispatch("save-brand", brand);
+    await geo.dispatch("add-questions", { text: ["旧问题1", "旧问题2", "旧问题3", "旧问题4", "旧问题5"] });
+    await geo.dispatch("suggest-questions", { countNeeded: 3, refreshBatch: true });
+    const st1 = await w.idle(geo);
+    const top3Texts = st1.plannedQuestionIds.slice(0, 3).map((id) => st1.questions.find((q) => q.id === id)?.text);
+    assert.deepEqual(top3Texts, ["新换问题A-1", "新换问题B-1", "新换问题C-1"], "重新生成的一批客户问题应优先排入待写队列前 3");
+    await geo.dispatch("plan-week", { count: 3, autoSuggestIfEmpty: true, autoExpandQuestions: true });
+    const st2 = await w.idle(geo);
+    assert.equal(st2.plan.items.length, 3, "自定义 3 篇应精确生成 3 篇");
+    assert.deepEqual(
+      st2.plan.items.map((item) => item.question).sort(),
+      ["新换问题A-1", "新换问题B-1", "新换问题C-1"].sort(),
+      "生成的那 3 篇应回答最新换出的 3 个问题"
+    );
+    await geo.dispose();
+  }
+  {
+    // Test B: 待确认计划中单篇「立即发布」+ 其余「全部按排期自动发」，且绝不重复发布。
+    let now = local(1, 10);
+    let seq = 0;
+    const w = world({
+      options: { scheduleEveryMs: 0, clock: () => now },
+      generate: async () => {
+        seq++;
+        return { content: JSON.stringify({ title: `即发测试第${seq}篇`, body: `独立正文第${seq}篇。` }) };
+      }
+    });
+    const geo = w.make();
+    await geo.dispatch("save-brand", brand);
+    await geo.dispatch("add-questions", { text: ["问题1", "问题2", "问题3"] });
+    await geo.dispatch("plan-week", { count: 3 });
+    const stReady = await w.idle(geo);
+    assert.equal(stReady.plan.status, "ready");
+    assert.equal(stReady.plan.items.length, 3);
+    const pickedNow = stReady.plan.items[1];
+    await geo.dispatch("publish-plan-item-now", { id: pickedNow.id, platform: pickedNow.platform, accountId: pickedNow.accountId });
+    const stAfterNow = await w.idle(geo);
+    assert.equal(w.log.published.length, 1, "单篇立即发布应立刻发出第 1 篇");
+    assert.equal(w.log.published[0], pickedNow.title);
+    assert.equal(stAfterNow.plan.status, "ready", "其余文章仍留在待确认计划中");
+    assert.equal(stAfterNow.plan.items.length, 2, "待确认计划应只剩 2 篇");
+
+    await geo.dispatch("confirm-plan", {});
+    const stConfirmed = await w.idle(geo);
+    assert.equal(stConfirmed.publications.filter((p) => p.status === "scheduled").length, 2, "剩余 2 篇进入排期队列");
+    for (let day = 0; day <= 7; day++) {
+      now = local(1 + day, 10);
+      geo.tick();
+      await w.idle(geo);
+      now = local(1 + day, 14);
+      geo.tick();
+      await w.idle(geo);
+      now = local(1 + day, 19);
+      geo.tick();
+      await w.idle(geo);
+    }
+    assert.equal(w.log.published.length, 3, "7 天跑完总共只发 3 篇，已立即发布的绝不重复发送");
+    await geo.dispose();
+  }
+  {
+    // Test C: 已排期到未来的文章点击「立即发布」立刻发出，且到原排期时间绝不重复发送。
+    let now = local(1, 23); // 非自动发布时段，测试用户主动点击立即发布仍可立即发出
+    const w = world({ options: { scheduleEveryMs: 0, clock: () => now } });
+    const geo = w.make();
+    await geo.dispatch("save-brand", brand);
+    await geo.dispatch("add-questions", { text: ["未来排期问题"] });
+    await geo.dispatch("plan-week", { count: 1 });
+    await w.idle(geo);
+    await geo.dispatch("confirm-plan", {});
+    const stSched = await w.idle(geo);
+    const schedPub = stSched.publications.find((p) => p.status === "scheduled");
+    assert.ok(schedPub, "应有一条 scheduled 记录");
+    await geo.dispatch("publish-scheduled-now", { id: schedPub.id });
+    const stDone = await w.idle(geo);
+    assert.equal(w.log.published.length, 1, "点立即发布后立刻发出");
+    assert.equal(stDone.publications.find((p) => p.id === schedPub.id)?.status, "public");
+    // 推进 3 天到原定排期时间并 tick
+    now = local(4, 10);
+    geo.tick();
+    await w.idle(geo);
+    assert.equal(w.log.published.length, 1, "原排期时间到达时不得重复发送");
+    await geo.dispose();
+  }
   console.log("geo workbench self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

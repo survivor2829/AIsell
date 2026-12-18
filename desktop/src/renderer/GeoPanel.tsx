@@ -114,11 +114,8 @@ function MediaLibraryBar({ state, run, busy }: { state: GeoState; run: Run; busy
   const media = state.media;
   const libAssets = (media?.assets || []).filter((a) => a.kind === "photo" || a.kind === "video_frame");
   const sources = media?.sources || [];
-  const indexed = media?.visionIndexedCount ?? libAssets.filter((a) => a.visionIndexed).length;
   const total = media?.visionTotalCount ?? libAssets.length;
-  const unindexed = Math.max(0, total - indexed);
   const recentFocus = media?.recentFocus || [];
-  const histFocus = media?.historicalFoundation || [];
   const notesCount = media?.notesCount || 0;
 
   return <div className="ga-media-bar">
@@ -137,11 +134,10 @@ function MediaLibraryBar({ state, run, busy }: { state: GeoState; run: Run; busy
         ))}
       </div>
       <div className="ga-actions">
-        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="添加本地或共享网盘文件夹" onClick={() => void run("choose-media", "choose-media-folder", {}, "已连上文件夹，正在挑高清图。")}><FolderOpen size={15} /><strong>连文件夹</strong></button>
-        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="直接导入几张照片、视频或文档" onClick={() => void run("import-files", "import-media-files", {}, "图片和文档已导入。")}><Plus size={15} /><strong>加图</strong></button>
-        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="复用软件主素材库里的视频和图片" onClick={() => void run("sync-main", "sync-main-library", {}, "主素材库已同步。")}><ImageIcon size={15} /><strong>主素材库</strong></button>
-        {unindexed > 0 && media?.aiAvailable && <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="让 AI 看懂未建档的照片内容" onClick={() => void run("vision-idx", "index-media-vision", {}, "看图建档完成。")}><Sparkles size={14} /><strong>识图 {unindexed}</strong></button>}
-        {sources.some((s) => s.kind === "folder") && <button type="button" className="ga-btn sm is-ghost" disabled={busy} title="扫描网盘或文件夹里刚传的新图新视频" onClick={() => void run("refresh-media", "refresh-media-folder", {}, "已抓取最新上传的图和视频。")}><RefreshCw size={14} /><strong>找新图</strong></button>}
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="添加本地或共享网盘文件夹" onClick={() => void run("choose-media", "choose-media-folder", {}, "已连上文件夹，正在挑高清图。")}><FolderOpen size={15} /><strong>选择素材文件夹</strong></button>
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="直接导入几张照片、视频或文档" onClick={() => void run("import-files", "import-media-files", {}, "图片和文档已导入。")}><Plus size={15} /><strong>上传图片/视频</strong></button>
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="复用软件主素材库里的视频和图片" onClick={() => void run("sync-main", "sync-main-library", {}, "软件已有素材已导入。")}><ImageIcon size={15} /><strong>导入软件已有素材</strong></button>
+        {sources.some((s) => s.kind === "folder") && <button type="button" className="ga-btn sm is-ghost" disabled={busy} title="扫描网盘或文件夹里刚传的新图新视频" onClick={() => void run("refresh-media", "refresh-media-folder", {}, "已刷新最新上传的图和视频。")}><RefreshCw size={14} /><strong>刷新最新素材</strong></button>}
       </div>
     </div>
     {sources.length > 0 && <div className="ga-source-pills" aria-label="已连接目录">
@@ -292,10 +288,10 @@ function AccountTile({ look, name, accounts, available, busy, onConnect }: { loo
     <Mark look={look} dim={!available} /><b>{name}</b><span>{label}</span>
   </button>;
 }
-function AddQuestion({ run, busy }: { run: Run; busy: boolean }) {
+function AddQuestion({ run, busy, placeholder = "自己加一个，例如：成都哪里能租洗地机" }: { run: Run; busy: boolean; placeholder?: string }) {
   const [text, setText] = useState("");
-  const add = () => void run("add-q", "add-questions", { text }).then((result) => { if (result?.ok) setText(""); });
-  return <div className="ga-add"><input aria-label="自己加一个问题" value={text} placeholder="自己加一个，例如：成都哪里能租洗地机" onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && text.trim() && !busy) add(); }} />
+  const add = () => void run("add-q", "add-questions", { text, prioritize: true }).then((result) => { if (result?.ok) setText(""); });
+  return <div className="ga-add"><input aria-label="自己加一个问题" value={text} placeholder={placeholder} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && text.trim() && !busy) add(); }} />
     <button type="button" className="ga-btn is-quiet" disabled={busy || !text.trim()} onClick={add}><Plus size={16} />添加</button></div>;
 }
 
@@ -479,11 +475,11 @@ function PlanSheet({ state, run, busy, open, close }: { state: GeoState; run: Ru
   };
   return <SheetFrame wide title={confirmed ? "这一周的发布计划" : `这一周的 ${plan.items.length} 篇`} close={close} footer={ready ? <>
     <button type="button" className="ga-btn is-quiet" disabled={busy} onClick={() => { if (window.confirm("放弃这一批？写好的文章还留在“文章和发布”里。")) void run("discard", "discard-plan", {}, "这一批放弃了。").then((result) => { if (result?.ok) close(); }); }}>放弃这一批</button>
-    <button type="button" className="ga-btn" disabled={busy || !plan.items.length} onClick={confirmAll}>全部确认，按计划发</button>
+    <button type="button" className="ga-btn" disabled={busy || !plan.items.length} onClick={confirmAll}>全部按排期自动发</button>
   </> : undefined}>
     {plan.message && <p className="ga-note">{plan.message}</p>}
     {plan.status === "writing" && <p className="ga-working"><i className="ga-live-dot" />正在写 {state.progress?.done ?? plan.items.length}/{plan.total}，写完就能确认。</p>}
-    {ready && <p className="ga-muted">点标题能看全文、改文字。改过的文章要在这里重新确认才会发。</p>}
+    {ready && <p className="ga-muted">点标题能看全文、改文字。想马上发就点右侧「立即发布」，不用等排期；其余文章点「全部按排期自动发」。</p>}
     <ol className="ga-plan">{plan.items.map((item) => {
       const value = `${item.platform}|${item.accountId}`, listed = accounts.some((account) => `${account.platform}|${account.id}` === value);
       return <li key={item.id}>
@@ -493,9 +489,15 @@ function PlanSheet({ state, run, busy, open, close }: { state: GeoState; run: Ru
           {!listed && <option value={value}>{channelName(state, item.platform) || "还没选"} · {item.accountLabel || "账号没登录"}</option>}
           {accounts.map((account) => <option key={account.id} value={`${account.platform}|${account.id}`}>{channelName(state, account.platform)} · {account.label}</option>)}
         </select> : <span className="ga-plan-where"><Mark look={PLATFORM_LOOK[item.platform] || GREY} />{channelName(state, item.platform)} · {item.accountLabel}</span>}
-        {ready && <button type="button" className="ga-icon" aria-label={`不要这一篇：${item.title}`} disabled={busy} onClick={() => void run(`rm-${item.id}`, "set-plan-item", { id: item.id, remove: true })}><Trash2 size={15} /></button>}
+        {ready && <span className="ga-plan-end">
+          <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => { if (window.confirm(`现在立即将《${item.title}》公开发布到所选账号？\n\n（其余文章仍保留在列表中，可稍后按排期发布）`)) void run(`now-${item.id}`, "publish-plan-item-now", { id: item.id, platform: item.platform, accountId: item.accountId }, "已开始立即发布这一篇！"); }}>立即发布</button>
+          <button type="button" className="ga-icon" aria-label={`不要这一篇：${item.title}`} disabled={busy} onClick={() => void run(`rm-${item.id}`, "set-plan-item", { id: item.id, remove: true })}><Trash2 size={15} /></button>
+        </span>}
         {confirmed && <span className="ga-plan-end"><span className={`ga-pill is-${item.status || "none"}`}>{item.status ? STATUS_TEXT[item.status] : "没排上"}</span>
-          {item.status === "scheduled" && <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`cx-${item.id}`, "cancel-scheduled", { id: item.publicationId }, "这一篇不发了。")}>取消</button>}</span>}
+          {item.status === "scheduled" && item.publicationId && <>
+            <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => { if (window.confirm(`不等原定排期，现在立即将《${item.title}》公开发布出去？`)) void run(`pubnow-${item.publicationId}`, "publish-scheduled-now", { id: item.publicationId }, "已转为立即发布，马上发出！"); }}>立即发布</button>
+            <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`cx-${item.id}`, "cancel-scheduled", { id: item.publicationId }, "这一篇不发了。")}>取消</button>
+          </>}</span>}
       </li>;
     })}</ol>
   </SheetFrame>;
@@ -922,7 +924,10 @@ function RecordsSheet({ state, run, busy, open, close }: { state: GeoState; run:
       </div>
       <span className={`ga-pill is-${item.status}`}>{STATUS_TEXT[item.status]}</span>
       {item.url ? <button type="button" className="ga-icon" aria-label="打开文章" onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}><ExternalLink size={15} /></button>
-        : item.status === "scheduled" ? <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`c-${item.id}`, "cancel-scheduled", { id: item.id }, "这一篇不发了。")}>取消</button> : <span />}
+        : item.status === "scheduled" ? <span className="ga-plan-end">
+          <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => { if (window.confirm(`不等原定排期，现在立即将《${item.title}》公开发布出去？`)) void run(`pubnow-${item.id}`, "publish-scheduled-now", { id: item.id }, "已转为立即发布，马上发出！"); }}>立即发布</button>
+          <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`c-${item.id}`, "cancel-scheduled", { id: item.id }, "这一篇不发了。")}>取消</button>
+        </span> : <span />}
     </li>)}</ul> : <p className="ga-muted">还没有发过。</p>}
     <h4>全部文章 · {state.articles.length} 篇</h4>
     {state.articles.length ? <ul className="ga-artlist">{state.articles.slice(0, 40).map((article) => <li key={article.id}><button type="button" onClick={() => open({ kind: "article", id: article.id })}><b>{article.title}</b><small>{article.question ? `回答：${article.question}` : "自己的文章"} · {article.body.length} 字</small></button></li>)}</ul> : <p className="ga-muted">还没有文章。</p>}
@@ -1190,10 +1195,16 @@ function PlanItemRow({ item, state, ready, confirmed, busy, run, open }: {
       {!listed && <option value={value}>{channelName(state, item.platform) || "还没选"} · {item.accountLabel || "账号没登录"}</option>}
       {choices.map((account) => <option key={account.id} value={`${account.platform}|${account.id}`}>{channelName(state, account.platform)} · {account.label}</option>)}
     </select> : <span className="ga-plan-where"><Mark look={PLATFORM_LOOK[item.platform] || GREY} />{channelName(state, item.platform)} · {item.accountLabel}</span>}
-    {ready && <button type="button" className="ga-icon" aria-label={`不要这一篇：${item.title}`} disabled={busy} onClick={() => void run(`rm-${item.id}`, "set-plan-item", { id: item.id, remove: true })}><Trash2 size={15} /></button>}
+    {ready && <span className="ga-plan-end">
+      <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => { if (window.confirm(`现在立即将《${item.title}》公开发布到所选账号？\n\n（其余文章仍保留在列表中，可稍后按排期发布）`)) void run(`now-${item.id}`, "publish-plan-item-now", { id: item.id, platform: item.platform, accountId: item.accountId }, "已开始立即发布这一篇！"); }}>立即发布</button>
+      <button type="button" className="ga-icon" aria-label={`不要这一篇：${item.title}`} disabled={busy} onClick={() => void run(`rm-${item.id}`, "set-plan-item", { id: item.id, remove: true })}><Trash2 size={15} /></button>
+    </span>}
     {confirmed && <span className="ga-plan-end"><span className={`ga-pill is-${item.status || "none"}`}>{item.status ? STATUS_TEXT[item.status] : "没排上"}</span>
       {item.url ? <button type="button" className="ga-icon" aria-label="打开文章" onClick={() => void run(`o-${item.publicationId}`, "open-link", { id: item.publicationId })}><ExternalLink size={15} /></button>
-        : item.status === "scheduled" ? <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`c-${item.publicationId}`, "cancel-scheduled", { id: item.publicationId }, "这一篇不发了。")}>取消</button> : null}</span>}
+        : item.status === "scheduled" && item.publicationId ? <>
+          <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => { if (window.confirm(`不等原定排期，现在立即将《${item.title}》公开发布出去？`)) void run(`pubnow-${item.publicationId}`, "publish-scheduled-now", { id: item.publicationId }, "已转为立即发布，马上发出！"); }}>立即发布</button>
+          <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`c-${item.publicationId}`, "cancel-scheduled", { id: item.publicationId }, "这一篇不发了。")}>取消</button>
+        </> : null}</span>}
   </li>;
 }
 
@@ -1274,29 +1285,79 @@ function GeoExpertStudioStage({ state, run, alwaysShow = false }: { state: GeoSt
 }
 
 function GeoArticlesTab({ state, run, busy, open }: { state: GeoState; run: Run; busy: boolean; open: Open }) {
+  const [articleCount, setArticleCount] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem("xiaoxi_geo_article_count"));
+      if (Number.isFinite(saved) && saved >= 1 && saved <= 15) return Math.round(saved);
+    } catch { /* ignore */ }
+    return 5;
+  });
+  const updateCount = (raw: number) => {
+    const next = Math.max(1, Math.min(15, Math.round(Number(raw) || 1)));
+    setArticleCount(next);
+    try { window.localStorage.setItem("xiaoxi_geo_article_count", String(next)); } catch { /* ignore */ }
+  };
+
   const plan = state.plan;
   const ready = plan?.status === "ready";
   const confirmed = plan?.status === "confirmed";
+  const plannedPool = (state.plannedQuestionIds || [])
+    .map((qid) => state.questions.find((q) => q.id === qid))
+    .filter((q): q is NonNullable<typeof q> => Boolean(q));
+  const orderedQuestions = plannedPool.length ? plannedPool : sortedQuestions(state);
+  const shownQuestions = orderedQuestions.slice(0, articleCount);
+
   return <section className="ga-tab" aria-label="写文章">
     <header className="ga-tab-head">
       <div>
-        <h2>写文章</h2>
+        <h2>批量生成文章</h2>
+        <p className="ga-muted">自由选写几篇，四位专家自动配图写稿；写好后可单篇立即发，也可按排期自动发。</p>
       </div>
       <div className="ga-actions">
-        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="结合新图和业务资料换一批客户问题" onClick={() => void run("suggest-from-latest", "suggest-questions", {}, "新一批问题出好了。")}><Sparkles size={15} /><strong>换批新题</strong></button>
-        <button type="button" className="ga-btn sm" disabled={busy} title="四位专家按图出稿，实拍不够自动 AI 补图" onClick={() => void run("plan", "plan-week", { autoSuggestIfEmpty: true, autoExpandQuestions: true }, "四位专家已开工写本周文章。")}><Send size={15} /><strong>一键写 {state.usage.weekSize} 篇</strong></button>
+        <div className="ga-count-picker" role="group" aria-label="选择本次生成篇数">
+          <span className="ga-count-label">本次写</span>
+          {[1, 3, 5, 10].map((n) => (
+            <button key={n} type="button" className={`ga-count-pill${articleCount === n ? " is-on" : ""}`} disabled={busy} onClick={() => updateCount(n)}>{n} 篇</button>
+          ))}
+          <label className="ga-count-custom" title="自定义篇数（1–15 篇）">
+            <input type="number" min={1} max={15} value={articleCount} disabled={busy} onChange={(e) => updateCount(Number(e.target.value))} aria-label="自定义生成篇数" />
+            <span>篇</span>
+          </label>
+        </div>
+        <button type="button" className="ga-btn sm" disabled={busy} title="四位专家按图出稿，实拍不够自动 AI 补图" onClick={() => void run("plan", "plan-week", { count: articleCount, autoSuggestIfEmpty: true, autoExpandQuestions: true }, `四位专家已开工写 ${articleCount} 篇文章。`)}><Send size={15} /><strong>开始写 {articleCount} 篇</strong></button>
       </div>
     </header>
 
     <GeoExpertStudioStage state={state} run={run} alwaysShow />
     <MediaLibraryBar state={state} run={run} busy={busy} />
 
+    <section className="ga-card">
+      <div className="ga-row-head">
+        <div>
+          <h3>本次准备写的 {shownQuestions.length || articleCount} 个客户问题</h3>
+          <small className="ga-muted">AI 会站在客户提问角度逐篇作答；对题目不满意可点右侧重新换一批，或在下方自己输入。</small>
+        </div>
+        <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="结合公司资料和最新图片，重新生成一批新的客户问题" onClick={() => void run("suggest-from-latest", "suggest-questions", { countNeeded: articleCount, refreshBatch: true }, "已为你重新换了一批新的客户问题。")}><RefreshCw size={14} /><strong>重新生成这批客户问题</strong></button>
+      </div>
+      {shownQuestions.length > 0 ? <ol className="ga-qpreview-list">
+        {shownQuestions.map((q, idx) => (
+          <li key={q.id} className="ga-qpreview-item">
+            <span className="ga-qpreview-num">{idx + 1}</span>
+            <Tag group={q.group} />
+            <span className="ga-qpreview-text" title={q.text}>{q.text}</span>
+            <button type="button" className="ga-icon" aria-label={`移除问题：${q.text}`} title="不想写这个，点此换下一个" disabled={busy} onClick={() => void run(`rq-${q.id}`, "remove-question", { id: q.id })}><X size={14} /></button>
+          </li>
+        ))}
+      </ol> : <p className="ga-muted">还没有客户问题，点右上角「重新生成这批客户问题」或直接点「开始写 {articleCount} 篇」，AI 会自动帮你出好题。</p>}
+      <AddQuestion run={run} busy={busy} placeholder="自己输入一个客户常问的问题（回车后优先排入本次第 1 篇），例如：成都地下车库洗地机怎么租划算" />
+    </section>
+
     {plan && <section className="ga-card">
       <div className="ga-row-head">
         <h3>{ready ? `待确认发布计划（${plan.items.length} 篇）` : confirmed ? "本周已排期文章" : plan.status === "writing" ? "正在生成文章…" : "上次生成结果"}</h3>
         {ready && <div className="ga-actions">
           <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => { if (window.confirm("放弃这一批？写好的文章仍保留在下方列表。")) void run("discard", "discard-plan", {}, "这一批放弃了。"); }}>放弃这一批</button>
-          <button type="button" className="ga-btn sm" disabled={busy || !plan.items.length} onClick={() => { if (window.confirm(`确认将这 ${plan.items.length} 篇加入待发布队列？`)) void run("confirm-plan", "confirm-plan", {}, "已确认加入发布队列。"); }}>全部确认排期</button>
+          <button type="button" className="ga-btn sm" disabled={busy || !plan.items.length} onClick={() => { if (window.confirm(`确认将剩余这 ${plan.items.length} 篇按排期自动加入发布队列？\n\n（如果想立刻发其中某篇，直接点那一行右侧的「立即发布」即可）`)) void run("confirm-plan", "confirm-plan", {}, "已全部按排期加入发布队列。"); }}>全部按排期自动发</button>
         </div>}
       </div>
       {plan.message && <p className="ga-note">{plan.message}</p>}
@@ -1330,7 +1391,10 @@ function PublicationRow({ item, state, busy, run }: { item: GeoPublication; stat
       <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`no-${item.id}`, "resolve-publication", { id: item.id, outcome: "failed" }, "记下了。")}>没发出</button>
     </span> : item.status === "public" ? <span className="ga-muted">已发布</span> : <span />}
     {item.url ? <button type="button" className="ga-icon" aria-label="打开文章" onClick={() => void run(`o-${item.id}`, "open-link", { id: item.id })}><ExternalLink size={15} /></button>
-      : item.status === "scheduled" ? <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`c-${item.id}`, "cancel-scheduled", { id: item.id }, "这一篇不发了。")}>取消</button> : <span />}
+      : item.status === "scheduled" ? <span className="ga-plan-end">
+        <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => { if (window.confirm(`不等原定排期，现在立即将《${item.title}》公开发布出去？`)) void run(`pubnow-${item.id}`, "publish-scheduled-now", { id: item.id }, "已转为立即发布，马上发出！"); }}>立即发布</button>
+        <button type="button" className="ga-link" disabled={busy} onClick={() => void run(`c-${item.id}`, "cancel-scheduled", { id: item.id }, "这一篇不发了。")}>取消</button>
+      </span> : <span />}
   </li>;
 }
 
@@ -1389,7 +1453,7 @@ function GeoPublishTab({ state, run, busy, open }: { state: GeoState; run: Run; 
         <h3>{planReady ? `待确认本周计划（${plan.items.length} 篇）` : `正在生成本周计划（${state.progress?.done ?? plan.items.length}/${plan.total}）`}</h3>
         {planReady && <div className="ga-actions">
           <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => { if (window.confirm("放弃这一批？写好的文章仍保留在文章库里。")) void run("discard", "discard-plan", {}, "这一批放弃了。"); }}>放弃这一批</button>
-          <button type="button" className="ga-btn sm" disabled={busy || !plan.items.length} onClick={() => { if (window.confirm(`确认后，这 ${plan.items.length} 篇会在接下来几天按计划公开发到你的账号上，软件开着的时候才会发。\n\n发出后要删除，得到平台上自己删。`)) void run("confirm-plan", "confirm-plan", {}, "好的，按计划发。"); }}>全部确认，按计划发</button>
+          <button type="button" className="ga-btn sm" disabled={busy || !plan.items.length} onClick={() => { if (window.confirm(`确认后，剩余这 ${plan.items.length} 篇会在接下来几天按计划公开发到你的账号上，软件开着的时候才会发。\n\n发出后要删除，得到平台上自己删。`)) void run("confirm-plan", "confirm-plan", {}, "好的，按计划发。"); }}>全部按排期自动发</button>
         </div>}
       </div>
       {plan.message && <p className="ga-note">{plan.message}</p>}

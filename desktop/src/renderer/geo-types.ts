@@ -91,7 +91,7 @@ export type GeoStats = {
   sources: { name: string; share: number }[]; questions: Record<string, ("" | GeoRank)[]>; inquiriesThisMonth: number; inquiriesFromAi: number;
 };
 export type GeoState = {
-  brand: GeoBrand; questions: GeoQuestion[]; articles: GeoArticle[]; publications: GeoPublication[]; visibilityRuns: GeoVisibilityRun[]; inquiries: GeoInquiry[]; plan: GeoPlan | null;
+  brand: GeoBrand; questions: GeoQuestion[]; plannedQuestionIds?: string[]; articles: GeoArticle[]; publications: GeoPublication[]; visibilityRuns: GeoVisibilityRun[]; inquiries: GeoInquiry[]; plan: GeoPlan | null;
   stats: GeoStats; engines: GeoEngine[]; pausedToday: boolean;
   usage: { ai: number; aiLimit: number; publishLimit: number; weekSize: number }; channels: GeoChannel[]; aiPending: { id: string; kind: string; label: string; startedAt: string }[];
   media?: GeoMediaState;
