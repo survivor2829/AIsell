@@ -380,7 +380,11 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     for (const art of state.articles) {
       if (art.id === excludeArticleId) continue;
       for (const s of art.mediaSlots || []) {
-        if (s?.kind === "library" && s.assetId) counts.set(s.assetId, (counts.get(s.assetId) || 0) + 1);
+        if (s?.kind === "library" && s.assetId) {
+          counts.set(s.assetId, (counts.get(s.assetId) || 0) + 1);
+          const sKey = media.shotKeyOf?.(s.assetId);
+          if (sKey && sKey !== s.assetId) counts.set(sKey, (counts.get(sKey) || 0) + 1);
+        }
       }
     }
     return counts;
@@ -403,7 +407,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   };
 
   let preferredQuestionPromptVer = 3;
-  let preferredArticlePromptVer = 7;
+  let preferredArticlePromptVer = 8;
 
   async function suggestQuestions({ countNeeded = 10, refreshBatch = false } = {}) {
     requireBrand();
@@ -445,8 +449,11 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     platformPersona = null,
     siblingQuestions = [],
     excludedAssetIds = null,
-    onStage = null
+    onStage = null,
+    idea = ""
   } = {}) {
+    const cleanIdea = str(idea, 2000);
+    const ideaDirective = cleanIdea ? `${promptRef("geo.idea.directive", 1)}${cleanIdea}\n` : "";
     const written = state.articles.filter((item) => item.questionId === question.id).length;
     const now = new Date(clock());
     const intentGroup = groupOf(question.text, state.brand.regions);
@@ -487,9 +494,9 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {}),
           ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
         };
-        for (const pVer of [3, 2, 1]) {
+        for (const pVer of [4, 3, 2, 1]) {
           try {
-            const plannerPrompt = `${promptRef("geo.expert.planner_visual.user", pVer)}${JSON.stringify(plannerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
+            const plannerPrompt = `${ideaDirective}${promptRef("geo.expert.planner_visual.user", pVer)}${JSON.stringify(plannerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
             blueprint = await generate("geo-expert-plan", `策略规划：${question.text}`, plannerPrompt, (content) => {
               const parsed = parseJson(content);
               if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.sectionsPlan) || !parsed.sectionsPlan.length) {
@@ -511,9 +518,9 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           专家团锁定规划蓝图: blueprint,
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {})
         };
-        for (const wVer of [3, 2, 1]) {
+        for (const wVer of [4, 3, 2, 1]) {
           try {
-            const writerPrompt = `${promptRef("geo.expert.writer_critic.user", wVer)}${JSON.stringify(writerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
+            const writerPrompt = `${ideaDirective}${promptRef("geo.expert.writer_critic.user", wVer)}${JSON.stringify(writerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
             norm = await generate("geo-article", question.text, writerPrompt, parseArticleOutput, generateText, { expertMode: true });
             break;
           } catch (err) {
@@ -546,8 +553,8 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         ...(retrievedPhotos.length ? { 已检索最新实拍素材: retrievedPhotos } : {}),
         ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
       };
-      const buildPrompt = (ver) => `${promptRef("geo.article_request.p1")}${question.text}」。${written ? `这是第 ${written + 1} 版，请换一个角度和结构来写，不要和前面的版本雷同。` : ""}${promptRef("geo.article_request.p2", ver)}${JSON.stringify(ver >= 5 ? contextPayload5 : ver >= 4 ? contextPayload4 : brandFacts())}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
-      for (const ver of [preferredArticlePromptVer, 6, 5, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
+      const buildPrompt = (ver) => `${ideaDirective}${promptRef("geo.article_request.p1")}${question.text}」。${written ? `这是第 ${written + 1} 版，请换一个角度和结构来写，不要和前面的版本雷同。` : ""}${promptRef("geo.article_request.p2", ver)}${JSON.stringify(ver >= 5 ? contextPayload5 : ver >= 4 ? contextPayload4 : brandFacts())}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月`;
+      for (const ver of [preferredArticlePromptVer, 7, 6, 5, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
         try {
           norm = await generate("geo-article", question.text, buildPrompt(ver), parseArticleOutput);
           preferredArticlePromptVer = ver;
@@ -607,6 +614,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       targetPersonaLabel: persona.label,
       questionId: question.id,
       question: question.text,
+      ...(cleanIdea ? { sourceIdea: cleanIdea } : {}),
       brandVersion: state.brand.version,
       createdAt: stamp(),
       updatedAt: stamp(),
@@ -623,6 +631,30 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     emit();
     try {
       await writeFor(q, {
+        onStage: (expertKey, detailText) => {
+          if (progress) {
+            progress.activeExpert = expertKey;
+            progress.currentItem = detailText;
+            emit();
+          }
+        }
+      });
+    } finally {
+      progress = null;
+    }
+  }
+  async function writeFromIdea(p = {}) {
+    requireBrand();
+    const rawIdea = String(p?.idea ?? "").trim();
+    if (rawIdea.length < 10) throw fail("GEO_IDEA_TOO_SHORT", "请至少写 10 个字的核心想法，方便专家围绕你的观点展开。");
+    if (rawIdea.length > 2000) throw fail("GEO_IDEA_TOO_LONG", "核心想法最多 2000 字，请精简后再生成。");
+    const q = { id: `idea_${randomUUID().slice(0, 8)}`, text: str(rawIdea.replace(/\s+/g, " "), 40), group: "观点" };
+    const startedAt = clock();
+    progress = { done: 0, total: 1, activeExpert: "planner", stage: "writing_articles", stageLabel: "四位专家正在围绕你的想法创作…", currentItem: q.text, startedAt };
+    emit();
+    try {
+      await writeFor(q, {
+        idea: rawIdea,
         onStage: (expertKey, detailText) => {
           if (progress) {
             progress.activeExpert = expertKey;
@@ -1552,6 +1584,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   const slow = {
     "suggest-questions": { fn: suggestQuestions, busyKind: "writing" },
     "write-article": { fn: writeArticle, busyKind: "writing" },
+    "write-from-idea": { fn: writeFromIdea, busyKind: "writing" },
     "choose-media-folder": { fn: selectMediaFolder, busyKind: "media" },
     "import-media-files": { fn: importMediaFiles, busyKind: "media" },
     "sync-main-library": { fn: syncMainLibrary, busyKind: "media" },

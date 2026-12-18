@@ -250,7 +250,7 @@ function createSocialAccounts({ dataDir, launch = launchBrowser, executable = fi
     // at once when it finished empty or does not answer, only the second time while still loading (a slow line would start over).
     // The report tells the causes apart: no page at all, resources that fail or crawl, or a page that has content
     // and still looks white on the customer's screen (graphics).
-    let looks = 0, reloaded = false;
+    let looks = 0, reloaded = false, recovered404 = false;
     const within = (promise, ms) => Promise.race([promise, new Promise((_resolve, reject) => { setTimeout(() => reject(new Error("no answer")), ms).unref?.(); })]);
     const look = async () => {
       if (closing || browser.isClosed()) return;
@@ -262,6 +262,13 @@ function createSocialAccounts({ dataDir, launch = launchBrowser, executable = fi
         if (found) {
           const { sessionId } = await within(browser.send("Target.attachToTarget", { targetId: found.targetId, flatten: true }), 5000);
           try { seen = JSON.parse(await within(pageFor(browser, sessionId).evaluate(PAGE_LOOK), 5000)); } catch { seen = null; }
+          if (platforms[account.platform].recoverUrl && !recovered404 && !closing && !browser.isClosed()) {
+            const is404 = await within(pageFor(browser, sessionId).evaluate("(() => /该页面暂时无法访问|\\b404\\b/.test(document.body?.innerText || ''))()"), 3000).catch(() => false);
+            if (is404) {
+              recovered404 = true;
+              void browser.send("Page.navigate", { url: platforms[account.platform].recoverUrl }, sessionId).catch(() => {});
+            }
+          }
           const nothing = !seen || (seen.text < 10 && seen.media < 2);
           reload = nothing && !reloaded && (looks > 1 || seen?.ready !== "loading") && !closing && !browser.isClosed();
           if (reload) void browser.send("Page.reload", {}, sessionId).catch(() => {});

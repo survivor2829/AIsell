@@ -43,10 +43,26 @@ export type GeoArticle = {
   imageJob?: GeoImageJobView | null;
   questionId: string;
   question: string;
+  sourceIdea?: string;
   createdAt: string;
   updatedAt: string;
 };
-export type GeoMediaSource = { id: string; kind: "folder" | "files" | "main_library"; label: string; isNetwork: boolean; online: boolean; count: number; scannedAt: string };
+export type GeoMediaSource = {
+  id: string;
+  kind: "folder" | "files" | "main_library";
+  label: string;
+  isNetwork: boolean;
+  online: boolean;
+  count: number;
+  dirsVisited?: number;
+  filesSeen?: number;
+  imagesSeen?: number;
+  videosSeen?: number;
+  cached?: number;
+  truncated?: boolean;
+  truncatedReason?: string;
+  scannedAt: string;
+};
 export type GeoMediaAsset = {
   id: string;
   kind: "photo" | "video_frame" | "chart" | "table_card" | "ai";
@@ -68,6 +84,7 @@ export type GeoMediaState = {
   scannedAt: string;
   visionIndexedCount?: number;
   visionTotalCount?: number;
+  libraryStats?: { totalPhotosAndFrames: number; sharpEnoughCount: number; newestMtimeMs: number };
   notesCount?: number;
   recentFocus?: string[];
   historicalFoundation?: string[];

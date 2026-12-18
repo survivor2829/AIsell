@@ -535,6 +535,9 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+    const { GEO_ACCOUNT_PLATFORMS } = require("./geo-publish-drivers.cjs");
+    assert.equal(GEO_ACCOUNT_PLATFORMS.sohu.home, "https://mp.sohu.com/mpfe/v4/contentManagement/first/page", "搜狐号登录入口应直达有效首页避免 404");
+    assert.equal(GEO_ACCOUNT_PLATFORMS.sohu.recoverUrl, "https://mp.sohu.com/mpfe/v4/contentManagement/first/page");
   }
   console.log("geo publish drivers self-check passed");
   process.exit(0);

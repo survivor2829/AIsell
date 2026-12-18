@@ -27,12 +27,14 @@ const MIN_IMAGE_BYTES = 20 * 1024;
 const MIN_VIDEO_FRAME_BYTES = 14 * 1024;
 const MAX_NOTE_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_DOCX_XML_BYTES = 3 * 1024 * 1024;
-const MAX_SCAN_DEPTH = 4;
-const MAX_VISITED_DIRS = 480;
-const MAX_LSTAT_CALLS = 9000;
-const MAX_SCAN_DURATION_MS = 45_000;
-const MAX_PER_SOURCE = 240;
-const MAX_TOTAL_ASSETS = 600;
+const MAX_SCAN_DEPTH = 8;
+const MAX_VISITED_DIRS = 6000;
+const MAX_LSTAT_CALLS = 150000;
+const MAX_SCAN_DURATION_MS = 180_000;
+const MAX_PER_SOURCE = 1500;
+const MAX_TOTAL_ASSETS = 3000;
+const MAX_PER_LEAF_DIR = 12;
+const MAX_SNAPSHOT_ASSETS = 300;
 const MAX_MEDIA_SLOTS = 8;
 const MAX_AI_DOWNLOAD_BYTES = 15 * 1024 * 1024;
 const VISION_MODEL = "doubao-seed-2-1-pro-260628";
@@ -1089,7 +1091,8 @@ function extractFolderTags(folderPath, rootDir) {
       .trim();
     if (cleaned && cleaned.length >= 2 && cleaned.length <= 28 && !SENSITIVE_NAME.test(cleaned)) tags.push(cleaned);
   }
-  return [...new Set(tags)].slice(0, 5);
+  const uniq = [...new Set(tags)];
+  return uniq.length <= 5 ? uniq : [uniq[0], ...uniq.slice(-4)];
 }
 
 function runFfmpeg(ffmpegPath, args, run = execFile, timeout = 25_000) {
@@ -1446,7 +1449,7 @@ function createGeoMediaService({
     }
     const pinned = all.filter((a) => protectedIds.has(a.id));
     const pinnedSet = new Set(pinned.map((a) => a.id));
-    const rest = all.filter((a) => !pinnedSet.has(a.id));
+    const rest = all.filter((a) => !pinnedSet.has(a.id)).sort((a, b) => (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0));
     store.assets = [...pinned, ...rest.slice(0, Math.max(0, MAX_TOTAL_ASSETS - pinned.length))];
   }
 
@@ -1481,6 +1484,9 @@ function createGeoMediaService({
     const scanDeadline = Date.now() + MAX_SCAN_DURATION_MS;
     let visitedDirs = 0;
     let lstatCalls = 0;
+    let filesSeen = 0;
+    let imagesSeen = 0;
+    let videosSeen = 0;
     const buckets = new Map();
     const noteCandidates = [];
     const dirTimeline = [];
@@ -1493,16 +1499,16 @@ function createGeoMediaService({
     };
 
     const pickMediaCandidateNames = (names) => {
-      if (names.length <= 140) return names;
+      if (names.length <= 400) return names;
       const recentHint = /(?:202[56]|12月|11月|10月|9月|无人机|培训|实训|探厂|展)/u;
       const picked = new Set();
       for (const n of names) {
-        if (recentHint.test(n) && picked.size < 60) picked.add(n);
+        if (recentHint.test(n) && picked.size < 160) picked.add(n);
       }
-      for (const n of names.slice(0, 40)) picked.add(n);
-      for (const n of names.slice(-40)) picked.add(n);
-      const step = Math.max(1, Math.floor(names.length / 60));
-      for (let i = 0; i < names.length && picked.size < 140; i += step) picked.add(names[i]);
+      for (const n of names.slice(0, 120)) picked.add(n);
+      for (const n of names.slice(-120)) picked.add(n);
+      const step = Math.max(1, Math.floor(names.length / 160));
+      for (let i = 0; i < names.length && picked.size < 400; i += step) picked.add(names[i]);
       return [...picked];
     };
 
@@ -1536,6 +1542,11 @@ function createGeoMediaService({
         const bKey = bucketKeyFor(currentDir);
         const relCurrent = path.relative(dir, currentDir);
         const bucketNoisy = Boolean(relCurrent && NOISY_BUCKET_NAME.test(relCurrent));
+        filesSeen += mediaEntries.length + docEntries.length;
+        for (const name of mediaEntries) {
+          if (VIDEO_EXT.test(name)) videosSeen++;
+          else imagesSeen++;
+        }
         const mediaNames = pickMediaCandidateNames(mediaEntries);
         let dirNewestMs = 0;
 
@@ -1550,7 +1561,7 @@ function createGeoMediaService({
           const mt = Number(st.mtimeMs) || 0;
           if (mt > b.newestMs) b.newestMs = mt;
           if (mt > dirNewestMs) dirNewestMs = mt;
-          b.items.push({ full, st, isVideo: VIDEO_EXT.test(name), noisy: bucketNoisy });
+          b.items.push({ full, st, leafDir: currentDir, isVideo: VIDEO_EXT.test(name), noisy: bucketNoisy });
         });
 
         for (const name of docEntries.slice(0, 12)) {
@@ -1591,6 +1602,13 @@ function createGeoMediaService({
       }
     }
 
+    let truncatedReason = "";
+    if (frontier.length) {
+      if (visitedDirs >= MAX_VISITED_DIRS) truncatedReason = "dir_limit";
+      else if (lstatCalls >= MAX_LSTAT_CALLS) truncatedReason = "file_limit";
+      else if (Date.now() > scanDeadline) truncatedReason = "timeout";
+    }
+
     // Build company evolution timeline from actual bucket newest file timestamps.
     const timelineSource = buckets.size
       ? [...buckets.values()].filter((b) => !b.noisy && b.key !== "__root__").map((b) => ({ name: b.key.split("/").at(-1), mtimeMs: b.newestMs }))
@@ -1627,40 +1645,51 @@ function createGeoMediaService({
       store.notes = [...byNoteId.values()].slice(0, 10);
     }
 
-    // Stratified bucket selection: core buckets sorted by newest file mtimeMs DESC, mixing newest photos AND videos (no 1-video cap!).
+    // Stratified bucket selection: core buckets sorted by newest file mtimeMs DESC, mixing newest photos AND videos, capped per leaf folder.
     const orderedBuckets = [...buckets.values()].sort((a, b) => (a.noisy - b.noisy) || (b.newestMs - a.newestMs));
     const picked = [];
     const pickedPaths = new Set();
+    const leafCounts = new Map();
+    const canPickItem = (item) => !pickedPaths.has(item.full) && (leafCounts.get(item.leafDir || "__root__") || 0) < MAX_PER_LEAF_DIR;
+    const markPickedItem = (item) => {
+      pickedPaths.add(item.full);
+      const lk = item.leafDir || "__root__";
+      leafCounts.set(lk, (leafCounts.get(lk) || 0) + 1);
+      picked.push(item);
+    };
     for (const b of orderedBuckets) {
       b.items.sort((x, y) => (y.st.mtimeMs || 0) - (x.st.mtimeMs || 0));
-      const quota = b.noisy ? 1 : (orderedBuckets.length <= 3 ? MAX_PER_SOURCE : 8);
-      for (const item of b.items.slice(0, quota)) {
-        if (picked.length >= MAX_PER_SOURCE) break;
-        if (!pickedPaths.has(item.full)) {
-          pickedPaths.add(item.full);
-          picked.push(item);
+      const quota = b.noisy ? 1 : (orderedBuckets.length <= 3 ? MAX_PER_SOURCE : MAX_PER_LEAF_DIR);
+      let takenInBucket = 0;
+      for (const item of b.items) {
+        if (picked.length >= MAX_PER_SOURCE || takenInBucket >= quota) break;
+        if (canPickItem(item)) {
+          markPickedItem(item);
+          takenInBucket++;
         }
       }
       if (picked.length >= MAX_PER_SOURCE) break;
     }
     if (picked.length < MAX_PER_SOURCE) {
       const coreBuckets = orderedBuckets.filter((x) => !x.noisy);
-      const cursors = new Map(coreBuckets.map((b) => [b.key, 0]));
-      while (picked.length < MAX_PER_SOURCE) {
-        let progressed = false;
-        for (const b of coreBuckets) {
-          let cur = cursors.get(b.key) || 0;
-          while (cur < b.items.length && pickedPaths.has(b.items[cur].full)) cur++;
-          cursors.set(b.key, cur + 1);
-          const item = b.items[cur];
-          if (item) {
-            pickedPaths.add(item.full);
-            picked.push(item);
-            progressed = true;
-            if (picked.length >= MAX_PER_SOURCE) break;
+      for (const enforceLeafCap of [true, false]) {
+        if (picked.length >= MAX_PER_SOURCE) break;
+        const cursors = new Map(coreBuckets.map((b) => [b.key, 0]));
+        while (picked.length < MAX_PER_SOURCE) {
+          let progressed = false;
+          for (const b of coreBuckets) {
+            let cur = cursors.get(b.key) || 0;
+            while (cur < b.items.length && (enforceLeafCap ? !canPickItem(b.items[cur]) : pickedPaths.has(b.items[cur].full))) cur++;
+            cursors.set(b.key, cur + 1);
+            const item = b.items[cur];
+            if (item) {
+              markPickedItem(item);
+              progressed = true;
+              if (picked.length >= MAX_PER_SOURCE) break;
+            }
           }
+          if (!progressed) break;
         }
-        if (!progressed) break;
       }
     }
 
@@ -1681,6 +1710,13 @@ function createGeoMediaService({
       isNetwork: isUncOrNetworkPath(dir),
       online: true,
       count: added.length,
+      dirsVisited: visitedDirs,
+      filesSeen,
+      imagesSeen,
+      videosSeen,
+      cached: added.length,
+      truncated: Boolean(truncatedReason),
+      truncatedReason,
       scannedAt: nowIso
     };
     store.sources = [sourceRecord, ...store.sources.filter((s) => s.id !== sourceId)];
@@ -1740,7 +1776,7 @@ function createGeoMediaService({
   }
 
   // Zero-ffmpeg millisecond ingestion directly from content-engine.sqlite3 ready keyframe derivatives & available locations.
-  async function syncContentEngineLibrary({ protectedIds = new Set(), autoVision = false, onPrivacyBlocked = null, maxItems = 120 } = {}) {
+  async function syncContentEngineLibrary({ protectedIds = new Set(), autoVision = false, onPrivacyBlocked = null, maxItems = MAX_PER_SOURCE } = {}) {
     if (!contentEngineDbPath || !fs.existsSync(contentEngineDbPath)) return null;
     const sqlAssets = `
       SELECT a.id AS asset_id, a.media_kind, a.display_name, a.created_at,
@@ -1837,6 +1873,7 @@ function createGeoMediaService({
     const sourceId = "src_main_library";
     const added = [];
     const fallbackFiles = [];
+    let reextractedCount = 0;
     for (const row of rows) {
       if (added.length >= MAX_PER_SOURCE) break;
       const mtimeMs = Number(row.mtime_ms) || Date.parse(row.created_at || "") || clock();
@@ -1862,6 +1899,27 @@ function createGeoMediaService({
           const existing = store.assets.find((a) => a.id === id && a.cacheFile && fs.existsSync(a.cacheFile));
           if (existing) {
             attachSourceToExisting(existing, sourceId, fingerprint);
+            if (!isSharpEnough(existing, "inline")) {
+              if (reextractedCount < 120 && ffmpegPath && row.absolute_path && fs.existsSync(row.absolute_path)) {
+                reextractedCount++;
+                try {
+                  const sec = Math.max(0, (Number(fr.start_ms) || 0) / 1000).toFixed(2);
+                  await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-ss", sec, "-i", row.absolute_path, "-frames:v", "1", "-q:v", "1", existing.cacheFile], runExec);
+                  const thumb = makeThumbDataUrl(existing.cacheFile);
+                  existing.width = thumb.width;
+                  existing.height = thumb.height;
+                  existing.previewDataUrl = thumb.dataUrl;
+                  existing.lowRes = !isSharpEnough(existing, "inline");
+                  existing.usableForArticle = !existing.lowRes;
+                } catch {
+                  existing.lowRes = true;
+                  existing.usableForArticle = false;
+                }
+              } else {
+                existing.lowRes = true;
+                existing.usableForArticle = false;
+              }
+            }
             added.push(existing);
             continue;
           }
@@ -1874,7 +1932,7 @@ function createGeoMediaService({
               const probe = nativeImage.createFromPath(fr.absFrame);
               if (!probe.isEmpty()) {
                 const psz = probe.getSize();
-                if (Math.max(psz.width, psz.height) < 720 && row.absolute_path && fs.existsSync(row.absolute_path)) {
+                if (Math.max(psz.width, psz.height) < 1000 && row.absolute_path && fs.existsSync(row.absolute_path)) {
                   if (!fallbackFiles.includes(row.absolute_path)) fallbackFiles.push(row.absolute_path);
                   continue;
                 }
@@ -1883,6 +1941,7 @@ function createGeoMediaService({
             fs.copyFileSync(fr.absFrame, cachedJpg);
             if (fs.statSync(cachedJpg).size < MIN_VIDEO_FRAME_BYTES) { fs.unlinkSync(cachedJpg); continue; }
             const thumb = makeThumbDataUrl(cachedJpg);
+            const lowRes = Math.max(Number(thumb.width) || 0, Number(thumb.height) || 0) < 1000;
             added.push({
               id,
               fingerprint,
@@ -1891,7 +1950,8 @@ function createGeoMediaService({
               sourceIds: [sourceId],
               kind: "video_frame",
               isNoisyBucket: false,
-              usableForArticle: true,
+              lowRes,
+              usableForArticle: !lowRes,
               label: str(`${baseLabel}${chosenFrames.length > 1 ? `·画面${idx + 1}` : ""}`, 48),
               tags,
               visionIndexed: false,
@@ -1914,7 +1974,7 @@ function createGeoMediaService({
     }
 
     if (fallbackFiles.length && added.length < MAX_PER_SOURCE) {
-      await runWithConcurrency(fallbackFiles.slice(0, 30), 4, async (full) => {
+      await runWithConcurrency(fallbackFiles.slice(0, 120), 4, async (full) => {
         try {
           const st = await fsp.lstat(full);
           if (st.isFile() && st.size >= MIN_IMAGE_BYTES) {
@@ -1997,7 +2057,7 @@ function createGeoMediaService({
       && a.previewDataUrl
       && SAFE_IMAGE_DATA_URL.test(a.previewDataUrl)
       && (manual || a.visionState !== "outcome_unknown")
-    ));
+    )).sort((a, b) => (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0));
     if (!pending.length) return { indexed: 0, blocked: 0 };
 
     const batches = [];
@@ -2116,12 +2176,29 @@ function createGeoMediaService({
     return { indexed: indexedCount, blocked: totalBlocked };
   }
 
-  function eligibleLibraryAssets(excludedAssetIds = null) {
+  function isSharpEnough(asset, role = "inline") {
+    const w = Number(asset?.width) || 0;
+    const h = Number(asset?.height) || 0;
+    if (role === "hero") return w >= 1280 && w >= h;
+    if (w === 0 && h === 0) return true;
+    return Math.max(w, h) >= 1000;
+  }
+
+  function shotKeyOf(assetOrId) {
+    if (!assetOrId) return "";
+    const a = typeof assetOrId === "string" ? store.assets.find((x) => x.id === assetOrId) : assetOrId;
+    if (!a) return typeof assetOrId === "string" ? assetOrId : "";
+    return a.clusterId || a.sourceSig || a.id;
+  }
+
+  function eligibleLibraryAssets(excludedAssetIds = null, { role = "inline" } = {}) {
     return store.assets.filter((a) => (
       (a.kind === "photo" || a.kind === "video_frame")
       && a.cacheFile
       && fs.existsSync(a.cacheFile)
       && a.usableForArticle !== false
+      && !a.lowRes
+      && isSharpEnough(a, role)
       && a.category !== "irrelevant"
       && !IRRELEVANT_MEDIA_NAME.test(`${a.label || ""} ${(a.tags || []).join(" ")}`)
       && (a.qualityScore ?? 7) >= 5
@@ -2141,7 +2218,8 @@ function createGeoMediaService({
     limit = 5,
     usedAssetCounts = new Map(),
     excludedAssetIds = null,
-    excludedClusterIds = null
+    excludedClusterIds = null,
+    excludedShotKeys = null
   } = {}) {
     const pool = eligibleLibraryAssets(excludedAssetIds);
     if (!pool.length) return [];
@@ -2164,6 +2242,7 @@ function createGeoMediaService({
     const chosen = [];
     const catCounts = new Map();
     const usedClustersInArticle = new Set();
+    const usedShotKeysInArticle = new Set();
 
     let usedPhotos = 0;
     let usedVideos = 0;
@@ -2174,20 +2253,23 @@ function createGeoMediaService({
       for (let i = 0; i < remaining.length; i++) {
         const a = remaining[i];
         const cKey = clusterKeyOf(a);
+        const sKey = shotKeyOf(a);
+        if (usedShotKeysInArticle.has(sKey)) continue;
         if (usedClustersInArticle.has(cKey)) {
           if (!allowSameBurstIfStarved || cKey.startsWith("vid_")) continue;
         }
-        if (enforceClusterExclusion && excludedClusterIds?.has(cKey)) continue;
+        if (enforceClusterExclusion && (excludedClusterIds?.has(cKey) || excludedShotKeys?.has(sKey))) continue;
 
         let score = (Number(a.qualityScore) || 7) * 4;
         const ageFromNewest = newestMtime > 0 && a.mtimeMs ? Math.max(0, newestMtime - a.mtimeMs) : 999 * DAY_MS;
-        if (ageFromNewest <= 14 * DAY_MS) score += 26;
-        else if (ageFromNewest <= 45 * DAY_MS) score += 12;
+        if (ageFromNewest <= 30 * DAY_MS) score += 34;
+        else if (ageFromNewest <= 90 * DAY_MS) score += 16;
+        else if (ageFromNewest > 365 * DAY_MS) score -= 28;
 
         if (a.isNoisyBucket) score -= 24;
-        const priorUses = Number(usedAssetCounts?.get?.(a.id)) || 0;
+        const priorUses = Number(usedAssetCounts?.get?.(sKey)) || Number(usedAssetCounts?.get?.(a.id)) || 0;
         score -= priorUses * 220;
-        if (excludedClusterIds?.has(cKey)) score -= 35;
+        if (excludedClusterIds?.has(cKey) || excludedShotKeys?.has(sKey)) score -= 35;
 
         const catRank = prefCats.indexOf(a.category || "other");
         if (catRank >= 0) score += (4 - catRank) * 8;
@@ -2200,7 +2282,11 @@ function createGeoMediaService({
         for (const tok of alphaTokens) if (hay.toLowerCase().includes(tok.toLowerCase())) score += 14;
         for (const tag of a.tags || []) if (tag.length >= 2 && questionText.includes(tag)) score += 16;
         if (!wantsAgvOrSigning && /AGV|签约|握手|合影|配送机器人/iu.test(hay)) score -= 30;
-        if (wantLandscapeHero && a.width > a.height) score += 15;
+        if (wantLandscapeHero) {
+          if (isSharpEnough(a, "hero")) score += 45;
+          else if (a.width > a.height) score += 15;
+          else score -= 30;
+        }
         // Blend photos and video keyframes per article so multi-TB video + photo libraries work together.
         if (usedPhotos > usedVideos && a.kind === "video_frame") score += 14;
         else if (usedVideos > usedPhotos && a.kind === "photo") score += 14;
@@ -2220,6 +2306,7 @@ function createGeoMediaService({
       if (winner.kind === "video_frame") usedVideos++;
       else usedPhotos++;
       usedClustersInArticle.add(clusterKeyOf(winner));
+      usedShotKeysInArticle.add(shotKeyOf(winner));
       const cKey = winner.category || "other";
       catCounts.set(cKey, (catCounts.get(cKey) || 0) + 1);
     }
@@ -2227,6 +2314,7 @@ function createGeoMediaService({
     return chosen.map((a) => ({
       refId: a.id,
       clusterId: clusterKeyOf(a),
+      shotKey: shotKeyOf(a),
       mediaKind: a.kind === "video_frame" ? "视频关键帧" : "实拍照片",
       category: CATEGORY_LABELS[a.category] || "实拍画面",
       summary: withoutPromptTokens(a.visionSummary || a.label || "现场实拍"),
@@ -2242,6 +2330,7 @@ function createGeoMediaService({
   function allocateBatchMediaPools(requests = [], { recentUsedAssetCounts = new Map(), hardExcludeAssetIds = null, photosPerArticle = 4 } = {}) {
     const batchLockedAssetIds = new Set(hardExcludeAssetIds || []);
     const batchLockedClusterIds = new Set();
+    const batchLockedShotKeys = new Set();
     return requests.map((req) => {
       const photos = retrievePhotosForQuestion({
         questionText: req?.questionText || "",
@@ -2249,11 +2338,13 @@ function createGeoMediaService({
         limit: photosPerArticle,
         usedAssetCounts: recentUsedAssetCounts,
         excludedAssetIds: batchLockedAssetIds,
-        excludedClusterIds: batchLockedClusterIds
+        excludedClusterIds: batchLockedClusterIds,
+        excludedShotKeys: batchLockedShotKeys
       });
       for (const p of photos) {
         batchLockedAssetIds.add(p.refId);
         if (p.clusterId) batchLockedClusterIds.add(p.clusterId);
+        if (p.shotKey) batchLockedShotKeys.add(p.shotKey);
       }
       return photos;
     });
@@ -2393,6 +2484,7 @@ function createGeoMediaService({
     );
 
     const usedPhotoIds = new Set();
+    const usedShotKeys = new Set();
     const photoSlots = [];
     const lockedById = new Map((Array.isArray(lockedPhotos) ? lockedPhotos : []).map((p) => [p.refId, p]));
 
@@ -2400,8 +2492,10 @@ function createGeoMediaService({
     for (const sel of norm.selectedPhotos || []) {
       if (excludedAssetIds?.has(sel.refId) && !lockedById.has(sel.refId)) continue;
       const hit = libraryById.get(sel.refId);
-      if (hit && !usedPhotoIds.has(hit.id)) {
+      const sKey = hit ? shotKeyOf(hit) : "";
+      if (hit && !usedPhotoIds.has(hit.id) && !usedShotKeys.has(sKey)) {
         usedPhotoIds.add(hit.id);
+        usedShotKeys.add(sKey);
         photoSlots.push({
           kind: "library",
           assetId: hit.id,
@@ -2415,12 +2509,15 @@ function createGeoMediaService({
     if (!strictSelectedOnly || (photoSlots.length === 0 && !allowEmptyLibrarySlots)) {
       for (const lp of lockedPhotos || []) {
         if (photoSlots.length >= 4) break;
-        if (!usedPhotoIds.has(lp.refId) && libraryById.has(lp.refId)) {
+        const hit = libraryById.get(lp.refId);
+        const sKey = hit ? shotKeyOf(hit) : "";
+        if (hit && !usedPhotoIds.has(lp.refId) && !usedShotKeys.has(sKey)) {
           usedPhotoIds.add(lp.refId);
+          usedShotKeys.add(sKey);
           photoSlots.push({
             kind: "library",
             assetId: lp.refId,
-            caption: lp.summary || libraryById.get(lp.refId)?.label || "现场实拍",
+            caption: lp.summary || hit.label || "现场实拍",
             preferHero: photoSlots.length === 0
           });
         }
@@ -2434,12 +2531,16 @@ function createGeoMediaService({
           limit: 4 - photoSlots.length,
           usedAssetCounts,
           excludedAssetIds: mergedExcluded,
-          excludedClusterIds
+          excludedClusterIds,
+          excludedShotKeys: usedShotKeys
         });
         for (const r of retrieved) {
           if (photoSlots.length >= 4) break;
-          if (!usedPhotoIds.has(r.refId) && libraryById.has(r.refId)) {
+          const hit = libraryById.get(r.refId);
+          const sKey = hit ? shotKeyOf(hit) : "";
+          if (hit && !usedPhotoIds.has(r.refId) && !usedShotKeys.has(sKey)) {
             usedPhotoIds.add(r.refId);
+            usedShotKeys.add(sKey);
             const promptCaption = norm.imagePrompts[photoSlots.length]?.caption;
             photoSlots.push({
               kind: "library",
@@ -2482,7 +2583,9 @@ function createGeoMediaService({
 
     // 4. Evenly interleave hero + inline visuals across sections (target 5-8 total slots).
     const finalSlots = [];
-    const heroPhotoIdx = photoSlots.findIndex((p) => p.preferHero);
+    let heroPhotoIdx = photoSlots.findIndex((p) => p.preferHero && isSharpEnough(libraryById.get(p.assetId), "hero"));
+    if (heroPhotoIdx < 0) heroPhotoIdx = photoSlots.findIndex((p) => isSharpEnough(libraryById.get(p.assetId), "hero"));
+    if (heroPhotoIdx < 0) heroPhotoIdx = photoSlots.findIndex((p) => p.preferHero);
     const heroSource = heroPhotoIdx >= 0 ? photoSlots.splice(heroPhotoIdx, 1)[0] : photoSlots.shift();
     if (heroSource) {
       finalSlots.push({
@@ -2635,13 +2738,33 @@ function createGeoMediaService({
   function publicSnapshot() {
     const libAssets = store.assets.filter((a) => a.kind === "photo" || a.kind === "video_frame");
     const visionIndexedCount = libAssets.filter((a) => a.visionIndexed).length;
+    const sharpEnoughCount = libAssets.filter((a) => a.usableForArticle !== false && !a.lowRes && isSharpEnough(a, "inline")).length;
+    const newestMtimeMs = libAssets.reduce((mx, a) => Math.max(mx, Number(a.mtimeMs) || 0), 0);
     const primarySource = store.sources[0] || null;
+    const protectedIds = typeof getProtectedIds === "function" ? getProtectedIds() : new Set();
+    const protectedAssets = store.assets.filter((a) => protectedIds.has(a.id));
+    const protectedSet = new Set(protectedAssets.map((a) => a.id));
+    const restAssets = store.assets
+      .filter((a) => !protectedSet.has(a.id))
+      .sort((a, b) => {
+        const aUsable = a.usableForArticle !== false && !a.lowRes ? 1 : 0;
+        const bUsable = b.usableForArticle !== false && !b.lowRes ? 1 : 0;
+        if (bUsable !== aUsable) return bUsable - aUsable;
+        return (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0);
+      });
+    const snapshotAssets = [...protectedAssets, ...restAssets].slice(0, MAX_SNAPSHOT_ASSETS);
+
     return {
       folderConfigured: store.sources.length > 0,
       folderLabel: store.sources.length > 1 ? `${primarySource.label} 等 ${store.sources.length} 个来源` : (primarySource?.label || ""),
       scannedAt: primarySource?.scannedAt || "",
       visionIndexedCount,
       visionTotalCount: libAssets.length,
+      libraryStats: {
+        totalPhotosAndFrames: libAssets.length,
+        sharpEnoughCount,
+        newestMtimeMs
+      },
       notesCount: (store.notes || []).length,
       recentFocus: (store.evolution?.recentFocus || []).slice(0, 6),
       historicalFoundation: (store.evolution?.historicalFoundation || []).slice(0, 5),
@@ -2653,9 +2776,16 @@ function createGeoMediaService({
         isNetwork: Boolean(s.isNetwork),
         online: s.online !== false,
         count: Number(s.count) || 0,
+        dirsVisited: Number(s.dirsVisited) || 0,
+        filesSeen: Number(s.filesSeen) || 0,
+        imagesSeen: Number(s.imagesSeen) || 0,
+        videosSeen: Number(s.videosSeen) || 0,
+        cached: Number(s.cached) || Number(s.count) || 0,
+        truncated: Boolean(s.truncated),
+        truncatedReason: s.truncatedReason || "",
         scannedAt: s.scannedAt || ""
       })),
-      assets: store.assets.slice(0, MAX_TOTAL_ASSETS).map((a) => ({
+      assets: snapshotAssets.map((a) => ({
         id: a.id,
         kind: a.kind,
         label: a.label,
@@ -2700,6 +2830,8 @@ function createGeoMediaService({
     resolveAssetFile,
     autoBindArticleMedia,
     generateSceneSupplement,
+    shotKeyOf,
+    isSharpEnough,
     publicSnapshot
   };
 }

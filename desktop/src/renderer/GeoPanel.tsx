@@ -1310,6 +1310,7 @@ function articlePublishSummary(state: GeoState, articleId: string): ArticlePubSu
 }
 
 function GeoArticlesTab({ state, run, busy, open, onOpenPublish }: { state: GeoState; run: Run; busy: boolean; open: Open; onOpenPublish?: () => void }) {
+  const [ideaText, setIdeaText] = useState("");
   const [articleCount, setArticleCount] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem("xiaoxi_geo_article_count"));
@@ -1355,6 +1356,35 @@ function GeoArticlesTab({ state, run, busy, open, onOpenPublish }: { state: GeoS
 
     <GeoExpertStudioStage state={state} run={run} alwaysShow />
     <MediaLibraryBar state={state} run={run} busy={busy} />
+
+    <section className="ga-card">
+      <div className="ga-row-head">
+        <div>
+          <h3>✍️ 按我的想法写一篇</h3>
+          <small className="ga-muted">直接说出或写下你最想讲的核心观点、踩坑提醒或客户故事，四位专家按你的主轴写稿并自动配图。</small>
+        </div>
+      </div>
+      <textarea
+        className="ga-textarea"
+        rows={3}
+        maxLength={2000}
+        value={ideaText}
+        disabled={busy}
+        onChange={(e) => setIdeaText(e.target.value)}
+        placeholder="例如：很多客户一上来就问洗地机多少钱，其实地库面积不到3000平根本不用买大型驾驶式，先租一台手推式试两个月更划算，省下的钱留着做售后运维…"
+      />
+      <div className="ga-row-head" style={{ marginTop: 8 }}>
+        <small className="ga-muted">{ideaText.trim().length} / 2000 字（至少 10 字）</small>
+        <button
+          type="button"
+          className="ga-btn sm"
+          disabled={busy || ideaText.trim().length < 10 || ideaText.trim().length > 2000}
+          onClick={() => void run("write-from-idea", "write-from-idea", { idea: ideaText.trim() }, "已围绕你的想法写好新文章。")}
+        >
+          <Sparkles size={14} /><strong>按这个想法写一篇</strong>
+        </button>
+      </div>
+    </section>
 
     <section className="ga-card">
       <div className="ga-row-head">

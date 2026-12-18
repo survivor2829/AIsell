@@ -634,7 +634,7 @@ const SOHU = {
   id: "sohu", name: "搜狐号", titleLimit: 72,
   // ppinf is only the Sohu passport: acting on it interrupted the sign-in and the site still said 登录 (2026-11-02).
   // The site's own token comes after it.
-  home: "https://mp.sohu.com/", hosts: ["sohu.com"], loginCookies: ["umab_access_token"],
+  home: "https://mp.sohu.com/mpfe/v4/contentManagement/first/page", hosts: ["sohu.com"], loginCookies: ["umab_access_token"], recoverUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/first/page",
   editorUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle",
   loginRequired: (url) => /passport\.sohu|\/login/.test(url),
   holdText: /为了账号安全，需要短信验证/,
@@ -846,7 +846,7 @@ const GEO_ENGINES = ["doubao", "qianwen", "deepseek", "yuanbao"];
 const GEO_ACCOUNT_PLATFORMS = {
   zhihu: { name: "知乎", home: ZHIHU.home, hosts: ZHIHU.hosts, loginCookies: ZHIHU.loginCookies },
   toutiao: { name: "今日头条", home: TOUTIAO.home, hosts: TOUTIAO.hosts, loginCookies: TOUTIAO.loginCookies },
-  sohu: { name: SOHU.name, home: SOHU.home, hosts: SOHU.hosts, loginCookies: SOHU.loginCookies },
+  sohu: { name: SOHU.name, home: SOHU.home, hosts: SOHU.hosts, loginCookies: SOHU.loginCookies, recoverUrl: SOHU.recoverUrl },
   baijiahao: { name: BAIJIAHAO.name, home: BAIJIAHAO.home, hosts: BAIJIAHAO.hosts, loginCookies: BAIJIAHAO.loginCookies },
   doubao: { name: DOUBAO.name, home: DOUBAO.url, hosts: DOUBAO.hosts, loginCookies: DOUBAO.loginCookies },
   qianwen: { name: QIANWEN.name, home: QIANWEN.url, hosts: QIANWEN.hosts, loginCookies: QIANWEN.loginCookies },

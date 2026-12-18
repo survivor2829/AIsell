@@ -1021,5 +1021,17 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     await assert.rejects(geo.dispatch("retry-failed-publish", { id: stOk.publications[0].id }), code("GEO_PUBLICATION_SETTLED"), "已公开发布的记录严禁重发");
     await geo.dispose();
   }
+  {
+    // Test F: write-from-idea 按我的想法写一篇（验证 sourceIdea 写入与过短拒绝）。
+    const w = world({ options: { scheduleEveryMs: 0 } });
+    const geo = w.make();
+    await geo.dispatch("save-brand", brand);
+    await assert.rejects(geo.dispatch("write-from-idea", { idea: "太短了" }), code("GEO_IDEA_TOO_SHORT"), "不足10字的想法应给出友好提示并拒绝");
+    const bossIdea = "地库不到三千平先别买大型驾驶式洗地机，先租一台手推式试两个月更划算";
+    const snap = await geo.dispatch("write-from-idea", { idea: bossIdea });
+    assert.equal(snap.articles.length, 1);
+    assert.equal(snap.articles[0].sourceIdea, bossIdea, "生成的文章必须记录老板原始想法 sourceIdea");
+    await geo.dispose();
+  }
   console.log("geo workbench self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

@@ -692,6 +692,60 @@ const MIN_PNG = Buffer.concat([
       assert.ok(/洗地机/.test(hits[0].summary), `Chinese term retrieval must pick 洗地机 over AGV签约, got: ${hits[0].summary}`);
     }
 
+    // 8. Depth >= 5 scanning, blurry < 1000px rejection, shotKey dedup (vid_xxx + burst), recency preference, and snapshot <= 300 cap.
+    {
+      const deepDir = path.join(root, "deep-lib");
+      const level5 = path.join(deepDir, "L1", "L2", "L3", "L4", "L5_最新无人机实操");
+      fs.mkdirSync(level5, { recursive: true });
+      fs.writeFileSync(path.join(level5, "最新无人机实操.png"), Buffer.concat([MIN_PNG, Buffer.alloc(910, 101)]));
+      const oldL1 = path.join(deepDir, "L1_旧素材");
+      fs.mkdirSync(oldL1, { recursive: true });
+      const oldFile = path.join(oldL1, "旧图.png");
+      fs.writeFileSync(oldFile, Buffer.concat([MIN_PNG, Buffer.alloc(910, 102)]));
+      const veryOld = new Date("2024-01-01T00:00:00Z");
+      fs.utimesSync(oldFile, veryOld, veryOld);
+
+      const mediaDeep = createGeoMediaService({ dataDir: path.join(root, "geo_deep_data") });
+      const snapDeep = await mediaDeep.scanFolder(deepDir, { autoVision: false });
+      assert.ok(snapDeep.assets.some((a) => a.label.includes("最新无人机实操")), "Depth >= 5 folder must be scanned");
+      assert.ok(snapDeep.sources[0].dirsVisited >= 6 && snapDeep.sources[0].filesSeen >= 2, "Source scan stats must be recorded");
+
+      // Inject 360+ assets directly into index.json to test snapshot <= 300 cap, protected retention, blurry rejection, and shotKey dedup.
+      const dedupDataDir = path.join(root, "geo_dedup_data");
+      const cacheLibDir = path.join(dedupDataDir, "media-cache", "library");
+      fs.mkdirSync(cacheLibDir, { recursive: true });
+      const dummyImg = path.join(cacheLibDir, "dummy.jpg");
+      fs.writeFileSync(dummyImg, Buffer.concat([MIN_PNG, Buffer.alloc(1024, 1)]));
+      const nowMs = Date.now();
+      const assets = [
+        { id: "blurry_480", kind: "video_frame", clusterId: "vid_blur", usableForArticle: true, label: "模糊缩略图洗地机", tags: ["洗地机"], qualityScore: 9, width: 480, height: 270, cacheFile: dummyImg, mtimeMs: nowMs, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+        { id: "vid_f1", kind: "video_frame", clusterId: "vid_same_clip", usableForArticle: true, label: "同视频画面1洗地机", tags: ["洗地机"], qualityScore: 8, width: 1920, height: 1080, cacheFile: dummyImg, mtimeMs: nowMs, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+        { id: "vid_f2", kind: "video_frame", clusterId: "vid_same_clip", usableForArticle: true, label: "同视频画面2洗地机", tags: ["洗地机"], qualityScore: 8, width: 1920, height: 1080, cacheFile: dummyImg, mtimeMs: nowMs, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+        { id: "old_hd", kind: "photo", clusterId: "photo_old_hd", usableForArticle: true, label: "前年老图洗地机", tags: ["洗地机"], qualityScore: 8, width: 1600, height: 1200, cacheFile: dummyImg, mtimeMs: nowMs - 400 * 86_400_000, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+        { id: "new_hd", kind: "photo", clusterId: "photo_new_hd", usableForArticle: true, label: "最新高清洗地机", tags: ["洗地机"], qualityScore: 8, width: 1600, height: 1200, cacheFile: dummyImg, mtimeMs: nowMs - 1000, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" }
+      ];
+      for (let i = 0; i < 360; i++) {
+        assets.push({ id: `extra_${i}`, kind: "photo", clusterId: `photo_extra_${i}`, usableForArticle: true, label: `额外图${i}`, tags: ["设备"], qualityScore: 6, width: 1280, height: 720, cacheFile: dummyImg, mtimeMs: nowMs - (i + 10) * 86_400_000, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" });
+      }
+      fs.writeFileSync(path.join(dedupDataDir, "media-cache", "index.json"), JSON.stringify({ version: 3, sources: [], assets }));
+
+      const mediaDedup = createGeoMediaService({ dataDir: dedupDataDir, getProtectedIds: () => new Set(["old_hd"]) });
+      const snapDedup = mediaDedup.publicSnapshot();
+      assert.ok(snapDedup.assets.length <= 300, `publicSnapshot().assets must be <= 300, got ${snapDedup.assets.length}`);
+      assert.ok(snapDedup.assets.some((a) => a.id === "old_hd"), "Protected article asset must stay in snapshot");
+      assert.equal(snapDedup.libraryStats.sharpEnoughCount, 364, "sharpEnoughCount must exclude 480x270 blurry asset");
+
+      const retrieved = mediaDedup.retrievePhotosForQuestion({ questionText: "洗地机", intentGroup: "选购", limit: 4 });
+      const rIds = retrieved.map((r) => r.refId);
+      assert.ok(!rIds.includes("blurry_480"), "480x270 blurry thumbnail must be rejected");
+      assert.equal(rIds.filter((id) => id === "vid_f1" || id === "vid_f2").length, 1, "Same-video frames must be deduplicated by shotKey");
+      assert.ok(rIds.includes("new_hd") && (!rIds.includes("old_hd") || rIds.indexOf("new_hd") < rIds.indexOf("old_hd")), "Newer mtimeMs must rank ahead of 400-day-old asset");
+
+      const pools = mediaDedup.allocateBatchMediaPools([{ questionText: "洗地机", intentGroup: "选购" }, { questionText: "洗地机", intentGroup: "选购" }], { photosPerArticle: 2 });
+      const pool1ShotKeys = new Set(pools[0].map((p) => p.shotKey));
+      assert.ok(pools[1].every((p) => !pool1ShotKeys.has(p.shotKey)), "Batch pool allocation must not reuse shotKeys across articles");
+    }
+
     console.log("geo-rich-media.self_check.cjs passed");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
