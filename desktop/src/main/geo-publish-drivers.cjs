@@ -916,9 +916,16 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
       const form = await driver.fill(page, job);
       const readBack = await form.read();
       if (!sameArticle(readBack, job)) {
-        const diag = job?.richPayload?.expectedPlainText
-          ? `（回读字数 ${normalizeRichReadback(readBack.body).length}/${normalizeRichReadback(job.richPayload.expectedPlainText).length}，插图 ${readBack.imageCount ?? "未知"}/${job.richPayload.inlineImages?.length || 0}）`
-          : "";
+        let diag = "";
+        if (job?.richPayload?.expectedPlainText) {
+          const actual = normalizeRichReadback(readBack.body);
+          const wanted = normalizeRichReadback(job.richPayload.expectedPlainText);
+          const anchors = (job.richPayload.blocks || []).filter((b) => b && b.type !== "image" && b.type !== "table").map((b) => normalizeRichReadback(b.text || b.fallbackText)).filter((t) => t.length >= 8);
+          const missing = anchors.filter((a) => !actual.includes(a));
+          const headOk = anchors.slice(0, 2).some((a) => actual.includes(a));
+          const tailOk = anchors.slice(-2).some((a) => actual.includes(a));
+          diag = `（回读字数 ${actual.length}/${wanted.length}，插图 ${readBack.imageCount ?? "未知"}/${job.richPayload.inlineImages?.length || 0}，head=${headOk} tail=${tailOk} 缺段=${missing.length}/${anchors.length}：${missing.slice(0, 2).map((s) => s.slice(0, 14)).join(" | ")}）`;
+        }
         throw fail("GEO_FORM_MISMATCH", `${driver.name}页面上的内容和你确认的不一致，没有发布。${diag}`);
       }
       await sleep(2000);
