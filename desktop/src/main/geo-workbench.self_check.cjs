@@ -1031,6 +1031,13 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     const snap = await geo.dispatch("write-from-idea", { idea: bossIdea });
     assert.equal(snap.articles.length, 1);
     assert.equal(snap.articles[0].sourceIdea, bossIdea, "生成的文章必须记录老板原始想法 sourceIdea");
+
+    // 老板原话与公众号素材（voice）：保存后回显，后续 save-brand 不传 voice 时保留原值。
+    const voiceSample = "咱们帮渠道商有尊严地赚钱，不赚差价只赚年费，现场有二十余款主流清洁机器人真机。";
+    const snapVoice = await geo.dispatch("save-brand", { ...brand, voice: voiceSample });
+    assert.equal(snapVoice.brand.voice, voiceSample, "save-brand 应保存 voice");
+    const snapKeep = await geo.dispatch("save-brand", { ...brand });
+    assert.equal(snapKeep.brand.voice, voiceSample, "save-brand 未传 voice 时应保留原值");
     await geo.dispose();
   }
   console.log("geo workbench self-check passed");

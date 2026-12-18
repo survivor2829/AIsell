@@ -45,7 +45,7 @@ const publishingAccounts = (state: GeoState) => state.accounts.accounts.filter((
 const aiReady = (state: GeoState) => state.engines.some((engine) => engine.available && accountsOf(state, engine.id).some((account) => account.status === "active"));
 const sortedQuestions = (state: GeoState) => [...state.questions].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group));
 const brandNames = (brand: GeoBrand) => [brand.name, ...brand.aliases].filter(Boolean);
-const brandForm = (brand: GeoBrand) => ({ name: brand.name, services: brand.services, regions: brand.regions.join("、"), cases: brand.cases, aliases: brand.aliases.join("、"), restrictions: brand.restrictions });
+const brandForm = (brand: GeoBrand) => ({ name: brand.name, services: brand.services, regions: brand.regions.join("、"), cases: brand.cases, aliases: brand.aliases.join("、"), restrictions: brand.restrictions, voice: brand.voice || "" });
 
 function Mark({ look, dim }: { look: Look; dim?: boolean }) {
   return <span className={`ga-mark${dim ? " is-dim" : ""}`} style={{ "--c": look.color } as CSSProperties} aria-hidden="true">{look.short}</span>;
@@ -239,6 +239,7 @@ function Onboarding({ state, step, reach, go, run, busy, connect, onSkip, onOpen
         <label className="ga-field"><span>真实案例</span><textarea rows={3} value={form.cases} placeholder="例如：给某某物业提供过 10 台洗地机。没有就空着，AI 不会编。" onChange={set("cases")} /></label>
         <label className="ga-field"><span>公司的其他叫法</span><input value={form.aliases} placeholder="用顿号分开，用来认出 AI 有没有提到你" onChange={set("aliases")} /></label>
         <label className="ga-field"><span>文章里不能说的</span><textarea rows={2} value={form.restrictions} onChange={set("restrictions")} /></label>
+        <label className="ga-field"><span>老板原话与公众号素材（可选）</span><textarea rows={4} value={form.voice} placeholder="粘贴你公众号文章、朋友圈或平时跟客户怎么说的原话，专家会学你的说话方式，并只引用里面写到的事实" onChange={set("voice")} /></label>
       </details>
     </div>
     <div className="ga-actions">
@@ -907,6 +908,7 @@ function CompanySheet({ state, run, busy, close }: { state: GeoState; run: Run; 
     <label className="ga-field"><span>真实案例</span><textarea rows={3} value={form.cases} placeholder="没有就空着，AI 不会编。" onChange={set("cases")} /></label>
     <label className="ga-field"><span>公司的其他叫法</span><input value={form.aliases} placeholder="用顿号分开" onChange={set("aliases")} /></label>
     <label className="ga-field"><span>文章里不能说的</span><textarea rows={2} value={form.restrictions} onChange={set("restrictions")} /></label>
+        <label className="ga-field"><span>老板原话与公众号素材（可选）</span><textarea rows={4} value={form.voice} placeholder="粘贴你公众号文章、朋友圈或平时跟客户怎么说的原话，专家会学你的说话方式，并只引用里面写到的事实" onChange={set("voice")} /></label>
   </SheetFrame>;
 }
 function RecordsSheet({ state, run, busy, open, close }: { state: GeoState; run: Run; busy: boolean; open: Open; close: () => void }) {

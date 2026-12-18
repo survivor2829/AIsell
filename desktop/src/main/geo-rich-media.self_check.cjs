@@ -15,9 +15,9 @@ const {
 } = require("./geo-rich-media.cjs");
 const { createGeoWorkbench } = require("./geo-workbench.cjs");
 
-// Valid 1x1 PNG header + data padded past 20KB minimum scan threshold.
+// Valid 1280x720 PNG header + data padded past 20KB minimum scan threshold.
 const MIN_PNG = Buffer.concat([
-  Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082", "hex"),
+  Buffer.from("89504e470d0a1a0a0000000d4948445200000500000002d008060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082", "hex"),
   Buffer.alloc(22 * 1024, 0)
 ]);
 
@@ -744,6 +744,23 @@ const MIN_PNG = Buffer.concat([
       const pools = mediaDedup.allocateBatchMediaPools([{ questionText: "洗地机", intentGroup: "选购" }, { questionText: "洗地机", intentGroup: "选购" }], { photosPerArticle: 2 });
       const pool1ShotKeys = new Set(pools[0].map((p) => p.shotKey));
       assert.ok(pools[1].every((p) => !pool1ShotKeys.has(p.shotKey)), "Batch pool allocation must not reuse shotKeys across articles");
+
+      // Repair width=0 / height=0 assets via repairAssetDimensions() without nativeImage
+      const repairDir = path.join(root, "geo_repair_data");
+      const repairLib = path.join(repairDir, "media-cache", "library");
+      fs.mkdirSync(repairLib, { recursive: true });
+      const repairImg = path.join(repairLib, "hdr_test.png");
+      fs.writeFileSync(repairImg, MIN_PNG);
+      fs.writeFileSync(path.join(repairDir, "media-cache", "index.json"), JSON.stringify({
+        version: 3,
+        sources: [],
+        assets: [{ id: "hdr_1", kind: "photo", label: "hdr", width: 0, height: 0, cacheFile: repairImg, previewDataUrl: "" }]
+      }));
+      const mediaRepair = createGeoMediaService({ dataDir: repairDir });
+      const repRes = await mediaRepair.repairAssetDimensions();
+      assert.equal(repRes.repaired, 1, "repairAssetDimensions must repair width/height=0 PNG");
+      const repSnap = mediaRepair.publicSnapshot();
+      assert.ok(repSnap.assets[0].width > 0 && repSnap.assets[0].height > 0, "Repaired asset must have non-zero width/height");
     }
 
     console.log("geo-rich-media.self_check.cjs passed");

@@ -79,6 +79,52 @@ function isUncOrNetworkPath(dirPath) {
   return raw.startsWith("\\\\") || raw.startsWith("//");
 }
 
+function readImageHeaderSize(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(256 * 1024);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (n < 24) return { width: 0, height: 0 };
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    }
+    if (buf[0] === 0xff && buf[1] === 0xd8) {
+      let i = 2;
+      while (i + 9 < n) {
+        if (buf[i] !== 0xff) { i++; continue; }
+        const marker = buf[i + 1];
+        if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) { i += 2; continue; }
+        if (i + 4 > n) break;
+        const segLen = buf.readUInt16BE(i + 2);
+        if (segLen < 2) break;
+        if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+          if (i + 9 <= n) return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+          break;
+        }
+        i += 2 + segLen;
+      }
+    }
+    if (n >= 30 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
+      const chunk = buf.toString("ascii", 12, 16);
+      if (chunk === "VP8 " && n >= 30) return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+      if (chunk === "VP8L" && n >= 25) {
+        const b = buf.readUInt32LE(21);
+        return { width: (b & 0x3fff) + 1, height: ((b >> 14) & 0x3fff) + 1 };
+      }
+      if (chunk === "VP8X" && n >= 30) {
+        return {
+          width: 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16)),
+          height: 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16))
+        };
+      }
+    }
+  } catch {} finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+  }
+  return { width: 0, height: 0 };
+}
+
 function sourceDisplayLabel(dirPath, kind = "folder") {
   if (kind === "main_library") return "软件主素材库";
   if (kind === "files") return "手动导入素材";
@@ -1243,12 +1289,37 @@ function createGeoMediaService({
       } catch {}
     }
     try {
+      const hdr = readImageHeaderSize(filePath);
       const bytes = fs.readFileSync(filePath);
       const mime = detectImageMime(bytes) || "image/jpeg";
-      return { width: 0, height: 0, dataUrl: bytes.length <= 450_000 ? `data:${mime};base64,${bytes.toString("base64")}` : "" };
+      return { width: hdr.width || 0, height: hdr.height || 0, dataUrl: bytes.length <= 450_000 ? `data:${mime};base64,${bytes.toString("base64")}` : "" };
     } catch {
       return { width: 0, height: 0, dataUrl: "" };
     }
+  }
+
+  async function makeThumbAsync(filePath) {
+    const hdr = readImageHeaderSize(filePath);
+    if (nativeImage && typeof nativeImage.createThumbnailFromPath === "function") {
+      try {
+        const t = await nativeImage.createThumbnailFromPath(filePath, { width: 420, height: 420 });
+        if (t && !t.isEmpty()) {
+          const sz = t.getSize();
+          return {
+            width: hdr.width || sz.width || 0,
+            height: hdr.height || sz.height || 0,
+            dataUrl: `data:image/jpeg;base64,${t.toJPEG(78).toString("base64")}`
+          };
+        }
+      } catch {}
+    }
+    try {
+      if (hdr.width > 0 && hdr.height > 0 && fs.statSync(filePath).size > 8 * 1024 * 1024) {
+        return { width: hdr.width, height: hdr.height, dataUrl: "" };
+      }
+    } catch {}
+    const fb = makeThumbDataUrl(filePath);
+    return { width: fb.width || hdr.width || 0, height: fb.height || hdr.height || 0, dataUrl: fb.dataUrl || "" };
   }
 
   function attachSourceToExisting(existing, sourceId, sourceSig = "") {
@@ -1304,7 +1375,7 @@ function createGeoMediaService({
           throw fail("GEO_MEDIA_UNREADABLE", "图片无法读取。");
         }
       }
-      const thumb = makeThumbDataUrl(cachedOrig);
+      const thumb = await makeThumbAsync(cachedOrig);
       const rawStem = path.basename(fullPath, path.extname(fullPath)).trim();
       const isCameraRollStem = /^(img|dsc|dji|pxl|mvimg|dcim|vid|mmexport|wx_camera|wechatimg|微信图片|图片|截图|screenshot|photo|image|pic)?[\s_()\-]*\d[\d\s_()\-]*$/iu.test(rawStem);
       const clusterId = isCameraRollStem
@@ -1356,7 +1427,7 @@ function createGeoMediaService({
           try { fs.unlinkSync(cachedJpg); } catch {}
           continue;
         }
-        const thumb = makeThumbDataUrl(cachedJpg);
+        const thumb = await makeThumbAsync(cachedJpg);
         outItems.push({
           id: frameId,
           fingerprint: fIdx === 0 ? fingerprint : `${fingerprint}_f${fIdx}`,
@@ -1387,7 +1458,7 @@ function createGeoMediaService({
       const cachedJpg = path.join(libCacheDir, `${baseId}.jpg`);
       await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-ss", "0", "-i", fullPath, "-frames:v", "1", "-q:v", "1", cachedJpg], runExec);
       if (fs.existsSync(cachedJpg) && fs.statSync(cachedJpg).size > 0) {
-        const thumb = makeThumbDataUrl(cachedJpg);
+        const thumb = await makeThumbAsync(cachedJpg);
         const lowQuality = fs.statSync(cachedJpg).size < MIN_VIDEO_FRAME_BYTES;
         outItems.push({
           id: baseId,
@@ -1905,7 +1976,7 @@ function createGeoMediaService({
                 try {
                   const sec = Math.max(0, (Number(fr.start_ms) || 0) / 1000).toFixed(2);
                   await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-ss", sec, "-i", row.absolute_path, "-frames:v", "1", "-q:v", "1", existing.cacheFile], runExec);
-                  const thumb = makeThumbDataUrl(existing.cacheFile);
+                  const thumb = await makeThumbAsync(existing.cacheFile);
                   existing.width = thumb.width;
                   existing.height = thumb.height;
                   existing.previewDataUrl = thumb.dataUrl;
@@ -1940,7 +2011,7 @@ function createGeoMediaService({
             }
             fs.copyFileSync(fr.absFrame, cachedJpg);
             if (fs.statSync(cachedJpg).size < MIN_VIDEO_FRAME_BYTES) { fs.unlinkSync(cachedJpg); continue; }
-            const thumb = makeThumbDataUrl(cachedJpg);
+            const thumb = await makeThumbAsync(cachedJpg);
             const lowRes = Math.max(Number(thumb.width) || 0, Number(thumb.height) || 0) < 1000;
             added.push({
               id,
@@ -2003,6 +2074,50 @@ function createGeoMediaService({
     return publicSnapshot();
   }
 
+  async function repairAssetDimensions({ limit = 4000, thumbBudgetMs = 120_000 } = {}) {
+    const start = Date.now();
+    let repaired = 0;
+    let thumbs = 0;
+    let processed = 0;
+    for (const a of store.assets) {
+      if (repaired >= limit) break;
+      if ((a.kind !== "photo" && a.kind !== "video_frame") || !a.cacheFile || !fs.existsSync(a.cacheFile)) continue;
+      if (!(Number(a.width) > 0 && Number(a.height) > 0)) {
+        const hdr = readImageHeaderSize(a.cacheFile);
+        if (hdr.width > 0 && hdr.height > 0) {
+          a.width = hdr.width;
+          a.height = hdr.height;
+          repaired++;
+        }
+      }
+      processed++;
+      if (processed % 50 === 0) await new Promise((r) => setImmediate(r));
+    }
+
+    const needThumbs = store.assets
+      .filter((a) => (a.kind === "photo" || a.kind === "video_frame") && !a.previewDataUrl && a.cacheFile && fs.existsSync(a.cacheFile))
+      .sort((a, b) => (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0));
+    let thumbProcessed = 0;
+    for (const a of needThumbs) {
+      if (thumbs >= limit || Date.now() - start >= thumbBudgetMs) break;
+      const t = await makeThumbAsync(a.cacheFile);
+      if (t.dataUrl) {
+        a.previewDataUrl = t.dataUrl;
+        thumbs++;
+      }
+      if (!(Number(a.width) > 0 && Number(a.height) > 0) && t.width > 0 && t.height > 0) {
+        a.width = t.width;
+        a.height = t.height;
+        repaired++;
+      }
+      thumbProcessed++;
+      if (thumbProcessed % 50 === 0) await new Promise((r) => setImmediate(r));
+    }
+
+    if (repaired > 0 || thumbs > 0) saveStore();
+    return { repaired, thumbs };
+  }
+
   async function refreshAllSources({ protectedIds = new Set(), autoVision = true, onPrivacyBlocked = null } = {}) {
     const folderSources = store.sources.filter((s) => s.kind === "folder" && s.path);
     if (!folderSources.length && !contentEngineDbPath) throw fail("GEO_MEDIA_FOLDER_REQUIRED", "请先关联至少一个本地或网盘素材文件夹。");
@@ -2016,6 +2131,7 @@ function createGeoMediaService({
     if (contentEngineDbPath && fs.existsSync(contentEngineDbPath)) {
       await syncContentEngineLibrary({ protectedIds, autoVision: false, onPrivacyBlocked }).catch(() => {});
     }
+    await repairAssetDimensions().catch(() => {});
     saveStore();
     if (autoVision) await indexUnanalyzedAssets({ maxBatches: 24, onPrivacyBlocked }).catch(() => {});
     return publicSnapshot();
@@ -2699,7 +2815,7 @@ function createGeoMediaService({
           const id = `ai_${sha(taskId).slice(0, 20)}`;
           const dest = path.join(aiCacheDir, `${id}.${ext}`);
           fs.writeFileSync(dest, buffer);
-          const thumb = makeThumbDataUrl(dest);
+          const thumb = await makeThumbAsync(dest);
           const asset = {
             id,
             kind: "ai",
@@ -2817,6 +2933,7 @@ function createGeoMediaService({
     importFiles,
     syncContentEngineLibrary,
     refreshAllSources,
+    repairAssetDimensions,
     removeSource,
     indexUnanalyzedAssets,
     retrievePhotosForQuestion,

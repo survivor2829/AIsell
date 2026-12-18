@@ -166,7 +166,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   const succeed = (taskKind) => { try { onSuccess({ taskKind }); } catch {} };
   const file = path.join(dataDir, "state.json");
   const stamp = () => new Date(clock()).toISOString();
-  const blank = { version: 1, brand: { version: 0, name: "", aliases: [], regions: [], services: "", cases: "", restrictions: "" }, questions: [], articles: [], publications: [], visibilityRuns: [], ledger: [], imageJobs: {}, inquiries: [], plan: null, pausedDay: "" };
+  const blank = { version: 1, brand: { version: 0, name: "", aliases: [], regions: [], services: "", cases: "", restrictions: "", voice: "" }, questions: [], articles: [], publications: [], visibilityRuns: [], ledger: [], imageJobs: {}, inquiries: [], plan: null, pausedDay: "" };
   let state;
   try { state = { ...blank, ...JSON.parse(fs.readFileSync(file, "utf8")) }; }
   catch (error) {
@@ -345,13 +345,13 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       throw error;
     }
   }
-  const brandFacts = () => ({ 公司: state.brand.name, 别名: state.brand.aliases, 服务地区: state.brand.regions, 产品和服务: state.brand.services, 真实案例: state.brand.cases, 不能说的内容: state.brand.restrictions });
+  const brandFacts = () => ({ 公司: state.brand.name, 别名: state.brand.aliases, 服务地区: state.brand.regions, 产品和服务: state.brand.services, 真实案例: state.brand.cases, 不能说的内容: state.brand.restrictions, ...(state.brand.voice ? { 老板原话与公众号素材: state.brand.voice } : {}) });
   const requireBrand = () => { if (!state.brand.name || !state.brand.services) throw fail("GEO_BRAND_REQUIRED", "请先填好公司名称和卖什么。"); };
 
   function saveBrand(p) {
     if (!str(p.name, 200)) throw fail("GEO_BRAND_REQUIRED", "请填写公司名称。");
     if (!str(p.services)) throw fail("GEO_BRAND_REQUIRED", "请写一下你卖什么。");
-    state.brand = { version: state.brand.version + 1, name: str(p.name, 200), aliases: list(p.aliases), regions: list(p.regions), services: str(p.services, 8000), cases: str(p.cases, 8000), restrictions: str(p.restrictions, 4000), updatedAt: stamp() };
+    state.brand = { version: state.brand.version + 1, name: str(p.name, 200), aliases: list(p.aliases), regions: list(p.regions), services: str(p.services, 8000), cases: str(p.cases, 8000), restrictions: str(p.restrictions, 4000), voice: str(p.voice ?? state.brand.voice, 4000), updatedAt: stamp() };
   }
   // Only line breaks separate questions: a comma is part of what the customer asks.
   function addQuestions(texts, { semanticDedup = false, freshBatch = false } = {}) {

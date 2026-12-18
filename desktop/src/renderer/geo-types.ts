@@ -1,4 +1,4 @@
-export type GeoBrand = { version: number; name: string; aliases: string[]; regions: string[]; services: string; cases: string; restrictions: string };
+export type GeoBrand = { version: number; name: string; aliases: string[]; regions: string[]; services: string; cases: string; restrictions: string; voice?: string };
 export type GeoQuestion = { id: string; text: string; group: string };
 export type GeoSection = { heading: string; paragraphs: string[]; bullets?: string[] };
 export type GeoTable = { caption?: string; headers: string[]; rows: string[][] };
