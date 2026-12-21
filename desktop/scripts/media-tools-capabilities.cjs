@@ -19,7 +19,7 @@ const REQUIRED = Object.freeze({
   filters: ["acompressor", "adelay", "aevalsrc", "afade", "afftdn", "aformat", "alimiter", "ametadata", "amix", "anull", "anullsink",
     "anullsrc", "apad", "aresample", "asetpts", "asplit", "ass", "atrim", "colorchannelmixer", "concat", "crop", "drawbox", "drawtext",
     "ebur128", "format", "fps", "gblur", "highpass", "loudnorm", "lowpass", "overlay", "pad", "scale", "setpts", "setsar",
-    "sidechaincompress", "sine", "split", "subtitles", "tile", "volume", "volumedetect", "xstack", "zoompan"],
+    "sidechaincompress", "sine", "split", "subtitles", "tile", "transpose", "volume", "volumedetect", "xstack", "zoompan"],
   // Written: by extension (mp4, mov, image2 for .jpg/.png, wav) or with -f (the rest).
   muxers: ["mp4", "mov", "wav", "s16le", "null", "image2", "image2pipe", "rawvideo", "hash"],
   demuxers: ["mov", "concat", "wav", "image2", "lavfi"]

@@ -837,15 +837,21 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     }
   }
   {
-    // 并发批量生成与自动扩题：6 篇 40ms 模拟耗时并发完成应显著快于串行（< 160ms）且标题不重复。
-    let seq = 0;
+    // 并发批量生成与自动扩题：6 篇 40ms 模拟耗时须真实并发（maxInFlight >= 2）且标题不重复。
+    let seq = 0, inFlight = 0, maxInFlight = 0;
     const w = world({
       options: { scheduleEveryMs: 0 },
       generate: async ({ kind }) => {
         if (kind === "geo-questions") return { content: JSON.stringify({ questions: ["物业洗地机怎么租", "地下车库清洁车选型", "工厂车间扫地机对比", "酒店走廊静音机器人", "医院大堂洗地机方案", "商超保洁设备维保"] }) };
-        await sleep(40);
-        seq++;
-        return { content: JSON.stringify({ title: `并发评测第${seq}篇`, body: `围绕主题的独立回答第${seq}篇。` }) };
+        inFlight += 1;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        try {
+          await sleep(40);
+          seq++;
+          return { content: JSON.stringify({ title: `并发评测第${seq}篇`, body: `围绕主题的独立回答第${seq}篇。` }) };
+        } finally {
+          inFlight -= 1;
+        }
       }
     });
     const geo = w.make();
@@ -856,7 +862,7 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     const elapsed = Date.now() - t0;
     assert.equal(st.plan.items.length, 6, "自动扩题并并发写完 6 篇");
     assert.equal(new Set(st.articles.map((a) => a.title)).size, 6, "6 篇文章标题完全不重复");
-    assert.ok(elapsed < 180, `并发生成耗时应显著低于串行 240ms，实际 ${elapsed}ms`);
+    assert.ok(maxInFlight >= 2, `并发批量生成应同时在途 >=2 篇，实际 maxInFlight=${maxInFlight} (elapsed=${elapsed}ms)`);
     await geo.dispose();
   }
   {
