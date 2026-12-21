@@ -108,7 +108,14 @@ function productDetailEvent(before, report) {
 }
 
 const VIRAL_STAGE = { collect: "搜索爆款视频", comments: "读评论、核对作者", blocked: "平台拦了一下，换下一个" };
-const GEO_BUSY = { writing: ["写 GEO 文章", "大约要一分钟"], planning: ["写这一周的 GEO 文章", "每篇大约一分钟"], publish: ["把文章发到媒体号", "结果以平台页面为准"], visibility: ["问 AI 有没有提到你", ""] };
+const GEO_BUSY = {
+  writing: ["写 GEO 文章", "大约要一分钟"],
+  planning: ["写这一周的 GEO 文章", "每篇大约一分钟"],
+  publish: ["把文章发到媒体号", "结果以平台页面为准"],
+  visibility: ["问 AI 有没有提到你", ""],
+  media: ["整理 GEO 配图素材", "提取高清画面，自动跳过隐私文件"],
+  imaging: ["生成 GEO 场景补位图", "大约要半分钟"]
+};
 // Only statuses where the software is really working: a task waiting for the customer must not look busy.
 const WORKING_TASK = new Set(["imaging", "directing", "writing_story", "composing", "uploading", "preparing_frames", "frame_generating", "locking_frames", "preparing_audio", "submitting", "generating", "assembling", "enhancing", "transcribing",
   "audio_preparing", "video_submitting", "video_generating", "packaging"]);

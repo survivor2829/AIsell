@@ -339,6 +339,36 @@ assert.equal(findBrowser(env, () => false), "");
     fs.rmSync(rmDir, { recursive: true, force: true });
   }
 
+  // target: "works" 打开作品管理后台 URL，且即便是新 cookie 也不会在 1.5s 后自动关闭窗口。
+  {
+    const wDir = fs.mkdtempSync(path.join(os.tmpdir(), "social-works-"));
+    const wLaunches = [];
+    let closedCount = 0;
+    let cookieVal = "init";
+    const wLaunch = ({ profileDir, url, headless }) => {
+      let resolveClosed;
+      const closed = new Promise((resolve) => { resolveClosed = resolve; });
+      const b = {
+        profileDir, url, headless, closed, isClosedFlag: false,
+        send: async (method) => method === "Storage.getCookies" ? { cookies: [{ name: "z_c0", value: cookieVal, domain: ".zhihu.com", path: "/" }] } : {},
+        isClosed: () => b.isClosedFlag,
+        close: async () => { closedCount++; b.isClosedFlag = true; resolveClosed(); }
+      };
+      wLaunches.push(b);
+      return b;
+    };
+    const wPlatforms = { zhihu: { name: "知乎", home: "https://www.zhihu.com/signin", worksUrl: "https://www.zhihu.com/creator/manage/creation/article", hosts: ["zhihu.com"], loginCookies: ["z_c0"] } };
+    fs.writeFileSync(path.join(wDir, "state.json"), JSON.stringify({ version: 1, accounts: [{ id: "11111111-1111-1111-1111-111111111111", platform: "zhihu", label: "知乎号", status: "active", createdAt: "", lastLoginAt: "", checkedAt: "" }] }));
+    const wAccounts = createSocialAccounts({ dataDir: wDir, launch: wLaunch, executable: "chrome.exe", platforms: wPlatforms, pollMs: 20, probe: async () => false });
+    await wAccounts.login("11111111-1111-1111-1111-111111111111", { target: "works" });
+    assert.equal(wLaunches[0].url, "https://www.zhihu.com/creator/manage/creation/article", "target=works 应打开作品后台 URL");
+    cookieVal = "refreshed";
+    await sleep(1700);
+    assert.equal(closedCount, 0, "打开作品后台核实时即使 cookie 更新也不能自动关闭窗口");
+    await wAccounts.dispose();
+    fs.rmSync(wDir, { recursive: true, force: true });
+  }
+
   // 没装浏览器时界面能提示。
   assert.equal(createSocialAccounts({ dataDir, launch, executable: "" }).snapshot().browserReady, false);
 

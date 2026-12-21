@@ -11,10 +11,10 @@ const path = require("node:path");
 
 const ALLOWED_KEYFRAMES = new Set([
   // Spinners and skeletons while loading or generating.
-  "auto-mix-resource-spin", "content-spin", "studio-spin", "dh-spin", "product-detail-spin", "vp-spin",
+  "auto-mix-resource-spin", "content-spin", "studio-spin", "dh-spin", "product-detail-spin", "vp-spin", "ga-spin",
   "finished-skeleton", "ns-shimmer",
   // Progress of a running generation or publish, removed when it ends.
-  "rh-speaking", "dist-flowbar", "dist-shimmer",
+  "rh-speaking", "dist-flowbar", "dist-shimmer", "ga-slide", "ga-q-bounce",
   // Home portrait breathing: switched on for three breaths by AgentHome, then removed.
   "agent-breathe", "agent-breathe-light",
   // 小玺: the caret exists only while a message types out; the spiral only during the short dizzy act.

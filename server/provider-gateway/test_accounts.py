@@ -164,6 +164,14 @@ class AccountTest(unittest.TestCase):
         other = self.new_account("13800000006")
         self.assertEqual(200, self.admin_action(other, "admin", {"enabled": True})[0])
         ticket = self.app_call("/ticket", {"password": "abc12345"}, token)[1]["ticket"]
+        listed = self.app_call("/accounts", token=token, ticket=ticket)[1]["accounts"]
+        by_id = {item["id"]: item for item in listed}
+        self.assertIn("balance", by_id[admin_id])
+        self.assertNotIn("balance", by_id[other])
+        initial_balance = by_id[admin_id]["balance"]
+        self.assertEqual((200, {"ok": True, "balance": initial_balance + 50000000}),
+                         self.app_call(f"/accounts/{admin_id}/recharge", {"points": 50000000, "note": "管理员自充", "requestId": "admin-self-1"}, token, ticket))
+        self.assertEqual("admin_protected", self.app_call(f"/accounts/{other}/recharge", {"points": 10000}, token, ticket)[1].get("error"))
         for action, body in (("reset-password", {"password": "taken1234"}), ("status", {"status": "disabled"}), ("expires", {"expiresAt": 1}), ("sign-out", {})):
             self.assertEqual("admin_protected", self.app_call(f"/accounts/{other}/{action}", body, token, ticket)[1].get("error"), action)
         for action, body in (("multi-device", {"enabled": False}), ("expires", {"expiresAt": 1}), ("device-sign-out", {"deviceId": 1})):

@@ -17,7 +17,13 @@ export default function BillingBadge({ enabled }: { enabled: boolean }) {
     read();
     const timer = window.setInterval(read, REFRESH_MS);
     window.addEventListener("focus", read);
-    return () => { alive = false; window.clearInterval(timer); window.removeEventListener("focus", read); };
+    window.addEventListener("xiaoxi:billing-refresh", read);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", read);
+      window.removeEventListener("xiaoxi:billing-refresh", read);
+    };
   }, [enabled]);
   if (!billing) return null;
   if (billing.quotaReached && (billing.unblocked || billing.balance > 0)) {

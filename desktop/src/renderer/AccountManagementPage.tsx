@@ -260,6 +260,7 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
         return false;
       }
       setNotice(done);
+      if (payload.action === "recharge") window.dispatchEvent(new Event("xiaoxi:billing-refresh"));
       await load();
       return true;
     } finally { setBusy(false); }
@@ -361,6 +362,7 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
           const seatsLocked = role !== "admin" || (locked && !self);
           const parent = item.parentId ? byId.get(item.parentId) : undefined;
           const isTop = !item.parentId && !item.isAdmin;
+          const showBalance = !item.parentId && (isTop || (role === "admin" && self)) && item.balance !== undefined;
           return <article className={`account-admin-row${item.parentId ? " is-member" : ""}`} key={item.id}>
             <div className="account-admin-summary">
               <div className="account-admin-who">
@@ -370,7 +372,7 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
               <div className="account-admin-facts">
                 <span className={item.status === "active" ? "is-on" : "is-off"}>{item.status === "active" ? "正常" : "已停用"}</span>
                 <span>到期：{timeText(item.expiresAt, parent?.expiresAt ? "随主账号" : "长期有效")}</span>
-                {item.parentId ? <QuotaMeter item={item} /> : isTop && item.balance !== undefined && (item.balance < 0 ? <span className="is-off">欠 {wan(-item.balance)}</span> : <span>剩余 {wan(item.balance)}</span>)}
+                {item.parentId ? <QuotaMeter item={item} /> : showBalance && (item.balance! < 0 ? <span className="is-off">欠 {wan(-item.balance!)}</span> : <span>剩余 {wan(item.balance!)}</span>)}
                 <span>本月用 {wan(item.usage.monthPoints)}</span>
               </div>
               <div className="account-admin-mode" role="group" aria-label="登录方式">
@@ -393,11 +395,11 @@ export function AccountManagementPage({ selfPhone }: { selfPhone: string }) {
                   {item.setUp && <button type="button" disabled={busy} onClick={() => confirmFirst(`reset-${item.id}`, () => { const next = newPassword(); void act({ id: item.id, action: "reset-password", password: next }, `密码已重置为 ${next}，请发给对方（只显示这一次）。这个账号的电脑已全部下线。`); })}>{confirming === `reset-${item.id}` ? "再点确认" : "重置密码"}</button>}
                   {item.devices.length > 0 && <button type="button" disabled={busy} onClick={() => confirmFirst(`signout-${item.id}`, () => void act({ id: item.id, action: "sign-out" }, "这个账号的电脑已全部下线。"))}>{confirming === `signout-${item.id}` ? "再点确认" : "全部下线"}</button>}
                 </>}
-                {role === "admin" && (isTop || item.parentId) && <RechargeEditor busy={busy} onSave={(points, note, requestId) => act({ id: item.id, action: "recharge", points, note, requestId }, `已${points > 0 ? "加" : "扣"} ${wan(Math.abs(points))}${item.parentId ? "（进主账号的共用算力）" : ""}。`)} />}
+                {role === "admin" && (isTop || item.parentId || self) && <RechargeEditor busy={busy} onSave={(points, note, requestId) => act({ id: item.id, action: "recharge", points, note, requestId }, `已${points > 0 ? "加" : "扣"} ${wan(Math.abs(points))}${item.parentId ? "（进主账号的共用算力）" : ""}。`)} />}
                 {role === "admin" && isTop && item.setUp && <button type="button" disabled={busy} onClick={() => { setCreating({ parentId: item.id }); setForm(blankForm()); }}>开子账号</button>}
                 <button type="button" onClick={() => { setTrailFilter(item); setTab("trail"); }}>看记录</button>
               </div>
-              {locked && <p className="account-admin-muted">{self ? "这是你自己的账号，" : "这是管理员账号，"}需要改动请到网页后台操作。</p>}
+              {locked && <p className="account-admin-muted">{self ? (role === "admin" ? "这是你自己的账号，停用或重置密码请到网页后台操作。" : "这是你自己的账号，需要改动请到网页后台操作。") : "这是管理员账号，需要改动请到网页后台操作。"}</p>}
             </div>}
           </article>;
         })}

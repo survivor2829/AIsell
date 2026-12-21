@@ -99,6 +99,7 @@ const checks = [
   "src/main/social-publish-ipc.self_check.cjs",
   "src/main/social-acquisition.self_check.cjs",
   "src/main/geo-workbench.self_check.cjs",
+  "src/main/geo-rich-media.self_check.cjs",
   "src/main/geo-publish-drivers.self_check.cjs",
   "src/main/social-nurture.self_check.cjs",
   "src/main/social-nurture-drivers.self_check.cjs",

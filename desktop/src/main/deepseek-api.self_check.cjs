@@ -711,6 +711,67 @@ async function main() {
     (error) => error.code === "AI_RESPONSE_INVALID"
   );
 
+  // Regressions: explicit timeoutMs is honored (not stretched to 270s), GEO disables thinking, and ABORT_ERR maps to timeout.
+  const geoCaptured = [];
+  const geoClient = createDeepSeekClient({
+    gatewayClient: {
+      isReady: () => true,
+      status: () => ({ ready: true, capabilities: { deepseek: true } }),
+      url: (pathname) => `https://gateway.test${pathname}`,
+      requestHeaders: () => ({ authorization: "Bearer managed-session" }),
+      fetch: async (_url, init) => {
+        geoCaptured.push({ timeoutMs: init.timeoutMs, body: JSON.parse(init.body) });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ choices: [{ finish_reason: "stop", message: { content: "{\"ok\":true}" } }], usage: { prompt_tokens: 1, completion_tokens: 1 } })
+        };
+      }
+    }
+  });
+  await geoClient.geoExpertPlan({ prompt: "test brand" });
+  await geoClient.geoContent({ prompt: "test brand", expertMode: false });
+  const criticRes = await geoClient.geoSemanticCritic({ prompt: "test draft for critic" });
+  assert.equal(geoCaptured[0].timeoutMs, 90_000, "geoExpertPlan must honor 90s timeoutMs under gateway");
+  assert.deepEqual(geoCaptured[0].body.thinking, { type: "disabled" }, "geoExpertPlan must disable thinking");
+  assert.equal(geoCaptured[1].timeoutMs, 150_000, "geoContent must honor 150s timeoutMs under gateway");
+  assert.deepEqual(geoCaptured[1].body.thinking, { type: "disabled" }, "geoContent must disable thinking");
+  assert.equal(geoCaptured[2].timeoutMs, 120_000, "geoSemanticCritic must honor 120s timeoutMs under gateway");
+  assert.equal(geoCaptured[2].body.max_tokens, 8000, "geoSemanticCritic must request 8000 max_tokens");
+  assert.deepEqual(geoCaptured[2].body.response_format, { type: "json_object" }, "geoSemanticCritic must use json_object format");
+  assert.deepEqual(geoCaptured[2].body.thinking, { type: "disabled" }, "geoSemanticCritic must disable thinking");
+  assert.equal(geoCaptured[2].body.messages[0].content, require("../shared/prompt-ref.cjs").promptRef("geo.expert.semantic_critic.system", 1));
+  assert.equal(geoCaptured[2].body.messages[1].content, "test draft for critic");
+  assert.deepEqual(criticRes, { content: "{\"ok\":true}", usage: { promptTokens: 1, completionTokens: 1 } });
+  await assert.rejects(() => geoClient.geoSemanticCritic({ prompt: "   " }), (error) => error.code === "AI_INPUT_INVALID");
+  const criticTruncClient = createDeepSeekClient({
+    gatewayClient: {
+      isReady: () => true,
+      status: () => ({ ready: true, capabilities: { deepseek: true } }),
+      url: (pathname) => `https://gateway.test${pathname}`,
+      requestHeaders: () => ({ authorization: "Bearer managed-session" }),
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ finish_reason: "length", message: { content: "{\"partial\":true" } }] })
+      })
+    }
+  });
+  await assert.rejects(() => criticTruncClient.geoSemanticCritic({ prompt: "draft" }), (error) => error.code === "AI_RESPONSE_TRUNCATED");
+
+  const abortErrCodeClient = createDeepSeekClient({
+    gatewayClient: {
+      isReady: () => true,
+      status: () => ({ ready: true, capabilities: { deepseek: true } }),
+      url: (pathname) => `https://gateway.test${pathname}`,
+      requestHeaders: () => ({ authorization: "Bearer managed-session" }),
+      fetch: async () => {
+        throw Object.assign(new Error("aborted"), { code: "ABORT_ERR" });
+      }
+    }
+  });
+  await assert.rejects(() => abortErrCodeClient.geoExpertPlan({ prompt: "test brand" }), (error) => error.code === "AI_REQUEST_TIMEOUT", "ABORT_ERR must map to AI_REQUEST_TIMEOUT");
+
   store.clear();
   await assert.rejects(() => client.test(), (error) => error.code === "API_KEY_MISSING");
   const preload = fs.readFileSync(path.join(__dirname, "preload-api.cjs"), "utf8");
