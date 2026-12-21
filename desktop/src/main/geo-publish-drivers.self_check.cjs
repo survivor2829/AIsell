@@ -299,6 +299,34 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     };
     await DRIVERS.toutiao.fill(noAiPage, { title: "长图文", body: "正文", aiWritten: false });
     assert.ok(noAiLog.clicks.includes("引用AI"), "aiWritten=false 时若草稿预勾选「引用AI」应主动取消勾选");
+
+    // 2026-12-21 实测决策：exclusiveFirstPublish=true（【今日头条专稿】）必须自动开启「头条首发」并保留「发布得更多收益」。
+    const fpClicks = [];
+    let fpTicked = false;
+    const fpPage = {
+      evaluate: async () => undefined,
+      type: async () => {},
+      click: async (node) => {
+        const label = node.children?.[0]?.nodeValue || "editor";
+        fpClicks.push(label);
+        if (label === "头条首发") fpTicked = true;
+        return true;
+      },
+      send: async () => {},
+      call: async () => {},
+      valueOf: async () => "",
+      byClass: () => (node) => node.localName === "editor",
+      find: async (predicate) => [
+        { localName: "textarea", attributes: ["placeholder", "请输入文章标题"] },
+        { localName: "editor" },
+        labelNode("无封面", "byte-radio"),
+        labelNode("发布得更多收益", "byte-checkbox byte-checkbox-checked"),
+        labelNode("头条首发", fpTicked ? "byte-checkbox byte-checkbox-checked" : "byte-checkbox")
+      ].find((node) => predicate(node)) || null
+    };
+    await DRIVERS.toutiao.fill(fpPage, { title: "头条专稿", body: "正文", exclusiveFirstPublish: true });
+    assert.ok(!fpClicks.includes("发布得更多收益"), "exclusiveFirstPublish=true 时不得取消已勾选的「发布得更多收益」");
+    assert.ok(fpClicks.includes("头条首发"), "exclusiveFirstPublish=true 时应自动勾选未开启的「头条首发」");
   }
   {
     // 页面慢：输入框第三次看才出现，也能找到；一直不出现，找够次数后才放弃；停下了就不再等。
@@ -319,6 +347,8 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     assert.deepEqual(noticesOf("首页\n实名认证\n发布内容\n请先完成实名认证后再发布文章\n" + "很长".repeat(30) + "审核"), ["请先完成实名认证后再发布文章"]);
     // 已经打进编辑器的正文是用户自己的话，不能当成平台提示。
     assert.deepEqual(noticesOf("通过ISO认证的洗地机更省心\n请先完成实名认证后再发布文章", { title: "洗地机", body: "第一段。\n通过ISO认证的洗地机更省心" }), ["请先完成实名认证后再发布文章"]);
+    // 信息流热门卡片（带 #话题# 或 《书名》）不能污染报错提示。
+    assert.deepEqual(noticesOf("《屠神者》异常灾害版#异常灾害##脑洞大开##诡异#\n请先完成实名认证后再发布文章"), ["请先完成实名认证后再发布文章"]);
   }
   {
     // 找不到输入框：带上当时页面的截图和地址，平台提示写进原因，一次都不点。
@@ -393,6 +423,10 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     assert.equal((await probe(["共 1 条内容\n标题\n定时发布\n已发布"]).run()).status, "unchecked", "读不懂的行不算没有");
     const sohuPub = probe(["标题\n已发布"]);
     assert.equal((await sohuPub.run({ platform: "sohu" })).status, "public", "搜狐后台看到已发布应自动转成 public");
+    const sohuTabBar = probe(["全部\n已发布\n审核中\n未通过\n草稿\n物业保洁转机器人租赁，先备齐这三样再谈单\n2026-12-18 20:04\n已发布\n阅读 12"]);
+    assert.equal((await sohuTabBar.run({ platform: "sohu", title: "物业保洁转机器人租赁，先备齐这三样再谈单" })).status, "public", "搜狐顶部筛选栏含「未通过」时不得误判第一条已发布文章");
+    const sohuRejected = probe(["全部\n已发布\n审核中\n未通过\n草稿\n物业保洁转机器人租赁，先备齐这三样再谈单\n未通过\n原因：包含敏感词"]);
+    assert.equal((await sohuRejected.run({ platform: "sohu", title: "物业保洁转机器人租赁，先备齐这三样再谈单" })).status, "failed", "文章自身状态为未通过时仍应判 failed");
     const sohuEmpty = probe(["列表空"]);
     assert.equal((await sohuEmpty.run({ platform: "sohu" })).status, "unchecked", "搜狐列表未命中时保持 unchecked，不误判 missing");
   }
@@ -539,6 +573,97 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
       assert.deepEqual(uploadedCovers, [c1, c2, c3], "按序上传 3 张封面图");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 2026-12-21 实测回归：>4.2MB 4K 封面图触发临时压缩文件后，cleanup 必须在「确定」关弹窗之后才执行；
+    // 且百家号「确定」首次点击未关弹窗时必须继续重试点击，不能锁死 pressed=true。
+    {
+      const tmpLargeDir = fs.mkdtempSync(path.join(os.tmpdir(), "geo-bjh-large-"));
+      const rawLarge = path.join(tmpLargeDir, "large_4k.jpg");
+      fs.writeFileSync(rawLarge, Buffer.alloc(4_600_000, 0xaa));
+      const electronId = require.resolve("electron");
+      const prevElectron = require.cache[electronId];
+      require.cache[electronId] = {
+        id: electronId,
+        filename: electronId,
+        loaded: true,
+        exports: {
+          nativeImage: {
+            createFromPath: () => ({
+              isEmpty: () => false,
+              getSize: () => ({ width: 4096, height: 3072 }),
+              resize: function () { return this; },
+              toJPEG: () => Buffer.alloc(180_000, 0xbb)
+            })
+          }
+        }
+      };
+      try {
+        // (a) Baijiahao: temp file stays alive through setFile and repeatable 确定 clicks, then gets cleaned up.
+        let bjhTempFile = "";
+        let bjhConfirmClicks = 0;
+        let bjhTempAliveAtConfirm = false;
+        const bjhRetryPage = {
+          findInJs: async (expr) => expr.includes("cheetah-modal") ? { localName: "input", backendNodeId: 77 } : null,
+          setFile: async (_node, file) => {
+            bjhTempFile = file;
+            assert.notEqual(file, rawLarge, ">4.2MB 原图应先生成压缩临时文件");
+            assert.ok(fs.existsSync(file), "setFile 时临时文件必须存在");
+          },
+          mouse: async () => {},
+          evaluate: async (expr) => {
+            if (expr.includes("选择封面")) return { x: 10, y: 10 };
+            if (expr.includes("el.click()")) {
+              bjhConfirmClicks++;
+              bjhTempAliveAtConfirm = Boolean(bjhTempFile && fs.existsSync(bjhTempFile));
+              return true;
+            }
+            if (expr.includes("modalStillOpen")) {
+              return bjhConfirmClicks >= 3;
+            }
+            if (expr.includes("elementFromPoint")) return { x: 20, y: 20 };
+            return false;
+          }
+        };
+        await DRIVERS.baijiahao.setCover(bjhRetryPage, rawLarge);
+        assert.ok(bjhTempAliveAtConfirm, "百家号点「确定」确认前临时压缩文件不能被提前删除");
+        assert.ok(bjhConfirmClicks >= 2, `百家号弹窗未关闭时必须重试点击「确定」，实际点击 ${bjhConfirmClicks} 次`);
+        assert.ok(bjhTempFile && !fs.existsSync(bjhTempFile), "百家号封面确认完成后应清理临时压缩文件");
+
+        // (b) Toutiao: temp file stays alive through setFile and 确定 click, then gets cleaned up.
+        let ttTempFile = "";
+        let ttTempAliveAtConfirm = false;
+        const ttLargePage = {
+          findInJs: async (expr) => {
+            if (expr.includes("单图")) return { radio: "单图" };
+            if (expr.includes("input[type='file']")) return { input: true };
+            return null;
+          },
+          click: async () => {},
+          mouse: async () => {},
+          setFile: async (_node, file) => {
+            ttTempFile = file;
+            assert.notEqual(file, rawLarge);
+            assert.ok(fs.existsSync(file));
+          },
+          evaluate: async (expr) => {
+            if (expr.includes("cover-add")) return { x: 5, y: 5 };
+            if (expr.includes("确定|确认|完成")) {
+              ttTempAliveAtConfirm = Boolean(ttTempFile && fs.existsSync(ttTempFile));
+              return true;
+            }
+            if (expr.includes(".length") && expr.includes("article-cover")) return 1;
+            return false;
+          }
+        };
+        await DRIVERS.toutiao.applyCover(ttLargePage, { richPayload: { coverFiles: [rawLarge] } });
+        assert.ok(ttTempAliveAtConfirm, "头条点「确定」确认前临时压缩文件不能被提前删除");
+        assert.ok(ttTempFile && !fs.existsSync(ttTempFile), "头条封面确认完成后应清理临时压缩文件");
+      } finally {
+        if (prevElectron) require.cache[electronId] = prevElectron;
+        else delete require.cache[electronId];
+        fs.rmSync(tmpLargeDir, { recursive: true, force: true });
+      }
     }
     const { GEO_ACCOUNT_PLATFORMS } = require("./geo-publish-drivers.cjs");
     assert.equal(GEO_ACCOUNT_PLATFORMS.sohu.home, "https://mp.sohu.com/mpfe/v4/contentManagement/first/page", "搜狐号登录入口应直达有效首页避免 404");
@@ -717,6 +842,128 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
       fs.rmSync(tmpImgDir, { recursive: true, force: true });
     }
   }
+    // BAIJIAHAO.enter：首页被活动弹窗遮挡且无 #home-publish-btn 时，自动关弹窗并兜底直达编辑页 URL。
+    {
+      let bjhUrl = "https://baijiahao.baidu.com/";
+      const bjhOps = [];
+      const bjhEnterPage = {
+        url: async () => bjhUrl,
+        evaluate: async (expr) => {
+          if (expr.includes("cheetah-modal-close")) { bjhOps.push("dismiss"); return true; }
+          if (expr.includes("elementFromPoint")) { return null; }
+          return false;
+        },
+        send: async (m, p) => { if (m === "Input.dispatchKeyEvent" && p.key === "Escape") bjhOps.push("esc"); },
+        mouse: async () => { bjhOps.push("mouse"); },
+        navigate: async (u) => { bjhOps.push(`nav:${u}`); bjhUrl = u; }
+      };
+      await DRIVERS.baijiahao.enter(bjhEnterPage);
+      assert.ok(bjhOps.includes("dismiss"), "应先尝试关闭首页推广弹窗");
+      assert.ok(bjhOps.includes("nav:https://baijiahao.baidu.com/builder/rc/edit?type=news"), "入口不可点时应直接跳转到写文章页");
+    }
+
+    // ProseMirror 分段粘贴与光标：遇到 table / h2 应分段 flush，且绝不能对 ProseMirror 根节点调用 appendChild。
+    {
+      const { writeRichBody } = require("./geo-publish-drivers.cjs");
+      let appendCalled = false;
+      let editorText = "";
+      const pasteHtmls = [];
+      const pmPage = {
+        click: async () => true,
+        call: async (_node, fnStr) => {
+          if (fnStr.includes("ClipboardEvent")) {
+            const m = fnStr.match(/const htmlStr = (.*);/);
+            if (m) {
+              const h = JSON.parse(m[1]);
+              pasteHtmls.push(h);
+              editorText += "\n" + h.replace(/<[^>]+>/g, "");
+            }
+            return true;
+          }
+          if (fnStr.includes("isProseMirror")) {
+            const fakePm = {
+              classList: { contains: (c) => c === "ProseMirror" },
+              lastElementChild: { tagName: "TABLE", getAttribute: () => null, querySelector: () => null },
+              contains: () => false,
+              focus: () => {},
+              appendChild: () => { appendCalled = true; },
+              ownerDocument: {
+                activeElement: null,
+                getSelection: () => ({ removeAllRanges: () => {}, addRange: () => {} }),
+                createRange: () => ({ selectNodeContents: () => {}, collapse: () => {} }),
+                createElement: () => ({ appendChild: () => {} })
+              }
+            };
+            const fn = new Function("return " + fnStr)();
+            return fn.call(fakePm);
+          }
+          return undefined;
+        },
+        valueOf: async () => editorText,
+        send: async () => ({})
+      };
+      await writeRichBody(pmPage, { localName: "div" }, {
+        body: "兜底",
+        richPayload: {
+          blocks: [
+            { type: "p", html: "<p>导语内容。</p>", text: "导语内容。", fallbackText: "导语内容。" },
+            { type: "table", html: "<table><thead><tr><th><p>列一</p></th></tr></thead><tbody><tr><td><p>值一</p></td></tr></tbody></table>", text: "列一值一", fallbackText: "列一\n值一" },
+            { type: "h2", html: "<h2>第二节标题</h2>", text: "第二节标题", fallbackText: "第二节标题" },
+            { type: "p", html: "<p>第二节正文内容。</p>", text: "第二节正文内容。", fallbackText: "第二节正文内容。" }
+          ]
+        }
+      });
+      assert.equal(appendCalled, false, "绝不能在 ProseMirror 根节点直接 appendChild 未跟踪的 <p>");
+      assert.ok(pasteHtmls.some((h) => h.includes("<table>") && h.endsWith("<p><br></p>")), "table 粘贴应独立 flush 并在末尾补 <p><br></p>");
+      assert.ok(pasteHtmls.some((h) => h.includes("<h2>第二节标题</h2>")), "h2 应分段独立 flush");
+    }
+
+    // Regression: DOUBAO input/typed support visible textarea and contenteditable; DEEPSEEK.clickSend finds rightmost send button.
+    {
+      const { DOUBAO, ENGINE_PAGES } = require("./geo-publish-drivers.cjs");
+      const textareaEl = { tagName: "TEXTAREA", value: "豆包测试问题", innerText: "", getBoundingClientRect: () => ({ width: 320, height: 48 }) };
+      const editableEl = { tagName: "DIV", innerText: "豆包富文本问题", textContent: "豆包富文本问题", getBoundingClientRect: () => ({ width: 320, height: 48 }) };
+      const runWithDoc = (doc, code) => new Function("document", `return (${code});`)(doc);
+      const docTa = {
+        querySelectorAll: (sel) => sel === 'textarea[data-testid="chat_input_input"]' ? [textareaEl] : [],
+        querySelector: () => textareaEl
+      };
+      assert.equal(runWithDoc(docTa, DOUBAO.input), textareaEl, "DOUBAO.input should pick visible textarea");
+      assert.equal(runWithDoc(docTa, DOUBAO.typed), "豆包测试问题", "DOUBAO.typed should read textarea.value");
+      const docEd = {
+        querySelectorAll: (sel) => sel === '[data-testid="chat_input_input"][contenteditable="true"]' ? [editableEl] : [],
+        querySelector: () => editableEl
+      };
+      assert.equal(runWithDoc(docEd, DOUBAO.input), editableEl, "DOUBAO.input should pick visible contenteditable");
+      assert.equal(runWithDoc(docEd, DOUBAO.typed), "豆包富文本问题", "DOUBAO.typed should read innerText");
+
+      const deepseek = ENGINE_PAGES.deepseek;
+      assert.notEqual(deepseek.clickSend, "false", "DEEPSEEK.clickSend must not be disabled");
+      let clickedId = "";
+      const makeBtn = (id, right, extra = {}) => ({
+        disabled: false,
+        classList: { contains: (c) => Boolean(extra.classes?.includes(c)) },
+        getAttribute: () => extra.ariaDisabled || null,
+        getBoundingClientRect: () => ({ width: 32, height: 32, right }),
+        querySelector: (s) => s === "svg" ? (extra.noSvg ? null : {}) : null,
+        click: () => { clickedId = id; }
+      });
+      const toggleBtn = makeBtn("toggle", 100, { classes: ["ds-toggle-button"] });
+      const uploadBtn = makeBtn("upload", 400);
+      const sendBtn = makeBtn("send", 500);
+      const wrapper = {
+        getBoundingClientRect: () => ({ width: 600, height: 120 }),
+        parentElement: null,
+        querySelectorAll: (sel) => sel.includes('role="button"') ? [toggleBtn, uploadBtn, sendBtn] : []
+      };
+      const dsDoc = {
+        querySelectorAll: () => [],
+        querySelector: (sel) => sel === "textarea" ? { parentElement: wrapper } : null
+      };
+      assert.equal(runWithDoc(dsDoc, deepseek.clickSend), true, "DEEPSEEK.clickSend should click rightmost non-toggle svg button");
+      assert.equal(clickedId, "send", "DEEPSEEK.clickSend should pick rightmost button");
+    }
+
   console.log("geo publish drivers self-check passed");
   process.exit(0);
 })().catch((error) => { console.error(error); process.exit(1); });

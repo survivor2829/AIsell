@@ -17,15 +17,19 @@ const VALIDATION_ERROR_CODES = new Set([
   "GEO_TITLE_TOO_LONG", "GEO_PLAN_DAY_MISSING", "GEO_CHANNEL_UNAVAILABLE", "GEO_ANSWER_EMPTY",
   "GEO_MEDIA_FOLDER_REQUIRED", "GEO_MEDIA_FOLDER_INVALID", "GEO_MEDIA_FOLDER_SENSITIVE", "GEO_MEDIA_OFFLINE",
   "GEO_MAIN_LIBRARY_EMPTY", "GEO_VISION_UNAVAILABLE", "GEO_VISION_FAILED", "GEO_CLIPBOARD_UNAVAILABLE",
-  "GEO_AI_IMAGE_LIMIT", "GEO_AI_IMAGE_PENDING", "GEO_AI_IMAGE_UNKNOWN"
+  "GEO_AI_IMAGE_LIMIT", "GEO_AI_IMAGE_PENDING", "GEO_AI_IMAGE_UNKNOWN",
+  "GEO_IDEA_TOO_SHORT", "GEO_IDEA_TOO_LONG", "GEO_PLATFORM_LOCKED"
 ]);
 
 async function rasterizeSvgWithBrowserWindow(BrowserWindow, svg, pngFile) {
   if (typeof BrowserWindow !== "function") return;
   const matchW = svg.match(/\bwidth="(\d+)"/u);
   const matchH = svg.match(/\bheight="(\d+)"/u);
-  const width = Math.max(400, Math.min(1600, Number(matchW?.[1]) || 820));
-  const height = Math.max(200, Math.min(1600, Number(matchH?.[1]) || 420));
+  const scale = 2;
+  const rawW = Math.max(400, Math.min(1200, Number(matchW?.[1]) || 820));
+  const rawH = Math.max(240, Math.min(1200, Number(matchH?.[1]) || 420));
+  const width = rawW * scale;
+  const height = rawH * scale;
   const win = new BrowserWindow({
     show: false,
     width,
@@ -35,7 +39,7 @@ async function rasterizeSvgWithBrowserWindow(BrowserWindow, svg, pngFile) {
     webPreferences: { offscreen: true, contextIsolation: true, sandbox: true, javascript: false }
   });
   try {
-    const html = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:0;background:#ffffff;overflow:hidden">${svg}</body>`;
+    const html = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:0;background:#ffffff;overflow:hidden;zoom:${scale}">${svg}</body>`;
     await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
     await new Promise((r) => setTimeout(r, 120));
     const image = await win.webContents.capturePage({ x: 0, y: 0, width, height });
@@ -96,14 +100,24 @@ function registerGeoWorkbenchIpc({
       });
       return chosen.canceled ? [] : (chosen.filePaths || []).map(String);
     } : null);
+    const chooseTopicImages = options.chooseTopicImages || (dialog ? async () => {
+      const parent = getMainWindow();
+      const chosen = await dialog.showOpenDialog(parent && !parent.isDestroyed() ? parent : undefined, {
+        title: "选择 1～3 张这个话题的实拍照片（自动记住，下次直接复用）",
+        properties: ["openFile", "multiSelections"],
+        filters: [{ name: "实拍照片", extensions: ["jpg", "jpeg", "png", "webp"] }]
+      });
+      return chosen.canceled ? [] : (chosen.filePaths || []).map(String).slice(0, 6);
+    } : null);
     const copyRichHtml = options.copyRichHtml || (clipboard && typeof clipboard.write === "function"
       ? ({ html, plainText }) => clipboard.write({ html: String(html || ""), text: String(plainText || "") })
       : null);
-    geo = createGeoWorkbench({ dataDir, accounts, media, chooseMediaFolder, chooseMediaFiles, listMainLibraryPaths: options.listMainLibraryPaths || listMainLibraryPaths, copyRichHtml, channels: GEO_CHANNELS, engines: GEO_ENGINES, adapter: options.adapter || createGeoBrowserAdapter(), onChange: send,
+    geo = createGeoWorkbench({ dataDir, accounts, media, chooseMediaFolder, chooseMediaFiles, chooseTopicImages, listMainLibraryPaths: options.listMainLibraryPaths || listMainLibraryPaths, copyRichHtml, channels: GEO_CHANNELS, engines: GEO_ENGINES, adapter: options.adapter || createGeoBrowserAdapter(), onChange: send,
       // Same log and screenshot folder as 一键分发, which failure capsules and the diagnostic package collect.
       onFailure: (failure) => reportSocialFailure({ logger, evidenceDir }, "geo_publish", failure),
       onSuccess: (info) => reportFeatureOutcome(logger, { module: "geo_publish", taskKind: info?.taskKind || "geo_publish", status: "succeeded" }),
       expertPlanText: ({ prompt }) => deepSeekClient.geoExpertPlan({ prompt }),
+      semanticCriticText: typeof deepSeekClient?.geoSemanticCritic === "function" ? ({ prompt }) => deepSeekClient.geoSemanticCritic({ prompt }) : null,
       generateText: ({ prompt, expertMode }) => deepSeekClient.geoContent({ prompt, expertMode }) });
   } catch (error) {
     const code = String(error?.code || "GEO_UNAVAILABLE");
@@ -135,6 +149,7 @@ function registerGeoWorkbenchIpc({
       if (ACCOUNT_ACTIONS.has(action)) return { ok: true, state: await accountStep(action, payload) };
       if (action === "open-link") return { ok: true, state: await openLink(payload) };
       const state = await geo.dispatch(action, payload);
+      if (state && state.__noState) return { ok: true, result: state.result };
       return { ok: true, state, ...(state?.result ? { result: state.result } : {}) };
     } catch (error) {
       const code = String(error?.code || "GEO_OPERATION_FAILED");

@@ -111,5 +111,5 @@ const ACTIONS = new Set([
 ]);
 // The workbench actions that only look or stop: GEO "status"/"stop", map "status"/"pause-task".
 // Every other workbench action is refused with the card.
-const WORKBENCH_READS = new Set(["status", "stop", "pause-task"]);
+const WORKBENCH_READS = new Set(["status", "stop", "pause-task", "list-media-assets"]);
 module.exports = { READS, QUIET, ACTIONS, WORKBENCH_READS };

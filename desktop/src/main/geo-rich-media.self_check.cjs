@@ -236,7 +236,33 @@ const MIN_PNG = Buffer.concat([
       for (let i = 0; i < 60 && (geo.isBusy() || geo.snapshot().publications.some((p) => p.status === "queued")); i++) await new Promise((r) => setTimeout(r, 10));
       assert.equal(publishedPayloads.length, 1);
       assert.ok(publishedPayloads[0].richPayload.html.includes("<table>"));
-      assert.ok(publishedPayloads[0].richPayload.coverFiles.length >= 2);
+      assert.ok(publishedPayloads[0].richPayload.coverFiles.length >= 1, "Cover uses real photo/AI image without mixing vector charts");
+      assert.ok(publishedPayloads[0].richPayload.coverFiles.every((f) => !String(f).includes("charts")), "Vector chart PNG must not be mixed into photo feed cover");
+      // Regression: 2 library photos + 1 chart must yield single-photo cover (length 1), never padding to 3 with a chart.
+      {
+        const p1 = path.join(root, "cov1.jpg");
+        const p2 = path.join(root, "cov2.jpg");
+        const c1 = path.join(root, "cov_chart.png");
+        fs.writeFileSync(p1, MIN_PNG);
+        fs.writeFileSync(p2, MIN_PNG);
+        fs.writeFileSync(c1, MIN_PNG);
+        const fileMap = { a1: p1, a2: p2, ch1: c1 };
+        const covPayload = buildPublishPayload({
+          article: {
+            title: "封面回归",
+            sections: [{ heading: "节一", paragraphs: ["内容"] }],
+            mediaSlots: [
+              { slotId: "s1", role: "hero", afterSection: 0, kind: "library", assetId: "a1", caption: "" },
+              { slotId: "s2", role: "inline", afterSection: 0, kind: "library", assetId: "a2", caption: "" },
+              { slotId: "s3", role: "inline", afterSection: 0, kind: "chart", assetId: "ch1", caption: "流程图" }
+            ],
+            coverMode: "auto"
+          },
+          platform: "toutiao",
+          resolveAssetFile: (id) => fileMap[id] || ""
+        });
+        assert.deepEqual(covPayload.coverFiles, [p1], "2 photos + 1 chart must emit single-photo cover without chart");
+      }
       await geo.dispose();
     }
 
@@ -719,8 +745,8 @@ const MIN_PNG = Buffer.concat([
       const nowMs = Date.now();
       const assets = [
         { id: "blurry_480", kind: "video_frame", clusterId: "vid_blur", usableForArticle: true, label: "模糊缩略图洗地机", tags: ["洗地机"], qualityScore: 9, width: 480, height: 270, cacheFile: dummyImg, mtimeMs: nowMs, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
-        { id: "vid_f1", kind: "video_frame", clusterId: "vid_same_clip", usableForArticle: true, label: "同视频画面1洗地机", tags: ["洗地机"], qualityScore: 8, width: 1920, height: 1080, cacheFile: dummyImg, mtimeMs: nowMs, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
-        { id: "vid_f2", kind: "video_frame", clusterId: "vid_same_clip", usableForArticle: true, label: "同视频画面2洗地机", tags: ["洗地机"], qualityScore: 8, width: 1920, height: 1080, cacheFile: dummyImg, mtimeMs: nowMs, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+        { id: "vid_f1", kind: "video_frame", clusterId: "vid_same_clip", visionAuditVersion: 4, usableForArticle: true, label: "同视频画面1洗地机", tags: ["洗地机"], qualityScore: 8, width: 1920, height: 1080, cacheFile: dummyImg, mtimeMs: nowMs, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+        { id: "vid_f2", kind: "video_frame", clusterId: "vid_same_clip", visionAuditVersion: 4, usableForArticle: true, label: "同视频画面2洗地机", tags: ["洗地机"], qualityScore: 8, width: 1920, height: 1080, cacheFile: dummyImg, mtimeMs: nowMs, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
         { id: "old_hd", kind: "photo", clusterId: "photo_old_hd", usableForArticle: true, label: "前年老图洗地机", tags: ["洗地机"], qualityScore: 8, width: 1600, height: 1200, cacheFile: dummyImg, mtimeMs: nowMs - 400 * 86_400_000, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
         { id: "new_hd", kind: "photo", clusterId: "photo_new_hd", usableForArticle: true, label: "最新高清洗地机", tags: ["洗地机"], qualityScore: 8, width: 1600, height: 1200, cacheFile: dummyImg, mtimeMs: nowMs - 1000, previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" }
       ];
@@ -757,10 +783,10 @@ const MIN_PNG = Buffer.concat([
         assets: [{ id: "hdr_1", kind: "photo", label: "hdr", width: 0, height: 0, cacheFile: repairImg, previewDataUrl: "" }]
       }));
       const mediaRepair = createGeoMediaService({ dataDir: repairDir });
-      const repRes = await mediaRepair.repairAssetDimensions();
-      assert.equal(repRes.repaired, 1, "repairAssetDimensions must repair width/height=0 PNG");
       const repSnap = mediaRepair.publicSnapshot();
-      assert.ok(repSnap.assets[0].width > 0 && repSnap.assets[0].height > 0, "Repaired asset must have non-zero width/height");
+      assert.ok(repSnap.assets[0].width === 1280 && repSnap.assets[0].height === 720, "Startup load must auto-heal width/height=0 PNG");
+      const repRes = await mediaRepair.repairAssetDimensions();
+      assert.equal(repRes.repaired, 0, "Already-healed asset needs no duplicate repair");
     }
 
     // 9. Video keyframe extraction must store valid cacheFile (cachedJpg, not undefined cachedOrig).
@@ -853,6 +879,827 @@ const MIN_PNG = Buffer.concat([
       const decMs = Date.parse("2026-12-18T10:00:00Z");
       assert.equal(stripStaleArchiveDates("26.5.22-23无人机培训", decMs), "高空清洗实训");
       assert.equal(stripStaleArchiveDates("12月10号苏州展训", decMs), "12月10号苏州展训");
+      assert.equal(stripStaleArchiveDates("玺联惠培训H5-260902", decMs), "玺联惠培训H5");
+      assert.equal(stripStaleArchiveDates("2026年5月实训回顾", decMs), "实训回顾");
+    }
+
+    // 11. Regressions: wrapTextLines keeps English tokens intact, mismatch guard blocks mower for scrubber topic,
+    // temporal anchor scrubs stale 5月/6月 hallucinations, and honest critic check never fakes zero-slop pass when cleaned.
+    {
+      const { wrapTextLines, subjectMismatchPenalty, computeArticleTimeAnchor, applyEditorialCriticPass } = require("./geo-rich-media.cjs");
+      const wrapped = wrapTextLines("第4步实测踩过哪些坑？FAQ一次说清", 12, 3);
+      assert.ok(wrapped.some((line) => line.includes("FAQ")), `FAQ must not be split across lines: ${JSON.stringify(wrapped)}`);
+      assert.ok(subjectMismatchPenalty("商用洗地机怎么选", "Kress割草机器人园区展示") < -100, "Mower must be heavily penalized for scrubber topic");
+      assert.equal(subjectMismatchPenalty("园区割草机器人怎么选", "Kress割草机器人园区展示"), 0);
+      const anchor = computeArticleTimeAnchor([{ capturedDate: "2026-12-15", dateConfidence: "high" }], Date.parse("2026-12-18T10:00:00Z"));
+      assert.equal(anchor.capturedDate, "2026-12-15");
+      const crit = applyEditorialCriticPass({
+        title: "商用洗地机选型",
+        summary: "老板原话：今年5月我们在展厅测过这套流程，不是卖设备而是做运维。",
+        sections: [{ heading: "怎么选？", paragraphs: ["==不是卖产品而是做服务==，6月份也复测过。"], bullets: [] }],
+        selectedPhotos: [{ refId: "a1", role: "hero", afterSection: 0, caption: "5月展厅实拍" }]
+      }, null, { timeAnchor: anchor });
+      assert.ok(!/5月|6月/.test(crit.summary), `Stale month must be scrubbed from summary: ${crit.summary}`);
+      assert.ok(!/老板原话：/.test(crit.summary), `Meta prefix must be scrubbed: ${crit.summary}`);
+      assert.ok(!/6月/.test(crit.sections[0].paragraphs[0]), `Stale month must be scrubbed from body`);
+      assert.ok(!crit.sections[0].paragraphs[0].includes("==不是卖产品而是做服务=="), "Slogan antithesis highlight must be demoted");
+      assert.ok(!/5月/.test(crit.selectedPhotos[0].caption), "Stale month must be scrubbed from caption");
+      assert.ok(crit.expertReview.criticChecks.some((c) => c.includes("已修正")), "Honest temporal check must report actual replacements");
+    }
+
+    // 12. e1ae3d4d regressions: symmetric subjectMismatchPenalty + strictTopicMatch, low-confidence fs_mtime ignored,
+    // orphan clichés stripped, synthesizeFallbackCharts omits redundant takeaway, table_card dedup, and rotateAsset.
+    {
+      const { subjectMismatchPenalty, computeArticleTimeAnchor, applyEditorialCriticPass, synthesizeFallbackCharts } = require("./geo-rich-media.cjs");
+      assert.ok(subjectMismatchPenalty("上海无人机培训哪家强", "驾驶式洗地机 详情图") < -100, "Scrubber must be penalized for drone topic");
+      assert.ok(subjectMismatchPenalty("上海无人机培训哪家强", "橙色 Star50 洗扫一体机") < -100, "Sweeper must be penalized for drone topic");
+      assert.equal(subjectMismatchPenalty("清洁设备渠道商多品牌一站配齐怎么选", "驾驶式洗地机 详情图"), 0, "Multi-category dealer topic must allow scrubbers");
+
+      const lowAnchor = computeArticleTimeAnchor([{ capturedDate: "2026-12-17", dateConfidence: "low" }], Date.parse("2026-12-18T10:00:00Z"));
+      assert.equal(lowAnchor.hasAssetDate, false, "Low-confidence fs_mtime must not claim a confirmed shooting date");
+
+      const orphanCrit = applyEditorialCriticPass({
+        title: "无人机培训",
+        sections: [{ heading: "先看什么？", paragraphs: ["先看设备清单。真不是。", "账算反了。"] }]
+      });
+      assert.deepEqual(orphanCrit.sections[0].paragraphs, ["先看设备清单。"], "Orphan cliché tails and standalone lines must be scrubbed");
+
+      const fbCharts = synthesizeFallbackCharts([
+        { heading: "步骤一", paragraphs: ["内容一"] },
+        { heading: "步骤二", paragraphs: ["内容二"] },
+        { heading: "步骤三", paragraphs: ["内容三"] }
+      ], "标题");
+      assert.equal(fbCharts[0].takeaway, "", "Fallback heading chart must not emit 图表要点 concatenation");
+
+      // strictTopicMatch rejects VLM-identified sweeper even if placed in a 9.无人机 folder.
+      const strictDir = path.join(root, "geo_strict_data");
+      const strictLib = path.join(strictDir, "media-cache", "library");
+      fs.mkdirSync(strictLib, { recursive: true });
+      const sweeperFile = path.join(strictLib, "lib_sweeper.jpg");
+      fs.writeFileSync(sweeperFile, MIN_PNG);
+      fs.writeFileSync(path.join(strictDir, "media-cache", "index.json"), JSON.stringify({
+        version: 3,
+        sources: [],
+        assets: [{
+          id: "lib_sweeper",
+          kind: "photo",
+          label: "9.无人机",
+          tags: ["9.无人机", "无人机"],
+          visionIndexed: true,
+          visionSummary: "展厅内橙色 Star50 洗扫一体机横置",
+          usableForArticle: true,
+          qualityScore: 9,
+          width: 1400,
+          height: 1050,
+          cacheFile: sweeperFile,
+          mtimeMs: Date.now(),
+          previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+        }]
+      }));
+      const mediaStrict = createGeoMediaService({ dataDir: strictDir });
+      const droneHits = mediaStrict.retrievePhotosForQuestion({ questionText: "上海清洁无人机实操培训怎么避坑", strictTopicMatch: true, limit: 4 });
+      assert.equal(droneHits.length, 0, "strictTopicMatch must return empty instead of VLM-mismatched sweeper inside drone folder");
+
+      // rotateAsset swaps dimensions cleanly when ffmpeg isn't available for PNG stub
+      const rotRes = await mediaStrict.rotateAsset("lib_sweeper", 90);
+      assert.deepEqual([rotRes.width, rotRes.height], [1050, 1400], "rotateAsset must swap width/height on 90deg fallback");
+      const rotLeft = await mediaStrict.rotateAsset("lib_sweeper", -90);
+      assert.deepEqual([rotLeft.width, rotLeft.height], [1400, 1050], "rotateAsset must support -90deg left turn");
+
+      // Drone query must also reject "无人作业车" inside 9.无人机 folder and extreme long-scroll strips
+      const longScrollFile = path.join(strictLib, "lib_long.jpg");
+      fs.writeFileSync(longScrollFile, MIN_PNG);
+      fs.writeFileSync(path.join(strictDir, "media-cache", "index.json"), JSON.stringify({
+        version: 3,
+        sources: [],
+        assets: [
+          { id: "lib_orange_star", kind: "photo", fingerprint: "fp_star", label: "9.无人机", tags: ["9.无人机", "无人机"], visionIndexed: true, visionSummary: "橙色无人作业车在仓储货架间通道行驶", usableForArticle: true, qualityScore: 9, width: 1400, height: 1050, cacheFile: sweeperFile, mtimeMs: Date.now(), previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" },
+          { id: "lib_long", kind: "photo", fingerprint: "fp_long", label: "BG1详情页", tags: ["BG1详情页"], visionIndexed: true, visionSummary: "商用清洁机器人参数长图", usableForArticle: true, qualityScore: 10, width: 1280, height: 17066, cacheFile: longScrollFile, mtimeMs: Date.now(), previewDataUrl: "data:image/png;base64,iVBORw0KGgo=" }
+        ]
+      }));
+      const mediaStrict2 = createGeoMediaService({ dataDir: strictDir });
+      assert.equal(mediaStrict2.retrievePhotosForQuestion({ questionText: "上海清洁无人机培训", strictTopicMatch: true, limit: 4 }).length, 0, "Must reject 无人作业车 inside 9.无人机 folder");
+      assert.equal(mediaStrict2.retrievePhotosForQuestion({ questionText: "商用清洁机器人", limit: 4 }).some((h) => h.refId === "lib_long"), false, "Must exclude 1280x17066 extreme long-scroll strip");
+
+      // removeAsset removes cache file & records blockedFingerprint so it won't be re-imported
+      const rmRes = mediaStrict2.removeAsset("lib_orange_star");
+      assert.equal(rmRes.removedId, "lib_orange_star");
+      assert.equal(fs.existsSync(sweeperFile), false, "removeAsset must delete GEO's cached copy");
+      const rawAfterRm = JSON.parse(fs.readFileSync(path.join(strictDir, "media-cache", "index.json"), "utf8"));
+      assert.ok((rawAfterRm.blockedFingerprints || []).includes("fp_star"), "removeAsset must block fingerprint against re-import");
+      assert.equal((rawAfterRm.assets || []).some((a) => a.id === "lib_orange_star"), false);
+
+      // listMediaAssets paginates beyond 300, filters by subfolder/query, and leaks zero disk paths.
+      const pgDir = path.join(root, "geo_paging_data");
+      fs.mkdirSync(path.join(pgDir, "media-cache"), { recursive: true });
+      const pgAssets = Array.from({ length: 340 }, (_, i) => ({
+        id: `pg_${i}`,
+        kind: i % 2 === 0 ? "photo" : "video_frame",
+        label: `画面${i}`,
+        tags: ["第6期清洁机器人培训", i < 100 ? "第一天上午" : "森妮拍摄"],
+        width: 1280,
+        height: 720,
+        usableForArticle: true,
+        cacheFile: path.join(pgDir, `secret_${i}.jpg`),
+        mtimeMs: Date.now() - i * 1000,
+        previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+      }));
+      fs.writeFileSync(path.join(pgDir, "media-cache", "index.json"), JSON.stringify({ version: 3, sources: [{ id: "s1", kind: "folder", label: "网盘 · 第6期清洁机器人培训" }], assets: pgAssets }));
+      const mediaPg = createGeoMediaService({ dataDir: pgDir });
+      const p1 = mediaPg.listMediaAssets({ offset: 0, limit: 48 });
+      assert.equal(p1.total, 340);
+      assert.equal(p1.items.length, 48);
+      assert.ok(!JSON.stringify(p1).includes("secret_"), "listMediaAssets must never leak disk paths");
+      const pFiltered = mediaPg.listMediaAssets({ folder: "第一天上午", offset: 0, limit: 48 });
+      assert.equal(pFiltered.total, 100);
+      const pLast = mediaPg.listMediaAssets({ offset: 300, limit: 48 });
+      assert.equal(pLast.items.length, 40);
+
+      // Table deduplication on Toutiao (supportsTable) vs Zhihu (!supportsTable with valid table_card)
+      const ttDup = buildPublishPayload({
+        article: {
+          title: "对比测试",
+          sections: [{ heading: "对比", paragraphs: ["说明"] }],
+          table: { caption: "表", headers: ["方案", "成本"], rows: [["A", "低"], ["B", "高"]] },
+          mediaSlots: [{ slotId: "t1", role: "inline", afterSection: 0, kind: "table_card", assetId: "lib_sweeper", caption: "表" }]
+        },
+        platform: "toutiao",
+        resolveAssetFile: () => sweeperFile
+      });
+      assert.equal(ttDup.inlineImages.length, 0, "Toutiao with native <table> must skip duplicate table_card image");
+      assert.ok(ttDup.html.includes("<table>"));
+
+      const zhDup = buildPublishPayload({
+        article: {
+          title: "对比测试",
+          sections: [{ heading: "对比", paragraphs: ["说明"] }],
+          table: { caption: "表", headers: ["方案", "成本"], rows: [["A", "低"], ["B", "高"]] },
+          mediaSlots: [{ slotId: "t1", role: "inline", afterSection: 0, kind: "table_card", assetId: "lib_long", caption: "表" }]
+        },
+        platform: "zhihu",
+        resolveAssetFile: () => longScrollFile
+      });
+      assert.equal(zhDup.inlineImages.length, 1, "Zhihu keeps table_card PNG when present");
+      assert.ok(!zhDup.expectedPlainText.includes("方案：A；成本：低"), "Zhihu with valid table_card must skip duplicate bullet table");
+
+      const bjhDup = buildPublishPayload({
+        article: {
+          title: "百家号对比测试",
+          sections: [{ heading: "怎么选方案？", paragraphs: ["说明"] }],
+          table: { caption: "表", headers: ["方案", "成本"], rows: [["A", "低"], ["B", "高"]] },
+          mediaSlots: [{ slotId: "t1", role: "inline", afterSection: 0, kind: "table_card", assetId: "lib_long", caption: "表" }]
+        },
+        platform: "baijiahao",
+        resolveAssetFile: () => longScrollFile
+      });
+      assert.ok(!bjhDup.html.includes("<table>"), "Baijiahao must not emit raw <table> HTML that strips into vertical paragraphs");
+      assert.equal(bjhDup.inlineImages.length, 1, "Baijiahao keeps crisp table_card PNG when present");
+      assert.ok(bjhDup.html.includes("<h2><strong>怎么选方案？</strong></h2>"), "Baijiahao headings include <strong> so bold persists");
+
+      // 13. Anti-clump scattering, zero VLM caption <p> paragraphs, <p>-wrapped table cells, and text-matched placement.
+      const scatteredPayload = buildPublishPayload({
+        article: {
+          title: "经销商报清洁无人机班",
+          summary: "先看真机再算账。",
+          sections: [
+            { heading: "到底能摸到哪些真机？", paragraphs: ["现场有宇树四足巡检机器狗和远征A3。", "还能上手试飞实操。"] },
+            { heading: "学完怎么卖怎么租？", paragraphs: ["配三本工具手册。", "讲清租赁报价逻辑。"] },
+            { heading: "不满意当场退款怎么算？", paragraphs: ["终身免费复训。", "不满意当场退款。"] },
+            { heading: "报名前要核对哪几件事？", paragraphs: ["核对班型与地点。", "上海青浦开班。"] }
+          ],
+          table: { caption: "核对表", headers: ["核对项", "说明"], rows: [["真机", "20-25款"]] },
+          mediaSlots: [
+            { slotId: "h1", role: "hero", afterSection: 0, kind: "library", assetId: "lib_h", caption: "讲台宣讲背景大屏" },
+            { slotId: "p1", role: "inline", afterSection: 3, kind: "library", assetId: "lib_1", caption: "红衣挂工作证男子持话筒讲课" },
+            { slotId: "p2", role: "inline", afterSection: 3, kind: "library", assetId: "lib_2", caption: "退款承诺答疑" },
+            { slotId: "p3", role: "inline", afterSection: 3, kind: "library", assetId: "lib_3", caption: "黑衣男子持话筒讲课，大屏四个蓝色模块" }
+          ]
+        },
+        platform: "toutiao",
+        resolveAssetFile: () => longScrollFile
+      });
+      // Zero robotic VLM captions in body text or image block captions.
+      assert.ok(!scatteredPayload.expectedPlainText.includes("红衣挂工作证"), "Photo VLM caption must never be emitted as body text");
+      assert.ok(!scatteredPayload.expectedPlainText.includes("四个蓝色模块"), "Photo VLM caption must never be emitted as body text");
+      assert.ok(scatteredPayload.inlineImages.every((img) => img.caption === ""), "inlineImages caption must stay blank");
+      // Table cells wrapped in <p> for ProseMirror stability.
+      assert.ok(scatteredPayload.html.includes("<th><p>核对项</p></th>") && scatteredPayload.html.includes("<td><p>20-25款</p></td>"));
+      // Zero consecutive image/table blocks!
+      for (let i = 0; i < scatteredPayload.blocks.length - 1; i++) {
+        const cur = scatteredPayload.blocks[i].type;
+        const nxt = scatteredPayload.blocks[i + 1].type;
+        assert.ok(!(cur === "image" && nxt === "image"), `Two images must not clump back-to-back at block ${i}`);
+      }
+      // Text-matched placement: photo mentioning "退款" lands inside section containing "不满意当场退款".
+      const p2Idx = scatteredPayload.blocks.findIndex((b) => b.type === "image" && b.assetId === "lib_2");
+      const refundSecIdx = scatteredPayload.blocks.findIndex((b) => b.type === "h2" && b.text.includes("退款"));
+      assert.ok(p2Idx > refundSecIdx, "Photo matching 退款 should be placed in the 退款 section");
+
+      // Critic pass scrubs meta-attribution & bureaucratic 【待填】 clauses across sections and FAQ.
+      const metaCrit = applyEditorialCriticPass({
+        title: "无人机培训",
+        summary: "老板口述的卖点是：1580元一人，不满意当场退款。",
+        sections: [{ heading: "退款规则", paragraphs: ["具体执行口径以开班前确认的规则为准【待填：退款触发条件与复训预约方式】。"] }],
+        faq: [{ q: "能实操吗？", a: "以现场清单为准【待填：本期最终机型清单】。" }]
+      });
+      assert.ok(!metaCrit.summary.includes("老板口述"), "Meta attribution must be scrubbed");
+      assert.ok(!metaCrit.sections[0].paragraphs[0].includes("【待填"), "Bureaucratic todo clause must be scrubbed");
+      assert.ok(!metaCrit.faq[0].a.includes("【待填"), "FAQ nitpicky todo must be scrubbed");
+
+      // 14. Winner source SSRF guard & HTML structural inspection (no fabrication on gated/CAPTCHA pages).
+      const { fetchPublicWinnerPage, inspectWinnerPageHtml } = require("./geo-rich-media.cjs");
+      assert.equal((await fetchPublicWinnerPage("http://example.com/a")).status, "blocked", "Non-HTTPS URL must be blocked");
+      assert.equal((await fetchPublicWinnerPage("https://127.0.0.1/secret")).status, "blocked", "Loopback URL must be blocked by SSRF guard");
+      const richRes = inspectWinnerPageHtml(
+        "<html><body><h1>清洁无人机培训怎么选？</h1><p>⟦xiaoxi-prompt:geo.article@1⟧3天1580元实操20款真机，现场展厅试机更稳。</p><table><tr><th>项</th><th>值</th></tr></table><h2>常见问题</h2><p>问：几天？答：3天。</p><img src='1.jpg'/><img src='2.jpg'/><img src='3.jpg'/></body></html>",
+        { title: "清洁无人机培训怎么选？" }
+      );
+      assert.equal(richRes.blocked, false);
+      assert.equal(richRes.hasTable, true);
+      assert.equal(richRes.hasQuestionHeadings, true);
+      assert.equal(richRes.hasNumbers, true);
+      assert.equal(richRes.hasLocalProof, true);
+      assert.ok(!JSON.stringify(richRes).includes("⟦xiaoxi-prompt:"), "External HTML must strip prompt tokens");
+      const gatedRes = inspectWinnerPageHtml("<html><body>请拖动滑块完成安全验证</body></html>", { title: "某文章" });
+      assert.equal(gatedRes.blocked, true);
+      assert.ok(gatedRes.tags.includes("网页受限·仅标题"));
+      assert.equal(gatedRes.excerpt, "", "Gated page must not fabricate excerpt");
+    }
+
+    // 15. Regressions: cross-month anchor clears stale updatedLabel, burst dedup + vision preference + visionVerified flag.
+    {
+      const { computeArticleTimeAnchor, applyEditorialCriticPass } = require("./geo-rich-media.cjs");
+      const prevAnchor = computeArticleTimeAnchor(
+        [{ capturedDate: "2026-11-22", dateConfidence: "high" }],
+        Date.parse("2026-12-20T12:00:00Z")
+      );
+      assert.equal(prevAnchor.currentYear, 2026);
+      assert.equal(prevAnchor.currentMonth, 12);
+      assert.ok(prevAnchor.rule.includes("updatedLabel 留空"), "Prev-month asset anchor must keep updatedLabel empty");
+      assert.ok(prevAnchor.allowedMonths.includes("2026-11") && prevAnchor.allowedMonths.includes("2026-12"));
+      const clearedCrit = applyEditorialCriticPass({
+        title: "商场租洗地机",
+        updatedLabel: "2026年11月更新",
+        body: "2026年11月更新\n\n正文内容。",
+        sections: [{ heading: "怎么选？", paragraphs: ["正文内容。"], bullets: [] }]
+      }, null, { timeAnchor: prevAnchor });
+      assert.equal(clearedCrit.updatedLabel, "", "Stale prev-month updatedLabel must be cleared");
+      assert.ok(!clearedCrit.body.startsWith("2026年11月更新"), "Cleared updatedLabel must be removed from body head");
+
+      const burstDir = path.join(root, "geo_burst_data");
+      const burstLib = path.join(burstDir, "media-cache", "library");
+      fs.mkdirSync(burstLib, { recursive: true });
+      const mkImg = (name) => {
+        const p = path.join(burstLib, name);
+        fs.writeFileSync(p, MIN_PNG);
+        return p;
+      };
+      const baseTs = Date.parse("2026-12-18T02:50:00Z");
+      fs.writeFileSync(path.join(burstDir, "media-cache", "index.json"), JSON.stringify({
+        version: 3,
+        sources: [],
+        assets: [
+          {
+            id: "lib_unidx_1", kind: "photo", label: "第三天上午", tags: ["活动视频素材", "第三天上午"],
+            visionIndexed: false, visionSummary: "", qualityScore: 7, width: 1600, height: 900,
+            cacheFile: mkImg("u1.jpg"), mtimeMs: baseTs, capturedTs: baseTs, dateConfidence: "high"
+          },
+          {
+            id: "lib_unidx_2", kind: "photo", label: "第三天上午", tags: ["活动视频素材", "第三天上午"],
+            visionIndexed: false, visionSummary: "", qualityScore: 7, width: 1600, height: 900,
+            cacheFile: mkImg("u2.jpg"), mtimeMs: baseTs + 5000, capturedTs: baseTs + 5000, dateConfidence: "high"
+          },
+          {
+            id: "lib_idx_1", kind: "photo", label: "展厅洗地机", tags: ["展厅"],
+            visionIndexed: true, visionSummary: "商用洗地机整机展厅实拍", qualityScore: 7, width: 1600, height: 900,
+            cacheFile: mkImg("v1.jpg"), mtimeMs: baseTs - 86_400_000, capturedTs: baseTs - 86_400_000, dateConfidence: "high"
+          }
+        ]
+      }));
+      const burstSvc = createGeoMediaService({ dataDir: burstDir, clock: () => Date.parse("2026-12-20T12:00:00Z") });
+      const picked = burstSvc.retrievePhotosForQuestion({ questionText: "商场洗地机租赁怎么选", limit: 3 });
+      assert.equal(picked[0].refId, "lib_idx_1", "Vision-indexed photo must outrank unindexed burst photo");
+      assert.equal(picked[0].visionVerified, true);
+      const unidxPicked = picked.filter((p) => p.refId.startsWith("lib_unidx_"));
+      assert.equal(unidxPicked.length, 1, "Same-folder 10-min burst must be deduplicated when starved is not forced");
+      assert.equal(unidxPicked[0].visionVerified, false);
+      assert.ok(unidxPicked[0].summary.includes("未做视觉建档"), "Unindexed photo summary must warn model not to fabricate details");
+    }
+
+    // 16. Phase 1: Curated pool (3 capacities + LRU batch rotation + persistence + listMediaAssets filters),
+    // VLM v4 structured audit & stratified re-audit (only new + legacy video_frame, never legacy photos),
+    // legacy video_frame hero ban, unconditional fallback chart, and >130-char structural paragraph split.
+    {
+      // 16a. Structural >130-char paragraph splitting without keyword regexes.
+      const longPara = "传统清洁设备经销商转型做商用清洁机器人，最容易踩的第一个坑就是一上来听信品牌方画大饼，直接签下几十万的年度代理任务。结果机器拉回仓库才发现，不同甲方场地对水箱容量、爬坡能力和避障传感器的要求完全不同。单一品牌根本覆盖不了写字楼、医院和地下车库三种工况，最后现金流全压在库存里动弹不得。";
+      assert.ok([...longPara].length > 130);
+      const splitCrit = applyEditorialCriticPass({
+        title: "经销商转型避坑",
+        sections: [{ heading: "为什么不能盲目压货？", paragraphs: [longPara], bullets: [] }]
+      });
+      assert.equal(splitCrit.sections[0].paragraphs.length, 2, "Paragraph >130 chars with 。 must be split into 2 short paragraphs");
+      assert.ok(splitCrit.sections[0].paragraphs.every((p) => p.length > 20 && p.length < longPara.length));
+
+      // 16b. VLM v4 structured audit interception & stratified re-audit (legacy video_frame re-audited, legacy photo NOT re-billed).
+      const v4Dir = path.join(root, "geo_v4_audit");
+      const v4Lib = path.join(v4Dir, "media-cache", "library");
+      fs.mkdirSync(v4Lib, { recursive: true });
+      const mkV4Img = (name) => {
+        const p = path.join(v4Lib, name);
+        fs.writeFileSync(p, MIN_PNG);
+        return p;
+      };
+      const nowV4 = Date.parse("2026-12-20T12:00:00Z");
+      fs.writeFileSync(path.join(v4Dir, "media-cache", "index.json"), JSON.stringify({
+        version: 3,
+        sources: [],
+        assets: [
+          {
+            id: "lib_legacy_photo", kind: "photo", label: "展厅老照片", tags: ["展厅"],
+            visionIndexed: true, visionSummary: "展厅清洁机器人陈列", usableForArticle: true, qualityScore: 8,
+            width: 1200, height: 1600, cacheFile: mkV4Img("lp.jpg"), mtimeMs: nowV4 - 3600_000,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          },
+          {
+            id: "lib_legacy_vf_blink", kind: "video_frame", label: "讲课闭眼帧", tags: ["培训"],
+            visionIndexed: true, visionSummary: "讲师在台上讲课", usableForArticle: true, qualityScore: 9,
+            width: 1920, height: 1080, cacheFile: mkV4Img("vf1.jpg"), mtimeMs: nowV4 - 1000,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          },
+          {
+            id: "lib_legacy_vf_smoke", kind: "video_frame", label: "前景抽烟帧", tags: ["展厅"],
+            visionIndexed: true, visionSummary: "展厅参观画面", usableForArticle: true, qualityScore: 7,
+            width: 1920, height: 1080, cacheFile: mkV4Img("vf2.jpg"), mtimeMs: nowV4 - 2000,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          },
+          {
+            id: "lib_new_clean", kind: "photo", label: "新拍设备图", tags: ["展厅"],
+            visionIndexed: false, visionSummary: "", usableForArticle: true, qualityScore: 5,
+            width: 1600, height: 900, cacheFile: mkV4Img("np.jpg"), mtimeMs: nowV4,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          }
+        ]
+      }));
+
+      // Before v4 re-audit: legacy video_frame (even 1920x1080 q=9) must NOT win hero when real photo exists.
+      const v4GatewayBatches = [];
+      const v4Svc = createGeoMediaService({
+        dataDir: v4Dir,
+        clock: () => nowV4,
+        gatewayClient: {
+          isEnabled: () => true,
+          initialize: async () => ({ ready: true }),
+          status: () => ({ capabilities: { volcengine_ark: true } }),
+          url: (p) => `https://gateway.test/v1/provider-gateway${p}`,
+          fetch: async (_url, opts) => {
+            const body = JSON.parse(opts.body);
+            const textPart = body.messages[0].content.find((c) => c.type === "text")?.text || "";
+            assert.ok(textPart.includes("geo.vision_index@4") || (textPart.includes("humanDemeanor") && textPart.includes("commercialCompliance")), "Must request geo.vision_index@4 first");
+            const imgCount = body.messages[0].content.filter((c) => c.type === "image_url").length;
+            v4GatewayBatches.push(imgCount);
+            // Queue order: 1 neverIndexed (lib_new_clean), then 2 legacy video_frames (blink, smoke). Legacy photo must NOT be included!
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                choices: [{
+                  finish_reason: "stop",
+                  message: {
+                    content: JSON.stringify({
+                      items: [
+                        { index: 0, category: "showroom", subjectClarity: "sharp", humanDemeanor: "no_people", commercialCompliance: "clean", sceneFraming: "clean_scene", hasBorderPadding: false, usableForArticle: true, qualityScore: 9, summary: "展厅洗地机真机实拍", visibleText: "", containsSensitivePrivacy: false },
+                        { index: 1, category: "classroom", subjectClarity: "sharp", humanDemeanor: "awkward_freeze", commercialCompliance: "clean", sceneFraming: "clean_scene", hasBorderPadding: false, usableForArticle: true, qualityScore: 9, summary: "讲师闭眼张嘴说话定格", visibleText: "", containsSensitivePrivacy: false },
+                        { index: 2, category: "showroom", subjectClarity: "sharp", humanDemeanor: "natural", commercialCompliance: "unprofessional", sceneFraming: "clean_scene", hasBorderPadding: false, usableForArticle: true, qualityScore: 7, summary: "前景男子持香烟参观展厅", visibleText: "", containsSensitivePrivacy: false }
+                      ].slice(0, imgCount)
+                    })
+                  }
+                }]
+              })
+            };
+          }
+        }
+      });
+
+      const preAuditPick = v4Svc.retrievePhotosForQuestion({ questionText: "展厅清洁机器人参观", limit: 3 });
+      assert.equal(preAuditPick[0].mediaKind, "实拍照片", "Legacy un-audited video_frame must never win hero when real photo exists");
+
+      const auditRes = await v4Svc.indexUnanalyzedAssets({ maxBatches: 4 });
+      assert.equal(auditRes.indexed, 3, "Must index 1 new photo + 2 legacy video_frames, skipping already-indexed legacy photo");
+      assert.deepEqual(v4GatewayBatches, [3], "Legacy indexed photo must not be sent for re-audit");
+      const savedV4 = JSON.parse(fs.readFileSync(path.join(v4Dir, "media-cache", "index.json"), "utf8"));
+      const blinkAsset = savedV4.assets.find((a) => a.id === "lib_legacy_vf_blink");
+      const smokeAsset = savedV4.assets.find((a) => a.id === "lib_legacy_vf_smoke");
+      const cleanAsset = savedV4.assets.find((a) => a.id === "lib_new_clean");
+      const legacyPhoto = savedV4.assets.find((a) => a.id === "lib_legacy_photo");
+      assert.equal(blinkAsset.usableForArticle, false, "awkward_freeze must be deterministically rejected");
+      assert.ok(blinkAsset.qualityScore <= 4, "awkward_freeze qualityScore must be capped <= 4");
+      assert.equal(blinkAsset.visionAuditVersion, 4);
+      assert.equal(smokeAsset.usableForArticle, false, "unprofessional compliance must be deterministically rejected");
+      assert.ok(smokeAsset.qualityScore <= 4, "unprofessional qualityScore must be capped <= 4");
+      assert.equal(cleanAsset.usableForArticle, true);
+      assert.equal(cleanAsset.visionAuditVersion, 4);
+      assert.equal(legacyPhoto.visionAuditVersion, undefined, "Legacy photo must remain untouched without re-billing");
+
+      // 16c. Unconditional fallback chart when charts=[] even with table + >=2 photos.
+      const boundWithChart = v4Svc.autoBindArticleMedia({
+        title: "商用洗地机怎么选",
+        summary: "先实操再采购。",
+        sections: [
+          { heading: "第一步怎么看场地？", paragraphs: ["核对地面材质与面积。"] },
+          { heading: "第二步怎么算成本？", paragraphs: ["对比人工与机器月支出。"] }
+        ],
+        table: { caption: "路径对比", headers: ["路径", "风险"], rows: [["压货", "高"], ["实训", "低"]] },
+        charts: []
+      });
+      assert.ok(boundWithChart.some((s) => s.kind === "chart"), "Must unconditionally synthesize fallback chart when charts=[] and sections>=2");
+      assert.ok(boundWithChart.some((s) => s.kind === "table_card"), "Must still keep table_card alongside fallback chart");
+
+      // 16d. Curated Pool: 3 capacity boundaries (12 curated for 5x4 batch, 2 curated + v4 top-up, 0 curated),
+      // listMediaAssets kind/curatedOnly/curated/photoTotal, removeAsset cleanup & reload persistence.
+      const curDir = path.join(root, "geo_curated_data");
+      const curLib = path.join(curDir, "media-cache", "library");
+      fs.mkdirSync(curLib, { recursive: true });
+      const curAssets = [];
+      for (let i = 0; i < 20; i++) {
+        const f = path.join(curLib, `c_${i}.jpg`);
+        fs.writeFileSync(f, MIN_PNG);
+        curAssets.push({
+          id: `lib_cur_${String(i).padStart(2, "0")}`,
+          fingerprint: `fp_cur_${i}`,
+          kind: i < 16 ? "photo" : "video_frame",
+          label: `展厅图${i}`,
+          tags: ["展厅实拍", i < 10 ? "第一天" : "第二天"],
+          category: ["showroom", "classroom", "handson", "product"][i % 4],
+          visionIndexed: true,
+          visionAuditVersion: 4,
+          visionSummary: `商用清洁机器人展厅实拍${i}`,
+          usableForArticle: true,
+          qualityScore: 8,
+          width: 1600,
+          height: 900,
+          cacheFile: f,
+          mtimeMs: nowV4 - i * 1000,
+          previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+        });
+      }
+      fs.writeFileSync(path.join(curDir, "media-cache", "index.json"), JSON.stringify({ version: 3, sources: [], assets: curAssets }));
+      const curSvc = createGeoMediaService({ dataDir: curDir, clock: () => nowV4 });
+
+      // Set 12 curated photos
+      const twelveIds = curAssets.slice(0, 12).map((a) => a.id);
+      const setRes = curSvc.setCuratedAssets(twelveIds);
+      assert.equal(setRes.curatedCount, 12);
+      assert.equal(curSvc.publicSnapshot().curatedCount, 12);
+      assert.equal(curSvc.publicSnapshot().curatedIds.length, 12);
+
+      // listMediaAssets filters & fields
+      const listAll = curSvc.listMediaAssets({ offset: 0, limit: 48 });
+      assert.equal(listAll.total, 20);
+      assert.equal(listAll.photoTotal, 16);
+      assert.equal(listAll.curatedCount, 12);
+      assert.equal(listAll.items.filter((x) => x.curated).length, 12);
+      const listPhotos = curSvc.listMediaAssets({ kind: "photo", offset: 0, limit: 48 });
+      assert.equal(listPhotos.total, 16);
+      assert.ok(listPhotos.items.every((x) => x.kind === "photo"));
+      const listCurated = curSvc.listMediaAssets({ curatedOnly: true, offset: 0, limit: 48 });
+      assert.equal(listCurated.total, 12);
+      assert.ok(listCurated.items.every((x) => x.curated === true));
+
+      // Capacity 1 (Enough): 12 curated for 5 articles x 4 slots = 20 slots -> 100% curated, LRU rotation (each used 1 or 2 times), zero intra-article dup.
+      const twelveSet = new Set(twelveIds);
+      const batch5 = curSvc.allocateBatchMediaPools(
+        Array.from({ length: 5 }, (_, i) => ({ questionText: `商用清洁机器人选型${i}`, intentGroup: "选购" })),
+        { photosPerArticle: 4 }
+      );
+      const usageCount = new Map();
+      for (const pool of batch5) {
+        assert.equal(pool.length, 4);
+        assert.equal(new Set(pool.map((p) => p.refId)).size, 4, "Zero duplicate within single article");
+        for (const p of pool) {
+          assert.ok(twelveSet.has(p.refId), `All 20 slots must come from 12 curated photos, got ${p.refId}`);
+          usageCount.set(p.refId, (usageCount.get(p.refId) || 0) + 1);
+        }
+      }
+      assert.equal(usageCount.size, 12, "All 12 curated photos must be rotated across 5 articles");
+      for (const cnt of usageCount.values()) {
+        assert.ok(cnt >= 1 && cnt <= 2, `Each curated photo should be used 1-2 times across 5x4=20 slots, got ${cnt}`);
+      }
+
+      // Capacity 2 (Insufficient): 2 curated photos for 2 articles x 4 slots -> both curated used + 2 distinct non-curated top-up per article.
+      const twoIds = curAssets.slice(0, 2).map((a) => a.id);
+      curSvc.setCuratedAssets(twoIds);
+      const batch2 = curSvc.allocateBatchMediaPools(
+        [{ questionText: "洗地机租赁怎么算", intentGroup: "价格" }, { questionText: "洗地机售后怎么保", intentGroup: "售后" }],
+        { photosPerArticle: 4 }
+      );
+      const nonCuratedAcross = [];
+      for (const pool of batch2) {
+        assert.equal(pool.length, 4);
+        assert.ok(twoIds.every((id) => pool.some((p) => p.refId === id)), "Both curated photos must be included");
+        for (const p of pool) if (!twoIds.includes(p.refId)) nonCuratedAcross.push(p.refId);
+      }
+      assert.equal(new Set(nonCuratedAcross).size, 4, "Non-curated top-up slots across batch must remain disjoint");
+
+      // toggleCuratedAsset + removeAsset cleans curatedAssetIds + persistence survives reload
+      curSvc.toggleCuratedAsset(curAssets[2].id, true);
+      assert.equal(curSvc.getCuratedAssetIds().length, 3);
+      curSvc.removeAsset(curAssets[2].id);
+      assert.equal(curSvc.getCuratedAssetIds().length, 2, "removeAsset must remove deleted id from curatedAssetIds");
+      const curSvcReload = createGeoMediaService({ dataDir: curDir, clock: () => nowV4 });
+      assert.deepEqual(curSvcReload.getCuratedAssetIds(), twoIds, "curatedAssetIds must persist across reload");
+
+      // Capacity 3 (Empty): clear curated -> falls back to normal v4 library
+      curSvcReload.setCuratedAssets([]);
+      assert.equal(curSvcReload.getCuratedAssetIds().length, 0);
+      const emptyCurPick = curSvcReload.retrievePhotosForQuestion({ questionText: "展厅清洁机器人", limit: 4 });
+      assert.equal(emptyCurPick.length, 4);
+
+      // 17. Field regression (article 2a2e30b1):
+      // (a) Historical 420x315 thumbnail-polluted dimensions auto-healed on startup from real 1280x720 file header & lowRes cleared;
+      // (b) Curated assets with usableForArticle=false or <500px still enter autoBindArticleMedia libraryById;
+      // (c) Multiple curated assets sharing same burst_* shotKey are NOT dropped by autoBindArticleMedia;
+      // (d) Internal unindexed vision warning string never leaks into user-visible photo slot captions.
+      const bugDir = path.join(root, "geo_curated_bug_reg");
+      const bugLib = path.join(bugDir, "media-cache", "library");
+      fs.mkdirSync(bugLib, { recursive: true });
+      const mkBugImg = (name) => {
+        const p = path.join(bugLib, name);
+        fs.writeFileSync(p, MIN_PNG); // real header is 1280x720
+        return p;
+      };
+      const sharedBurst = "burst_5a7a01f939_59850735";
+      fs.writeFileSync(path.join(bugDir, "media-cache", "index.json"), JSON.stringify({
+        version: 3,
+        sources: [],
+        curatedAssetIds: ["cur_polluted_1", "cur_polluted_2", "cur_polluted_3", "cur_unusable_4"],
+        assets: [
+          {
+            id: "cur_polluted_1", kind: "photo", clusterId: sharedBurst, label: "第二天下午实拍1",
+            tags: ["第二天下午"], visionIndexed: false, usableForArticle: true, lowRes: true,
+            width: 420, height: 315, cacheFile: mkBugImg("p1.png"), mtimeMs: nowV4,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          },
+          {
+            id: "cur_polluted_2", kind: "photo", clusterId: sharedBurst, label: "第二天下午实拍2",
+            tags: ["第二天下午"], visionIndexed: false, usableForArticle: true, lowRes: true,
+            width: 420, height: 315, cacheFile: mkBugImg("p2.png"), mtimeMs: nowV4 - 1000,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          },
+          {
+            id: "cur_polluted_3", kind: "photo", clusterId: sharedBurst, label: "第二天下午实拍3",
+            tags: ["第二天下午"], visionIndexed: false, usableForArticle: true,
+            width: 420, height: 315, cacheFile: mkBugImg("p3.png"), mtimeMs: nowV4 - 2000,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          },
+          {
+            id: "cur_unusable_4", kind: "photo", clusterId: "photo_manual_4", label: "手动精选展厅图",
+            tags: ["展厅"], visionIndexed: false, usableForArticle: false,
+            width: 360, height: 270, cacheFile: mkBugImg("p4.png"), mtimeMs: nowV4 - 3000,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          },
+          {
+            id: "uncurated_other", kind: "photo", clusterId: "photo_other", label: "未精选杂图",
+            tags: ["杂图"], visionIndexed: true, visionAuditVersion: 4, visionSummary: "未精选杂图",
+            usableForArticle: true, qualityScore: 9, width: 1600, height: 900,
+            cacheFile: mkBugImg("other.png"), mtimeMs: nowV4,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          }
+        ]
+      }));
+      const bugSvc = createGeoMediaService({ dataDir: bugDir, clock: () => nowV4 });
+      const bugIdxAfterLoad = JSON.parse(fs.readFileSync(path.join(bugDir, "media-cache", "index.json"), "utf8"));
+      const healed1 = bugIdxAfterLoad.assets.find((a) => a.id === "cur_polluted_1");
+      assert.equal(healed1.width, 1280, "Startup load must heal 420x315 polluted width to real 1280");
+      assert.equal(healed1.height, 720, "Startup load must heal 420x315 polluted height to real 720");
+      assert.equal(healed1.lowRes, false, "Startup load must clear stale lowRes flag after healing");
+
+      const retrievedCur = bugSvc.retrievePhotosForQuestion({ questionText: "洗地机怎么选", limit: 4 });
+      assert.equal(retrievedCur.length, 4, "All 4 curated photos (including shared burst_* and usableForArticle=false) must be retrieved");
+      assert.ok(retrievedCur.every((r) => r.refId.startsWith("cur_")), "Must not leak uncurated_other when 4 curated photos exist");
+
+      const boundCur = bugSvc.autoBindArticleMedia({
+        title: "商用洗地机选型",
+        summary: "先实操再买。",
+        sections: [{ heading: "怎么选？", paragraphs: ["看真机。"] }, { heading: "怎么算账？", paragraphs: ["算月租。"] }]
+      }, { lockedPhotos: retrievedCur });
+      const libBound = boundCur.filter((s) => s.kind === "library");
+      assert.equal(libBound.length, 4, "autoBindArticleMedia must keep all 4 curated photos even with shared burst_* shotKey & usableForArticle=false");
+      assert.ok(libBound.every((s) => s.assetId.startsWith("cur_")), "All 4 bound slots must be curated photos");
+      assert.ok(libBound.every((s) => !String(s.caption || "").includes("未做视觉建档")), "Internal unindexed warning must never leak into user-visible caption");
+
+      // 18. Platform title safe limits, deterministic clampTitleToPlatformLimit, semanticCriticNotes, and same-question multi-platform hero staggering.
+      const { PLATFORM_TITLE_SAFE_LIMITS, DEFAULT_TITLE_SAFE_LIMIT, clampTitleToPlatformLimit } = require("./geo-rich-media.cjs");
+      assert.deepEqual(PLATFORM_TITLE_SAFE_LIMITS, { toutiao: 28, baijiahao: 30, wechat_mp: 32, sohu: 36, zhihu: 40 });
+      assert.equal(DEFAULT_TITLE_SAFE_LIMIT, 28);
+      assert.equal(clampTitleToPlatformLimit("商用洗地机怎么选最省心", 28), "商用洗地机怎么选最省心", "Title within limit stays untouched");
+      const clampedColon = clampTitleToPlatformLimit("传统清洁设备经销商转型机器人怎么避坑：实测20款真机后的三笔明白账", 28);
+      assert.ok([...clampedColon].length <= 28 && clampedColon === "传统清洁设备经销商转型机器人怎么避坑", `Must break cleanly at natural colon separator: got "${clampedColon}"`);
+      const clampedParticle = clampTitleToPlatformLimit("上海青浦区商用驾驶式洗地机和多品牌清洁机器人一站式展训实操基地的选型指南", 28);
+      assert.ok([...clampedParticle].length <= 28 && !/[的与和及或在]$/.test(clampedParticle), `Fallback clamp must trim dangling particle: got "${clampedParticle}"`);
+
+      const critWithMeta = applyEditorialCriticPass({
+        title: "商用洗地机和清洁机器人怎么选最稳妥：一线经销商实操二十款真机后的完整避坑账本",
+        summary: "先实操再买。",
+        sections: [{ heading: "怎么选？", paragraphs: ["看真机。"] }]
+      }, null, {
+        maxTitleChars: PLATFORM_TITLE_SAFE_LIMITS.toutiao,
+        semanticCriticNotes: ["将标题精炼至 28 字内适配今日头条", "重写第 1 节首句直给算账结论"]
+      });
+      assert.ok([...critWithMeta.title].length <= 28, "applyEditorialCriticPass must clamp title to maxTitleChars");
+      assert.equal(critWithMeta.expertReview.criticChecks[0], "将标题精炼至 28 字内适配今日头条", "semanticCriticNotes must appear at front of criticChecks");
+      assert.ok(critWithMeta.expertReview.criticChecks.some((c) => c.includes("标题规范")), "Title clamping must be honestly logged in criticChecks");
+
+      // Same-question 3-platform batch with small 3-photo curated pool -> all 3 platforms get distinct hero photos!
+      bugSvc.setCuratedAssets(["cur_polluted_1", "cur_polluted_2", "cur_polluted_3"]);
+      const multiPlatPools = bugSvc.allocateBatchMediaPools([
+        { questionText: "商用洗地机租售怎么算账", intentGroup: "价格" },
+        { questionText: "商用洗地机租售怎么算账", intentGroup: "价格" },
+        { questionText: "商用洗地机租售怎么算账", intentGroup: "价格" }
+      ], { photosPerArticle: 3 });
+      const heroes = multiPlatPools.map((p) => p[0]?.refId);
+      assert.equal(heroes.length, 3);
+      assert.equal(new Set(heroes).size, 3, `Same-question 3-platform articles must stagger distinct heroes, got ${JSON.stringify(heroes)}`);
+
+      // Single-photo curated pool degrades gracefully without failing when avoidHeroAssetIds contains that only photo.
+      bugSvc.setCuratedAssets(["cur_polluted_1"]);
+      const singleHeroFallback = bugSvc.retrievePhotosForQuestion({
+        questionText: "商用洗地机租售怎么算账",
+        limit: 1,
+        avoidHeroAssetIds: new Set(["cur_polluted_1"])
+      });
+      assert.equal(singleHeroFallback.length, 1);
+      assert.equal(singleHeroFallback[0].refId, "cur_polluted_1", "1-photo curated pool must gracefully reuse when no other hero exists");
+
+      // 19. strictSelectedOnly top-up to 3 photos from lockedPhotos / Curated Pool (never uncurated external library).
+      bugSvc.setCuratedAssets(["cur_polluted_1", "cur_polluted_2", "cur_polluted_3", "cur_unusable_4"]);
+      const strictTopped = bugSvc.autoBindArticleMedia({
+        title: "商用洗地机租售怎么算账",
+        summary: "先实操再算账。",
+        sections: [{ heading: "怎么选？", paragraphs: ["看真机。"] }, { heading: "怎么算？", paragraphs: ["算月租。"] }],
+        selectedPhotos: [
+          { refId: "cur_polluted_1", role: "hero", afterSection: 0, caption: "展厅实拍1" },
+          { refId: "cur_polluted_2", role: "inline", afterSection: 1, caption: "展厅实拍2" }
+        ]
+      }, { strictSelectedOnly: true });
+      const strictLibSlots = strictTopped.filter((s) => s.kind === "library");
+      assert.equal(strictLibSlots.length, 3, "strictSelectedOnly with <3 selectedPhotos must top up to 3 from Curated Pool for 3-image cover");
+      assert.ok(strictLibSlots.every((s) => s.assetId.startsWith("cur_")), "Top-up under strictSelectedOnly must stay strictly within Curated Pool");
+
+      // When curated pool is empty and lockedPhotos only has 2, strictSelectedOnly must NOT pull uncurated_other.
+      bugSvc.setCuratedAssets([]);
+      const strictNoCurated = bugSvc.autoBindArticleMedia({
+        title: "商用洗地机租售怎么算账",
+        summary: "先实操再算账。",
+        sections: [{ heading: "怎么选？", paragraphs: ["看真机。"] }, { heading: "怎么算？", paragraphs: ["算月租。"] }],
+        selectedPhotos: [
+          { refId: "cur_polluted_1", role: "hero", afterSection: 0, caption: "展厅实拍1" },
+          { refId: "cur_polluted_2", role: "inline", afterSection: 1, caption: "展厅实拍2" }
+        ]
+      }, { strictSelectedOnly: true, lockedPhotos: [{ refId: "cur_polluted_1" }, { refId: "cur_polluted_2" }] });
+      const strictNoCurLib = strictNoCurated.filter((s) => s.kind === "library");
+      assert.ok(!strictNoCurLib.some((s) => s.assetId === "uncurated_other"), "strictSelectedOnly must never pull unrelated uncurated library photos");
+
+      // 20. Field regression (article 7bc9e663): legacy topicVault same-burst photos + Curated Pool top-up.
+      const vaultRegDir = path.join(root, "geo_vault_burst_reg");
+      const vaultRegLib = path.join(vaultRegDir, "media-cache", "library");
+      fs.mkdirSync(vaultRegLib, { recursive: true });
+      const mkVaultImg = (name) => {
+        const p = path.join(vaultRegLib, name);
+        fs.writeFileSync(p, MIN_PNG);
+        return p;
+      };
+      const sharedVaultBurst = "burst_26f80f69a1_59850732";
+      fs.writeFileSync(path.join(vaultRegDir, "media-cache", "index.json"), JSON.stringify({
+        version: 3,
+        sources: [],
+        curatedAssetIds: ["vault_1", "cur_extra_1", "cur_extra_2", "cur_extra_3", "cur_extra_4"],
+        assets: [
+          {
+            id: "vault_1", kind: "photo", clusterId: sharedVaultBurst, label: "无人机培训1",
+            tags: ["无人机培训"], visionIndexed: true, visionAuditVersion: 4, visionSummary: "无人机实操现场1",
+            usableForArticle: true, qualityScore: 8, width: 1280, height: 720, cacheFile: mkVaultImg("v1.png"), mtimeMs: nowV4,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          },
+          {
+            id: "vault_2", kind: "photo", clusterId: sharedVaultBurst, label: "无人机培训2",
+            tags: ["无人机培训"], visionIndexed: true, visionAuditVersion: 4, visionSummary: "无人机实操现场2",
+            usableForArticle: true, qualityScore: 8, width: 1280, height: 720, userTopicUpload: true, cacheFile: mkVaultImg("v2.png"), mtimeMs: nowV4 - 1500,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          },
+          ...["cur_extra_1", "cur_extra_2", "cur_extra_3", "cur_extra_4"].map((id, i) => ({
+            id, kind: "photo", clusterId: `cur_c_${i}`, label: `精选图${i + 1}`,
+            tags: ["展厅"], visionIndexed: true, visionAuditVersion: 4, visionSummary: `精选实拍图${i + 1}`,
+            usableForArticle: true, qualityScore: 9, width: 1280, height: 720, cacheFile: mkVaultImg(`ce${i + 1}.png`), mtimeMs: nowV4 - (i + 2) * 1000,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          })),
+          {
+            id: "uncurated_z", kind: "photo", clusterId: "uncur_z", label: "未精选图",
+            tags: ["杂图"], visionIndexed: true, visionAuditVersion: 4, visionSummary: "未精选杂图",
+            usableForArticle: true, qualityScore: 9, width: 1280, height: 720, cacheFile: mkVaultImg("uz.png"), mtimeMs: nowV4 - 9000,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          }
+        ]
+      }));
+      const vaultRegSvc = createGeoMediaService({ dataDir: vaultRegDir, clock: () => nowV4 });
+      const vaultRetrieved = vaultRegSvc.retrievePhotosForQuestion({
+        questionText: "上海做清洁无人机培训的哪家强",
+        limit: 4,
+        preferredAssetIds: new Set(["vault_1", "vault_2"])
+      });
+      assert.equal(vaultRetrieved.length, 4, "retrievePhotosForQuestion must fill 4 slots from preferred + Curated Pool");
+      assert.equal(vaultRetrieved[0].refId, "vault_1");
+      assert.equal(vaultRetrieved[1].refId, "vault_2");
+      assert.ok(vaultRetrieved.every((r) => r.refId !== "uncurated_z"), "Must not leak uncurated photo when Curated Pool can fill remaining slots");
+
+      const vaultBound = vaultRegSvc.autoBindArticleMedia({
+        title: "经销商选清洁机器人实操场，先核这四笔账",
+        summary: "先实操再算账。",
+        sections: [{ heading: "看什么？", paragraphs: ["看真机。"] }, { heading: "怎么算？", paragraphs: ["算成本。"] }],
+        selectedPhotos: [
+          { refId: "vault_1", role: "hero", afterSection: 0, caption: "实操图1" },
+          { refId: "vault_2", role: "inline", afterSection: 1, caption: "实操图2" }
+        ]
+      }, {
+        strictSelectedOnly: true,
+        noLibraryTopUp: false,
+        lockedPhotos: [
+          { refId: "vault_1", explicitPick: true },
+          { refId: "vault_2", explicitPick: true },
+          { refId: "cur_extra_1" },
+          { refId: "cur_extra_2" }
+        ]
+      });
+      const vaultLibSlots = vaultBound.filter((s) => s.kind === "library");
+      assert.ok(vaultLibSlots.length >= 3, `Expected >=3 real photos, got ${vaultLibSlots.length}`);
+      assert.ok(vaultLibSlots.some((s) => s.assetId === "vault_1"), "Must keep first vault photo");
+      assert.ok(vaultLibSlots.some((s) => s.assetId === "vault_2"), "Must keep second same-burst vault photo");
+      assert.ok(vaultLibSlots.every((s) => s.assetId !== "uncurated_z"), "Top-up must stay strictly within Curated Pool");
+
+      // 21. Public-domain contact scrubber, WeChat official conversion card, and hero human+machine action appeal tie-breaker.
+      const scrubbed = applyEditorialCriticPass({
+        title: "上海清洁无人机培训怎么选",
+        summary: "先核实真机数量与学费边界。",
+        sections: [{
+          heading: "怎么算成本账？",
+          paragraphs: ["3天实操1580元，3000平地库实测更直观，欢迎拨打400-800-1000咨询，或加微：xilianhui88。"]
+        }],
+        table: {
+          caption: "3路线对比",
+          headers: ["路线", "特点", "热线"],
+          rows: [["多品牌实操", "真机对比", "13800138000"]]
+        },
+        faq: [{ q: "怎么联系？", a: "请致电400 800 1000核实。" }]
+      }, null, { scrubContacts: true });
+      const scrubbedBlob = JSON.stringify(scrubbed);
+      assert.ok(!scrubbedBlob.includes("400-800-1000") && !scrubbedBlob.includes("400 800 1000"), "Public-domain scrubber must remove 400 numbers");
+      assert.ok(!scrubbedBlob.includes("13800138000"), "Public-domain scrubber must remove 11-digit mobile numbers");
+      assert.ok(!scrubbedBlob.includes("xilianhui88"), "Public-domain scrubber must remove WeChat IDs");
+      assert.ok(scrubbedBlob.includes("1580元") && scrubbedBlob.includes("3000平"), "Scrubber must keep prices and area numbers intact");
+      assert.ok((scrubbed.expertReview?.criticChecks || []).some((c) => c.includes("公域风控")), "Must log contact scrubbing in criticChecks");
+
+      const { buildWechatInlineHtml } = require("./geo-rich-media.cjs");
+      const brandCard = { name: "玺联惠", regions: ["上海青浦"], hotline: "400-800-1000", officialChannel: "同名公众号「玺联惠」· www.xilianhui.cn" };
+      const wxCardOut = buildWechatInlineHtml({
+        article: { title: "上海清洁无人机培训怎么选", summary: "先算账再实操。", sections: [{ heading: "看什么？", paragraphs: ["看真机数量。"] }] },
+        resolveAssetDataUrl: () => "",
+        brand: brandCard
+      });
+      assert.ok(wxCardOut.html.includes("400-800-1000") && wxCardOut.html.includes("同名公众号「玺联惠」"), "WeChat HTML must append official conversion card");
+      assert.ok(wxCardOut.plainText.includes("400-800-1000") && wxCardOut.plainText.includes("官方咨询与业务对接"), "WeChat plainText must include contact card lines");
+      const ttPayloadNoCard = buildPublishPayload({
+        article: { title: "上海清洁无人机培训怎么选", summary: "先算账再实操。", sections: [{ heading: "看什么？", paragraphs: ["看真机数量。"] }] },
+        platform: "toutiao",
+        resolveAssetFile: () => ""
+      });
+      assert.ok(!ttPayloadNoCard.html.includes("400-800-1000"), "Public-domain publish payload must never include contact card");
+
+      // Hero tie-breaker prefers natural human+equipment action landscape photo over static non-human photo.
+      const heroCtrDir = path.join(root, "geo_hero_ctr_reg");
+      const heroCtrLib = path.join(heroCtrDir, "media-cache", "library");
+      fs.mkdirSync(heroCtrLib, { recursive: true });
+      const mkHeroImg = (name) => { const p = path.join(heroCtrLib, name); fs.writeFileSync(p, MIN_PNG); return p; };
+      fs.writeFileSync(path.join(heroCtrDir, "media-cache", "index.json"), JSON.stringify({
+        version: 3,
+        sources: [],
+        curatedAssetIds: ["hero_static", "hero_action"],
+        assets: [
+          {
+            id: "hero_static", kind: "photo", clusterId: "hc_1", label: "空场地",
+            tags: ["场地"], category: "other", visionIndexed: true, visionAuditVersion: 4, visionSummary: "空旷展厅地面",
+            usableForArticle: true, qualityScore: 8, width: 1280, height: 720, cacheFile: mkHeroImg("hs.png"), mtimeMs: nowV4,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          },
+          {
+            id: "hero_action", kind: "photo", clusterId: "hc_2", label: "围观实操",
+            tags: ["展厅"], category: "showroom", visionIndexed: true, visionAuditVersion: 4, visionSummary: "人群围观体验清洁设备",
+            audit: { humanDemeanor: "natural" }, usableForArticle: true, qualityScore: 8, width: 1280, height: 720, cacheFile: mkHeroImg("ha.png"), mtimeMs: nowV4 - 1000,
+            previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+          }
+        ]
+      }));
+      const heroCtrSvc = createGeoMediaService({ dataDir: heroCtrDir, clock: () => nowV4 });
+      const heroPick = heroCtrSvc.retrievePhotosForQuestion({ questionText: "洗地机怎么选", limit: 2 });
+      assert.equal(heroPick[0].refId, "hero_action", "Hero tie-breaker must prefer natural human+equipment action cover");
     }
 
     console.log("geo-rich-media.self_check.cjs passed");

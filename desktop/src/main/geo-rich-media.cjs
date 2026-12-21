@@ -16,10 +16,10 @@ const sha = (value) => createHash("sha256").update(String(value)).digest("hex");
 
 // Privacy boundary: folders or files with payment receipts, contracts, IDs or accounting records are never indexed.
 const SENSITIVE_NAME = /付款|转账|收款|账单|报销|财务|发票|税号|身份证|护照|银行卡|合同|协议|报价单|隐私|密码|密钥|工资|薪资|薪酬|通讯录|花名册|名单|电话本|手机号|openid|md5|sha256|#recycle|\$recycle\.bin/iu;
-// Noisy chat-sync or decorative folders are deprioritized and capped at 1 sample per bucket so real training/product shoots lead.
-const NOISY_BUCKET_NAME = /协同群|微信群|群聊|截图|好评|表情|图标|logo|二维码|片头|名牌|铭牌/iu;
-// Non-business dining/music folders are excluded from article photo pools.
-const IRRELEVANT_MEDIA_NAME = /吃饭|聚餐|饭局|酒桌|开拍音乐库|音乐库|伴奏|音效|全家福|个人专辑|连衣裙|穿搭/iu;
+// Noisy chat-sync or decorative folders are deprioritized and excluded from auto article photo pools when clean media exists.
+const NOISY_BUCKET_NAME = /协同群|微信群|群聊|截图|好评|表情|图标|logo|二维码|片头|名牌|铭牌|成片|成品|混剪|剪辑版|字幕版|封面|海报|易拉宝|签到墙|签到处/iu;
+// Non-business dining/music/personal photo folders are excluded from article photo pools.
+const IRRELEVANT_MEDIA_NAME = /吃饭|聚餐|饭局|酒桌|开拍音乐库|音乐库|伴奏|音效|全家福|个人专辑|连衣裙|穿搭|合照|大合影|按服装分类|按衣服分类/iu;
 const IMAGE_EXT = /\.(jpe?g|png|webp)$/iu;
 const VIDEO_EXT = /\.(mp4|mov|m4v)$/iu;
 const NOTE_EXT = /\.(txt|md|docx)$/iu;
@@ -39,6 +39,7 @@ const MAX_MEDIA_SLOTS = 8;
 const MAX_AI_DOWNLOAD_BYTES = 15 * 1024 * 1024;
 const VISION_MODEL = "doubao-seed-2-1-pro-260628";
 const VISION_BATCH_SIZE = 4;
+const CURRENT_VISION_AUDIT_VERSION = 4;
 const VISION_CATEGORIES = new Set(["showroom", "classroom", "handson", "signing", "product", "site_operation", "other"]);
 const CATEGORY_LABELS = {
   showroom: "真机展厅",
@@ -90,6 +91,7 @@ function readImageHeaderSize(filePath) {
       return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
     }
     if (buf[0] === 0xff && buf[1] === 0xd8) {
+      const isSof = (m) => (m >= 0xc0 && m <= 0xc3) || (m >= 0xc5 && m <= 0xc7) || (m >= 0xc9 && m <= 0xcb) || (m >= 0xcd && m <= 0xcf);
       let i = 2;
       while (i + 9 < n) {
         if (buf[i] !== 0xff) { i++; continue; }
@@ -98,11 +100,31 @@ function readImageHeaderSize(filePath) {
         if (i + 4 > n) break;
         const segLen = buf.readUInt16BE(i + 2);
         if (segLen < 2) break;
-        if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+        if (isSof(marker)) {
           if (i + 9 <= n) return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
           break;
         }
         i += 2 + segLen;
+      }
+      // Modern phone JPEGs can store >256KB of APP1-APP10 EXIF/vendor segments before SOF; seek across segments directly.
+      const maxPos = Math.min(fs.fstatSync(fd).size, 8 * 1024 * 1024);
+      const seg = Buffer.allocUnsafe(9);
+      let pos = i;
+      while (pos + 4 <= maxPos) {
+        const read = fs.readSync(fd, seg, 0, Math.min(9, maxPos - pos), pos);
+        if (read < 4) break;
+        if (seg[0] !== 0xff) { pos++; continue; }
+        const marker = seg[1];
+        if (marker === 0xff) { pos++; continue; }
+        if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) { pos += 2; continue; }
+        if (marker === 0xda) break;
+        const segLen = seg.readUInt16BE(2);
+        if (segLen < 2) break;
+        if (isSof(marker)) {
+          if (read >= 9) return { width: seg.readUInt16BE(7), height: seg.readUInt16BE(5) };
+          break;
+        }
+        pos += 2 + segLen;
       }
     }
     if (n >= 30 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
@@ -171,6 +193,153 @@ function isValidBusinessNoteText(title, text) {
   return true;
 }
 
+function readJpegExifCaptureDate(filePath, nowMs = Date.now()) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (n < 16 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+    const maxYear = new Date(nowMs).getFullYear() + 1;
+    const parseExifStr = (raw) => {
+      const m = String(raw || "").match(/^(20\d{2}):(0[1-9]|1[0-2]):(0[1-9]|[12]\d|3[01])(?:[ T]([01]\d|2[0-3]):([0-5]\d):([0-5]\d))?/u);
+      if (!m) return null;
+      const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+      if (y < 2018 || y > maxYear) return null;
+      const hh = Number(m[4] || 12), mm = Number(m[5] || 0), ss = Number(m[6] || 0);
+      const ts = new Date(y, mo - 1, d, hh, mm, ss).getTime();
+      if (!Number.isFinite(ts) || ts > nowMs + 2 * 86_400_000) return null;
+      return {
+        capturedAt: `${m[1]}-${m[2]}-${m[3]}`,
+        capturedTs: ts,
+        dateSource: "exif",
+        dateConfidence: "high"
+      };
+    };
+    let pos = 2;
+    while (pos + 4 <= n) {
+      if (buf[pos] !== 0xff) { pos++; continue; }
+      const marker = buf[pos + 1];
+      if (marker === 0xda || marker === 0xd9) break;
+      if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) { pos += 2; continue; }
+      const segLen = buf.readUInt16BE(pos + 2);
+      if (segLen < 2 || pos + 2 + segLen > n) break;
+      if (marker === 0xe1 && segLen >= 16 && buf.toString("ascii", pos + 4, pos + 10) === "Exif\0\0") {
+        const tiff = pos + 10;
+        const endian = buf.toString("ascii", tiff, tiff + 2);
+        if (endian !== "II" && endian !== "MM") break;
+        const le = endian === "II";
+        const u16 = (off) => (off + 2 <= n ? (le ? buf.readUInt16LE(off) : buf.readUInt16BE(off)) : 0);
+        const u32 = (off) => (off + 4 <= n ? (le ? buf.readUInt32LE(off) : buf.readUInt32BE(off)) : 0);
+        if (u16(tiff + 2) !== 0x002a) break;
+        const readAsciiTag = (valOff, count) => {
+          const actualOff = count <= 4 ? valOff : tiff + u32(valOff);
+          if (actualOff < tiff || actualOff + Math.min(count, 32) > n) return "";
+          return buf.toString("ascii", actualOff, actualOff + Math.min(count, 32)).replace(/\0+$/u, "").trim();
+        };
+        const found = {};
+        const scanIfd = (ifdRel) => {
+          const ifdOff = tiff + ifdRel;
+          if (!ifdRel || ifdOff + 2 > n) return;
+          const entries = u16(ifdOff);
+          for (let i = 0; i < Math.min(entries, 128); i++) {
+            const eOff = ifdOff + 2 + i * 12;
+            if (eOff + 12 > n) break;
+            const tag = u16(eOff);
+            const type = u16(eOff + 2);
+            const count = u32(eOff + 4);
+            if (tag === 0x8769 && type === 4) {
+              scanIfd(u32(eOff + 8));
+            } else if ((tag === 0x9003 || tag === 0x9004 || tag === 0x0132) && type === 2 && count >= 10) {
+              const s = readAsciiTag(eOff + 8, count);
+              if (s) found[tag] = s;
+            }
+          }
+        };
+        scanIfd(u32(tiff + 4));
+        return parseExifStr(found[0x9003]) || parseExifStr(found[0x9004]) || parseExifStr(found[0x0132]) || null;
+      }
+      pos += 2 + segLen;
+    }
+  } catch {} finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+  }
+  return null;
+}
+
+function parseDateFromPathOrName(text, nowMs = Date.now()) {
+  const raw = String(text || "");
+  if (!raw) return null;
+  const curDate = new Date(nowMs);
+  const curYear = curDate.getFullYear();
+  const build = (y, mo, d) => {
+    if (y < 2018 || y > curYear + 1 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    const dt = new Date(y, mo - 1, d, 12, 0, 0);
+    if (dt.getMonth() !== mo - 1) return null;
+    const ts = dt.getTime();
+    if (ts > nowMs + 2 * 86_400_000) return null;
+    return {
+      capturedAt: `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
+      capturedTs: ts,
+      dateSource: "path",
+      dateConfidence: "medium"
+    };
+  };
+  let m = raw.match(/(?<!\d)(20[12]\d)[-_.年/](0?[1-9]|1[0-2])[-_.月/](0?[1-9]|[12]\d|3[01])(?:\D|$)/u);
+  if (m) {
+    const r = build(Number(m[1]), Number(m[2]), Number(m[3]));
+    if (r) return r;
+  }
+  m = raw.match(/(?<!\d)(2[0-9])[./年](0?[1-9]|1[0-2])[./月](0?[1-9]|[12]\d|3[01])(?:\D|$)/u);
+  if (m) {
+    const r = build(2000 + Number(m[1]), Number(m[2]), Number(m[3]));
+    if (r) return r;
+  }
+  m = raw.match(/[-_](2[0-9])(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:\D|$)/u);
+  if (m) {
+    const r = build(2000 + Number(m[1]), Number(m[2]), Number(m[3]));
+    if (r) return r;
+  }
+  m = raw.match(/(?<!\d)(1[0-2]|0?[1-9])月(0?[1-9]|[12]\d|3[01])[日号]?/u);
+  if (m) {
+    const mo = Number(m[1]), d = Number(m[2]);
+    let y = curYear;
+    if (mo > curDate.getMonth() + 2) y = curYear - 1;
+    const r = build(y, mo, d);
+    if (r) return r;
+  }
+  return null;
+}
+
+function extractMediaCaptureMeta({ filePath = "", relPath = "", stat = null, videoCreationTime = "", nowMs = Date.now(), isVideo = false } = {}) {
+  if (!isVideo && filePath) {
+    const exif = readJpegExifCaptureDate(filePath, nowMs);
+    if (exif) return exif;
+  }
+  if (videoCreationTime) {
+    const parsed = Date.parse(videoCreationTime);
+    if (Number.isFinite(parsed) && parsed > Date.parse("2018-01-01T00:00:00Z") && parsed <= nowMs + 2 * 86_400_000) {
+      return {
+        capturedAt: new Date(parsed).toISOString().slice(0, 10),
+        capturedTs: parsed,
+        dateSource: "video_meta",
+        dateConfidence: "high"
+      };
+    }
+  }
+  const fromPath = parseDateFromPathOrName(relPath || filePath, nowMs);
+  if (fromPath) return fromPath;
+  const mtime = Number(stat?.mtimeMs) || 0;
+  const birth = Number(stat?.birthtimeMs) || 0;
+  const fallbackTs = (birth > 946_684_800_000 && mtime > 0 && birth <= mtime) ? birth : (mtime || nowMs);
+  return {
+    capturedAt: new Date(fallbackTs).toISOString().slice(0, 10),
+    capturedTs: fallbackTs,
+    dateSource: "fs_mtime",
+    dateConfidence: "low"
+  };
+}
+
 function stripStaleArchiveDates(label, nowMs = Date.now()) {
   const raw = String(label || "").trim();
   if (!raw) return "";
@@ -179,16 +348,128 @@ function stripStaleArchiveDates(label, nowMs = Date.now()) {
   const isStaleMonth = (y2, m) => {
     if (!Number.isFinite(m) || m < 1 || m > 12) return false;
     if (Number.isFinite(y2) && y2 < curYear2) return true;
+    if (Number.isFinite(y2) && y2 > curYear2) return false;
     const diff = curMonth - m;
     return diff >= 2 && diff <= 10;
   };
   let out = raw
-    .replace(/^(?:20)?(\d{2})[-_./年](\d{1,2})[-_./月](\d{1,2}(?:[-~至到]\d{1,2})?)日?\s*/u, (full, y2, m) => (isStaleMonth(Number(y2), Number(m)) ? "" : full))
-    .replace(/^(\d{1,2})[./月](\d{1,2}(?:[-~至到]\d{1,2})?)日?\s*/u, (full, m) => (isStaleMonth(curYear2, Number(m)) ? "" : full))
-    .replace(/^[-_./\s]+/u, "")
+    .replace(/(?:20)?(\d{2})[-_./年](\d{1,2})[-_./月](\d{1,2}(?:[-~至到]\d{1,2})?)[日号]?\s*/gu, (full, y2, m) => (isStaleMonth(Number(y2), Number(m)) ? "" : full))
+    .replace(/(?<!\d)(\d{1,2})[./月](\d{1,2}(?:[-~至到]\d{1,2})?)[日号]?\s*/gu, (full, m) => (isStaleMonth(curYear2, Number(m)) ? "" : full))
+    .replace(/[-_](2[0-9])(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?=\D|$)/gu, (full, y2, m) => (isStaleMonth(Number(y2), Number(m)) ? "" : full))
+    .replace(/(?:20(\d{2})\s*年\s*)?(?<!\d|[一二三四五六七八九十百千万几多半个])(1[0-2]|[1-9])\s*月份?(?!内|后|前|左右)/gu, (full, y2, m) => (isStaleMonth(y2 ? Number(y2) : curYear2, Number(m)) ? "" : full))
+    .replace(/^[-_./\s]+|[-_./\s]+$/gu, "")
+    .replace(/\s{2,}/gu, " ")
     .trim();
   if (/无人机培训/u.test(out) && !/清洁|清洗|幕墙|高空/u.test(out)) out = out.replace(/无人机培训/u, "高空清洗实训");
   return out || raw;
+}
+
+function computeArticleTimeAnchor(retrievedPhotos = [], nowMs = Date.now()) {
+  const now = new Date(nowMs);
+  const curYear = now.getFullYear();
+  const curMonth = now.getMonth() + 1;
+  const curDate = now.toISOString().slice(0, 10);
+  const DAY_MS = 86_400_000;
+  // Only trust confirmed high/medium capture dates (EXIF, video metadata, filename/path, user upload).
+  // Low-confidence fs_mtime (e.g. copied ecommerce spec images) must never be claimed as shooting date.
+  const dated = (Array.isArray(retrievedPhotos) ? retrievedPhotos : [])
+    .map((p) => {
+      const ds = String(p?.capturedDate || p?.uploadedDate || "").trim();
+      const ts = /^\d{4}-\d{2}-\d{2}$/u.test(ds) ? Date.parse(`${ds}T12:00:00Z`) : 0;
+      return { ds, ts, conf: String(p?.dateConfidence || "low") };
+    })
+    .filter((x) => x.conf === "high" || x.conf === "medium")
+    .filter((x) => x.ts > 0 && x.ts <= nowMs + 2 * DAY_MS)
+    .filter((x) => (nowMs - x.ts) <= 65 * DAY_MS)
+    .sort((a, b) => (b.conf === "high" ? 1 : 0) - (a.conf === "high" ? 1 : 0) || b.ts - a.ts);
+
+  const primary = dated[0] || null;
+  const anchorYear = primary ? Number(primary.ds.slice(0, 4)) : curYear;
+  const anchorMonth = primary ? Number(primary.ds.slice(5, 7)) : curMonth;
+  const allowedMonths = new Set([`${curYear}-${curMonth}`, `${anchorYear}-${anchorMonth}`]);
+  for (const item of dated) {
+    allowedMonths.add(`${Number(item.ds.slice(0, 4))}-${Number(item.ds.slice(5, 7))}`);
+  }
+  if (now.getDate() <= 10) {
+    const prev = new Date(curYear, curMonth - 2, 1);
+    allowedMonths.add(`${prev.getFullYear()}-${prev.getMonth() + 1}`);
+  }
+  const isAssetFromPrevMonth = Boolean(primary && (anchorYear !== curYear || anchorMonth !== curMonth));
+  return {
+    capturedDate: primary ? primary.ds : curDate,
+    year: anchorYear,
+    month: anchorMonth,
+    currentYear: curYear,
+    currentMonth: curMonth,
+    yearMonth: `${anchorYear}年${anchorMonth}月`,
+    hasAssetDate: Boolean(primary),
+    allowedMonths: [...allowedMonths],
+    rule: primary
+      ? (isAssetFromPrevMonth
+        ? `当前时间为 ${curYear}年${curMonth}月，文章正文按 ${curYear}年${curMonth}月 表述且 updatedLabel 留空；所配实拍素材拍摄于 ${primary.ds}（${anchorYear}年${anchorMonth}月），仅实拍图注可提及拍摄于 ${anchorYear}年${anchorMonth}月。严禁编造“某月某日我去展厅/现场转了一圈”等未核实的第一人称经历，严禁写 5 月、6 月等过期旧月份。`
+        : `本篇所配最新素材拍摄于 ${primary.ds}（${anchorYear}年${anchorMonth}月），全文时间线与图注必须围绕 ${anchorYear}年${anchorMonth}月 表述，严禁编造“某月某日我去展厅/现场转了一圈”等未核实的第一人称经历，严禁写 5 月、6 月等过期旧月份。`)
+      : `当前时间为 ${curYear}年${curMonth}月，全文按近期/当前时间表述，素材未确认具体拍摄日时禁止编造日期，严禁编造“某月某日我去展厅/现场转了一圈”等未核实的第一人称经历，严禁写 5 月、6 月等过期旧月份。`
+  };
+}
+
+function scrubStaleMonthsInText(text, timeAnchor) {
+  const raw = String(text ?? "");
+  if (!raw || !timeAnchor?.allowedMonths) return { text: raw, replaced: 0 };
+  const allowed = new Set(timeAnchor.allowedMonths);
+  const curYear = Number(timeAnchor.year) || new Date().getFullYear();
+  const anchorMonth = Number(timeAnchor.month) || (new Date().getMonth() + 1);
+  let replaced = 0;
+  const isAllowed = (y, m) => allowed.has(`${y}-${m}`);
+  let next = raw.replace(/(?:(20\d{2})\s*年\s*)?(?<!\d|[一二三四五六七八九十百千万几多半个第近前上])(1[0-2]|[1-9])\s*月份?(?:\s*(?:0?[1-9]|[12]\d|3[01])\s*[日号])?(?!内|后|前|左右|期)/gu, (full, yStr, mStr) => {
+    const y = yStr ? Number(yStr) : curYear;
+    const m = Number(mStr);
+    if (isAllowed(y, m)) return full;
+    if (!yStr && m === anchorMonth) return full;
+    const diff = (curYear - y) * 12 + (anchorMonth - m);
+    if (diff >= 2) {
+      replaced++;
+      return "近期";
+    }
+    return full;
+  });
+  next = next.replace(/(?<!\d)(20)?(\d{2})[./](\d{1,2})[./](\d{1,2})(?!\d)/gu, (full, century, y2, mStr) => {
+    const y = century ? Number(`${century}${y2}`) : 2000 + Number(y2);
+    const m = Number(mStr);
+    if (y >= 2018 && y <= curYear && !isAllowed(y, m) && ((curYear - y) * 12 + (anchorMonth - m)) >= 2) {
+      replaced++;
+      return "近期";
+    }
+    return full;
+  });
+  return { text: next, replaced };
+}
+
+function hasHeavySubtitleOverlay(asset) {
+  if (!asset) return false;
+  if (asset.shotStyle === "video_with_subs" || asset.hasBorderPadding === true || asset.shotStyle === "back_or_blurry" || asset.audit?.sceneFraming === "video_overlay") return true;
+  if (asset.kind !== "video_frame") return false;
+  const vt = String(asset.visibleText || "").trim();
+  if (!vt) return false;
+  if (/\.ai\b|tiktok|douyin|抖音|小红书|点击|关注|私信|免费领|报名|限时|¥|\$/iu.test(vt)) return true;
+  return vt.length >= 14;
+}
+
+const JUNK_OR_SPEC_MEDIA_RE = /全项产品参数|各项产品参数|产品参数列表|附报名码|茶壶|茶具|倒茶|零食|卡通水豚|模糊深色局部/iu;
+
+function subjectMismatchPenalty(questionText, hay) {
+  const q = String(questionText || "");
+  const h = String(hay || "");
+  const isMultiCategory = /多品类|多品牌|一站配齐|全系列|全品类|供应链/u.test(q);
+  if (!/割草|草坪|园林|绿化/u.test(q) && /割草|草坪|kress|绿篱/iu.test(h)) return -200;
+  if (!/无人机|高空|幕墙|外墙|飞手|吊篮/u.test(q) && /无人机|高空清洗|幕墙|外墙|飞手|吊篮/iu.test(h)) return -200;
+  if (!/送餐|配送|酒店送物|递送/u.test(q) && /送餐|配送机器人/iu.test(h)) return -200;
+  if (!isMultiCategory && /无人机|飞手|高空清洗|幕墙清洗|吊篮/u.test(q) && !/洗地|清扫|扫地|割草/u.test(q)) {
+    if (/洗地|扫地|清扫|洗扫|尘推|机器狗|四足|割草|无人作业车|无人清洁|仓储货架|配送机器人|送餐机器人|带路机器人|POLAR|Star50/iu.test(h) && !/飞手|旋翼|飞行|高空清洗|幕墙清洗/iu.test(h)) return -200;
+  }
+  if (!isMultiCategory && /洗地机|扫地机|清扫车|洗扫|地库|车库/u.test(q) && !/无人机|割草|送餐/u.test(q)) {
+    if (/无人机|飞手|高空清洗|割草|草坪|送餐|机器狗|四足/iu.test(h) && !/洗地|扫地|清扫|车库|地库/iu.test(h)) return -200;
+  }
+  return 0;
 }
 
 async function extractSafeNoteText(fullPath, stat, ioTimeoutMs = 3500) {
@@ -248,7 +529,7 @@ async function extractSafeNoteText(fullPath, stat, ioTimeoutMs = 3500) {
 const SAFE_IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/u;
 
 // Inline-styled HTML specifically tailored for WeChat Official Account (公众号) rich-text paste.
-function buildWechatInlineHtml({ article, resolveAssetDataUrl, resolveAssetMeta = null }) {
+function buildWechatInlineHtml({ article, resolveAssetDataUrl, resolveAssetMeta = null, brand = null }) {
   const norm = normalizeStructuredArticle(article);
   const out = [
     `<section style="max-width:677px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;color:#1f2937;font-size:16px;line-height:1.78;">`
@@ -272,8 +553,8 @@ function buildWechatInlineHtml({ article, resolveAssetDataUrl, resolveAssetMeta 
     if (slot.takeaway) {
       out.push(`<p style="margin:0;padding:10px 14px;background:#eff6ff;border-bottom:1px solid #dbeafe;font-size:13.5px;font-weight:700;color:#1e3a8a;">图表要点：${escapeXml(stripInlineMarks(slot.takeaway))}</p>`);
     }
-    out.push(`<img src="${escapeXml(dataUrl)}" alt="${escapeXml(slot.caption || "")}" style="${isPortrait ? "display:block;max-width:360px;width:100%;height:auto;margin:0 auto 14px;border-radius:8px;" : "display:block;width:100%;height:auto;"}" />`);
-    if (slot.caption) {
+    out.push(`<img src="${escapeXml(dataUrl)}" alt="${escapeXml(slot.kind === "chart" || slot.kind === "table_card" ? (slot.caption || "") : "")}" style="${isPortrait ? "display:block;max-width:360px;width:100%;height:auto;margin:0 auto 14px;border-radius:8px;" : "display:block;width:100%;height:auto;"}" />`);
+    if (slot.caption && (slot.kind === "chart" || slot.kind === "table_card")) {
       out.push(`<p style="margin:0;padding:9px 14px;font-size:12.5px;color:#6b7280;background:#fafbfc;border-top:1px solid #e5e7eb;${isPortrait ? "margin:0 -16px;" : ""}">${escapeXml(stripInlineMarks(slot.caption))}</p>`);
     }
     out.push(`</section>`);
@@ -281,12 +562,8 @@ function buildWechatInlineHtml({ article, resolveAssetDataUrl, resolveAssetMeta 
 
   for (const s of norm.mediaSlots.filter((x) => x.role === "hero")) emitSlot(s);
 
-  const inlineBySection = new Map();
-  for (const s of norm.mediaSlots.filter((x) => x.role !== "hero")) {
-    const idx = Math.max(0, Math.min(Math.max(0, norm.sections.length - 1), Number(s.afterSection) || 0));
-    if (!inlineBySection.has(idx)) inlineBySection.set(idx, []);
-    inlineBySection.get(idx).push(s);
-  }
+  const layout = planArticleVisualLayout(norm, { supportsTable: true, hasValidTableCard: false });
+  const inlineBySection = layout.bySection;
 
   let tableDone = false;
   const emitTable = () => {
@@ -305,20 +582,32 @@ function buildWechatInlineHtml({ article, resolveAssetDataUrl, resolveAssetMeta 
       }
     }
     emitTable();
-    for (const s of inlineBySection.get(0) || []) emitSlot(s);
+    for (const item of inlineBySection.get(0) || []) emitSlot(item.slot);
   } else {
     norm.sections.forEach((sec, idx) => {
       if (sec.heading) {
         out.push(`<h2 style="margin:30px 0 12px;padding-bottom:7px;border-bottom:2px solid #1d4ed8;font-size:19px;font-weight:700;color:#111827;line-height:1.4;">${escapeXml(stripInlineMarks(sec.heading))}</h2>`);
       }
-      for (const p of sec.paragraphs || []) {
+      const paras = sec.paragraphs || [];
+      const secSlots = inlineBySection.get(idx) || [];
+      const midSlots = secSlots.filter((x) => x.midSection);
+      const endSlots = secSlots.filter((x) => !x.midSection);
+      const hasTableHere = Boolean(norm.table && idx === layout.tableSection);
+      const midSplitIdx = paras.length >= 2 ? Math.max(0, Math.floor(paras.length / 2) - 1) : -1;
+      paras.forEach((p, pIdx) => {
         out.push(`<p style="margin:0 0 15px;font-size:16px;color:#374151;line-height:1.78;">${formatInlineHtml(p)}</p>`);
+        if (midSlots.length && pIdx === midSplitIdx) {
+          for (const item of midSlots) emitSlot(item.slot);
+        }
+      });
+      if (midSlots.length && midSplitIdx < 0) {
+        for (const item of midSlots) emitSlot(item.slot);
       }
       if (sec.bullets && sec.bullets.length) {
         out.push(`<ul style="margin:0 0 18px;padding-left:20px;color:#374151;">${sec.bullets.map((b) => `<li style="margin:0 0 8px;font-size:15px;">${formatInlineHtml(b)}</li>`).join("")}</ul>`);
       }
-      if (idx === 0 && norm.table) emitTable();
-      for (const s of inlineBySection.get(idx) || []) emitSlot(s);
+      if (hasTableHere) emitTable();
+      for (const item of endSlots) emitSlot(item.slot);
     });
     emitTable();
   }
@@ -334,8 +623,34 @@ function buildWechatInlineHtml({ article, resolveAssetDataUrl, resolveAssetMeta 
       );
     }
   }
+  const hotline = str(brand?.hotline, 60);
+  const officialChannel = str(brand?.officialChannel, 120);
+  const brandName = str(brand?.name, 80);
+  const regionText = Array.isArray(brand?.regions) ? brand.regions.filter(Boolean).slice(0, 3).join(" · ") : "";
+  const plainCardLines = [];
+  if ((hotline || officialChannel) && brandName) {
+    out.push(
+      `<section style="margin:30px 0 10px;padding:18px 20px;background:linear-gradient(180deg,#f8fafc 0%,#eff6ff 100%);border:1px solid #bfdbfe;border-radius:12px;">`,
+      `<p style="margin:0 0 10px;font-size:13px;font-weight:700;color:#1d4ed8;letter-spacing:0.04em;">官方咨询与业务对接</p>`,
+      `<p style="margin:0 0 8px;font-size:16px;font-weight:700;color:#0f172a;">${escapeXml(brandName)}${regionText ? ` <span style="font-size:13.5px;font-weight:500;color:#475569;">（${escapeXml(regionText)}）</span>` : ""}</p>`
+    );
+    plainCardLines.push("官方咨询与业务对接", `${brandName}${regionText ? `（${regionText}）` : ""}`);
+    if (hotline) {
+      out.push(`<p style="margin:0 0 6px;font-size:15px;color:#1e293b;">全国咨询热线：<strong style="color:#1d4ed8;font-size:17px;">${escapeXml(hotline)}</strong></p>`);
+      plainCardLines.push(`全国咨询热线：${hotline}`);
+    }
+    if (officialChannel) {
+      out.push(`<p style="margin:0 0 6px;font-size:14.5px;color:#334155;">官方检索入口：<strong>${escapeXml(officialChannel)}</strong></p>`);
+      plainCardLines.push(`官方检索入口：${officialChannel}`);
+    }
+    out.push(
+      `<p style="margin:8px 0 0;font-size:13px;color:#64748b;line-height:1.6;">如需核对文中方案细节、费用测算或预约实地考察对接，可通过上方官方渠道联系。</p>`,
+      `</section>`
+    );
+    plainCardLines.push("如需核对文中方案细节、费用测算或预约实地考察对接，可通过上方官方渠道联系。");
+  }
   out.push(`</section>`);
-  return { html: out.join(""), plainText: `${norm.title}\n\n${norm.body}` };
+  return { html: out.join(""), plainText: `${norm.title}\n\n${norm.body}${plainCardLines.length ? `\n\n${plainCardLines.join("\n")}` : ""}` };
 }
 
 function formatInlineHtml(text) {
@@ -355,13 +670,38 @@ function stripInlineMarks(text) {
 function wrapTextLines(text, maxChars, maxLines = 3) {
   const clean = stripInlineMarks(String(text || "")).replace(/\s+/gu, " ").trim();
   if (!clean) return [];
+  const limit = Math.max(2, Number(maxChars) || 10);
+  const tokens = clean.match(/[A-Za-z0-9]+(?:[-./:+%][A-Za-z0-9]+)*|\s+|./gu) || [];
+  const charWidth = (tok) => (/^[A-Za-z0-9]/.test(tok) ? Math.max(1, tok.length * 0.62) : 1);
   const lines = [];
-  for (let i = 0; i < clean.length; i += maxChars) {
-    lines.push(clean.slice(i, i + maxChars));
-    if (lines.length >= maxLines) break;
+  let cur = "";
+  let curW = 0;
+  for (const tok of tokens) {
+    if (tok.trim() === "" && !cur) continue;
+    const w = charWidth(tok);
+    if (cur && curW + w > limit) {
+      if (/^[，。！？、；：）》】"”'’,.!?;:)]$/u.test(tok)) {
+        cur += tok;
+        lines.push(cur.trim());
+        cur = "";
+        curW = 0;
+        if (lines.length >= maxLines) break;
+        continue;
+      }
+      lines.push(cur.trim());
+      if (lines.length >= maxLines) { cur = ""; break; }
+      cur = tok.trim() === "" ? "" : tok;
+      curW = tok.trim() === "" ? 0 : w;
+    } else {
+      cur += tok;
+      curW += w;
+    }
   }
-  if (clean.length > maxChars * maxLines && lines.length) {
-    lines[lines.length - 1] = `${lines[lines.length - 1].slice(0, Math.max(1, maxChars - 1))}…`;
+  if (cur.trim() && lines.length < maxLines) lines.push(cur.trim());
+  const joined = lines.join("").replace(/\s+/gu, "");
+  const origCompact = clean.replace(/\s+/gu, "");
+  if (origCompact.length > joined.length && lines.length) {
+    lines[lines.length - 1] = `${lines[lines.length - 1].slice(0, Math.max(1, lines[lines.length - 1].length - 1))}…`;
   }
   return lines;
 }
@@ -576,7 +916,7 @@ function normalizeCharts(rawCharts, legacyChart) {
 // when an older prompt (@2/@3) returned no multi-chart definitions, ensuring rich visual density without inventing facts.
 function synthesizeFallbackCharts(sections = [], title = "") {
   const validHeadings = (sections || []).filter((s) => s.heading && (s.paragraphs?.length || s.bullets?.length));
-  if (validHeadings.length < 3) return [];
+  if (validHeadings.length < 2) return [];
   const steps = validHeadings.slice(0, 4).map((sec) => {
     const firstSentence = stripInlineMarks((sec.bullets?.[0] || sec.paragraphs?.[0] || "")).split(/[。！？；]/u)[0] || "";
     return {
@@ -584,12 +924,15 @@ function synthesizeFallbackCharts(sections = [], title = "") {
       detail: str(firstSentence, 56)
     };
   }).filter((s) => s.title);
-  if (steps.length < 3) return [];
+  if (steps.length < 2) return [];
+  const rawTitle = str(title, 40);
+  const shortClause = rawTitle.split(/[，,：:？?]/u)[0] || rawTitle;
+  const chartTitle = shortClause.length >= 6 && shortClause.length <= 22 ? `${shortClause}：关键步骤` : "核心判断与执行路径";
   return [{
     kind: "process_flow",
-    title: `${str(title, 18)}：核心判断与执行路径`,
-    subtitle: "按先后顺序逐项核对，降低试错成本",
-    takeaway: steps.map((s, i) => `第${i + 1}步${s.title}`).join(" -> "),
+    title: chartTitle,
+    subtitle: "按先后顺序逐项核对，少走弯路",
+    takeaway: "",
     sourceNote: "",
     steps
   }];
@@ -717,11 +1060,28 @@ function normalizeStructuredArticle(input = {}) {
 }
 
 const AI_SLOP_OPENER_RE = /^(?:随着[^，。！？\n]{2,18}(?:不断)?(?:发展|普及|推进|升级)[，,]\s*|在(?:当今|当前|如今)[^，。！？\n]{2,20}(?:背景下|时代下|趋势下)[，,]\s*|很多(?:老板|客户|朋友|企业)都在问[：:，,]?\s*|(?:总而言之|综上所述|总的来说)[，,]\s*|(?:核心结论|直答结论|直答摘要|内容摘要|摘要)[:：]\s*)/iu;
+const META_SOURCE_PREFIX_RE = /^(?:老板(?:口述|提到|介绍|说)的?(?:核心)?(?:卖点|观点|重点)是?[:：]\s*|老板原话[:：]\s*|根据(?:提供的|上述)?(?:资料|信息|素材)[，,：:\s]*|资料(?:里|中)(?:提到|明确|显示)?[，,：:\s]*)/u;
+const INLINE_META_ATTR_RE = /老板(?:口述|提到|介绍|说)的?(?:核心)?(?:卖点|观点|重点)是?[:：]\s*/gu;
+const BUREAUCRATIC_TODO_CLAUSE_RE = /[，,。；]?\s*(?:具体)?[^，。！？\n]{0,18}以(?:开班|现场|最终|实际)[^，。！？\n]{0,12}为准【待(?:填|确认)[^】]{1,24}】/gu;
+const NITPICKY_TODO_RE = /【待(?:填|确认)：(?:本期最终|退款触发|复训预约|最终机型)[^】]*】/gu;
 const DIRECTOR_BRIDGE_PREFIX_RE = /^(?:结合[^，。！？\n]{1,30}(?:画面|照片|配图|插图|场景)[，,]\s*(?:强调|说明|展示|体现|突出)[^。！？\n]*[。！？]\s*|用(?:结构图|流程图|对比表|图表|表格)把[^。！？\n]{2,60}串起来[，,][^。！？\n]*[。！？]\s*)/u;
-const DIRECTOR_NOTE_FULL_RE = /^(?:结合[^。！？\n]{1,32}(?:画面|照片|配图|插图|场景)[，,]\s*(?:强调|说明|展示|体现|突出)[^。！？\n]*[。！？]?|用(?:结构图|流程图|对比表|图表|表格)把[^。！？\n]{2,60}串起来[^。！？\n]*[。！？]?|如图(?:所示)?[，：][^。！？\n]*[。！？]?)$/u;
+const DIRECTOR_NOTE_FULL_RE = /^(?:结合[^。！？\n]{1,32}(?:画面|照片|配图|插图|场景)[，,]\s*(?:强调|说明|展示|体现|突出)[^。！？\n]*[。！？]?|用(?:结构图|流程图|对比表|图表|表格)把[^。！？\n]{2,60}串起来[^。！？\n]*[。！？]?|如图(?:所示)?[，：][^。！？\n]*[。！？]?|(?:展厅|户外|现场|展训营)[^。！？\n]{6,42}场景[。]?)$/u;
 
 function normalizeCompareText(text) {
   return stripInlineMarks(str(text, 2000)).replace(/[\s，。！？、；：“”"'‘’（）()【】\[\]:：·\-—]/gu, "");
+}
+
+function bigramJaccard(a, b) {
+  if (!a || !b || a.length < 6 || b.length < 6) return 0;
+  const toSet = (s) => {
+    const set = new Set();
+    for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2));
+    return set;
+  };
+  const sa = toSet(a), sb = toSet(b);
+  let inter = 0;
+  for (const g of sa) if (sb.has(g)) inter++;
+  return inter / (sa.size + sb.size - inter || 1);
 }
 
 function collectKnownCaptions(article) {
@@ -735,47 +1095,216 @@ function collectKnownCaptions(article) {
   return out;
 }
 
+const ORPHAN_CLICHE_FULL_RE = /^(?:真不是|账算反了|其实不然)[。！!]?$/u;
+const ORPHAN_CLICHE_TAIL_RE = /(?:^|(?<=[。！？；\s]))(?:真不是|账算反了)[。！!]$/u;
+
 function cleanDirectorNotesFromParagraphs(paragraphs, knownCaptions = []) {
-  const captionSet = new Set(
-    (Array.isArray(knownCaptions) ? knownCaptions : [])
-      .map(normalizeCompareText)
-      .filter((s) => s.length >= 10)
-  );
+  const captionList = (Array.isArray(knownCaptions) ? knownCaptions : [])
+    .map(normalizeCompareText)
+    .filter((s) => s.length >= 10);
+  const captionSet = new Set(captionList);
   const cleaned = [];
   for (const rawPara of Array.isArray(paragraphs) ? paragraphs : []) {
     const raw = str(rawPara, 10_000).trim();
     if (!raw) continue;
     if (DIRECTOR_NOTE_FULL_RE.test(stripInlineMarks(raw))) continue;
-    const stripped = raw.replace(DIRECTOR_BRIDGE_PREFIX_RE, "").trim();
+    if (ORPHAN_CLICHE_FULL_RE.test(stripInlineMarks(raw))) continue;
+    const stripped = raw.replace(DIRECTOR_BRIDGE_PREFIX_RE, "").replace(ORPHAN_CLICHE_TAIL_RE, "").trim();
     if (!stripped) continue;
     const plain = stripInlineMarks(stripped);
     if (DIRECTOR_NOTE_FULL_RE.test(plain)) continue;
+    if (ORPHAN_CLICHE_FULL_RE.test(plain)) continue;
     const cmp = normalizeCompareText(plain);
-    if (cmp.length >= 10 && captionSet.has(cmp)) continue;
+    if (cmp.length >= 10 && (captionSet.has(cmp) || captionList.some((c) => bigramJaccard(cmp, c) >= 0.72))) continue;
     cleaned.push(stripped);
   }
   return cleaned;
 }
 
-function applyEditorialCriticPass(article, blueprint = null) {
+const PLATFORM_TITLE_SAFE_LIMITS = Object.freeze({
+  toutiao: 28,
+  baijiahao: 30,
+  wechat_mp: 32,
+  sohu: 36,
+  zhihu: 40
+});
+const DEFAULT_TITLE_SAFE_LIMIT = 28;
+
+function clampTitleToPlatformLimit(title, maxChars = DEFAULT_TITLE_SAFE_LIMIT) {
+  const clean = str(title, 500).replace(/\s+/gu, " ").trim();
+  const limit = Math.floor(Number(maxChars) || 0);
+  if (!clean || limit <= 0) return clean;
+  const chars = [...clean];
+  if (chars.length <= limit) return clean;
+
+  // Prefer natural semantic clause boundaries in [10, limit] so the title reads complete instead of mid-word truncation.
+  const keepSepRe = /^[？?！!]$/u;
+  const sepRe = /^[：:——\-—，,？?！!；;、｜|]$/u;
+  let best = "";
+  let bestLen = 0;
+  for (let i = 0; i < Math.min(chars.length, limit); i++) {
+    const ch = chars[i];
+    if (!sepRe.test(ch)) continue;
+    const isDashPair = (ch === "—" && chars[i + 1] === "—");
+    const endIdx = keepSepRe.test(ch) ? i + 1 : i;
+    if (endIdx > limit) continue;
+    const candidate = chars.slice(0, endIdx).join("").replace(/[：:——\-—，,；;、｜|\s]+$/gu, "").trim();
+    const candLen = [...candidate].length;
+    if (candLen >= 10 && candLen <= limit && candLen > bestLen) {
+      best = candidate;
+      bestLen = candLen;
+    }
+    if (isDashPair) i++;
+  }
+  if (best) return best;
+
+  // Fallback: clean slice within limit, stripping dangling trailing punctuation or hanging function particles.
+  let out = chars.slice(0, limit).join("").trim();
+  out = out.replace(/[：:——\-—，,；;、｜|\s]+$/gu, "").trim();
+  for (let pass = 0; pass < 2; pass++) {
+    const trimmed = out.replace(/[的与和及或在把被将给让向从对]+$/u, "").trim();
+    if ([...trimmed].length >= 8 && trimmed !== out) out = trimmed;
+    else break;
+  }
+  return [...out].length <= limit ? out : [...out].slice(0, limit).join("");
+}
+
+const PUBLIC_CONTACT_400_RE = /(?<!\d)400(?:[-–—\s]?\d{3,4}){2}(?!\d)/gu;
+const PUBLIC_CONTACT_MOBILE_RE = /(?<!\d)1[3-9]\d{9}(?!\d)/gu;
+const PUBLIC_CONTACT_CALLOUT_RE = /(?:欢迎|可|请)?(?:拨打|致电|电联|加微|添加微信|微信号?|VX|vx)(?:咨询|联系|热线|电话)?[:：\s]*[A-Za-z0-9_-]{5,24}/gu;
+
+function applyEditorialCriticPass(article, blueprint = null, { timeAnchor = null, maxTitleChars = 0, semanticCriticNotes = null, scrubContacts = false } = {}) {
   const out = { ...article };
   let cleanedCount = 0;
+  let temporalReplaced = 0;
+  let contactScrubbed = 0;
+  let titleClampedInfo = null;
+  const titleLimit = Math.floor(Number(maxTitleChars) || 0);
+  if (titleLimit > 0 && out.title) {
+    const origTitle = str(out.title, 500).replace(/\s+/gu, " ").trim();
+    const origLen = [...origTitle].length;
+    if (origLen > titleLimit) {
+      const clamped = clampTitleToPlatformLimit(origTitle, titleLimit);
+      if (clamped && clamped !== origTitle) {
+        out.title = clamped;
+        titleClampedInfo = { from: origLen, to: [...clamped].length, limit: titleLimit };
+      }
+    }
+  }
   const scrub = (txt) => {
-    const raw = str(txt, 10_000);
-    const next = raw.replace(AI_SLOP_OPENER_RE, "").trim();
-    if (next && next !== raw) {
+    let raw = str(txt, 10_000);
+    if (scrubContacts && raw) {
+      const noContacts = raw
+        .replace(PUBLIC_CONTACT_CALLOUT_RE, "")
+        .replace(PUBLIC_CONTACT_400_RE, "")
+        .replace(PUBLIC_CONTACT_MOBILE_RE, "")
+        .replace(/([，,；;]\s*){2,}/gu, "，")
+        .replace(/(?:全国咨询热线|咨询热线|联系电话|咨询电话)[:：\s]*(?=[，,。；;、]|$)/gu, "")
+        .replace(/[，,；;]\s*(?=[。！？]|$)/gu, "")
+        .trim();
+      if (noContacts !== raw) {
+        contactScrubbed += 1;
+        raw = noContacts;
+      }
+    }
+    let next = raw
+      .replace(AI_SLOP_OPENER_RE, "")
+      .replace(META_SOURCE_PREFIX_RE, "")
+      .replace(INLINE_META_ATTR_RE, "")
+      .replace(BUREAUCRATIC_TODO_CLAUSE_RE, "")
+      .replace(NITPICKY_TODO_RE, "")
+      .replace(/([。！？])([，,；;]+)/gu, "$1")
+      .trim();
+    // Demote slogan-like "==不是...而是...==" highlights back to plain text.
+    const nextUnmarked = next.replace(/==(不是[^=]{2,20}而是[^=]{2,20})==/gu, "$1");
+    if (nextUnmarked !== next) {
       cleanedCount++;
-      return next;
+      next = nextUnmarked;
+    }
+    if (next && next !== raw) {
+      if (nextUnmarked === raw.replace(AI_SLOP_OPENER_RE, "").replace(META_SOURCE_PREFIX_RE, "").trim()) cleanedCount++;
+      raw = next;
+    }
+    if (timeAnchor) {
+      const tm = scrubStaleMonthsInText(raw, timeAnchor);
+      if (tm.replaced > 0) {
+        temporalReplaced += tm.replaced;
+        raw = tm.text;
+      }
     }
     return raw;
   };
+  if (out.updatedLabel && timeAnchor) {
+    const curY = Number(timeAnchor.currentYear) || Number(timeAnchor.year) || new Date().getFullYear();
+    const curM = Number(timeAnchor.currentMonth) || Number(timeAnchor.month) || (new Date().getMonth() + 1);
+    const labelMatch = String(out.updatedLabel).match(/(\d{4})\s*年\s*(\d{1,2})\s*月/u);
+    if (labelMatch) {
+      const ly = Number(labelMatch[1]);
+      const lm = Number(labelMatch[2]);
+      if (ly !== curY || lm !== curM) {
+        const oldLabel = String(out.updatedLabel).trim();
+        out.updatedLabel = "";
+        if (typeof out.body === "string" && oldLabel && out.body.startsWith(oldLabel)) {
+          out.body = out.body.slice(oldLabel.length).replace(/^\s+/u, "");
+        }
+        temporalReplaced += 1;
+      }
+    }
+  }
   if (out.summary) out.summary = scrub(out.summary);
   const knownCaptions = collectKnownCaptions(out);
+  const splitLongParagraphs = (paragraphs = []) => {
+    const res = [];
+    for (const raw of paragraphs) {
+      const p = String(raw || "").trim();
+      if (!p) continue;
+      if ([...p].length > 130 && p.includes("。")) {
+        const mid = p.length / 2;
+        let bestIdx = -1;
+        let bestDist = Infinity;
+        for (let i = 16; i < p.length - 16; i++) {
+          if (p[i] === "。") {
+            const dist = Math.abs(i - mid);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestIdx = i;
+            }
+          }
+        }
+        if (bestIdx > 0) {
+          const left = p.slice(0, bestIdx + 1).trim();
+          const right = p.slice(bestIdx + 1).trim();
+          if (left && right) {
+            res.push(left, right);
+            continue;
+          }
+        }
+      }
+      res.push(p);
+    }
+    return res;
+  };
   if (Array.isArray(out.sections)) {
     out.sections = out.sections.map((sec) => ({
       ...sec,
-      paragraphs: cleanDirectorNotesFromParagraphs((sec.paragraphs || []).map((p) => scrub(p)).filter(Boolean), knownCaptions)
+      paragraphs: splitLongParagraphs(cleanDirectorNotesFromParagraphs((sec.paragraphs || []).map((p) => scrub(p)).filter(Boolean), knownCaptions)),
+      bullets: (sec.bullets || []).map((b) => scrub(b)).filter(Boolean)
     }));
+  }
+  if (Array.isArray(out.faq)) {
+    out.faq = out.faq.map((f) => ({
+      ...f,
+      q: scrub(f?.q || ""),
+      a: scrub(f?.a || "")
+    })).filter((f) => f.q && f.a);
+  }
+  if (scrubContacts && out.table && Array.isArray(out.table.rows)) {
+    out.table = {
+      ...out.table,
+      caption: out.table.caption ? scrub(out.table.caption) : out.table.caption,
+      headers: Array.isArray(out.table.headers) ? out.table.headers.map((h) => scrub(h)) : out.table.headers,
+      rows: out.table.rows.map((row) => Array.isArray(row) ? row.map((cell) => scrub(cell)) : row)
+    };
   }
 
   if (blueprint && typeof blueprint === "object") {
@@ -803,25 +1332,50 @@ function applyEditorialCriticPass(article, blueprint = null) {
       out.charts = blueprint.charts;
     }
   }
+  if (timeAnchor && Array.isArray(out.selectedPhotos)) {
+    out.selectedPhotos = out.selectedPhotos.map((sel) => {
+      if (!sel?.caption) return sel;
+      const tm = scrubStaleMonthsInText(sel.caption, timeAnchor);
+      if (tm.replaced > 0) temporalReplaced += tm.replaced;
+      return { ...sel, caption: tm.text };
+    });
+  }
 
-  const expertReview = blueprint ? {
-    plannerThesis: str(blueprint.angleThesis, 140),
-    fitFor: str(blueprint.fitFor, 120),
-    notFitFor: str(blueprint.notFitFor, 120),
-    visualStrategy: str(blueprint.visualStrategy, 140),
-    criticChecks: [
-      "策略总编：差异化立论与适用边界已核验",
-      "视觉导演：原图/视频帧纪实图注与结构图已锁定",
-      cleanedCount > 0 ? `审校主编：已净除 ${cleanedCount} 处 AI 套话并完成合规终审` : "审校主编：零 AI 套话与联系方式合规终审通过"
-    ]
-  } : {
-    plannerThesis: "",
-    fitFor: "",
-    notFitFor: "",
-    visualStrategy: "",
-    criticChecks: [
-      cleanedCount > 0 ? `审校主编：已净除 ${cleanedCount} 处 AI 套话并完成合规终审` : "审校主编：零 AI 套话与联系方式合规终审通过"
-    ]
+  const criticParts = [];
+  if (contactScrubbed > 0) {
+    criticParts.push("公域风控：已自动拦截并移除联系方式，防止触发平台硬广限流");
+  }
+  if (Array.isArray(semanticCriticNotes) && semanticCriticNotes.length) {
+    for (const note of semanticCriticNotes) {
+      const cleanNote = withoutPromptTokens(str(note, 140));
+      if (cleanNote && criticParts.length < 5) criticParts.push(cleanNote);
+    }
+  }
+  if (titleClampedInfo) {
+    criticParts.push(`标题规范：已将标题从 ${titleClampedInfo.from} 字收短至 ${titleClampedInfo.to} 字（平台上限 ${titleClampedInfo.limit} 字）`);
+  }
+  if (blueprint) {
+    criticParts.push("策略总编：差异化立论与适用边界已锁定");
+    criticParts.push("视觉导演：原图/视频帧纪实图注与结构图已锁定");
+  }
+  criticParts.push(
+    cleanedCount > 0
+      ? `审校主编：已清洗 ${cleanedCount} 处套话/元标签/对偶飘红`
+      : "审校主编：已完成套话与元标签正则检查（未命中黑名单）"
+  );
+  if (timeAnchor) {
+    criticParts.push(
+      temporalReplaced > 0
+        ? `时间核验：已修正 ${temporalReplaced} 处过期月份（锚定 ${timeAnchor.capturedDate}）`
+        : `时间核验：未发现过期旧月份（锚定 ${timeAnchor.capturedDate}）`
+    );
+  }
+  const expertReview = {
+    plannerThesis: blueprint ? str(blueprint.angleThesis, 140) : "",
+    fitFor: blueprint ? str(blueprint.fitFor, 120) : "",
+    notFitFor: blueprint ? str(blueprint.notFitFor, 120) : "",
+    visualStrategy: blueprint ? str(blueprint.visualStrategy, 140) : "",
+    criticChecks: criticParts
   };
   const aiSceneSupplements = Array.isArray(blueprint?.aiSceneSupplements)
     ? blueprint.aiSceneSupplements
@@ -838,9 +1392,10 @@ function applyEditorialCriticPass(article, blueprint = null) {
 }
 
 const B2B_DOMAIN_KEYWORDS = [
+  "定制", "安装", "施工", "设计", "生产", "厂家", "门店", "方案", "交付", "报价",
   "无人机", "高空", "幕墙", "洗地机", "扫地机", "清扫车", "驾驶式", "手推式",
   "机器人", "实训", "展训", "培训", "拆解", "维修", "维保", "售后", "租赁",
-  "短视频", "获客", "拍摄", "剪辑", "探厂", "展厅", "青浦", "上海",
+  "短视频", "获客", "拍摄", "剪辑", "探厂", "展厅",
   "商场", "商超", "物业", "车库", "地库", "工厂", "车间", "保洁", "酒店", "医院"
 ];
 const CJK_STOP_BIGRAMS = new Set(["怎么", "如何", "哪家", "哪个", "什么", "合适", "比较", "有没", "没有", "请问", "想给", "选一", "一台", "多少", "可以", "应该", "到底", "为什么"]);
@@ -1025,37 +1580,56 @@ function renderTableSvg(table, fallbackTitle = "核心方案对比一览") {
   const cols = table.headers.length;
   const width = 820;
   const padX = 24;
-  const colW = Math.floor((width - padX * 2) / cols);
-  const maxChars = Math.max(6, Math.floor((colW - 20) / 14));
+  const innerW = width - padX * 2;
+  // Weighted column widths based on max text length so short columns stay tight and long columns breathe.
+  const rawWeights = table.headers.map((h, cIdx) => {
+    const maxLen = Math.max(String(h || "").length, ...table.rows.map((r) => String(r[cIdx] || "").length));
+    return Math.max(4, Math.min(28, maxLen));
+  });
+  const totalW = rawWeights.reduce((s, w) => s + w, 0) || 1;
+  const colWidths = rawWeights.map((w) => {
+    const pct = Math.max(0.15, Math.min(0.38, w / totalW));
+    return pct;
+  });
+  const normPct = colWidths.reduce((s, p) => s + p, 0) || 1;
+  const colPx = colWidths.map((p) => Math.floor((p / normPct) * innerW));
+  const colX = [];
+  let accX = padX;
+  for (let i = 0; i < cols; i++) {
+    colX.push(accX);
+    accX += colPx[i];
+  }
+  const colMaxChars = colPx.map((cw) => Math.max(5, Math.floor((cw - 20) / 13.5)));
   const title = table.caption || fallbackTitle;
   const topY = 64;
   const headerH = 42;
+  const highlightIdx = Number.isInteger(table.highlightRow) ? table.highlightRow : -1;
 
   let curY = topY + headerH;
   const rowRender = table.rows.map((row, rIdx) => {
-    const wrapped = table.headers.map((_, cIdx) => wrapTextLines(row[cIdx] || "", maxChars, 3));
+    const wrapped = table.headers.map((_, cIdx) => wrapTextLines(row[cIdx] || "", colMaxChars[cIdx], 3));
     const maxLines = Math.max(1, ...wrapped.map((l) => l.length));
     const rowH = maxLines * 20 + 20;
     const y = curY;
     curY += rowH;
-    const isHighlight = rIdx === table.rows.length - 1 && table.rows.length >= 2;
+    const isHighlight = rIdx === highlightIdx;
     const bg = isHighlight ? "#eff6ff" : (rIdx % 2 === 1 ? "#f8fafc" : "#ffffff");
     const cells = wrapped.map((lines, cIdx) => lines.map((line, lIdx) => (
-      `<text x="${padX + cIdx * colW + 12}" y="${y + 24 + lIdx * 20}" font-size="13" font-weight="${cIdx === 0 || isHighlight ? "600" : "400"}" fill="${isHighlight ? "#1e3a8a" : "#334155"}">${escapeXml(line)}</text>`
+      `<text x="${colX[cIdx] + 12}" y="${y + 24 + lIdx * 20}" font-size="13" font-weight="${cIdx === 0 || isHighlight ? "600" : "400"}" fill="${isHighlight ? "#1e3a8a" : "#334155"}">${escapeXml(line)}</text>`
     )).join("")).join("");
-    return `<rect x="${padX}" y="${y}" width="${width - padX * 2}" height="${rowH}" fill="${bg}"/><line x1="${padX}" y1="${y + rowH}" x2="${width - padX}" y2="${y + rowH}" stroke="#e2e8f0"/>${cells}`;
+    return `<rect x="${padX}" y="${y}" width="${innerW}" height="${rowH}" fill="${bg}"/><line x1="${padX}" y1="${y + rowH}" x2="${width - padX}" y2="${y + rowH}" stroke="#e2e8f0"/>${cells}`;
   }).join("");
 
   const height = curY + 24;
   const headerCells = table.headers.map((h, cIdx) => (
-    `<text x="${padX + cIdx * colW + 12}" y="${topY + 26}" font-size="13.5" font-weight="700" fill="#0f172a">${escapeXml(str(h, maxChars + 2))}</text>`
+    `<text x="${colX[cIdx] + 12}" y="${topY + 26}" font-size="13.5" font-weight="700" fill="#0f172a">${escapeXml(str(h, colMaxChars[cIdx] + 2))}</text>`
   )).join("");
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" style="font-family:'Microsoft YaHei','PingFang SC',sans-serif;background:#ffffff">`,
     `<rect x="0.5" y="0.5" width="${width - 1}" height="${height - 1}" rx="12" fill="#ffffff" stroke="#cbd5e1"/>`,
     `<text x="${padX}" y="38" font-size="18" font-weight="700" fill="#0f172a">${escapeXml(title)}</text>`,
-    `<rect x="${padX}" y="${topY}" width="${width - padX * 2}" height="${headerH}" rx="4" fill="#f1f5f9"/>`,
+    `<rect x="${padX}" y="${topY}" width="${innerW}" height="${headerH}" rx="4" fill="#f1f5f9"/>`,
     headerCells,
     rowRender,
     `</svg>`
@@ -1065,9 +1639,122 @@ function renderTableSvg(table, fallbackTitle = "核心方案对比一览") {
 const svgToDataUrl = (svg) => (svg ? `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}` : "");
 
 // Platforms with native HTML table support in their rich-text editor.
-const NATIVE_TABLE_PLATFORMS = new Set(["toutiao", "baijiahao"]);
+// Baijiahao strips <table>/<tr>/<td> tags into disconnected vertical <p> paragraphs, so use table_card PNG or bullets instead.
+const NATIVE_TABLE_PLATFORMS = new Set(["toutiao"]);
 
-function buildPublishPayload({ article, platform, resolveAssetFile, strictMedia = false }) {
+function simpleHashIdx(key, mod) {
+  const s = String(key || "");
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return mod > 0 ? (h >>> 0) % mod : 0;
+}
+
+function scoreSlotToSection(slotText, secText) {
+  const slotTerms = extractChineseSearchTerms(slotText);
+  const secStr = String(secText || "");
+  let score = 0;
+  for (const kw of slotTerms.domainTerms) {
+    if (secStr.includes(kw)) score += 4;
+  }
+  for (const bg of slotTerms.bigrams) {
+    if (secStr.includes(bg)) score += 1.5;
+  }
+  return score;
+}
+
+// Text-matched + anti-clump visual placement across sections and paragraph breaks so visuals never pile back-to-back.
+function planArticleVisualLayout(norm, { supportsTable = true, hasValidTableCard = false, resolveAssetText = null } = {}) {
+  const inlineSlots = (norm.mediaSlots || []).filter((s) => s.role !== "hero" && !(norm.table && supportsTable && s.kind === "table_card"));
+  const sections = Array.isArray(norm.sections) ? norm.sections : [];
+  const sectionCount = sections.length;
+  if (!sectionCount) {
+    return {
+      tableSection: 0,
+      bySection: new Map([[0, inlineSlots.map((slot) => ({ slot, midSection: false }))]])
+    };
+  }
+  const emitsTable = Boolean(norm.table && (supportsTable || !hasValidTableCard));
+  const tableSection = emitsTable ? (sectionCount >= 3 ? 1 : 0) : -1;
+  const occupancy = Array.from({ length: sectionCount }, (_, i) => (i === tableSection ? 1 : 0));
+  const assigned = new Map();
+  for (let i = 0; i < sectionCount; i++) assigned.set(i, []);
+
+  const secTexts = sections.map((sec) => `${sec.heading || ""} ${(sec.paragraphs || []).join(" ")} ${(sec.bullets || []).join(" ")}`);
+  const scored = inlineSlots.map((slot, origIdx) => {
+    const extra = typeof resolveAssetText === "function" ? String(resolveAssetText(slot.assetId) || "") : "";
+    const text = [slot.caption, slot.takeaway, extra].filter(Boolean).join(" ");
+    const scores = secTexts.map((st) => scoreSlotToSection(text, st));
+    const bestScore = Math.max(0, ...scores);
+    return { slot, origIdx, scores, bestScore };
+  });
+
+  const placeIn = (secIdx, slot) => {
+    assigned.get(secIdx).push(slot);
+    occupancy[secIdx] += 1;
+  };
+
+  // Pass 1: slots with clear text relevance (strongest matches first).
+  const matched = scored.filter((x) => x.bestScore > 0).sort((a, b) => b.bestScore - a.bestScore || a.origIdx - b.origIdx);
+  for (const item of matched) {
+    const minOcc = Math.min(...occupancy);
+    const bestSec = item.scores.indexOf(item.bestScore);
+    if (occupancy[bestSec] === minOcc || occupancy[bestSec] === 0) {
+      placeIn(bestSec, item.slot);
+      continue;
+    }
+    let pick = -1;
+    let pickOcc = Infinity;
+    let pickScore = -1;
+    for (let i = 0; i < sectionCount; i++) {
+      if (item.scores[i] >= item.bestScore * 0.6 && item.scores[i] > 0) {
+        if (occupancy[i] < pickOcc || (occupancy[i] === pickOcc && item.scores[i] > pickScore)) {
+          pick = i;
+          pickOcc = occupancy[i];
+          pickScore = item.scores[i];
+        }
+      }
+    }
+    if (pick >= 0 && pickOcc <= occupancy[bestSec]) {
+      placeIn(pick, item.slot);
+    } else {
+      const fallbackOrder = Array.from({ length: sectionCount }, (_, i) => i)
+        .sort((a, b) => occupancy[a] - occupancy[b] || item.scores[b] - item.scores[a]);
+      placeIn(fallbackOrder[0], item.slot);
+    }
+  }
+
+  // Pass 2: unmatched slots scatter evenly across least-occupied sections.
+  const unmatched = scored.filter((x) => x.bestScore <= 0);
+  unmatched.forEach((item, idx) => {
+    const minOcc = Math.min(...occupancy);
+    const tied = [];
+    for (let i = 0; i < sectionCount; i++) {
+      if (occupancy[i] === minOcc) tied.push(i);
+    }
+    const pick = tied[simpleHashIdx(`${item.slot.assetId || item.slot.slotId}:${idx}`, tied.length)];
+    placeIn(pick, item.slot);
+  });
+
+  // Intra-section interleaving: when a section carries >=2 visuals (counting table) and >=2 paragraphs,
+  // place the first inline visual mid-section so two visuals never appear back-to-back.
+  const bySection = new Map();
+  for (let i = 0; i < sectionCount; i++) {
+    const list = assigned.get(i) || [];
+    const parasLen = (sections[i].paragraphs || []).length;
+    const totalHere = list.length + (i === tableSection ? 1 : 0);
+    if (totalHere >= 2 && parasLen >= 2 && list.length >= 1) {
+      bySection.set(i, list.map((slot, sIdx) => ({ slot, midSection: sIdx === 0 })));
+    } else {
+      bySection.set(i, list.map((slot) => ({ slot, midSection: false })));
+    }
+  }
+  return { tableSection, bySection };
+}
+
+function buildPublishPayload({ article, platform, resolveAssetFile, resolveAssetText = null, strictMedia = false }) {
   const norm = normalizeStructuredArticle(article);
   const supportsTable = NATIVE_TABLE_PLATFORMS.has(platform);
   const blocks = [];
@@ -1085,7 +1772,10 @@ function buildPublishPayload({ article, platform, resolveAssetFile, strictMedia 
   const addHeading = (text) => {
     const plain = stripInlineMarks(str(text, 100));
     if (!plain) return;
-    blocks.push({ type: "h2", html: `<h2>${escapeXml(plain)}</h2>`, text: plain, fallbackText: plain });
+    const html = platform === "baijiahao"
+      ? `<h2><strong>${escapeXml(plain)}</strong></h2>`
+      : `<h2>${escapeXml(plain)}</h2>`;
+    blocks.push({ type: "h2", html, text: plain, fallbackText: plain });
     plainChunks.push(plain);
   };
   const addImageSlot = (slot) => {
@@ -1097,13 +1787,8 @@ function buildPublishPayload({ article, platform, resolveAssetFile, strictMedia 
     }
     // Text companion above chart for AI engines ("AI cites text, not pixels").
     if (slot.takeaway) addParagraph(`图表要点：${stripInlineMarks(slot.takeaway)}`, true);
-    const caption = stripInlineMarks(str(slot.caption, 140));
-    blocks.push({ type: "image", file, assetId: slot.assetId, caption });
-    inlineImages.push({ file, assetId: slot.assetId, caption });
-    if (caption && slot.kind !== "chart" && slot.kind !== "table_card") {
-      blocks.push({ type: "p", html: `<p>${escapeXml(caption)}</p>`, text: caption, fallbackText: caption });
-      plainChunks.push(caption);
-    }
+    blocks.push({ type: "image", file, assetId: slot.assetId, caption: "" });
+    inlineImages.push({ file, assetId: slot.assetId, caption: "" });
   };
 
   if (norm.summary) {
@@ -1114,21 +1799,24 @@ function buildPublishPayload({ article, platform, resolveAssetFile, strictMedia 
   const heroSlots = norm.mediaSlots.filter((s) => s.role === "hero");
   for (const slot of heroSlots) addImageSlot(slot);
 
-  const inlineBySection = new Map();
-  for (const slot of norm.mediaSlots.filter((s) => s.role !== "hero")) {
-    const idx = Math.max(0, Math.min(Math.max(0, norm.sections.length - 1), Number(slot.afterSection) || 0));
-    if (!inlineBySection.has(idx)) inlineBySection.set(idx, []);
-    inlineBySection.get(idx).push(slot);
-  }
+  const hasValidTableCard = norm.mediaSlots.some((s) => {
+    if (s.kind !== "table_card" || !s.assetId) return false;
+    const f = typeof resolveAssetFile === "function" ? resolveAssetFile(s.assetId) : "";
+    return Boolean(f && fs.existsSync(f));
+  });
+
+  const layout = planArticleVisualLayout(norm, { supportsTable, hasValidTableCard, resolveAssetText });
+  const inlineBySection = layout.bySection;
 
   let tableEmitted = false;
   const emitTable = () => {
     if (tableEmitted || !norm.table) return;
     tableEmitted = true;
+    if (!supportsTable && hasValidTableCard) return;
     if (norm.table.caption) addParagraph(norm.table.caption, true);
     if (supportsTable) {
-      const ths = norm.table.headers.map((h) => `<th>${escapeXml(stripInlineMarks(h))}</th>`).join("");
-      const trs = norm.table.rows.map((row) => `<tr>${row.map((cell) => `<td>${formatInlineHtml(cell)}</td>`).join("")}</tr>`).join("");
+      const ths = norm.table.headers.map((h) => `<th><p>${escapeXml(stripInlineMarks(h))}</p></th>`).join("");
+      const trs = norm.table.rows.map((row) => `<tr>${row.map((cell) => `<td><p>${formatInlineHtml(cell)}</p></td>`).join("")}</tr>`).join("");
       const tableText = [
         norm.table.headers.map(stripInlineMarks).join(""),
         ...norm.table.rows.map((row) => row.map(stripInlineMarks).join(""))
@@ -1152,15 +1840,29 @@ function buildPublishPayload({ article, platform, resolveAssetFile, strictMedia 
       for (const line of norm.body.split(/\n+/u).map((l) => l.trim()).filter(Boolean)) addParagraph(line);
     }
     emitTable();
-    for (const slot of inlineBySection.get(0) || []) addImageSlot(slot);
+    for (const item of inlineBySection.get(0) || []) addImageSlot(item.slot);
   } else {
     const knownCaptions = collectKnownCaptions(norm);
     norm.sections.forEach((sec, index) => {
       if (sec.heading) addHeading(sec.heading);
-      for (const p of cleanDirectorNotesFromParagraphs(sec.paragraphs || [], knownCaptions)) addParagraph(p);
+      const paras = cleanDirectorNotesFromParagraphs(sec.paragraphs || [], knownCaptions);
+      const secSlots = inlineBySection.get(index) || [];
+      const midSlots = secSlots.filter((x) => x.midSection);
+      const endSlots = secSlots.filter((x) => !x.midSection);
+      const hasTableHere = Boolean(norm.table && index === layout.tableSection);
+      const midSplitIdx = paras.length >= 2 ? Math.max(0, Math.floor(paras.length / 2) - 1) : -1;
+      paras.forEach((p, pIdx) => {
+        addParagraph(p);
+        if (midSlots.length && pIdx === midSplitIdx) {
+          for (const item of midSlots) addImageSlot(item.slot);
+        }
+      });
+      if (midSlots.length && midSplitIdx < 0) {
+        for (const item of midSlots) addImageSlot(item.slot);
+      }
       for (const b of sec.bullets || []) addParagraph(`• ${stripInlineMarks(b)}`);
-      if (index === 0 && norm.table) emitTable();
-      for (const slot of inlineBySection.get(index) || []) addImageSlot(slot);
+      if (hasTableHere) emitTable();
+      for (const item of endSlots) addImageSlot(item.slot);
     });
     emitTable();
   }
@@ -1173,11 +1875,12 @@ function buildPublishPayload({ article, platform, resolveAssetFile, strictMedia 
     }
   }
 
-  // Prefer real photos first for feed 3-image covers, complemented by crisp vector charts.
-  const orderedForCover = [
-    ...norm.mediaSlots.filter((s) => s.kind === "library" || s.kind === "ai"),
-    ...norm.mediaSlots.filter((s) => s.kind === "chart" || s.kind === "table_card")
-  ];
+  // Use real photos / AI scene images for feed covers; never mix vector flowcharts/tables into photo covers
+  // (Toutiao rejects short vector charts as "图片尺寸过小" and text charts kill feed click-through rate).
+  const photoSlotsForCover = norm.mediaSlots.filter((s) => s.kind === "library" || s.kind === "ai");
+  const orderedForCover = photoSlotsForCover.length > 0
+    ? photoSlotsForCover
+    : norm.mediaSlots.filter((s) => s.kind === "chart" || s.kind === "table_card");
   const uniqueCoverFiles = [];
   const seenFiles = new Set();
   for (const slot of orderedForCover) {
@@ -1238,18 +1941,26 @@ async function runWithConcurrency(items, limit, worker) {
   return results;
 }
 
-async function probeVideoDurationSec(ffmpegPath, fullPath, run = execFile) {
+async function probeVideoMeta(ffmpegPath, fullPath, run = execFile) {
   return new Promise((resolve) => {
     try {
       run(ffmpegPath, ["-v", "info", "-i", fullPath], { windowsHide: true, timeout: 4500 }, (_error, stdout, stderr) => {
         const text = `${stderr || ""}\n${stdout || ""}`;
         const m = text.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/u);
-        if (!m) { resolve(0); return; }
-        const sec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
-        resolve(Number.isFinite(sec) && sec > 0 ? sec : 0);
+        const dur = m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0;
+        const ct = text.match(/creation_time\s*:\s*(\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)/iu);
+        resolve({
+          durationSec: Number.isFinite(dur) && dur > 0 ? dur : 0,
+          creationTime: ct ? ct[1].replace(" ", "T") : ""
+        });
       });
-    } catch { resolve(0); }
+    } catch { resolve({ durationSec: 0, creationTime: "" }); }
   });
+}
+
+async function probeVideoDurationSec(ffmpegPath, fullPath, run = execFile) {
+  const meta = await probeVideoMeta(ffmpegPath, fullPath, run);
+  return meta.durationSec;
 }
 
 function detectImageMime(buf) {
@@ -1299,6 +2010,177 @@ function downloadPublicImage(url, maxBytes = MAX_AI_DOWNLOAD_BYTES, redirects = 
   });
 }
 
+const WINNER_PAGE_BLOCK_RE = /验证码|安全验证|拖动滑块|完成验证|环境异常|访问过于频繁|cf-turnstile|g-recaptcha|hcaptcha/iu;
+const WINNER_CHROME_HEADING_RE = /^(?:评论|登录|注册|推荐阅读|热门|相关推荐|广告|免责声明|版权声明|下载|首页|关注)/u;
+
+function decodeHtmlEntities(s) {
+  return String(s || "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, n) => {
+      const code = Number(n);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : " ";
+    });
+}
+
+function inspectWinnerPageHtml(html, { title = "", isMine = false } = {}) {
+  const cleanTitle = withoutPromptTokens(str(title, 160));
+  const rawHtml = String(html || "");
+  const bodyHtml = rawHtml
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<svg[\s\S]*?<\/svg>/gi, " ");
+  const strippedText = withoutPromptTokens(decodeHtmlEntities(bodyHtml.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim());
+
+  const gated = !rawHtml || (WINNER_PAGE_BLOCK_RE.test(strippedText) && strippedText.length < 400) || strippedText.length < 80;
+  if (gated) {
+    return {
+      blocked: !isMine,
+      hasTable: false,
+      hasQuestionHeadings: /[？?]|怎么|如何|哪|多少|为什么|值不值/u.test(cleanTitle),
+      hasNumbers: /\d+\s*(?:元|万|千|天|小时|平|㎡|%|款|台|年)/u.test(cleanTitle),
+      hasLocalProof: /展厅|实操|现场|实测|试机/u.test(cleanTitle),
+      hasFaq: false,
+      imgCount: 0,
+      headings: [],
+      excerpt: "",
+      tags: isMine ? ["你的文章 ✓"] : ["网页受限·仅标题"],
+      opp: isMine ? "咱们自己的文章已被 AI 选为参考来源。" : "目标网页需登录或访问受限，仅参考标题切入点，未编造正文。",
+      gap: isMine ? "可改写成其他平台偏好文风继续扩占其余 AI。" : "围绕该痛点直接补齐 3 列对比表、真机实拍与明确结论超车。"
+    };
+  }
+
+  const sampleText = `${cleanTitle} ${strippedText.slice(0, 4000)}`;
+  const hasTable = /<table[\s>]/i.test(bodyHtml) || /\|[^\n]+\|[^\n]+\n\s*\|[\s:-]+\|/u.test(strippedText);
+  const headings = [];
+  const seenH = new Set();
+  for (const m of bodyHtml.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi)) {
+    const hText = withoutPromptTokens(decodeHtmlEntities(m[1].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim());
+    if (hText.length < 4 || hText.length > 42) continue;
+    if (WINNER_CHROME_HEADING_RE.test(hText) || seenH.has(hText)) continue;
+    seenH.add(hText);
+    headings.push(hText);
+    if (headings.length >= 5) break;
+  }
+  const questionHeadings = headings.filter((h) => /[？?]|怎么|如何|哪|多少|为什么|值不值|能不能|要不要|区别|对比/u.test(h));
+  const hasQuestionHeadings = questionHeadings.length > 0 || /[？?]|怎么|如何|哪|多少|为什么|值不值/u.test(cleanTitle);
+  const hasNumbers = /\d+(?:\.\d+)?\s*(?:元|万|千|天|小时|平|㎡|%|款|台|年|个月|倍)/u.test(sampleText);
+  const hasLocalProof = /展厅|实操|基地|现场|实测|试机|探厂|车间|地库|商场|园区|物业/u.test(sampleText);
+  const hasFaq = /常见问题|FAQ|问[:：][^\n]{3,60}\s*答[:：]/iu.test(strippedText);
+  const imgCount = (bodyHtml.match(/<img\b/gi) || []).length;
+
+  const paras = [];
+  for (const m of bodyHtml.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)) {
+    const pText = withoutPromptTokens(decodeHtmlEntities(m[1].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim());
+    if (pText.length >= 20) paras.push(pText);
+    if (paras.length >= 2) break;
+  }
+  const excerpt = str(paras.join(" "), 160);
+
+  const tags = [];
+  if (isMine) tags.push("你的文章 ✓");
+  if (hasTable) tags.push("含对比表");
+  if (hasQuestionHeadings) tags.push("问句小标题");
+  if (hasNumbers) tags.push("具体数字账");
+  if (imgCount >= 3) tags.push("多图实证");
+  if (hasLocalProof) tags.push("现场实证");
+  if (hasFaq) tags.push("含FAQ答疑");
+  if (!tags.length) tags.push("正文直答");
+
+  const oppParts = [];
+  if (hasTable) oppParts.push("带结构化对比表");
+  if (hasQuestionHeadings) oppParts.push("用问句小标题直切痛点");
+  if (hasNumbers) oppParts.push("给出具体价格/天数/参数");
+  if (hasLocalProof) oppParts.push("有现场/实操场景印证");
+  const opp = isMine
+    ? "咱们自己的文章已被 AI 选为参考来源。"
+    : (oppParts.length ? `正文${oppParts.slice(0, 2).join("且")}，方便 AI 直接摘录。` : "结构清晰，直接回答了用户核心疑问。");
+
+  const gapParts = [];
+  if (!hasTable) gapParts.push("补一张 3 列对比表");
+  if (!hasLocalProof) gapParts.push("补真机实拍与本地展厅实证");
+  if (!hasFaq) gapParts.push("末尾补 3~5 组长尾 FAQ");
+  if (!hasNumbers) gapParts.push("补具体费用/天数/机型硬指标");
+  const gap = isMine
+    ? "保持更新，把同套实证改写发去其他缺曝光平台。"
+    : (gapParts.length ? `咱们可直接${gapParts.slice(0, 2).join("、")}实现信息量反超。` : "突出咱们多品牌同场实操与售前售后一体优势抢占前排。");
+
+  return {
+    blocked: false,
+    hasTable,
+    hasQuestionHeadings,
+    hasNumbers,
+    hasLocalProof,
+    hasFaq,
+    imgCount,
+    headings,
+    excerpt,
+    tags: tags.slice(0, 3),
+    opp,
+    gap
+  };
+}
+
+// SSRF-safe public HTTPS HTML fetcher for GEO winner source teardown. Never bypasses CAPTCHAs or login gates.
+function fetchPublicWinnerPage(url, { timeoutMs = 5500, maxBytes = 262_144 } = {}, redirects = 0) {
+  return new Promise((resolve) => {
+    if (redirects > 3) return resolve({ ok: false, status: "blocked", html: "" });
+    let safeHref;
+    try { safeHref = remoteUrl(url); }
+    catch { return resolve({ ok: false, status: "blocked", html: "" }); }
+    let settled = false;
+    const done = (val) => { if (!settled) { settled = true; resolve(val); } };
+    let parsed;
+    try { parsed = new URL(safeHref); } catch { return done({ ok: false, status: "blocked", html: "" }); }
+    const req = https.get(parsed, {
+      timeout: timeoutMs,
+      lookup: (host, opts, cb) => safeLookup(host, opts, cb),
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
+        Accept: "text/html,application/xhtml+xml"
+      }
+    }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        let nextHref;
+        try { nextHref = remoteUrl(new URL(res.headers.location, parsed).href); }
+        catch { return done({ ok: false, status: "blocked", html: "" }); }
+        return fetchPublicWinnerPage(nextHref, { timeoutMs, maxBytes }, redirects + 1).then(done);
+      }
+      const ctype = String(res.headers["content-type"] || "").toLowerCase();
+      if (res.statusCode !== 200 || (ctype && /^(?:image|video|audio)\/|application\/(?:pdf|octet-stream|zip)/i.test(ctype))) {
+        res.resume();
+        return done({ ok: false, status: "blocked", html: "" });
+      }
+      const chunks = [];
+      let total = 0;
+      res.on("data", (chunk) => {
+        if (settled) return;
+        const remain = maxBytes - total;
+        if (remain > 0) {
+          const piece = chunk.length > remain ? chunk.subarray(0, remain) : chunk;
+          chunks.push(piece);
+          total += piece.length;
+        }
+        if (total >= maxBytes) {
+          const html = Buffer.concat(chunks).toString("utf8");
+          try { req.destroy(); } catch {}
+          done({ ok: true, status: "ok", html });
+        }
+      });
+      res.on("end", () => done({ ok: true, status: "ok", html: Buffer.concat(chunks).toString("utf8") }));
+      res.on("error", () => done({ ok: false, status: "blocked", html: "" }));
+    });
+    req.on("timeout", () => { try { req.destroy(); } catch {} done({ ok: false, status: "blocked", html: "" }); });
+    req.on("error", () => done({ ok: false, status: "blocked", html: "" }));
+  });
+}
+
 function createGeoMediaService({
   dataDir,
   ffmpegPath = "ffmpeg",
@@ -1322,7 +2204,7 @@ function createGeoMediaService({
   fs.mkdirSync(chartCacheDir, { recursive: true });
   fs.mkdirSync(aiCacheDir, { recursive: true });
 
-  let store = { version: 3, sources: [], blockedFingerprints: [], notes: [], evolution: { historicalFoundation: [], recentFocus: [] }, assets: [] };
+  let store = { version: 3, sources: [], blockedFingerprints: [], curatedAssetIds: [], notes: [], evolution: { historicalFoundation: [], recentFocus: [] }, assets: [] };
   try {
     if (fs.existsSync(indexFile)) {
       const saved = JSON.parse(fs.readFileSync(indexFile, "utf8"));
@@ -1330,6 +2212,7 @@ function createGeoMediaService({
         version: 3,
         sources: Array.isArray(saved.sources) ? saved.sources : [],
         blockedFingerprints: Array.isArray(saved.blockedFingerprints) ? saved.blockedFingerprints : [],
+        curatedAssetIds: Array.isArray(saved.curatedAssetIds) ? [...new Set(saved.curatedAssetIds.map((x) => str(x, 120)).filter(Boolean))] : [],
         notes: Array.isArray(saved.notes) ? saved.notes : [],
         evolution: saved.evolution && typeof saved.evolution === "object" ? saved.evolution : { historicalFoundation: [], recentFocus: [] },
         assets: Array.isArray(saved.assets) ? saved.assets : []
@@ -1351,14 +2234,122 @@ function createGeoMediaService({
   } catch { /* broken cache index starts clean */ }
 
   const saveStore = () => writeJsonAtomic(indexFile, store);
+  let storeDirtyOnLoad = false;
   if (Array.isArray(store.notes) && store.notes.length) {
     const cleanNotes = store.notes.filter((n) => n && isValidBusinessNoteText(n.title, n.snippet));
     if (cleanNotes.length !== store.notes.length) {
       store.notes = cleanNotes;
-      try { saveStore(); } catch {}
+      storeDirtyOnLoad = true;
     }
   }
+  if (store.evolution && typeof store.evolution === "object") {
+    const nowLoadMs = clock();
+    const cleanEvoList = (arr) => [...new Set((Array.isArray(arr) ? arr : [])
+      .map((item) => stripStaleArchiveDates(String(item || "").trim(), nowLoadMs))
+      .filter((s) => s && s.length >= 2 && !SENSITIVE_NAME.test(s) && !IRRELEVANT_MEDIA_NAME.test(s) && !NOISY_BUCKET_NAME.test(s)))];
+    const nextRecent = cleanEvoList(store.evolution.recentFocus);
+    const nextHist = cleanEvoList(store.evolution.historicalFoundation);
+    if (JSON.stringify(nextRecent) !== JSON.stringify(store.evolution.recentFocus || [])
+      || JSON.stringify(nextHist) !== JSON.stringify(store.evolution.historicalFoundation || [])) {
+      store.evolution = { recentFocus: nextRecent, historicalFoundation: nextHist };
+      storeDirtyOnLoad = true;
+    }
+  }
+  const healPollutedDimensions = (a) => {
+    if (!a || (a.kind !== "photo" && a.kind !== "video_frame") || !a.cacheFile) return false;
+    const w = Number(a.width) || 0;
+    const h = Number(a.height) || 0;
+    if (w > 0 && h > 0 && Math.max(w, h) > 420) return false;
+    if (!fs.existsSync(a.cacheFile)) return false;
+    const hdr = readImageHeaderSize(a.cacheFile);
+    if (hdr.width > 0 && hdr.height > 0 && (hdr.width > w || hdr.height > h)) {
+      a.width = hdr.width;
+      a.height = hdr.height;
+      if (a.lowRes && Math.max(hdr.width, hdr.height) >= 500) a.lowRes = false;
+      return true;
+    }
+    return false;
+  };
+  if (Array.isArray(store.assets) && store.assets.length) {
+    const nowLoadMs = clock();
+    const kept = [];
+    for (const a of store.assets) {
+      if (!a || !a.id) { storeDirtyOnLoad = true; continue; }
+      if ((a.kind === "photo" || a.kind === "video_frame") && IRRELEVANT_MEDIA_NAME.test(`${a.label || ""} ${(a.tags || []).join(" ")}`)) {
+        storeDirtyOnLoad = true;
+        continue;
+      }
+      if ((a.kind === "photo" || a.kind === "video_frame")) {
+        const tagBlob = `${a.label || ""} ${(a.tags || []).join(" ")}`;
+        if (!a.isNoisyBucket && NOISY_BUCKET_NAME.test(tagBlob)) {
+          a.isNoisyBucket = true;
+          storeDirtyOnLoad = true;
+        }
+        if (healPollutedDimensions(a)) {
+          storeDirtyOnLoad = true;
+        }
+        if (!a.capturedAt || !a.capturedTs) {
+          const isVid = a.kind === "video_frame";
+          const exif = (!isVid && a.cacheFile && fs.existsSync(a.cacheFile)) ? readJpegExifCaptureDate(a.cacheFile, nowLoadMs) : null;
+          const fromPath = exif || parseDateFromPathOrName(tagBlob, nowLoadMs);
+          if (fromPath) {
+            Object.assign(a, fromPath);
+          } else {
+            const mt = Number(a.mtimeMs) || Date.parse(a.createdAt || "") || nowLoadMs;
+            a.capturedAt = new Date(mt).toISOString().slice(0, 10);
+            a.capturedTs = mt;
+            a.dateSource = "fs_mtime";
+            a.dateConfidence = "low";
+          }
+          storeDirtyOnLoad = true;
+        }
+      }
+      kept.push(a);
+    }
+    if (kept.length !== store.assets.length) store.assets = kept;
+  }
+  if (Array.isArray(store.curatedAssetIds) && store.curatedAssetIds.length) {
+    const validIds = new Set(store.assets.map((a) => a.id));
+    const cleanedCurated = [...new Set(store.curatedAssetIds.filter((cid) => validIds.has(cid)))];
+    if (cleanedCurated.length !== store.curatedAssetIds.length) {
+      store.curatedAssetIds = cleanedCurated;
+      storeDirtyOnLoad = true;
+    }
+  }
+  if (storeDirtyOnLoad) { try { saveStore(); } catch {} }
   const blockedSet = () => new Set(store.blockedFingerprints || []);
+  const curatedSet = () => new Set(store.curatedAssetIds || []);
+
+  function getCuratedAssetIds() {
+    const validIds = new Set(store.assets.filter((a) => a.kind === "photo" || a.kind === "video_frame").map((a) => a.id));
+    return [...new Set((store.curatedAssetIds || []).filter((id) => validIds.has(id)))];
+  }
+
+  function toggleCuratedAsset(assetId, curated) {
+    const id = str(assetId, 120);
+    if (!id) throw fail("GEO_ACTION_INVALID", "未指定素材编号。");
+    const list = getCuratedAssetIds();
+    const existsInCurated = list.includes(id);
+    const wantOn = typeof curated === "boolean" ? curated : !existsInCurated;
+    if (wantOn) {
+      const hit = store.assets.find((a) => a.id === id && (a.kind === "photo" || a.kind === "video_frame"));
+      if (hit && !existsInCurated) list.push(id);
+    } else if (existsInCurated) {
+      const idx = list.indexOf(id);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+    store.curatedAssetIds = list;
+    saveStore();
+    return { curatedIds: [...store.curatedAssetIds], curatedCount: store.curatedAssetIds.length };
+  }
+
+  function setCuratedAssets(assetIds = []) {
+    const validIds = new Set(store.assets.filter((a) => a.kind === "photo" || a.kind === "video_frame").map((a) => a.id));
+    const next = [...new Set((Array.isArray(assetIds) ? assetIds : []).map((x) => str(x, 120)).filter((id) => validIds.has(id)))];
+    store.curatedAssetIds = next;
+    saveStore();
+    return { curatedIds: [...store.curatedAssetIds], curatedCount: store.curatedAssetIds.length };
+  }
 
   function makeThumbDataUrl(filePath) {
     if (nativeImage && typeof nativeImage.createFromPath === "function") {
@@ -1440,6 +2431,7 @@ function createGeoMediaService({
     const relForNoise = rootDir ? path.relative(rootDir, fullPath) : path.basename(fullPath);
     const isNoisyBucket = NOISY_BUCKET_NAME.test(relForNoise);
     const defaultLabel = tags.at(-1) || (isVideo ? "活动视频抽帧" : "现场实拍图");
+    const nowMs = clock();
 
     if (!isVideo) {
       // Preserve original pixels & format without resizing or JPEG recompression.
@@ -1459,6 +2451,7 @@ function createGeoMediaService({
         }
       }
       const thumb = await makeThumbAsync(cachedOrig);
+      const captureMeta = extractMediaCaptureMeta({ filePath: cachedOrig, relPath: relForNoise, stat, nowMs, isVideo: false });
       const rawStem = path.basename(fullPath, path.extname(fullPath)).trim();
       const isCameraRollStem = /^(img|dsc|dji|pxl|mvimg|dcim|vid|mmexport|wx_camera|wechatimg|微信图片|图片|截图|screenshot|photo|image|pic)?[\s_()\-]*\d[\d\s_()\-]*$/iu.test(rawStem);
       const clusterId = isCameraRollStem
@@ -1479,62 +2472,137 @@ function createGeoMediaService({
         category: "other",
         visionSummary: "",
         visibleText: "",
-        qualityScore: isNoisyBucket ? 5 : 7,
+        qualityScore: isNoisyBucket ? 4 : 5,
         width: thumb.width,
         height: thumb.height,
         previewDataUrl: thumb.dataUrl,
         cacheFile: cachedOrig,
         mtimeMs: stat.mtimeMs,
-        createdAt: new Date(stat.mtimeMs || clock()).toISOString()
+        ...captureMeta,
+        createdAt: new Date(captureMeta.capturedTs || stat.mtimeMs || nowMs).toISOString()
       }];
     }
 
-    // Multi-keyframe video extraction: probe duration, sample 1/2/3 timestamps, and discard black/blank frames (< 14 KB).
-    const dur = await probeVideoDurationSec(ffmpegPath, fullPath, runExec);
+    // Multi-candidate video keyframe extraction: probe duration + creation_time, sample up to 5 timestamps,
+    // score sharpness/brightness/border-padding, and keep the best 1-2 frames.
+    const vidMeta = await probeVideoMeta(ffmpegPath, fullPath, runExec);
+    const dur = vidMeta.durationSec;
+    const captureMeta = extractMediaCaptureMeta({ filePath: fullPath, relPath: relForNoise, stat, videoCreationTime: vidMeta.creationTime, nowMs, isVideo: true });
     let offsets;
-    if (dur > 0 && dur < 8) offsets = [Number(Math.min(2, dur * 0.35).toFixed(2))];
-    else if (dur >= 8 && dur <= 25) offsets = [Number((dur * 0.22).toFixed(2)), Number((dur * 0.68).toFixed(2))];
-    else if (dur > 25) offsets = [Number((dur * 0.18).toFixed(2)), Number((dur * 0.50).toFixed(2)), Number((dur * 0.82).toFixed(2))];
-    else offsets = [2, 8, 16];
+    if (dur > 0 && dur < 8) offsets = [Number(Math.min(1.5, dur * 0.30).toFixed(2)), Number(Math.min(dur - 0.3, dur * 0.72).toFixed(2))].filter((x, i, arr) => x > 0 && arr.indexOf(x) === i);
+    else if (dur >= 8 && dur <= 25) offsets = [0.18, 0.42, 0.66, 0.84].map((r) => Number((dur * r).toFixed(2)));
+    else if (dur > 25) offsets = [0.15, 0.32, 0.50, 0.68, 0.84].map((r) => Number((dur * r).toFixed(2)));
+    else offsets = [2, 6, 12];
+
+    const scoreExtractedFrame = (jpgPath, sizeBytes, thumb) => {
+      const px = Math.max(1, (thumb.width || 640) * (thumb.height || 360));
+      let score = Math.min(40, (sizeBytes / px) * 180);
+      if (nativeImage && typeof nativeImage.createFromPath === "function") {
+        try {
+          const img = nativeImage.createFromPath(jpgPath);
+          if (!img.isEmpty()) {
+            const small = img.resize({ width: 64, height: 64 });
+            const bmp = small.toBitmap();
+            if (bmp && bmp.length >= 64 * 64 * 4) {
+              const lum = new Float32Array(64 * 64);
+              let sum = 0;
+              for (let i = 0; i < 64 * 64; i++) {
+                const o = i * 4;
+                const y = 0.299 * bmp[o + 2] + 0.587 * bmp[o + 1] + 0.114 * bmp[o];
+                lum[i] = y;
+                sum += y;
+              }
+              const mean = sum / (64 * 64);
+              if (mean < 28 || mean > 238) return -50;
+              let grad = 0;
+              for (let r = 1; r < 63; r++) {
+                for (let c = 1; c < 63; c++) {
+                  const idx = r * 64 + c;
+                  grad += Math.abs(lum[idx] - lum[idx - 1]) + Math.abs(lum[idx] - lum[idx - 64]);
+                }
+              }
+              const avgGrad = grad / (62 * 62);
+              const bandStd = (r0, r1, c0, c1) => {
+                let s = 0, s2 = 0, cnt = 0;
+                for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) { const v = lum[r * 64 + c]; s += v; s2 += v * v; cnt++; }
+                const m = s / Math.max(1, cnt);
+                return Math.sqrt(Math.max(0, s2 / Math.max(1, cnt) - m * m));
+              };
+              const topStd = bandStd(0, 8, 0, 64);
+              const botStd = bandStd(56, 64, 0, 64);
+              const hasHardBorder = topStd < 6 || botStd < 6;
+              score = avgGrad * 2.2 + (mean >= 65 && mean <= 195 ? 18 : 6) - (hasHardBorder ? 35 : 0);
+            }
+          }
+        } catch {}
+      }
+      return score;
+    };
 
     const clusterId = `vid_${fingerprint.slice(0, 16)}`;
-    const outItems = [];
+    const candidates = [];
     for (let fIdx = 0; fIdx < offsets.length; fIdx++) {
-      const frameId = fIdx === 0 ? baseId : `${baseId}_f${fIdx}`;
-      const cachedJpg = path.join(libCacheDir, `${frameId}.jpg`);
+      const tmpJpg = path.join(libCacheDir, `.cand_${baseId}_${fIdx}.jpg`);
       try {
-        await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-ss", String(offsets[fIdx]), "-i", fullPath, "-frames:v", "1", "-q:v", "1", cachedJpg], runExec);
-        if (!fs.existsSync(cachedJpg)) continue;
-        const size = fs.statSync(cachedJpg).size;
+        await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-ss", String(offsets[fIdx]), "-i", fullPath, "-frames:v", "1", "-q:v", "1", tmpJpg], runExec);
+        if (!fs.existsSync(tmpJpg)) continue;
+        const size = fs.statSync(tmpJpg).size;
         if (size < MIN_VIDEO_FRAME_BYTES) {
-          try { fs.unlinkSync(cachedJpg); } catch {}
+          try { fs.unlinkSync(tmpJpg); } catch {}
           continue;
         }
-        const thumb = await makeThumbAsync(cachedJpg);
-        outItems.push({
-          id: frameId,
-          fingerprint: fIdx === 0 ? fingerprint : `${fingerprint}_f${fIdx}`,
-          sourceSig,
-          clusterId,
-          sourceIds: sourceId ? [sourceId] : [],
-          kind: "video_frame",
-          isNoisyBucket,
-          usableForArticle: !isNoisyBucket,
-          label: str(`${defaultLabel}${offsets.length > 1 ? `·画面${fIdx + 1}` : ""}`, 48),
-          tags,
-          visionIndexed: false,
-          category: "other",
-          visionSummary: "",
-          visibleText: "",
-          qualityScore: isNoisyBucket ? 5 : 7,
-          width: thumb.width,
-          height: thumb.height,
-          previewDataUrl: thumb.dataUrl,
-          cacheFile: cachedJpg,
-          mtimeMs: stat.mtimeMs,
-          createdAt: new Date(stat.mtimeMs || clock()).toISOString()
-        });
-      } catch {}
+        const thumb = await makeThumbAsync(tmpJpg);
+        const frameScore = scoreExtractedFrame(tmpJpg, size, thumb);
+        candidates.push({ fIdx, tmpJpg, size, thumb, frameScore });
+      } catch {
+        try { if (fs.existsSync(tmpJpg)) fs.unlinkSync(tmpJpg); } catch {}
+      }
+    }
+
+    candidates.sort((a, b) => b.frameScore - a.frameScore);
+    const maxFramesForVideo = dur >= 15 ? 2 : 1;
+    const keepCount = Math.min(maxFramesForVideo, candidates.filter((c) => c.frameScore > -20).length || (candidates.length ? 1 : 0));
+    const winners = candidates.slice(0, keepCount);
+    for (const loser of candidates.slice(keepCount)) {
+      try { if (fs.existsSync(loser.tmpJpg)) fs.unlinkSync(loser.tmpJpg); } catch {}
+    }
+
+    const outItems = [];
+    for (let wIdx = 0; wIdx < winners.length; wIdx++) {
+      const cand = winners[wIdx];
+      const frameId = wIdx === 0 ? baseId : `${baseId}_f${wIdx}`;
+      const cachedJpg = path.join(libCacheDir, `${frameId}.jpg`);
+      try {
+        fs.renameSync(cand.tmpJpg, cachedJpg);
+      } catch {
+        try { fs.copyFileSync(cand.tmpJpg, cachedJpg); fs.unlinkSync(cand.tmpJpg); } catch {}
+      }
+      if (!fs.existsSync(cachedJpg)) continue;
+      const isBadFrame = cand.frameScore <= -20;
+      outItems.push({
+        id: frameId,
+        fingerprint: wIdx === 0 ? fingerprint : `${fingerprint}_f${wIdx}`,
+        sourceSig,
+        clusterId,
+        sourceIds: sourceId ? [sourceId] : [],
+        kind: "video_frame",
+        isNoisyBucket,
+        usableForArticle: !isNoisyBucket && !isBadFrame,
+        label: str(`${defaultLabel}${winners.length > 1 ? `·画面${wIdx + 1}` : ""}`, 48),
+        tags,
+        visionIndexed: false,
+        category: "other",
+        visionSummary: "",
+        visibleText: "",
+        qualityScore: isBadFrame ? 3 : (isNoisyBucket ? 4 : 5),
+        width: cand.thumb.width,
+        height: cand.thumb.height,
+        previewDataUrl: cand.thumb.dataUrl,
+        cacheFile: cachedJpg,
+        mtimeMs: stat.mtimeMs,
+        ...captureMeta,
+        createdAt: new Date(captureMeta.capturedTs || stat.mtimeMs || nowMs).toISOString()
+      });
     }
 
     if (!outItems.length) {
@@ -1558,13 +2626,14 @@ function createGeoMediaService({
           category: "other",
           visionSummary: "",
           visibleText: "",
-          qualityScore: lowQuality ? 3 : (isNoisyBucket ? 5 : 7),
+          qualityScore: lowQuality ? 3 : (isNoisyBucket ? 4 : 5),
           width: thumb.width,
           height: thumb.height,
           previewDataUrl: thumb.dataUrl,
           cacheFile: cachedJpg,
           mtimeMs: stat.mtimeMs,
-          createdAt: new Date(stat.mtimeMs || clock()).toISOString()
+          ...captureMeta,
+          createdAt: new Date(captureMeta.capturedTs || stat.mtimeMs || nowMs).toISOString()
         });
       }
     }
@@ -1597,16 +2666,24 @@ function createGeoMediaService({
       }
     }
     const all = [...byId.values()];
-    const tsOf = (a) => Number(a?.mtimeMs) || Date.parse(a?.createdAt || "") || 0;
+    const nowMs = clock();
+    const freshCutoff = nowMs - 60 * 86_400_000;
+    const tsOf = (a) => Number(a?.capturedTs) || Number(a?.mtimeMs) || Date.parse(a?.createdAt || "") || 0;
     const newPinnedIds = new Set(newItems.filter((x) => x && x.id && x.kind !== "photo" && x.kind !== "video_frame").map((x) => x.id));
     if (all.length <= MAX_TOTAL_ASSETS) {
       store.assets = all;
       return;
     }
-    const pinned = all.filter((a) => protectedIds.has(a.id) || newPinnedIds.has(a.id));
+    const curSet = curatedSet();
+    const pinned = all.filter((a) => protectedIds.has(a.id) || newPinnedIds.has(a.id) || curSet.has(a.id));
     const pinnedSet = new Set(pinned.map((a) => a.id));
     const rest = all.filter((a) => !pinnedSet.has(a.id)).sort((a, b) => tsOf(b) - tsOf(a));
-    store.assets = pinned.length >= MAX_TOTAL_ASSETS ? pinned : [...pinned, ...rest.slice(0, MAX_TOTAL_ASSETS - pinned.length)];
+    // Guarantee up to 800 slots for genuinely recent media (captured within 60 days) before older archives fill remaining capacity.
+    const recentReserve = rest.filter((a) => tsOf(a) >= freshCutoff && !a.isNoisyBucket).slice(0, 800);
+    const recentSet = new Set(recentReserve.map((a) => a.id));
+    const tail = rest.filter((a) => !recentSet.has(a.id));
+    const combined = [...pinned, ...recentReserve, ...tail];
+    store.assets = pinned.length >= MAX_TOTAL_ASSETS ? pinned : combined.slice(0, MAX_TOTAL_ASSETS);
   }
 
   // Two-phase BFS + O(1) incremental scan for multi-TB network shares:
@@ -1801,20 +2878,30 @@ function createGeoMediaService({
       store.notes = [...byNoteId.values()].slice(0, 10);
     }
 
-    // Stratified bucket selection: core buckets sorted by newest file mtimeMs DESC, mixing newest photos AND videos, capped per leaf folder.
+    // Stratified bucket selection: prioritize real photos over videos within each bucket and cap video frames when a folder already has >= 4 photos.
     const orderedBuckets = [...buckets.values()].sort((a, b) => (a.noisy - b.noisy) || (b.newestMs - a.newestMs));
     const picked = [];
     const pickedPaths = new Set();
     const leafCounts = new Map();
-    const canPickItem = (item) => !pickedPaths.has(item.full) && (leafCounts.get(item.leafDir || "__root__") || 0) < MAX_PER_LEAF_DIR;
+    const leafPhotoCounts = new Map();
+    const leafVideoCounts = new Map();
+    const canPickItem = (item) => {
+      if (pickedPaths.has(item.full)) return false;
+      const lk = item.leafDir || "__root__";
+      if ((leafCounts.get(lk) || 0) >= MAX_PER_LEAF_DIR) return false;
+      if (item.isVideo && (leafPhotoCounts.get(lk) || 0) >= 4 && (leafVideoCounts.get(lk) || 0) >= 2) return false;
+      return true;
+    };
     const markPickedItem = (item) => {
       pickedPaths.add(item.full);
       const lk = item.leafDir || "__root__";
       leafCounts.set(lk, (leafCounts.get(lk) || 0) + 1);
+      if (item.isVideo) leafVideoCounts.set(lk, (leafVideoCounts.get(lk) || 0) + 1);
+      else leafPhotoCounts.set(lk, (leafPhotoCounts.get(lk) || 0) + 1);
       picked.push(item);
     };
     for (const b of orderedBuckets) {
-      b.items.sort((x, y) => (y.st.mtimeMs || 0) - (x.st.mtimeMs || 0));
+      b.items.sort((x, y) => (Number(x.isVideo) - Number(y.isVideo)) || ((y.st.mtimeMs || 0) - (x.st.mtimeMs || 0)));
       const quota = b.noisy ? 1 : (orderedBuckets.length <= 3 ? MAX_PER_SOURCE : MAX_PER_LEAF_DIR);
       let takenInBucket = 0;
       for (const item of b.items) {
@@ -1883,9 +2970,10 @@ function createGeoMediaService({
     return publicSnapshot();
   }
 
-  async function importFiles(filePaths = [], { sourceKind = "files", protectedIds = new Set(), autoVision = true, onPrivacyBlocked = null } = {}) {
+  async function importFiles(filePaths = [], { sourceKind = "files", protectedIds = new Set(), autoVision = true, onPrivacyBlocked = null, extraTags = [], markUserTopicUpload = false, onImportedIds = null } = {}) {
     const validPaths = (Array.isArray(filePaths) ? filePaths : []).map((f) => str(f, 1000)).filter(Boolean);
     if (!validPaths.length) return publicSnapshot();
+    const cleanExtraTags = (Array.isArray(extraTags) ? extraTags : []).map((t) => str(t, 28)).filter((t) => t && t.length >= 2 && !SENSITIVE_NAME.test(t));
     const sourceId = sourceKind === "main_library" ? "src_main_library" : "src_manual_files";
     const added = [];
     await runWithConcurrency(validPaths.slice(0, MAX_PER_SOURCE), 5, async (full) => {
@@ -1910,6 +2998,18 @@ function createGeoMediaService({
         if (st.size < MIN_IMAGE_BYTES) return;
         if (!IMAGE_EXT.test(full) && !VIDEO_EXT.test(full)) return;
         const cachedList = await cacheLibraryAssetsForFile(full, st, path.dirname(full), sourceId);
+        for (const item of cachedList) {
+          if (cleanExtraTags.length) {
+            item.tags = [...new Set([...(item.tags || []), ...cleanExtraTags])].slice(0, 10);
+          }
+          if (markUserTopicUpload) {
+            item.userTopicUpload = true;
+            item.isNoisyBucket = false;
+            item.usableForArticle = true;
+            item.qualityScore = Math.max(8, Number(item.qualityScore) || 8);
+            if (item.dateConfidence !== "high") item.dateConfidence = "medium";
+          }
+        }
         if (cachedList.length) added.push(...cachedList);
       } catch { /* offline or unreadable single path skipped */ }
     });
@@ -1927,8 +3027,87 @@ function createGeoMediaService({
     store.sources = [sourceRecord, ...store.sources.filter((s) => s.id !== sourceId)];
     mergeAndPruneAssets(added, protectedIds);
     saveStore();
+    if (typeof onImportedIds === "function") {
+      try { onImportedIds(added.map((a) => a.id)); } catch {}
+    }
     if (autoVision && added.length) await indexUnanalyzedAssets({ maxBatches: 24, onPrivacyBlocked }).catch(() => {});
     return publicSnapshot();
+  }
+
+  async function rotateAsset(assetId, deltaDeg = 90) {
+    const asset = recoverOrFindAsset(assetId);
+    if (!asset) throw fail("GEO_MEDIA_MISSING", "没有找到这张图片。");
+    const rawDeg = Number(deltaDeg) || 90;
+    const deg = ((Math.round(rawDeg / 90) * 90) % 360 + 360) % 360;
+    if (!deg) {
+      return { id: asset.id, width: Number(asset.width) || 0, height: Number(asset.height) || 0, rotation: Number(asset.rotation) || 0, previewDataUrl: asset.previewDataUrl || "" };
+    }
+    let rotatedPhysically = false;
+    if (asset.cacheFile && fs.existsSync(asset.cacheFile) && ffmpegPath) {
+      const ext = path.extname(asset.cacheFile) || ".jpg";
+      const tmpFile = path.join(path.dirname(asset.cacheFile), `.rot_${asset.id}_${Date.now()}${ext}`);
+      const vf = deg === 90 ? "transpose=1" : deg === 180 ? "transpose=1,transpose=1" : "transpose=2";
+      try {
+        await runFfmpeg(ffmpegPath, ["-y", "-v", "error", "-i", asset.cacheFile, "-vf", vf, "-q:v", "2", tmpFile], runExec, 15_000);
+        if (fs.existsSync(tmpFile) && fs.statSync(tmpFile).size > 0) {
+          fs.renameSync(tmpFile, asset.cacheFile);
+          const thumb = await makeThumbAsync(asset.cacheFile);
+          asset.width = thumb.width || (deg === 180 ? asset.width : asset.height);
+          asset.height = thumb.height || (deg === 180 ? asset.height : asset.width);
+          if (thumb.dataUrl) asset.previewDataUrl = thumb.dataUrl;
+          asset.rotation = 0;
+          rotatedPhysically = true;
+        }
+      } catch {
+        try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
+      }
+    }
+    if (!rotatedPhysically) {
+      if (deg === 90 || deg === 270) {
+        const w = Number(asset.width) || 0;
+        const h = Number(asset.height) || 0;
+        if (w > 0 && h > 0) { asset.width = h; asset.height = w; }
+      }
+      asset.rotation = ((Number(asset.rotation) || 0) + deg) % 360;
+    }
+    saveStore();
+    return {
+      id: asset.id,
+      label: asset.label || "",
+      visionSummary: asset.visionSummary || "",
+      width: Number(asset.width) || 0,
+      height: Number(asset.height) || 0,
+      rotation: Number(asset.rotation) || 0,
+      userTopicUpload: Boolean(asset.userTopicUpload),
+      previewDataUrl: asset.previewDataUrl || ""
+    };
+  }
+
+  function removeAsset(assetId) {
+    const id = str(assetId, 120);
+    if (!id) throw fail("GEO_ACTION_INVALID", "未指定要删除的图片。");
+    const target = store.assets.find((a) => a.id === id);
+    if (!target) return { removedId: id, existed: false };
+    if (!Array.isArray(store.blockedFingerprints)) store.blockedFingerprints = [];
+    if (target.fingerprint && !store.blockedFingerprints.includes(target.fingerprint)) {
+      store.blockedFingerprints.push(target.fingerprint);
+    }
+    if (target.sourceSig && !store.blockedFingerprints.includes(target.sourceSig)) {
+      store.blockedFingerprints.push(target.sourceSig);
+    }
+    if (target.cacheFile) {
+      const resolved = path.resolve(target.cacheFile);
+      const rootResolved = path.resolve(cacheRoot);
+      if (resolved.startsWith(rootResolved + path.sep)) {
+        try { if (fs.existsSync(resolved)) fs.unlinkSync(resolved); } catch {}
+      }
+    }
+    store.assets = store.assets.filter((a) => a.id !== id);
+    if (Array.isArray(store.curatedAssetIds)) {
+      store.curatedAssetIds = store.curatedAssetIds.filter((cid) => cid !== id);
+    }
+    saveStore();
+    return { removedId: id, existed: true };
   }
 
   // Zero-ffmpeg millisecond ingestion directly from content-engine.sqlite3 ready keyframe derivatives & available locations.
@@ -2167,13 +3346,8 @@ function createGeoMediaService({
     for (const a of store.assets) {
       if (repaired >= limit) break;
       if ((a.kind !== "photo" && a.kind !== "video_frame") || !a.cacheFile || !fs.existsSync(a.cacheFile)) continue;
-      if (!(Number(a.width) > 0 && Number(a.height) > 0)) {
-        const hdr = readImageHeaderSize(a.cacheFile);
-        if (hdr.width > 0 && hdr.height > 0) {
-          a.width = hdr.width;
-          a.height = hdr.height;
-          repaired++;
-        }
+      if (healPollutedDimensions(a)) {
+        repaired++;
       }
       processed++;
       if (processed % 50 === 0) await new Promise((r) => setImmediate(r));
@@ -2203,6 +3377,77 @@ function createGeoMediaService({
     return { repaired, thumbs };
   }
 
+  // Lightweight incremental probe before writing/planning: checks root + newest active subfolders within a tight time budget
+  // so freshly dropped assets appear in articles without waiting for a full multi-TB manual rescan.
+  async function quickSyncRecentFolders({ protectedIds = new Set(), budgetMs = 4500 } = {}) {
+    const folderSources = store.sources.filter((s) => s.kind === "folder" && s.path);
+    if (!folderSources.length) return { added: 0, online: 0 };
+    const deadline = Date.now() + Math.max(1000, budgetMs);
+    let totalAdded = 0;
+    let onlineCount = 0;
+    for (const src of folderSources) {
+      if (Date.now() > deadline) break;
+      try {
+        await withTimeout(fsp.stat(src.path), Math.min(1800, ioTimeoutMs), "GEO_MEDIA_OFFLINE", "素材目录未连接");
+        src.online = true;
+        onlineCount++;
+      } catch {
+        src.online = false;
+        continue;
+      }
+      const probeDirs = [src.path];
+      try {
+        const topEntries = await withTimeout(fsp.readdir(src.path, { withFileTypes: true }), Math.min(1800, ioTimeoutMs));
+        const subInfos = [];
+        for (const e of topEntries) {
+          if (!e.isDirectory() || e.name.startsWith(".") || SENSITIVE_NAME.test(e.name) || IRRELEVANT_MEDIA_NAME.test(e.name) || NOISY_BUCKET_NAME.test(e.name)) continue;
+          if (Date.now() > deadline) break;
+          const fullSub = path.join(src.path, e.name);
+          try {
+            const st = await withTimeout(fsp.lstat(fullSub), 800);
+            if (!st.isSymbolicLink() && st.isDirectory()) subInfos.push({ path: fullSub, mtimeMs: st.mtimeMs || 0 });
+          } catch {}
+        }
+        subInfos.sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (const sub of subInfos.slice(0, 8)) probeDirs.push(sub.path);
+      } catch {}
+
+      const newFiles = [];
+      for (const d of probeDirs) {
+        if (Date.now() > deadline) break;
+        let entries;
+        try { entries = await withTimeout(fsp.readdir(d, { withFileTypes: true }), 1200); } catch { continue; }
+        for (const e of entries) {
+          if (Date.now() > deadline) break;
+          if (!e.isFile() || e.name.startsWith(".") || SENSITIVE_NAME.test(e.name) || IRRELEVANT_MEDIA_NAME.test(e.name)) continue;
+          if (!IMAGE_EXT.test(e.name) && !VIDEO_EXT.test(e.name)) continue;
+          const full = path.join(d, e.name);
+          try {
+            const st = await withTimeout(fsp.lstat(full), 800);
+            if (st.isSymbolicLink() || !st.isFile() || st.size < MIN_IMAGE_BYTES) continue;
+            const sig = sha(`${full.toLowerCase()}|${st.size}|${Math.floor(st.mtimeMs)}`).slice(0, 24);
+            if (!findBySourceSig(sig).length) newFiles.push({ full, st });
+          } catch {}
+        }
+      }
+      newFiles.sort((a, b) => (b.st.mtimeMs || 0) - (a.st.mtimeMs || 0));
+      const added = [];
+      for (const item of newFiles.slice(0, 12)) {
+        if (Date.now() > deadline) break;
+        try {
+          const items = await cacheLibraryAssetsForFile(item.full, item.st, src.path, src.id);
+          added.push(...items);
+        } catch {}
+      }
+      if (added.length) {
+        mergeAndPruneAssets(added, protectedIds);
+        totalAdded += added.length;
+      }
+    }
+    if (totalAdded > 0) saveStore();
+    return { added: totalAdded, online: onlineCount };
+  }
+
   async function refreshAllSources({ protectedIds = new Set(), autoVision = true, onPrivacyBlocked = null } = {}) {
     const folderSources = store.sources.filter((s) => s.kind === "folder" && s.path);
     if (!folderSources.length && !contentEngineDbPath) throw fail("GEO_MEDIA_FOLDER_REQUIRED", "请先关联至少一个本地或网盘素材文件夹。");
@@ -2229,12 +3474,17 @@ function createGeoMediaService({
     if (!store.sources.some((s) => s.kind === "folder")) {
       store.evolution = { historicalFoundation: [], recentFocus: [] };
     }
+    const curSet = curatedSet();
     store.assets = store.assets.filter((asset) => {
       if (!Array.isArray(asset.sourceIds) || !asset.sourceIds.includes(id)) return true;
       asset.sourceIds = asset.sourceIds.filter((s) => s !== id);
-      if (asset.sourceIds.length > 0 || protectedIds.has(asset.id)) return true;
+      if (asset.sourceIds.length > 0 || protectedIds.has(asset.id) || curSet.has(asset.id)) return true;
       return false;
     });
+    const remainingIds = new Set(store.assets.map((a) => a.id));
+    if (Array.isArray(store.curatedAssetIds)) {
+      store.curatedAssetIds = store.curatedAssetIds.filter((cid) => remainingIds.has(cid));
+    }
     saveStore();
     return publicSnapshot();
   }
@@ -2252,14 +3502,48 @@ function createGeoMediaService({
       return { indexed: 0, blocked: 0 };
     }
 
-    const pending = store.assets.filter((a) => (
+    const neverIndexed = store.assets.filter((a) => (
       (a.kind === "photo" || a.kind === "video_frame")
       && !a.visionIndexed
       && a.previewDataUrl
       && SAFE_IMAGE_DATA_URL.test(a.previewDataUrl)
       && (manual || a.visionState !== "outcome_unknown")
-    )).sort((a, b) => (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0));
-    if (!pending.length) return { indexed: 0, blocked: 0 };
+    ));
+    // Stratified re-audit: only re-audit legacy video_frames (< v4) that are still marked usable; never bulk re-bill already-indexed legacy photos.
+    const legacyVideoFrames = store.assets
+      .filter((a) => (
+        a.kind === "video_frame"
+        && a.visionIndexed
+        && (Number(a.visionAuditVersion) || 0) < CURRENT_VISION_AUDIT_VERSION
+        && a.usableForArticle !== false
+        && a.previewDataUrl
+        && SAFE_IMAGE_DATA_URL.test(a.previewDataUrl)
+        && (manual || a.visionState !== "outcome_unknown")
+      ))
+      .sort((a, b) => (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0));
+    if (!neverIndexed.length && !legacyVideoFrames.length) return { indexed: 0, blocked: 0 };
+
+    // Round-robin across subfolders for never-indexed assets, followed by legacy video_frames.
+    const groups = new Map();
+    for (const a of neverIndexed) {
+      const sub = (a.tags || [])[1] || (a.tags || [])[0] || "root";
+      if (!groups.has(sub)) groups.set(sub, []);
+      groups.get(sub).push(a);
+    }
+    for (const arr of groups.values()) arr.sort((a, b) => (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0));
+    const pending = [];
+    const buckets = [...groups.values()];
+    let addedInRound = true;
+    for (let round = 0; addedInRound; round++) {
+      addedInRound = false;
+      for (const b of buckets) {
+        if (round < b.length) {
+          pending.push(b[round]);
+          addedInRound = true;
+        }
+      }
+    }
+    for (const vf of legacyVideoFrames) pending.push(vf);
 
     const batches = [];
     for (let b = 0; b < maxBatches; b++) {
@@ -2271,10 +3555,9 @@ function createGeoMediaService({
     let indexedCount = 0;
     let totalBlocked = 0;
     let encounteredFailure = false;
-    let useV2Prompt = true;
+    let promptVer = CURRENT_VISION_AUDIT_VERSION;
 
     const callVisionBatch = async (batch) => {
-      const promptVer = useV2Prompt ? 2 : 1;
       const content = [
         ...batch.map((asset) => ({ type: "image_url", image_url: { url: asset.previewDataUrl } })),
         { type: "text", text: `${promptRef("geo.vision_index", promptVer)}\n共 ${batch.length} 张图片（index 0 到 ${batch.length - 1}）。` }
@@ -2286,7 +3569,7 @@ function createGeoMediaService({
         body: JSON.stringify({
           model: VISION_MODEL,
           thinking: { type: "disabled" },
-          max_tokens: 1200,
+          max_tokens: 1400,
           messages: [{ role: "user", content }]
         })
       }));
@@ -2296,12 +3579,11 @@ function createGeoMediaService({
       let res;
       try {
         res = await callVisionBatch(batch);
-        if (!res.ok && res.status === 400 && useV2Prompt) {
+        while (!res.ok && res.status === 400 && promptVer > 1) {
           const errText = await res.clone?.().text?.().catch(() => "") || await res.text().catch(() => "");
-          if (/prompt_unknown/i.test(errText)) {
-            useV2Prompt = false;
-            res = await callVisionBatch(batch);
-          }
+          if (!/prompt_unknown/i.test(errText)) break;
+          promptVer -= 1;
+          res = await callVisionBatch(batch);
         }
       } catch {
         for (const item of batch) item.visionState = "outcome_unknown";
@@ -2341,25 +3623,62 @@ function createGeoMediaService({
           batchBlocked.push(target.id);
           try { if (target.cacheFile && fs.existsSync(target.cacheFile)) fs.unlinkSync(target.cacheFile); } catch {}
           store.assets = store.assets.filter((a) => a.id !== target.id);
+          if (Array.isArray(store.curatedAssetIds)) {
+            store.curatedAssetIds = store.curatedAssetIds.filter((cid) => cid !== target.id);
+          }
           continue;
         }
         const cat = VISION_CATEGORIES.has(String(row?.category || "")) ? String(row.category) : "other";
         const summary = withoutPromptTokens(str(row?.summary, 80));
         const visText = withoutPromptTokens(str(row?.visibleText, 60));
-        const qScore = Math.max(1, Math.min(10, Math.round(Number(row?.qualityScore) || 7)));
+        const rawQScore = Math.max(1, Math.min(10, Math.round(Number(row?.qualityScore) || 7)));
         const clusterTag = withoutPromptTokens(str(row?.sceneClusterTag, 20));
-        const usable = row?.usableForArticle !== false && qScore >= 5;
+        const shotStyle = ["clean_photo", "product_card", "video_with_subs", "posed_checkin", "back_or_blurry"].includes(String(row?.shotStyle || ""))
+          ? String(row.shotStyle)
+          : "";
+        const subjectClarity = ["sharp", "acceptable", "blurry_or_occluded"].includes(String(row?.subjectClarity || ""))
+          ? String(row.subjectClarity)
+          : "";
+        const humanDemeanor = ["no_people", "natural", "awkward_freeze"].includes(String(row?.humanDemeanor || ""))
+          ? String(row.humanDemeanor)
+          : "";
+        const commercialCompliance = ["clean", "minor_clutter", "unprofessional"].includes(String(row?.commercialCompliance || ""))
+          ? String(row.commercialCompliance)
+          : "";
+        const sceneFraming = ["clean_scene", "product_card", "posed_checkin", "video_overlay"].includes(String(row?.sceneFraming || ""))
+          ? String(row.sceneFraming)
+          : "";
+        const hasAuditFields = Boolean(subjectClarity || humanDemeanor || commercialCompliance || sceneFraming);
+        const qScore = (humanDemeanor === "awkward_freeze" || commercialCompliance === "unprofessional")
+          ? Math.min(rawQScore, 4)
+          : rawQScore;
+        const hasBorderPadding = row?.hasBorderPadding === true;
+        const rejectByStyle = shotStyle === "video_with_subs" || shotStyle === "back_or_blurry" || hasBorderPadding;
+        const rejectByAudit = subjectClarity === "blurry_or_occluded"
+          || humanDemeanor === "awkward_freeze"
+          || commercialCompliance === "unprofessional"
+          || sceneFraming === "video_overlay";
+        const usable = row?.usableForArticle !== false && qScore >= 6 && !rejectByStyle && !rejectByAudit;
+        const effectiveAuditVer = (promptVer >= CURRENT_VISION_AUDIT_VERSION || hasAuditFields) ? CURRENT_VISION_AUDIT_VERSION : promptVer;
         Object.assign(target, {
           visionIndexed: true,
           visionState: "completed",
+          visionAuditVersion: effectiveAuditVer,
           category: cat,
           usableForArticle: usable,
+          ...(shotStyle ? { shotStyle } : {}),
+          ...(hasAuditFields ? { audit: { subjectClarity, humanDemeanor, commercialCompliance, sceneFraming } } : {}),
+          ...(hasBorderPadding ? { hasBorderPadding: true } : {}),
           ...(clusterTag ? { semanticClusterKey: `${cat}_${clusterTag}` } : {}),
           visionSummary: summary,
           visibleText: visText,
           qualityScore: qScore,
           label: summary ? str(summary, 30) : target.label
         });
+        const rotDeg = Number(row?.rotationClockwise);
+        if ([90, 180, 270].includes(rotDeg) && target.cacheFile) {
+          await rotateAsset(target.id, rotDeg).catch(() => {});
+        }
         indexedCount++;
       }
       if (batchBlocked.length) {
@@ -2380,7 +3699,7 @@ function createGeoMediaService({
   function isSharpEnough(asset, role = "inline") {
     const w = Number(asset?.width) || 0;
     const h = Number(asset?.height) || 0;
-    if (role === "hero") return w >= 1280 && w >= h;
+    if (role === "hero") return w >= 1200 && h > 0 && w >= Math.round(h * 1.15) && !hasHeavySubtitleOverlay(asset);
     if (w === 0 && h === 0) return true;
     return Math.max(w, h) >= 1000;
   }
@@ -2393,40 +3712,80 @@ function createGeoMediaService({
   }
 
   function eligibleLibraryAssets(excludedAssetIds = null, { role = "inline" } = {}) {
-    return store.assets.filter((a) => (
-      (a.kind === "photo" || a.kind === "video_frame")
-      && a.cacheFile
-      && fs.existsSync(a.cacheFile)
-      && a.usableForArticle !== false
-      && !a.lowRes
-      && isSharpEnough(a, role)
-      && a.category !== "irrelevant"
-      && !IRRELEVANT_MEDIA_NAME.test(`${a.label || ""} ${(a.tags || []).join(" ")}`)
-      && (a.qualityScore ?? 7) >= 5
-      && (!excludedAssetIds || !excludedAssetIds.has(a.id))
-    ));
+    const base = store.assets.filter((a) => {
+      if (a.kind !== "photo" && a.kind !== "video_frame") return false;
+      if (!a.cacheFile || !fs.existsSync(a.cacheFile)) return false;
+      if (a.usableForArticle === false || a.lowRes) return false;
+      const w = Number(a.width) || 0;
+      const h = Number(a.height) || 0;
+      // Exclude extreme long-scroll e-commerce detail strips & tiny stickers.
+      if (w > 0 && h > 0) {
+        if (h > w * 2.15 || w > h * 2.8) return false;
+        if (Math.max(w, h) < 500) return false;
+      }
+      if (!isSharpEnough(a, role)) return false;
+      if (a.category === "irrelevant") return false;
+      if (IRRELEVANT_MEDIA_NAME.test(`${a.label || ""} ${(a.tags || []).join(" ")}`)) return false;
+      if ((a.qualityScore ?? 5) < 5) return false;
+      if (excludedAssetIds && excludedAssetIds.has(a.id)) return false;
+      return true;
+    });
+    const clean = base.filter((a) => !a.isNoisyBucket && !hasHeavySubtitleOverlay(a));
+    return clean.length > 0 ? clean : base;
   }
 
   function clusterKeyOf(a) {
     return a.semanticClusterKey || a.clusterId || a.id;
   }
 
+  function eligibleCuratedAssets(excludedAssetIds = null) {
+    const curIds = getCuratedAssetIds();
+    if (!curIds.length) return [];
+    const byId = new Map(store.assets.map((a) => [a.id, a]));
+    const out = [];
+    for (const cid of curIds) {
+      if (excludedAssetIds && excludedAssetIds.has(cid)) continue;
+      const a = byId.get(cid);
+      if (!a || (a.kind !== "photo" && a.kind !== "video_frame")) continue;
+      if (!a.cacheFile || !fs.existsSync(a.cacheFile)) continue;
+      healPollutedDimensions(a);
+      const w = Number(a.width) || 0;
+      const h = Number(a.height) || 0;
+      if (w > 0 && h > 0) {
+        if (h > w * 2.15 || w > h * 2.8) continue;
+        if (Math.max(w, h) < 200) continue;
+      }
+      out.push(a);
+    }
+    return out;
+  }
+
   // Pre-writing Multimodal Retrieval:
-  // Supports hard exclusion (excludedAssetIds), cluster deduplication (excludedClusterIds), and freshness/relevance ranking.
+  // Priority: topic-specific preferredAssetIds > global Curated Pool (LRU low-frequency rotation) > v4-governed general library.
   function retrievePhotosForQuestion({
     questionText = "",
     intentGroup = "场景",
     limit = 5,
     usedAssetCounts = new Map(),
+    batchCuratedUseCounts = null,
     excludedAssetIds = null,
     excludedClusterIds = null,
-    excludedShotKeys = null
+    excludedShotKeys = null,
+    avoidHeroAssetIds = null,
+    strictTopicMatch = false,
+    preferredAssetIds = null
   } = {}) {
+    const curSet = curatedSet();
+    const curatedPool = eligibleCuratedAssets(excludedAssetIds);
     const pool = eligibleLibraryAssets(excludedAssetIds);
-    if (!pool.length) return [];
+    if (!curatedPool.length && !pool.length) return [];
+    const avoidHeroSet = avoidHeroAssetIds instanceof Set
+      ? avoidHeroAssetIds
+      : (Array.isArray(avoidHeroAssetIds) ? new Set(avoidHeroAssetIds.filter(Boolean)) : null);
 
-    const newestMtime = Math.max(...pool.map((a) => Number(a.mtimeMs) || 0), 0);
+    const nowMs = clock();
     const DAY_MS = 86_400_000;
+    const hasAnyVisionIndexed = pool.some((a) => a.visionIndexed);
     const preferredByGroup = {
       本地: ["showroom", "classroom", "handson", "signing"],
       选购: ["showroom", "product", "site_operation", "handson"],
@@ -2438,38 +3797,192 @@ function createGeoMediaService({
     const prefCats = preferredByGroup[intentGroup] || preferredByGroup["场景"];
     const { domainTerms, bigrams, alphaTokens } = extractChineseSearchTerms(questionText);
     const wantsAgvOrSigning = /AGV|合作|签约|加盟|配送/iu.test(questionText);
+    const primaryEquipTerms = domainTerms.filter((kw) => /无人机|高空|幕墙|洗地机|扫地机|清扫车|驾驶式|手推式|割草|机器狗/u.test(kw));
+    const specificEquipTerms = primaryEquipTerms.length
+      ? primaryEquipTerms
+      : domainTerms.filter((kw) => /培训|展厅|实训|短视频/u.test(kw));
+    const asksAerialDrone = primaryEquipTerms.includes("无人机") || /无人机|飞手|高空清洗|幕墙清洗/u.test(questionText);
+    const prefSet = preferredAssetIds instanceof Set ? preferredAssetIds : (Array.isArray(preferredAssetIds) ? new Set(preferredAssetIds) : null);
 
-    const remaining = pool.slice();
     const chosen = [];
     const catCounts = new Map();
+    const usedIdsInArticle = new Set();
     const usedClustersInArticle = new Set();
     const usedShotKeysInArticle = new Set();
+    const usedBurstKeysInArticle = new Set();
+    const burstKeyOf = (a) => {
+      if (a.userTopicUpload) return "";
+      const ts = Number(a.capturedTs) || Number(a.mtimeMs) || 0;
+      if (!ts) return "";
+      const folderTag = `${(a.tags || []).join("/")}|${a.label || ""}`;
+      return `${folderTag}@${Math.floor(ts / 600_000)}`;
+    };
 
-    let usedPhotos = 0;
-    let usedVideos = 0;
+    // Tier 1: Explicit topic/preferred assets first (bypassing burst dedup so user/topic-locked siblings are kept).
+    if (prefSet && prefSet.size > 0) {
+      const prefCandidates = store.assets
+        .filter((a) => prefSet.has(a.id) && !(excludedAssetIds && excludedAssetIds.has(a.id)) && (a.kind === "photo" || a.kind === "video_frame") && a.cacheFile && fs.existsSync(a.cacheFile));
+      for (const a of prefCandidates) healPollutedDimensions(a);
+      prefCandidates.sort((a, b) => {
+        const sa = isSharpEnough(a, "hero") ? 2 : (a.width >= a.height ? 1 : 0);
+        const sb = isSharpEnough(b, "hero") ? 2 : (b.width >= b.height ? 1 : 0);
+        return sb - sa;
+      });
+      for (const winner of prefCandidates) {
+        if (chosen.length >= limit) break;
+        if (usedIdsInArticle.has(winner.id)) continue;
+        chosen.push(winner);
+        usedIdsInArticle.add(winner.id);
+        usedClustersInArticle.add(clusterKeyOf(winner));
+        usedShotKeysInArticle.add(shotKeyOf(winner));
+        const cKey = winner.category || "other";
+        catCounts.set(cKey, (catCounts.get(cKey) || 0) + 1);
+      }
+    }
+
+    const hasHeroActionAppeal = (a, hayText) => (
+      (Number(a.width) || 0) >= (Number(a.height) || 0)
+      && a.audit?.humanDemeanor !== "awkward"
+      && (a.audit?.humanDemeanor === "natural" || a.category === "handson" || a.category === "showroom" || /人群|围观|实操|体验|试机|讲解|实训|展厅/u.test(hayText))
+    );
+
+    // Tier 2: User Curated Pool next (fills remaining slots via LRU low-frequency rotation).
+    if (chosen.length < limit && curatedPool.length > 0) {
+      const curRemaining = curatedPool.slice();
+      const pickCuratedOne = (enforceShotKey) => {
+        const wantLandscapeHero = chosen.length === 0;
+        const hasFreshCuratedHero = wantLandscapeHero && Boolean(avoidHeroSet?.size)
+          && curRemaining.some((x) => !usedIdsInArticle.has(x.id) && !avoidHeroSet.has(x.id));
+        let bestIdx = -1;
+        let bestScore = -Infinity;
+        for (let i = 0; i < curRemaining.length; i++) {
+          const a = curRemaining[i];
+          if (usedIdsInArticle.has(a.id)) continue;
+          if (hasFreshCuratedHero && avoidHeroSet.has(a.id)) continue;
+          const sKey = shotKeyOf(a);
+          if (enforceShotKey && usedShotKeysInArticle.has(sKey)) continue;
+          const histUses = Number(usedAssetCounts?.get?.(a.id)) || 0;
+          const batchUses = Number(batchCuratedUseCounts?.get?.(a.id)) || 0;
+          const effUses = histUses + batchUses * 2;
+          let score = -effUses * 120;
+          const hay = `${a.visionSummary || ""} ${a.visibleText || ""} ${(a.tags || []).join(" ")} ${a.label || ""}`.trim();
+          if (wantLandscapeHero) {
+            if (isSharpEnough(a, "hero")) score += 45;
+            else if (a.width > a.height) score += 18;
+            else score -= 15;
+            if (hasHeroActionAppeal(a, hay)) score += 18;
+          }
+          let termBonus = 0;
+          for (const kw of domainTerms) if (hay.includes(kw)) termBonus += 12;
+          score += Math.min(36, termBonus);
+          let bgBonus = 0;
+          for (const bg of bigrams) if (hay.includes(bg)) bgBonus += 3;
+          score += Math.min(15, bgBonus);
+          for (const tok of alphaTokens) if (hay.toLowerCase().includes(tok.toLowerCase())) score += 8;
+          const catRank = prefCats.indexOf(a.category || "other");
+          if (catRank >= 0) score += (4 - catRank) * 4;
+          score -= (catCounts.get(a.category || "other") || 0) * 20;
+          score += subjectMismatchPenalty(questionText, hay) * 0.15;
+          if (score > bestScore) { bestScore = score; bestIdx = i; }
+        }
+        return bestIdx;
+      };
+      while (chosen.length < limit && curRemaining.length > 0) {
+        let bestIdx = pickCuratedOne(true);
+        if (bestIdx < 0) bestIdx = pickCuratedOne(false);
+        if (bestIdx < 0) break;
+        const [winner] = curRemaining.splice(bestIdx, 1);
+        chosen.push(winner);
+        usedIdsInArticle.add(winner.id);
+        usedClustersInArticle.add(clusterKeyOf(winner));
+        usedShotKeysInArticle.add(shotKeyOf(winner));
+        const cKey = winner.category || "other";
+        catCounts.set(cKey, (catCounts.get(cKey) || 0) + 1);
+      }
+    }
+
+    const remaining = pool.filter((a) => !usedIdsInArticle.has(a.id));
+    const isLegacyVideoFrame = (a) => a.kind === "video_frame" && (Number(a.visionAuditVersion) || 0) < CURRENT_VISION_AUDIT_VERSION;
 
     const pickOne = (enforceClusterExclusion, allowSameBurstIfStarved = false) => {
       const wantLandscapeHero = chosen.length === 0;
+      const hasNonLegacyHero = wantLandscapeHero && remaining.some((x) => !usedIdsInArticle.has(x.id) && !isLegacyVideoFrame(x) && isSharpEnough(x, "hero"));
+      const hasAnyRealPhoto = wantLandscapeHero && remaining.some((x) => !usedIdsInArticle.has(x.id) && x.kind === "photo");
+      const hasFreshLibHero = wantLandscapeHero && Boolean(avoidHeroSet?.size)
+        && remaining.some((x) => !usedIdsInArticle.has(x.id) && !avoidHeroSet.has(x.id) && !(isLegacyVideoFrame(x) && !prefSet?.has(x.id) && !curSet.has(x.id) && (hasNonLegacyHero || hasAnyRealPhoto)));
       let bestIdx = -1, bestScore = -Infinity;
       for (let i = 0; i < remaining.length; i++) {
         const a = remaining[i];
+        if (usedIdsInArticle.has(a.id)) continue;
+        if (hasFreshLibHero && avoidHeroSet.has(a.id)) continue;
         const cKey = clusterKeyOf(a);
         const sKey = shotKeyOf(a);
+        const bKey = burstKeyOf(a);
         if (usedShotKeysInArticle.has(sKey)) continue;
         if (usedClustersInArticle.has(cKey)) {
           if (!allowSameBurstIfStarved || cKey.startsWith("vid_")) continue;
         }
+        if (bKey && usedBurstKeysInArticle.has(bKey) && !allowSameBurstIfStarved) continue;
         if (enforceClusterExclusion && (excludedClusterIds?.has(cKey) || excludedShotKeys?.has(sKey))) continue;
 
-        let score = (Number(a.qualityScore) || 7) * 4;
-        const ageFromNewest = newestMtime > 0 && a.mtimeMs ? Math.max(0, newestMtime - a.mtimeMs) : 999 * DAY_MS;
-        if (ageFromNewest <= 30 * DAY_MS) score += 34;
-        else if (ageFromNewest <= 90 * DAY_MS) score += 16;
-        else if (ageFromNewest > 365 * DAY_MS) score -= 28;
+        const visionHay = `${a.visionSummary || ""} ${a.visibleText || ""}`.trim();
+        const folderHay = `${(a.tags || []).join(" ")} ${a.label || ""}`.trim();
+        const hasVision = Boolean(a.visionIndexed && visionHay);
+        const visionPenalty = hasVision ? subjectMismatchPenalty(questionText, visionHay) : 0;
+        const effectiveHay = hasVision
+          ? (visionPenalty < 0 ? visionHay : `${visionHay} ${folderHay}`)
+          : `${visionHay} ${folderHay}`;
+        const mismatchPenalty = hasVision ? visionPenalty : subjectMismatchPenalty(questionText, effectiveHay);
+        const isPreferred = Boolean(prefSet?.has(a.id));
+        const isCurated = curSet.has(a.id);
+        const isJunkOrSpec = JUNK_OR_SPEC_MEDIA_RE.test(`${visionHay} ${folderHay}`);
 
-        if (a.isNoisyBucket) score -= 24;
+        // Legacy un-audited video_frames (< v4) are forbidden from winning hero whenever any real photo or v4-audited hero candidate exists.
+        if (wantLandscapeHero && isLegacyVideoFrame(a) && !isPreferred && !isCurated && (hasNonLegacyHero || hasAnyRealPhoto)) {
+          continue;
+        }
+
+        if (strictTopicMatch && !isPreferred) {
+          if (isJunkOrSpec) continue;
+          if (mismatchPenalty < -80) continue;
+          if (asksAerialDrone && hasVision && !a.userTopicUpload) {
+            if (!/无人机|飞手|旋翼|飞行|高空|幕墙|外墙/iu.test(visionHay)) continue;
+          }
+          const matchedSpecific = specificEquipTerms.length
+            ? specificEquipTerms.some((kw) => effectiveHay.includes(kw))
+            : (domainTerms.some((kw) => effectiveHay.includes(kw)) || bigrams.some((bg) => effectiveHay.includes(bg)));
+          if ((specificEquipTerms.length || domainTerms.length || bigrams.length) && !matchedSpecific) continue;
+        }
+
+        const qScore = Number(a.qualityScore) || 5;
+        let score = qScore * 5;
+        if (hasAnyVisionIndexed) {
+          if (hasVision) score += 45;
+          else if (!isPreferred) score -= 35;
+        }
+        if (isPreferred) score += 220;
+        if (isJunkOrSpec && !isPreferred) score -= 140;
+        if (hasHeavySubtitleOverlay(a)) score -= 70;
+        if (a.isNoisyBucket) score -= 45;
+        if (/第一天|第二天|第三天|第[123]天|森妮拍摄|实操|探厂|试机/u.test(folderHay)) score += 16;
+        if (/矩阵图/u.test(folderHay)) score -= 22;
+
+        const assetTs = Number(a.capturedTs) || Number(a.mtimeMs) || 0;
+        const ageDays = assetTs > 0 ? Math.max(0, (nowMs - assetTs) / DAY_MS) : 999;
+        if (ageDays <= 45) score += 85;
+        else if (ageDays <= 120) score += 25;
+        else score -= 45;
+
         const priorUses = Number(usedAssetCounts?.get?.(sKey)) || Number(usedAssetCounts?.get?.(a.id)) || 0;
-        score -= priorUses * 220;
+        if (priorUses > 0 && !isPreferred) {
+          if (ageDays <= 60 && qScore >= 7) {
+            if (priorUses === 1) score -= 32;
+            else if (priorUses === 2) score -= 70;
+            else score -= 70 + (priorUses - 2) * 240;
+          } else {
+            score -= priorUses * 140;
+          }
+        }
         if (excludedClusterIds?.has(cKey) || excludedShotKeys?.has(sKey)) score -= 35;
 
         const catRank = prefCats.indexOf(a.category || "other");
@@ -2477,21 +3990,25 @@ function createGeoMediaService({
         const usedCat = catCounts.get(a.category || "other") || 0;
         score -= usedCat * 22;
 
-        const hay = `${a.visionSummary || ""} ${a.visibleText || ""} ${(a.tags || []).join(" ")} ${a.label || ""}`;
-        for (const kw of domainTerms) if (hay.includes(kw)) score += 22;
-        for (const bg of bigrams) if (hay.includes(bg)) score += 6;
-        for (const tok of alphaTokens) if (hay.toLowerCase().includes(tok.toLowerCase())) score += 14;
-        for (const tag of a.tags || []) if (tag.length >= 2 && questionText.includes(tag)) score += 16;
-        if (!wantsAgvOrSigning && /AGV|签约|握手|合影|配送机器人/iu.test(hay)) score -= 30;
-        if (wantLandscapeHero) {
-          if (isSharpEnough(a, "hero")) score += 45;
-          else if (a.width > a.height) score += 15;
-          else score -= 30;
+        for (const kw of domainTerms) if (effectiveHay.includes(kw)) score += 22;
+        for (const bg of bigrams) if (effectiveHay.includes(bg)) score += 6;
+        for (const tok of alphaTokens) if (effectiveHay.toLowerCase().includes(tok.toLowerCase())) score += 14;
+        if (!hasVision || visionPenalty >= 0) {
+          for (const tag of a.tags || []) if (tag.length >= 2 && questionText.includes(tag)) score += 16;
         }
-        // Blend photos and video keyframes per article so multi-TB video + photo libraries work together.
-        if (usedPhotos > usedVideos && a.kind === "video_frame") score += 14;
-        else if (usedVideos > usedPhotos && a.kind === "photo") score += 14;
-        else if (a.kind === "photo") score += 2;
+        score += mismatchPenalty;
+        if (!wantsAgvOrSigning && /AGV|签约|握手|合影|配送机器人/iu.test(effectiveHay)) score -= 40;
+        if (wantLandscapeHero) {
+          if (isSharpEnough(a, "hero")) score += 55;
+          else if (a.width > a.height) score += 15;
+          else score -= 35;
+          if (!isLegacyVideoFrame(a) && hasHeroActionAppeal(a, effectiveHay)) score += 20;
+        }
+        if (a.kind === "video_frame" && !isPreferred && !isCurated) {
+          score -= 35;
+          if (isLegacyVideoFrame(a)) score -= 50;
+        }
+        if (strictTopicMatch && !isPreferred && score < 25) continue;
         if (score > bestScore) { bestScore = score; bestIdx = i; }
       }
       return bestIdx;
@@ -2504,49 +4021,85 @@ function createGeoMediaService({
       if (bestIdx < 0) break;
       const [winner] = remaining.splice(bestIdx, 1);
       chosen.push(winner);
-      if (winner.kind === "video_frame") usedVideos++;
-      else usedPhotos++;
+      usedIdsInArticle.add(winner.id);
       usedClustersInArticle.add(clusterKeyOf(winner));
       usedShotKeysInArticle.add(shotKeyOf(winner));
+      const winBurst = burstKeyOf(winner);
+      if (winBurst) usedBurstKeysInArticle.add(winBurst);
       const cKey = winner.category || "other";
       catCounts.set(cKey, (catCounts.get(cKey) || 0) + 1);
     }
 
-    const nowMs = clock();
-    return chosen.map((a) => ({
-      refId: a.id,
-      clusterId: clusterKeyOf(a),
-      shotKey: shotKeyOf(a),
-      mediaKind: a.kind === "video_frame" ? "视频关键帧" : "实拍照片",
-      category: CATEGORY_LABELS[a.category] || "实拍画面",
-      summary: withoutPromptTokens(stripStaleArchiveDates(a.visionSummary || a.label || "现场实拍", nowMs)),
-      visibleText: withoutPromptTokens(a.visibleText || ""),
-      uploadedDate: a.mtimeMs && (nowMs - Number(a.mtimeMs)) <= 35 * 86_400_000 ? new Date(a.mtimeMs).toISOString().slice(0, 10) : "",
-      width: Number(a.width) || 0,
-      height: Number(a.height) || 0,
-      orientation: a.width && a.height ? (a.width >= a.height ? "横版" : "竖版") : "常规"
-    }));
+    return chosen.map((a) => {
+      const capTs = Number(a.capturedTs) || Number(a.mtimeMs) || 0;
+      const isRecentAsset = capTs > 0 && (nowMs - capTs) <= 60 * DAY_MS;
+      const capDate = isRecentAsset ? (a.capturedAt || new Date(capTs).toISOString().slice(0, 10)) : "";
+      const visionVerified = Boolean(a.visionIndexed && a.visionSummary);
+      const rawSummary = visionVerified
+        ? withoutPromptTokens(stripStaleArchiveDates(a.visionSummary, nowMs))
+        : `${withoutPromptTokens(stripStaleArchiveDates(a.label || "现场实拍", nowMs))}（未做视觉建档，图注请勿编造具体机械部件细节）`;
+      return {
+        refId: a.id,
+        clusterId: clusterKeyOf(a),
+        shotKey: shotKeyOf(a),
+        mediaKind: a.kind === "video_frame" ? "视频关键帧" : "实拍照片",
+        category: CATEGORY_LABELS[a.category] || "实拍画面",
+        visionVerified,
+        summary: rawSummary,
+        visibleText: withoutPromptTokens(stripStaleArchiveDates(a.visibleText || "", nowMs)),
+        capturedDate: capDate,
+        dateConfidence: a.dateConfidence || "low",
+        uploadedDate: a.mtimeMs && (nowMs - Number(a.mtimeMs)) <= 35 * DAY_MS ? new Date(a.mtimeMs).toISOString().slice(0, 10) : "",
+        width: Number(a.width) || 0,
+        height: Number(a.height) || 0,
+        orientation: a.width && a.height ? (a.width >= a.height ? "横版" : "竖版") : "常规"
+      };
+    });
   }
 
-  // Batch-level hard deduplication: pre-allocates disjoint photo/video-frame pools across N concurrent articles.
-  function allocateBatchMediaPools(requests = [], { recentUsedAssetCounts = new Map(), hardExcludeAssetIds = null, photosPerArticle = 4 } = {}) {
-    const batchLockedAssetIds = new Set(hardExcludeAssetIds || []);
+  // Batch-level media allocation: curated pool rotates via LRU across articles (never hard-excluded across batch);
+  // same-question multi-platform requests automatically stagger hero (first) photos so sibling platform articles don't collide on cover;
+  // non-curated library slots keep strict disjoint batch deduplication.
+  function allocateBatchMediaPools(requests = [], { recentUsedAssetCounts = new Map(), hardExcludeAssetIds = null, photosPerArticle = 4, avoidHeroAssetIds = null } = {}) {
+    const curSet = curatedSet();
+    const batchLockedAssetIds = new Set([...(hardExcludeAssetIds || [])].filter((id) => !curSet.has(id)));
     const batchLockedClusterIds = new Set();
     const batchLockedShotKeys = new Set();
+    const batchCuratedUseCounts = new Map();
+    const heroIdsByQuestion = new Map();
+    const baseAvoidHeroes = avoidHeroAssetIds instanceof Set
+      ? [...avoidHeroAssetIds]
+      : (Array.isArray(avoidHeroAssetIds) ? avoidHeroAssetIds : []);
     return requests.map((req) => {
+      const qKey = str(req?.questionText || "", 200).toLowerCase();
+      const reqAvoidHero = new Set([
+        ...baseAvoidHeroes,
+        ...(Array.isArray(req?.avoidHeroAssetIds) ? req.avoidHeroAssetIds : (req?.avoidHeroAssetIds instanceof Set ? [...req.avoidHeroAssetIds] : [])),
+        ...(qKey && heroIdsByQuestion.has(qKey) ? heroIdsByQuestion.get(qKey) : [])
+      ]);
       const photos = retrievePhotosForQuestion({
         questionText: req?.questionText || "",
         intentGroup: req?.intentGroup || "场景",
         limit: photosPerArticle,
         usedAssetCounts: recentUsedAssetCounts,
+        batchCuratedUseCounts,
         excludedAssetIds: batchLockedAssetIds,
         excludedClusterIds: batchLockedClusterIds,
-        excludedShotKeys: batchLockedShotKeys
+        excludedShotKeys: batchLockedShotKeys,
+        avoidHeroAssetIds: reqAvoidHero
       });
+      if (qKey && photos[0]?.refId) {
+        if (!heroIdsByQuestion.has(qKey)) heroIdsByQuestion.set(qKey, new Set());
+        heroIdsByQuestion.get(qKey).add(photos[0].refId);
+      }
       for (const p of photos) {
-        batchLockedAssetIds.add(p.refId);
-        if (p.clusterId) batchLockedClusterIds.add(p.clusterId);
-        if (p.shotKey) batchLockedShotKeys.add(p.shotKey);
+        if (curSet.has(p.refId)) {
+          batchCuratedUseCounts.set(p.refId, (batchCuratedUseCounts.get(p.refId) || 0) + 1);
+        } else {
+          batchLockedAssetIds.add(p.refId);
+          if (p.clusterId) batchLockedClusterIds.add(p.clusterId);
+          if (p.shotKey) batchLockedShotKeys.add(p.shotKey);
+        }
       }
       return photos;
     });
@@ -2760,31 +4313,51 @@ function createGeoMediaService({
     excludedAssetIds = null,
     excludedClusterIds = null,
     strictSelectedOnly = false,
-    allowEmptyLibrarySlots = false
+    allowEmptyLibrarySlots = false,
+    preferAiHeroWhenNoLandscape = false,
+    noLibraryTopUp = false
   } = {}) {
     const norm = normalizeStructuredArticle(article);
     const sectionCount = Math.max(1, norm.sections.length);
-    const libraryById = new Map(
-      eligibleLibraryAssets(null).map((a) => [a.id, a])
-    );
+    const curSet = curatedSet();
+    const lockedById = new Map((Array.isArray(lockedPhotos) ? lockedPhotos : []).map((p) => [p.refId, p]));
+    const explicitLockedAssets = store.assets.filter((a) => lockedById.has(a.id) && (a.kind === "photo" || a.kind === "video_frame") && a.cacheFile && fs.existsSync(a.cacheFile));
+    for (const a of explicitLockedAssets) healPollutedDimensions(a);
+    const libraryById = new Map([
+      ...eligibleLibraryAssets(null).map((a) => [a.id, a]),
+      ...eligibleCuratedAssets(null).map((a) => [a.id, a]),
+      ...explicitLockedAssets.map((a) => [a.id, a])
+    ]);
 
     const usedPhotoIds = new Set();
     const usedShotKeys = new Set();
     const photoSlots = [];
-    const lockedById = new Map((Array.isArray(lockedPhotos) ? lockedPhotos : []).map((p) => [p.refId, p]));
+    const canUseHit = (hit) => {
+      if (!hit || usedPhotoIds.has(hit.id)) return false;
+      if (curSet.has(hit.id) || hit.userTopicUpload || Boolean(lockedById.get(hit.id)?.explicitPick)) return true;
+      return !usedShotKeys.has(shotKeyOf(hit));
+    };
+    const cleanPhotoCaption = (rawCaption, hit) => {
+      const stripped = String(rawCaption || "")
+        .replace(/（未做视觉建档[^）]*）/gu, "")
+        .replace(/\(未做视觉建档[^)]*\)/gu, "")
+        .trim();
+      return stripped || hit?.visionSummary || hit?.label || "现场实拍";
+    };
 
     // 1. Honor AI's explicit selectedPhotos from pre-writing retrieval first (if not excluded).
     for (const sel of norm.selectedPhotos || []) {
+      if (noLibraryTopUp && !lockedById.has(sel.refId)) continue;
       if (excludedAssetIds?.has(sel.refId) && !lockedById.has(sel.refId)) continue;
       const hit = libraryById.get(sel.refId);
       const sKey = hit ? shotKeyOf(hit) : "";
-      if (hit && !usedPhotoIds.has(hit.id) && !usedShotKeys.has(sKey)) {
+      if (canUseHit(hit)) {
         usedPhotoIds.add(hit.id);
         usedShotKeys.add(sKey);
         photoSlots.push({
           kind: "library",
           assetId: hit.id,
-          caption: sel.caption || hit.visionSummary || hit.label,
+          caption: cleanPhotoCaption(sel.caption, hit),
           preferHero: sel.role === "hero"
         });
       }
@@ -2796,19 +4369,19 @@ function createGeoMediaService({
         if (photoSlots.length >= 4) break;
         const hit = libraryById.get(lp.refId);
         const sKey = hit ? shotKeyOf(hit) : "";
-        if (hit && !usedPhotoIds.has(lp.refId) && !usedShotKeys.has(sKey)) {
+        if (canUseHit(hit)) {
           usedPhotoIds.add(lp.refId);
           usedShotKeys.add(sKey);
           photoSlots.push({
             kind: "library",
             assetId: lp.refId,
-            caption: lp.summary || hit.label || "现场实拍",
+            caption: cleanPhotoCaption(lp.summary, hit),
             preferHero: photoSlots.length === 0
           });
         }
       }
 
-      if (photoSlots.length < 4 && libraryById.size > photoSlots.length) {
+      if (!noLibraryTopUp && photoSlots.length < 4 && libraryById.size > photoSlots.length) {
         const mergedExcluded = new Set([...(excludedAssetIds || []), ...usedPhotoIds]);
         const retrieved = retrievePhotosForQuestion({
           questionText: `${norm.title} ${norm.summary || ""}`,
@@ -2823,14 +4396,57 @@ function createGeoMediaService({
           if (photoSlots.length >= 4) break;
           const hit = libraryById.get(r.refId);
           const sKey = hit ? shotKeyOf(hit) : "";
-          if (hit && !usedPhotoIds.has(r.refId) && !usedShotKeys.has(sKey)) {
+          if (canUseHit(hit)) {
             usedPhotoIds.add(r.refId);
             usedShotKeys.add(sKey);
             const promptCaption = norm.imagePrompts[photoSlots.length]?.caption;
             photoSlots.push({
               kind: "library",
               assetId: r.refId,
-              caption: promptCaption || r.summary,
+              caption: cleanPhotoCaption(promptCaption || r.summary, hit),
+              preferHero: photoSlots.length === 0
+            });
+          }
+        }
+      }
+    } else if (!noLibraryTopUp && photoSlots.length < 3) {
+      // Even under strictSelectedOnly, guarantee up to 3 real photos (for 3-image feed cover) strictly from
+      // lockedPhotos or the user's Curated Pool — never pulling unrelated uncurated library assets.
+      for (const lp of lockedPhotos || []) {
+        if (photoSlots.length >= 3) break;
+        const hit = libraryById.get(lp.refId);
+        const sKey = hit ? shotKeyOf(hit) : "";
+        if (canUseHit(hit)) {
+          usedPhotoIds.add(lp.refId);
+          usedShotKeys.add(sKey);
+          photoSlots.push({
+            kind: "library",
+            assetId: lp.refId,
+            caption: cleanPhotoCaption(lp.summary, hit),
+            preferHero: photoSlots.length === 0
+          });
+        }
+      }
+      if (photoSlots.length < 3 && curSet.size > 0) {
+        const curCandidates = eligibleCuratedAssets(usedPhotoIds)
+          .filter((a) => canUseHit(a))
+          .sort((a, b) => {
+            const ua = Number(usedAssetCounts?.get?.(a.id)) || 0;
+            const ub = Number(usedAssetCounts?.get?.(b.id)) || 0;
+            if (ua !== ub) return ua - ub;
+            const la = a.width >= a.height ? 1 : 0;
+            const lb = b.width >= b.height ? 1 : 0;
+            return lb - la;
+          });
+        for (const hit of curCandidates) {
+          if (photoSlots.length >= 3) break;
+          if (canUseHit(hit)) {
+            usedPhotoIds.add(hit.id);
+            usedShotKeys.add(shotKeyOf(hit));
+            photoSlots.push({
+              kind: "library",
+              assetId: hit.id,
+              caption: cleanPhotoCaption(hit.visionSummary || hit.label, hit),
               preferHero: photoSlots.length === 0
             });
           }
@@ -2838,8 +4454,10 @@ function createGeoMediaService({
       }
     }
 
-    // 3. Visual restraint: keep at most 1 key chart + 1 table card so real photos lead.
-    const chartSpecs = norm.charts.length ? norm.charts.slice(0, 2) : synthesizeFallbackCharts(norm.sections, norm.title).slice(0, 1);
+    // 3. Visual structure: keep explicit charts (max 2); unconditionally synthesize 1 zero-fabrication flowchart when charts is empty and sections >= 2.
+    const chartSpecs = norm.charts.length
+      ? norm.charts.slice(0, 2)
+      : (norm.sections.length >= 2 ? synthesizeFallbackCharts(norm.sections, norm.title).slice(0, 1) : []);
     const chartSlots = [];
     for (const spec of chartSpecs) {
       const svg = renderChartSvg(spec);
@@ -2870,8 +4488,8 @@ function createGeoMediaService({
     const finalSlots = [];
     let heroPhotoIdx = photoSlots.findIndex((p) => p.preferHero && isSharpEnough(libraryById.get(p.assetId), "hero"));
     if (heroPhotoIdx < 0) heroPhotoIdx = photoSlots.findIndex((p) => isSharpEnough(libraryById.get(p.assetId), "hero"));
-    if (heroPhotoIdx < 0) heroPhotoIdx = photoSlots.findIndex((p) => p.preferHero);
-    const heroSource = heroPhotoIdx >= 0 ? photoSlots.splice(heroPhotoIdx, 1)[0] : photoSlots.shift();
+    if (heroPhotoIdx < 0 && !preferAiHeroWhenNoLandscape) heroPhotoIdx = photoSlots.findIndex((p) => p.preferHero);
+    const heroSource = heroPhotoIdx >= 0 ? photoSlots.splice(heroPhotoIdx, 1)[0] : (!preferAiHeroWhenNoLandscape ? photoSlots.shift() : null);
     if (heroSource) {
       finalSlots.push({
         slotId: "slot_hero",
@@ -2896,7 +4514,7 @@ function createGeoMediaService({
       const secIndex = Math.min(sectionCount - 1, Math.floor((idx * sectionCount) / Math.max(1, interleaved.length)));
       finalSlots.push({
         slotId: `slot_${item.kind}_${idx + 1}`,
-        role: !finalSlots.length && idx === 0 ? "hero" : "inline",
+        role: (!finalSlots.length && idx === 0 && !preferAiHeroWhenNoLandscape) ? "hero" : "inline",
         afterSection: secIndex,
         kind: item.kind,
         assetId: item.assetId,
@@ -2908,7 +4526,43 @@ function createGeoMediaService({
     return finalSlots.slice(0, MAX_MEDIA_SLOTS);
   }
 
-  async function generateSceneSupplement({ sceneHint, existingTaskId = "", onPersistJob = () => {} }) {
+  async function verifyGeneratedAiAsset(dataUrl, { expectedTopic = "", role = "inline" } = {}) {
+    if (!gatewayClient || typeof gatewayClient.fetch !== "function" || !dataUrl || !SAFE_IMAGE_DATA_URL.test(dataUrl)) {
+      return { usable: true, qualityScore: 7, reason: "skipped_no_gateway" };
+    }
+    const caps = gatewayClient.status()?.capabilities || {};
+    if (caps.volcengine_ark !== true) return { usable: true, qualityScore: 7, reason: "skipped_no_vlm" };
+    try {
+      const prompt = `请作为商业图文美术总监质检这张 AI 生成${role === "hero" ? "文章首图封面" : "正文配图"}（目标主题：${str(expectedTopic, 80) || "工商业清洁设备与真实场景"}）。严格检查：1.有无乱码/多余文字/水印；2.是否严重跑题错位（如把清洁无人机画成农田打药机、现代写字楼窗外画古镇小桥）；3.有无明显机械/人体畸形（悬空滚刷、假手指、室内干展厅戴安全帽）；4.是否像廉价图库假摆拍（白领举平板假笑看镜头）。只返回紧凑 JSON：{"usable":true,"qualityScore":8,"reason":""}`;
+      const res = await withBillingFeature("geo", () => gatewayClient.fetch(gatewayClient.url("/volcengine/ark/chat/completions"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        timeoutMs: 30_000,
+        body: JSON.stringify({
+          model: VISION_MODEL,
+          thinking: { type: "disabled" },
+          max_tokens: 240,
+          messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: dataUrl } }, { type: "text", text: prompt }] }]
+        })
+      }));
+      if (!res.ok) return { usable: true, qualityScore: 7, reason: "vlm_unavailable" };
+      const payload = await res.json().catch(() => null);
+      const parsed = parseModelJsonObject(payload?.choices?.[0]?.message?.content);
+      if (!parsed || typeof parsed !== "object") return { usable: true, qualityScore: 7, reason: "vlm_unparsed" };
+      const q = Math.max(1, Math.min(10, Math.round(Number(parsed.qualityScore) || 6)));
+      return {
+        usable: parsed.usable !== false && q >= (role === "hero" ? 7 : 6),
+        qualityScore: q,
+        reason: withoutPromptTokens(str(parsed.reason, 80))
+      };
+    } catch {
+      return { usable: true, qualityScore: 7, reason: "vlm_timeout" };
+    }
+  }
+
+  const AI_DOCUMENTARY_GUARD_SUFFIX = ". Natural candid documentary photography, realistic modern Chinese commercial building interior or clean epoxy floor, subtle practical lighting, shot on 35mm mirrorless camera. Strictly avoid: smiling stock models, white-collar group posing with tablets, agricultural farmland crop-spraying drone, ancient Chinese garden bridge, neon sci-fi hologram, indoor hardhats in dry showroom, floating mechanical parts, any text, letters, numbers, logos, or watermarks.";
+
+  async function generateSceneSupplement({ sceneHint, existingTaskId = "", role = "inline", expectedTopic = "", onPersistJob = () => {}, _retried = false }) {
     if (!gatewayClient || typeof gatewayClient.fetch !== "function" || !gatewayClient.isEnabled?.()) {
       throw fail("GEO_AI_IMAGE_UNAVAILABLE", "云端生图服务当前未启用，可直接使用素材库实拍图与数据图表发布。");
     }
@@ -2920,20 +4574,23 @@ function createGeoMediaService({
 
     let taskId = str(existingTaskId, 120);
     if (!taskId) {
-      const cleanHint = withoutPromptTokens(str(sceneHint, 400)) || "Modern commercial building corridor and clean epoxy floor with autonomous floor scrubbing robot working quietly";
+      const baseHint = withoutPromptTokens(str(sceneHint, 380)) || "Modern commercial building lobby and clean epoxy floor wide shot in natural daylight";
+      const guardedHint = /Strictly avoid:/i.test(baseHint) ? baseHint : `${baseHint}${AI_DOCUMENTARY_GUARD_SUFFIX}`;
       const submitPrompt = (ver) => withBillingFeature("geo", () => gatewayClient.fetch(gatewayClient.url("/apimart/images/generations"), {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         timeoutMs: 45_000,
-        body: JSON.stringify({ model: "gpt-image-2", resolution: "1k", n: 1, size: "16:9", prompt: `${promptRef("geo.scene_image.prefix", ver)}${cleanHint}` })
+        body: JSON.stringify({ model: "gpt-image-2", resolution: "1k", n: 1, size: "16:9", prompt: `${promptRef("geo.scene_image.prefix", ver)}${guardedHint}` })
       }));
       onPersistJob({ status: "submitting", taskId: "" });
       let submitRes;
       try {
-        submitRes = await submitPrompt(2);
-        if (!submitRes.ok && (submitRes.status === 400 || submitRes.status === 422)) {
+        submitRes = await submitPrompt(3);
+        for (const fallbackVer of [2, 1]) {
+          if (submitRes.ok || (submitRes.status !== 400 && submitRes.status !== 422)) break;
           const errText = await submitRes.clone?.().text?.().catch(() => "") || await submitRes.text().catch(() => "");
-          if (/prompt/i.test(errText)) submitRes = await submitPrompt(1);
+          if (!/prompt/i.test(errText)) break;
+          submitRes = await submitPrompt(fallbackVer);
         }
       } catch {
         onPersistJob({ status: "outcome_unknown", taskId: "" });
@@ -2985,17 +4642,29 @@ function createGeoMediaService({
           const dest = path.join(aiCacheDir, `${id}.${ext}`);
           fs.writeFileSync(dest, buffer);
           const thumb = await makeThumbAsync(dest);
+          const qa = await verifyGeneratedAiAsset(thumb.dataUrl, { expectedTopic: expectedTopic || sceneHint, role });
+          if (!qa.usable && role === "hero" && !_retried && !existingTaskId) {
+            try { fs.unlinkSync(dest); } catch {}
+            return generateSceneSupplement({
+              sceneHint: "Wide architectural photograph of a modern spotless Chinese commercial office lobby or clean logistics corridor in natural daylight, calm realistic space, no people, no close-up logos, no text",
+              role: "hero",
+              expectedTopic,
+              onPersistJob,
+              _retried: true
+            });
+          }
           const nowMs = clock();
           const asset = {
             id,
             kind: "ai",
-            label: "AI 场景补位图",
-            tags: ["场景示意"],
+            label: role === "hero" ? "AI 定制封面" : "AI 场景补位图",
+            tags: [role === "hero" ? "封面图" : "场景示意"],
             visionIndexed: true,
             category: "site_operation",
-            visionSummary: "终端应用实景示意",
+            usableForArticle: qa.usable,
+            visionSummary: qa.usable ? (role === "hero" ? "16:9 纪实风格封面图" : "终端应用实景示意") : `质检未通过：${qa.reason || "画质不达标"}`,
             visibleText: "",
-            qualityScore: 8,
+            qualityScore: qa.qualityScore,
             width: thumb.width || 1280,
             height: thumb.height || 720,
             previewDataUrl: thumb.dataUrl,
@@ -3005,9 +4674,14 @@ function createGeoMediaService({
           };
           mergeAndPruneAssets([asset], getProtectedIds());
           saveStore();
+          if (!qa.usable) {
+            onPersistJob({ status: "failed", taskId });
+            throw fail("GEO_AI_IMAGE_QA_REJECTED", `生成的配图未通过质量检查（${qa.reason || "画面失真"}），已自动放弃以免影响观感。`);
+          }
           onPersistJob({ status: "completed", taskId, assetId: id });
           return asset;
         } catch (downloadErr) {
+          if (downloadErr?.code === "GEO_AI_IMAGE_QA_REJECTED") throw downloadErr;
           onPersistJob({ status: "outcome_unknown", taskId });
           throw downloadErr;
         }
@@ -3028,7 +4702,9 @@ function createGeoMediaService({
     const sharpEnoughCount = libAssets.filter((a) => a.usableForArticle !== false && !a.lowRes && isSharpEnough(a, "inline")).length;
     const newestMtimeMs = libAssets.reduce((mx, a) => Math.max(mx, Number(a.mtimeMs) || 0), 0);
     const primarySource = store.sources[0] || null;
-    const protectedIds = typeof getProtectedIds === "function" ? getProtectedIds() : new Set();
+    const curatedIds = getCuratedAssetIds();
+    const curatedIdSet = new Set(curatedIds);
+    const protectedIds = new Set([...(typeof getProtectedIds === "function" ? getProtectedIds() : new Set()), ...curatedIds]);
     const protectedAssets = store.assets.filter((a) => protectedIds.has(a.id));
     const protectedSet = new Set(protectedAssets.map((a) => a.id));
     const restAssets = store.assets
@@ -3047,6 +4723,8 @@ function createGeoMediaService({
       scannedAt: primarySource?.scannedAt || "",
       visionIndexedCount,
       visionTotalCount: libAssets.length,
+      curatedIds,
+      curatedCount: curatedIds.length,
       libraryStats: {
         totalPhotosAndFrames: libAssets.length,
         sharpEnoughCount,
@@ -3084,10 +4762,76 @@ function createGeoMediaService({
         tags: a.tags || [],
         width: a.width || 0,
         height: a.height || 0,
+        rotation: Number(a.rotation) || 0,
+        userTopicUpload: Boolean(a.userTopicUpload),
+        curated: curatedIdSet.has(a.id),
         previewDataUrl: a.previewDataUrl || "",
         createdAt: a.createdAt || ""
       }))
     };
+  }
+
+  function listMediaAssets({ query = "", folder = "", kind = "all", curatedOnly = false, offset = 0, limit = 48 } = {}) {
+    const q = String(query || "").trim().toLowerCase();
+    const f = String(folder || "").trim();
+    const k = kind === "photo" ? "photo" : "all";
+    const onlyCurated = curatedOnly === true;
+    const curSet = curatedSet();
+    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    const safeLimit = Math.max(1, Math.min(96, Math.floor(Number(limit) || 48)));
+    const sourceNames = new Set(store.sources.map((s) => s.label.replace(/^网盘\s*·\s*/u, "")));
+    const subFolderOf = (a) => {
+      const tags = Array.isArray(a.tags) ? a.tags : [];
+      const pick = tags.find((t) => t && !sourceNames.has(t) && !/\.(?:jpe?g|png|webp|mp4|mov|m4v)$/iu.test(t));
+      return pick || tags[1] || tags[0] || "默认";
+    };
+    const all = store.assets.filter((a) => (
+      (a.kind === "photo" || a.kind === "video_frame")
+      && !IRRELEVANT_MEDIA_NAME.test(`${a.label || ""} ${(a.tags || []).join(" ")}`)
+    ));
+    const photoTotal = all.filter((a) => a.kind === "photo").length;
+    const curatedCount = all.filter((a) => curSet.has(a.id)).length;
+    const folderCounts = new Map();
+    for (const a of all) {
+      const sf = subFolderOf(a);
+      folderCounts.set(sf, (folderCounts.get(sf) || 0) + 1);
+    }
+    const folders = [...folderCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 50)
+      .map(([name, count]) => ({ name, count }));
+    const filtered = all.filter((a) => {
+      if (k === "photo" && a.kind !== "photo") return false;
+      if (onlyCurated && !curSet.has(a.id)) return false;
+      if (f && subFolderOf(a) !== f && !(a.tags || []).includes(f)) return false;
+      if (q) {
+        const hay = `${a.label || ""} ${a.visionSummary || ""} ${a.visibleText || ""} ${(a.tags || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    }).sort((a, b) => {
+      const aUsable = a.usableForArticle !== false && !a.lowRes ? 1 : 0;
+      const bUsable = b.usableForArticle !== false && !b.lowRes ? 1 : 0;
+      if (bUsable !== aUsable) return bUsable - aUsable;
+      const aLive = /第一天|第二天|第三天|第[123]天|森妮拍摄|实操|探厂|试机/u.test((a.tags || []).join(" ")) ? 1 : (/矩阵图/u.test((a.tags || []).join(" ")) ? -1 : 0);
+      const bLive = /第一天|第二天|第三天|第[123]天|森妮拍摄|实操|探厂|试机/u.test((b.tags || []).join(" ")) ? 1 : (/矩阵图/u.test((b.tags || []).join(" ")) ? -1 : 0);
+      if (bLive !== aLive) return bLive - aLive;
+      return (Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0);
+    });
+    const items = filtered.slice(safeOffset, safeOffset + safeLimit).map((a) => ({
+      id: a.id,
+      kind: a.kind,
+      label: a.label || "",
+      visionSummary: a.visionSummary || "",
+      subFolder: subFolderOf(a),
+      width: Number(a.width) || 0,
+      height: Number(a.height) || 0,
+      rotation: Number(a.rotation) || 0,
+      userTopicUpload: Boolean(a.userTopicUpload),
+      curated: curSet.has(a.id),
+      previewDataUrl: a.previewDataUrl || ""
+    }));
+    return { total: filtered.length, photoTotal, curatedCount, offset: safeOffset, limit: safeLimit, folders, items };
   }
 
   function currentFolderPath() {
@@ -3103,6 +4847,7 @@ function createGeoMediaService({
     scanFolder,
     importFiles,
     syncContentEngineLibrary,
+    quickSyncRecentFolders,
     refreshAllSources,
     repairAssetDimensions,
     removeSource,
@@ -3119,6 +4864,12 @@ function createGeoMediaService({
     recoverAsset: recoverOrFindAsset,
     autoBindArticleMedia,
     generateSceneSupplement,
+    rotateAsset,
+    removeAsset,
+    getCuratedAssetIds,
+    toggleCuratedAsset,
+    setCuratedAssets,
+    listMediaAssets,
     shotKeyOf,
     isSharpEnough,
     publicSnapshot
@@ -3129,10 +4880,14 @@ module.exports = {
   SENSITIVE_NAME,
   MAX_MEDIA_SLOTS,
   CATEGORY_LABELS,
+  PLATFORM_TITLE_SAFE_LIMITS,
+  DEFAULT_TITLE_SAFE_LIMIT,
+  clampTitleToPlatformLimit,
   intentFrameworkForGroup,
   escapeXml,
   formatInlineHtml,
   stripInlineMarks,
+  wrapTextLines,
   normalizeOneChart,
   normalizeCharts,
   applyEditorialCriticPass,
@@ -3150,8 +4905,18 @@ module.exports = {
   parseModelJsonObject,
   extractSafeNoteText,
   isValidBusinessNoteText,
+  readJpegExifCaptureDate,
+  parseDateFromPathOrName,
+  extractMediaCaptureMeta,
   stripStaleArchiveDates,
+  computeArticleTimeAnchor,
+  scrubStaleMonthsInText,
+  hasHeavySubtitleOverlay,
+  subjectMismatchPenalty,
+  planArticleVisualLayout,
   buildWechatInlineHtml,
   buildPublishPayload,
+  fetchPublicWinnerPage,
+  inspectWinnerPageHtml,
   createGeoMediaService
 };

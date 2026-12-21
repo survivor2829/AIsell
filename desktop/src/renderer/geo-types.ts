@@ -1,4 +1,4 @@
-export type GeoBrand = { version: number; name: string; aliases: string[]; regions: string[]; services: string; cases: string; restrictions: string; voice?: string };
+export type GeoBrand = { version: number; name: string; aliases: string[]; regions: string[]; services: string; cases: string; restrictions: string; voice?: string; hotline?: string; officialChannel?: string };
 export type GeoQuestion = { id: string; text: string; group: string };
 export type GeoSection = { heading: string; paragraphs: string[]; bullets?: string[] };
 export type GeoTable = { caption?: string; headers: string[]; rows: string[][] };
@@ -31,6 +31,7 @@ export type GeoArticle = {
   intentFramework?: string;
   targetPersona?: string;
   targetPersonaLabel?: string;
+  targetAudience?: string;
   expertReview?: GeoExpertReview | null;
   summary?: string;
   sections?: GeoSection[];
@@ -44,6 +45,10 @@ export type GeoArticle = {
   questionId: string;
   question: string;
   sourceIdea?: string;
+  targetPlatform?: string;
+  batchGroupId?: string;
+  recommendedPlatform?: string;
+  strikeTargetEngine?: string;
   createdAt: string;
   updatedAt: string;
 };
@@ -75,8 +80,51 @@ export type GeoMediaAsset = {
   tags: string[];
   width: number;
   height: number;
+  rotation?: number;
+  userTopicUpload?: boolean;
   previewDataUrl: string;
   createdAt: string;
+};
+export type GeoTopicVaultEntry = {
+  topicKey: string;
+  topicName: string;
+  keywords: string[];
+  audience: string;
+  sellingPoints: string[];
+  customDetail: string;
+  assetIds: string[];
+  updatedAt: string;
+};
+export type GeoTopicVault = {
+  topics: Record<string, GeoTopicVaultEntry>;
+  batchMediaModes: Record<string, "ai" | "auto">;
+};
+export type GeoAlignPhotoItem = {
+  id: string;
+  kind?: "photo" | "video_frame";
+  label: string;
+  visionSummary?: string;
+  width: number;
+  height: number;
+  rotation?: number;
+  userTopicUpload?: boolean;
+  previewDataUrl: string;
+};
+export type GeoIdeaAlignPlan = {
+  topicKey: string;
+  topicName: string;
+  keywords: string[];
+  audiences: string[];
+  defaultAudience: string;
+  sellingPoints: string[];
+  rememberedPoints: string[];
+  defaultCustomDetail: string;
+  detailLabel: string;
+  detailHint: string;
+  matchedPhotoIds: string[];
+  matchedPhotos?: GeoAlignPhotoItem[];
+  missingPhotos: boolean;
+  hasRemembered: boolean;
 };
 export type GeoMediaState = {
   folderConfigured: boolean;
@@ -89,6 +137,8 @@ export type GeoMediaState = {
   recentFocus?: string[];
   historicalFoundation?: string[];
   aiAvailable: boolean;
+  curatedIds?: string[];
+  curatedCount?: number;
   sources?: GeoMediaSource[];
   assets: GeoMediaAsset[];
 };
@@ -103,16 +153,72 @@ export type GeoEngine = { id: string; name: string; available: boolean };
 export type GeoInquiry = { id: string; at: string; via: string; from: string; note: string };
 export type GeoPlanItem = { id: string; articleId: string; accountId: string; platform: string; due: string; title: string; question: string; accountLabel: string; publicationId: string; status: GeoPublicationStatus | ""; reason: string; url: string };
 export type GeoPlan = { id: string; createdAt: string; confirmedAt?: string; status: "writing" | "ready" | "confirmed" | "stopped"; total: number; items: GeoPlanItem[]; message: string };
+export type GeoWinnerTrait = { icon: string; label: string; hits: number; total: number };
+export type GeoWinnerItem = {
+  rank: number;
+  url: string;
+  title: string;
+  source: string;
+  platform: string;
+  mine: boolean;
+  blocked: boolean;
+  hasTable: boolean;
+  hasQuestionHeadings: boolean;
+  hasNumbers: boolean;
+  hasLocalProof: boolean;
+  hasFaq: boolean;
+  headings: string[];
+  excerpt: string;
+  tags: string[];
+  opp: string;
+  gap: string;
+  engines: string[];
+};
+export type GeoStrikeOption = {
+  id: string;
+  targetEngine: string;
+  platform: string;
+  rankStatus: string;
+  why: string;
+  points: string[];
+};
+export type GeoWinnerAnalysis = {
+  questionId: string;
+  question: string;
+  analyzedAt: string;
+  seededOnly?: boolean;
+  winners: GeoWinnerItem[];
+  traits: GeoWinnerTrait[];
+  strikes: GeoStrikeOption[];
+};
+export type GeoEngineAppetite = {
+  engineId: string;
+  primaryPlatform: string;
+  primaryName: string;
+  primaryShare: number;
+  subLabel: string;
+  hasData: boolean;
+};
+export type GeoCheckSession = {
+  questionIds: string[];
+  completedPairs: string[];
+  interrupted: boolean;
+  totalPairs: number;
+  updatedAt: string;
+};
 export type GeoStats = {
   asked: number; mentioned: number; top: number; engines: { id: string; asked: number; mentioned: number; top: number }[]; trend: (number | null)[]; cited: number;
-  sources: { name: string; share: number }[]; questions: Record<string, ("" | GeoRank)[]>; inquiriesThisMonth: number; inquiriesFromAi: number;
+  sources: { name: string; share: number }[]; questions: Record<string, ("" | GeoRank)[]>; engineAppetites?: Record<string, GeoEngineAppetite>; inquiriesThisMonth: number; inquiriesFromAi: number;
 };
 export type GeoState = {
   brand: GeoBrand; questions: GeoQuestion[]; plannedQuestionIds?: string[]; articles: GeoArticle[]; publications: GeoPublication[]; visibilityRuns: GeoVisibilityRun[]; inquiries: GeoInquiry[]; plan: GeoPlan | null;
   stats: GeoStats; engines: GeoEngine[]; pausedToday: boolean;
   usage: { ai: number; aiLimit: number; publishLimit: number; weekSize: number }; channels: GeoChannel[]; aiPending: { id: string; kind: string; label: string; startedAt: string }[];
   media?: GeoMediaState;
-  busy: string; progress: { done: number; total: number; activeExpert?: "planner" | "visual" | "writer" | "critic"; stage?: string; stageLabel?: string; currentItem?: string; startedAt?: number } | null; accounts: { browserReady: boolean; accounts: GeoAccount[] };
+  topicVault?: GeoTopicVault;
+  winnerAnalyses?: Record<string, GeoWinnerAnalysis>;
+  lastCheckSession?: GeoCheckSession | null;
+  busy: string; progress: { done: number; total: number; activeExpert?: "planner" | "visual" | "writer" | "critic"; stage?: string; stageLabel?: string; currentItem?: string; currentPlatform?: string; estimatedRemainingSec?: number; startedAt?: number } | null; accounts: { browserReady: boolean; accounts: GeoAccount[] };
 };
 export type GeoResult = { ok: boolean; code?: string; error?: string; state?: GeoState; result?: Record<string, unknown> };
 type GeoApi = { invoke: (action: string, payload?: Record<string, unknown>) => Promise<GeoResult>; onUpdate: (callback: (state: GeoState) => void) => () => void };

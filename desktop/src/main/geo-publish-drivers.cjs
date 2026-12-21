@@ -64,23 +64,71 @@ const normalizeRichReadback = (text) => squash(
 );
 
 async function moveCaretToEnd(page, editor) {
-  await page.call(editor, `function () {
-    this.focus();
+  const res = await page.call(editor, `function () {
     const doc = this.ownerDocument;
-    const sel = doc.getSelection();
-    if (!sel) return;
-    let target = this.lastElementChild;
-    if (!target || target.tagName !== "P" || target.getAttribute("contenteditable") === "false" || target.querySelector("img, [contenteditable='false']")) {
-      target = doc.createElement("p");
-      target.appendChild(doc.createElement("br"));
-      this.appendChild(target);
+    if (doc.activeElement && doc.activeElement !== this && this.contains(doc.activeElement)) {
+      try { doc.activeElement.blur(); } catch {}
     }
+    this.focus();
+    const sel = doc.getSelection();
+    if (!sel) return { ok: false, isProseMirror: false, needsParagraphKey: false };
+    const isPM = Boolean(this.classList?.contains("ProseMirror") || this.pmViewDesc);
+    const last = this.lastElementChild;
+    const isPlainEditableP = Boolean(
+      last && last.tagName === "P"
+      && last.getAttribute("contenteditable") !== "false"
+      && !last.querySelector("img, table, figure, [contenteditable='false']")
+    );
+    if (isPlainEditableP) {
+      const range = doc.createRange();
+      range.selectNodeContents(last);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return { ok: true, isProseMirror: isPM, needsParagraphKey: false };
+    }
+    if (isPM) {
+      const range = doc.createRange();
+      range.selectNodeContents(this);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return { ok: false, isProseMirror: true, needsParagraphKey: true };
+    }
+    const target = doc.createElement("p");
+    target.appendChild(doc.createElement("br"));
+    this.appendChild(target);
     const range = doc.createRange();
     range.selectNodeContents(target);
     range.collapse(false);
     sel.removeAllRanges();
     sel.addRange(range);
-  }`).catch(() => {});
+    return { ok: true, isProseMirror: false, needsParagraphKey: false };
+  }`).catch(() => ({ ok: false, isProseMirror: false, needsParagraphKey: false }));
+  if (res?.needsParagraphKey && typeof page.send === "function") {
+    for (const [key, code, vk] of [
+      ["Escape", "Escape", 27],
+      ["End", "End", 35],
+      ["ArrowDown", "ArrowDown", 40],
+      ["ArrowRight", "ArrowRight", 39]
+    ]) {
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: vk }).catch(() => {});
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk }).catch(() => {});
+    }
+    await pressEnter(page).catch(() => {});
+    await sleep(80);
+    await page.call(editor, `function () {
+      const doc = this.ownerDocument;
+      const sel = doc.getSelection();
+      const last = this.lastElementChild;
+      if (!sel || !last || last.tagName !== "P") return;
+      const range = doc.createRange();
+      range.selectNodeContents(last);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }`).catch(() => {});
+  }
 }
 
 async function countEditorImages(page, editor) {
@@ -189,12 +237,13 @@ async function editorImageSnapshot(page, editor) {
 
 async function pasteHtmlFragment(page, editor, html, fallbackLines) {
   await moveCaretToEnd(page, editor);
+  const safeHtml = /<\/table>\s*$/i.test(String(html || "")) ? `${html}<p><br></p>` : String(html || "");
   const beforeNorm = normalizeRichReadback(await page.valueOf(editor));
   const plain = fallbackLines.join("\n");
   const expectedGain = normalizeRichReadback(plain).length;
   const dispatchPaste = () => page.call(editor, `function () {
     this.focus();
-    const htmlStr = ${JSON.stringify(html)};
+    const htmlStr = ${JSON.stringify(safeHtml)};
     const plainStr = ${JSON.stringify(plain)};
     let handled = false;
     try {
@@ -246,6 +295,22 @@ async function pasteHtmlFragment(page, editor, html, fallbackLines) {
   }
   await pressEnter(page);
   await sleep(80);
+  afterNorm = normalizeRichReadback(await page.valueOf(editor));
+  const stillMissing = missingLines.filter((line) => {
+    const normLine = normalizeRichReadback(line);
+    return normLine.length >= 6 && !afterNorm.includes(normLine);
+  });
+  if (stillMissing.length) {
+    await moveCaretToEnd(page, editor);
+    await pressEnter(page).catch(() => {});
+    await sleep(60);
+    for (const [index, line] of stillMissing.entries()) {
+      await page.send("Input.insertText", { text: line });
+      if (index < stillMissing.length - 1) { await pressEnter(page); await sleep(40); }
+    }
+    await pressEnter(page);
+    await sleep(80);
+  }
 }
 
 async function removePendingEditorImages(page, editor) {
@@ -613,7 +678,13 @@ async function writeRichBody(page, editor, job) {
     if (block.type === "image") {
       await flushHtml();
       await insertInlineImage(page, editor, block.file, job.shouldStop);
+    } else if (block.type === "table" && block.html) {
+      await flushHtml();
+      const fb = block.fallbackText || block.text;
+      const tableLines = fb ? String(fb).split("\n").filter(Boolean) : [];
+      await pasteHtmlFragment(page, editor, `${block.html}<p><br></p>`, tableLines);
     } else if (block.html) {
+      if (block.type === "h2" && htmlBuf.length > 0) await flushHtml();
       htmlBuf.push(block.html);
       const fb = block.fallbackText || block.text;
       if (fb) textBuf.push(...String(fb).split("\n").filter(Boolean));
@@ -662,9 +733,10 @@ async function findSoon(page, predicate, { tries = 22, shouldStop = () => false,
 // Short lines in which the platform itself says why (实名认证, 额度, 禁言…). Menu items are shorter than 6 characters.
 const NOTICE = /实名|认证|限制|违规|异常|频繁|禁言|额度|封禁|风险|失败|必填|审核|登录|验证|动态/;
 // Lines of the article itself, already typed into the editor, are the user's words and never a notice.
+const FEED_NOISE_RE = /#[^#\n]{1,24}#|《[^》]{1,24}》/;
 const noticesOf = (text, job = {}) => {
   const own = squash(`${job.title || ""}${job.body || ""}`);
-  return [...new Set(String(text || "").split(/\n+/).map((line) => line.trim()).filter((line) => line.length >= 6 && line.length <= 40 && NOTICE.test(line) && !own.includes(squash(line))))].slice(0, 3);
+  return [...new Set(String(text || "").split(/\n+/).map((line) => line.trim()).filter((line) => line.length >= 6 && line.length <= 40 && NOTICE.test(line) && !FEED_NOISE_RE.test(line) && !own.includes(squash(line))))].slice(0, 3);
 };
 // The page as it was when a publish stopped or could not be confirmed: what a diagnosis needs and a message cannot hold.
 // A page that no longer answers does not hold the failure back: after 8 seconds it goes without a picture.
@@ -832,9 +904,10 @@ const TOUTIAO = {
     await page.evaluate("window.scrollTo(0, document.body.scrollHeight)").catch(() => {});
     await sleep(600);
     await dismiss();
-    // User decision 2026-11-02: 发布得更多收益 stays off. It is ticked by default, and an article published with it
-    // carried a 首发 mark although it was also on Zhihu. Refusing here beats publishing a claim that is not true.
+    // User decision 2026-12-21: exclusive 【今日头条专稿】 (never cross-posted to other platforms) enables
+    // 头条首发 / 发布得更多收益 to enter Toutiao's cold-start first-publish boost pool; non-exclusive posts keep both off.
     const income = () => findFast(page, '(el) => (el.localName === "label" || String(el.getAttribute("class") || "").includes("byte-checkbox")) && /发布得更多收益/.test(el.textContent || "")', (node) => (node.localName === "label" || attr(node, "class")?.includes("byte-checkbox")) && /发布得更多收益/.test(textOf(node)));
+    const firstPub = () => findFast(page, '(el) => el.localName === "label" && /头条首发/.test(el.textContent || "")', (node) => node.localName === "label" && /头条首发/.test(textOf(node)));
     const bottomFormReady = () => findFast(page, '(el) => el.localName === "label" && /头条首发|引用AI|取材网络|投放广告赚收益/.test(el.textContent || "")', (node) => node.localName === "label" && /头条首发|引用AI|取材网络|投放广告赚收益/.test(textOf(node)));
     const isOn = (node) => String(attr(node, "class") || "").includes("byte-checkbox-checked");
     let option = await income();
@@ -847,13 +920,29 @@ const TOUTIAO = {
       if (!option) bottomReady = Boolean(await bottomFormReady());
     }
     if (!option && !bottomReady) throw fail("GEO_FORM_CHANGED", "没有找到头条的「发布得更多收益」选项，确认不了它是否关闭，这篇没有发布。");
-    if (option) {
-      if (isOn(option)) { await scrollIntoViewCenter(option); await sleep(200); await page.click(option); await sleep(400); option = await income(); }
-      if (!option || isOn(option)) throw fail("GEO_FORM_CHANGED", "没能取消头条的「发布得更多收益」，这篇没有发布。");
+    if (job.exclusiveFirstPublish) {
+      if (option && !isOn(option)) {
+        await scrollIntoViewCenter(option);
+        await sleep(200);
+        await page.click(option);
+        await sleep(400);
+      }
+      const fp = await firstPub();
+      if (fp && !isOn(fp)) {
+        await scrollIntoViewCenter(fp);
+        await sleep(200);
+        await page.click(fp);
+        await sleep(300);
+      }
+    } else {
+      if (option) {
+        if (isOn(option)) { await scrollIntoViewCenter(option); await sleep(200); await page.click(option); await sleep(400); option = await income(); }
+        if (!option || isOn(option)) throw fail("GEO_FORM_CHANGED", "没能取消头条的「发布得更多收益」，这篇没有发布。");
+      }
+      // 头条首发 claims the article appears nowhere else, which the software cannot know: it stays off.
+      const claim = await findFast(page, '(el) => el.localName === "label" && String(el.getAttribute("class") || "").includes("byte-checkbox-checked") && /头条首发/.test(el.textContent || "")', (node) => node.localName === "label" && attr(node, "class")?.includes("byte-checkbox-checked") && /头条首发/.test(textOf(node)));
+      if (claim) { await scrollIntoViewCenter(claim); await sleep(200); await page.click(claim); await sleep(300); }
     }
-    // 头条首发 claims the article appears nowhere else, which the software cannot know: it stays off.
-    const claim = await findFast(page, '(el) => el.localName === "label" && String(el.getAttribute("class") || "").includes("byte-checkbox-checked") && /头条首发/.test(el.textContent || "")', (node) => node.localName === "label" && attr(node, "class")?.includes("byte-checkbox-checked") && /头条首发/.test(textOf(node)));
-    if (claim) { await scrollIntoViewCenter(claim); await sleep(200); await page.click(claim); await sleep(300); }
     // User preference 2026-12-18: do not attach AI-generated declaration labels unless explicitly requested.
     if (job.aiWritten) {
       const label = await findFast(page, '(el) => el.localName === "label" && /引用AI/.test(el.textContent || "")', (node) => node.localName === "label" && /引用AI/.test(textOf(node)));
@@ -900,6 +989,17 @@ const TOUTIAO = {
       await page.click(radio);
       await sleep(600);
     }
+    const closeCoverModal = async () => {
+      await page.evaluate(`(() => {
+        const btns = [...document.querySelectorAll('.byte-modal-close-icon, .byte-drawer-close-icon, [aria-label="Close"], .byte-modal [class*="close"], [role="dialog"] [class*="close"]')].filter((el) => el.getClientRects().length);
+        for (const el of btns) el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      })()`).catch(() => {});
+      if (typeof page.send === "function") {
+        await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+        await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+      }
+      await sleep(300);
+    };
     const uploadCoverSlots = async (count) => {
       for (let idx = 0; idx < count; idx++) {
         const addSlot = await pointOf(page, `[...document.querySelectorAll(".article-cover-add, .byte-upload-trigger, [class*='cover-add']")].filter((el) => el.getClientRects().length)[0]`);
@@ -914,29 +1014,40 @@ const TOUTIAO = {
           const preparedCover = prepareUploadImageFile(coverFiles[idx]);
           try {
             await page.setFile(modalFileInput, preparedCover.uploadFile);
+            await sleep(1800);
+            await page.evaluate(`(() => { const btn = [...document.querySelectorAll(".byte-modal button, [role='dialog'] button")].find((b) => /^(确定|确认|完成)$/.test((b.innerText || "").trim()) && b.getClientRects().length && !b.disabled); if (btn) btn.click(); })()`).catch(() => {});
+            await sleep(800);
+            const stillOpen = await page.evaluate(`Boolean(document.querySelector(".byte-modal .article-cover-modal, [role='dialog'] img") && [...document.querySelectorAll(".byte-modal, [role='dialog']")].some((el) => el.getClientRects().length && /正文图片|封面图尺寸/.test(el.innerText || "")))`).catch(() => false);
+            if (stillOpen) await closeCoverModal();
           } finally {
             preparedCover.cleanup();
           }
-          await sleep(1800);
-          await page.evaluate(`(() => { const btn = [...document.querySelectorAll(".byte-modal button, [role='dialog'] button")].find((b) => /^(确定|确认|完成)$/.test((b.innerText || "").trim()) && b.getClientRects().length && !b.disabled); if (btn) btn.click(); })()`).catch(() => {});
-          await sleep(800);
         } else {
-          // Pick directly from already-uploaded article body images inside Toutiao's cover picker modal.
+          // Pick directly from valid already-uploaded article body images inside Toutiao's cover picker modal.
           const pickedFromBody = await page.evaluate(`(() => {
-            const items = [...document.querySelectorAll(".byte-modal img, [role='dialog'] [class*='image-item']")].filter((el) => el.getClientRects().length);
-            if (!items[${idx}]) return false;
-            items[${idx}].click();
+            const raw = [...document.querySelectorAll(".byte-modal img, [role='dialog'] [class*='image-item']")].filter((el) => el.getClientRects().length);
+            const valid = raw.filter((el) => {
+              const box = el.closest("[class*='image-item'], [class*='item'], li, div") || el.parentElement;
+              const txt = String(box?.innerText || el.parentElement?.innerText || "");
+              return !/尺寸过小|不可选/.test(txt);
+            });
+            if (!valid[${idx}]) return false;
+            valid[${idx}].click();
             const btn = [...document.querySelectorAll(".byte-modal button, [role='dialog'] button")].find((b) => /^(确定|确认|完成)$/.test((b.innerText || "").trim()) && b.getClientRects().length && !b.disabled);
-            if (btn) btn.click();
+            if (!btn) return false;
+            btn.click();
             return true;
           })()`).catch(() => false);
           if (!pickedFromBody) {
-            await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
-            await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
-            await sleep(300);
+            await closeCoverModal();
             break;
           }
           await sleep(800);
+          const stillOpen = await page.evaluate(`Boolean([...document.querySelectorAll(".byte-modal, [role='dialog']")].some((el) => el.getClientRects().length && /正文图片|封面图尺寸/.test(el.innerText || "")))`).catch(() => false);
+          if (stillOpen) {
+            await closeCoverModal();
+            break;
+          }
         }
       }
       return Number(await page.evaluate(`document.querySelectorAll(".article-cover img, [class*='article-cover'] img").length`).catch(() => 0)) || 0;
@@ -944,6 +1055,7 @@ const TOUTIAO = {
 
     let shownCovers = await uploadCoverSlots(targetCount);
     if (targetCount === 3 && shownCovers < 3) {
+      await closeCoverModal();
       const singleRadio = await findRadio(/单图/, "单图");
       if (singleRadio) {
         await page.click(singleRadio);
@@ -956,6 +1068,7 @@ const TOUTIAO = {
       const noCover = await findRadio(/无封面/, "无封面");
       if (noCover) { await page.click(noCover); await sleep(500); }
     }
+    await closeCoverModal();
   },
   publishButton: `[...document.querySelectorAll("button")].find((el) => (el.innerText || "").replace(/\\s+/g, "") === "预览并发布" && el.getClientRects().length)`,
   // 预览并发布 can stop at a preview with its own confirm button.
@@ -1006,16 +1119,35 @@ const pressByWords = async (page, words) => {
   if (node) { await page.click(node); await sleep(800); }
   return Boolean(node);
 };
+const FILTER_TAB_LINE_RE = /^(?:全部|全部作品|全部内容|已发布|已发表|已上线|审核中|待审核|未通过|不通过|未过审|已退回|草稿|草稿箱)(?:\s*[\(（]?\d+[\)）]?)?$/u;
+const STATUS_OR_META_LINE_RE = /审核|发布|发表|上线|未通过|不通过|已退回|未过审|阅读|展现|浏览|评论|点赞|收藏|推荐|\d{4}[-/.年]|\d{1,2}:\d{2}/u;
+const REJECTED_STATUS_RE = /未通过|不通过|已退回|审核失败|未过审/u;
+const PUBLISHED_STATUS_RE = /已发布|已发表|已上线/u;
+
 const listedInPlatform = (name) => (text, job) => {
   const lines = String(text || "").split(/\n/).map((line) => line.trim()).filter(Boolean);
   const at = lines.indexOf(job.title);
   if (at < 0) return null;
-  const near = lines.slice(Math.max(0, at - 2), at + 5).join(" ");
-  if (/未通过|不通过|已退回|审核失败|未过审/.test(near)) {
+  // Collect lines strictly after this title, stopping at the next likely article title.
+  const after = [];
+  for (let i = at + 1; i < Math.min(lines.length, at + 6); i++) {
+    const line = lines[i];
+    if (line.length >= 14 && !STATUS_OR_META_LINE_RE.test(line)) break;
+    after.push(line);
+  }
+  const afterText = after.join(" ");
+  // Only include the single line above the title when it isn't part of a filter tab bar.
+  const prevWindow = lines.slice(Math.max(0, at - 6), at);
+  const tabLineCount = prevWindow.filter((line) => FILTER_TAB_LINE_RE.test(line)).length;
+  const prevLine = at > 0 && tabLineCount < 2 && !/全部|草稿/u.test(lines[at - 1]) ? lines[at - 1] : "";
+  const near = [prevLine, ...after].filter(Boolean).join(" ");
+  const hasPublished = PUBLISHED_STATUS_RE.test(near);
+  const hasRejectedAfter = REJECTED_STATUS_RE.test(afterText);
+  if (hasPublished && !hasRejectedAfter) return { status: "public", reason: `已在${name}发布。` };
+  if (hasRejectedAfter || (REJECTED_STATUS_RE.test(prevLine) && !hasPublished)) {
     return { status: "failed", confirmed: true, reason: `${name}审核没通过，这篇没有公开。` };
   }
-  if (/审核/.test(near)) return { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
-  if (/已发布|已发表|已上线/.test(near)) return { status: "public", reason: `已在${name}发布。` };
+  if (/审核/u.test(near)) return { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
   return { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
 };
 const listedOrSaid = (pattern, name) => {
@@ -1105,11 +1237,44 @@ const BAIJIAHAO = {
   editorUrl: "https://baijiahao.baidu.com/",
   async enter(page) {
     if (/\/builder\/rc\/edit/.test(String(await page.url()))) return;
-    const entry = await pointOf(page, `document.querySelector("#home-publish-btn")`);
-    if (!entry) throw fail("GEO_FORM_CHANGED", "没有找到百家号的「发布作品」入口，平台页面可能和预想的不同。");
-    await page.mouse(entry);
-    await sleep(8000);
-    if (!/\/builder\/rc\/edit/.test(String(await page.url()))) throw fail("GEO_FORM_CHANGED", "点了「发布作品」没有进入写文章页面。");
+    await page.evaluate(`(() => {
+      const sels = '.cheetah-modal-close, [aria-label="Close" i], [aria-label="关闭"], [class*="modal" i] [class*="close" i], [class*="dialog" i] [class*="close" i], [class*="popup" i] [class*="close" i], [class*="guide" i] [class*="close" i]';
+      for (const el of document.querySelectorAll(sels)) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) { try { el.click(); } catch {} }
+      }
+      for (const el of document.querySelectorAll("button, span, div, i, a")) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 12 || r.height < 12 || r.width > 56 || r.height > 56) continue;
+        const txt = (el.textContent || "").trim();
+        if (txt === "×" || txt === "✕" || txt === "✖") { try { el.click(); } catch {} }
+      }
+    })()`).catch(() => {});
+    if (typeof page.send === "function") {
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+    }
+    await sleep(500);
+    const findEntryExpr = `(document.querySelector("#home-publish-btn") || [...document.querySelectorAll("button, a, div, span")].find((el) => {
+      const t = (el.innerText || "").trim();
+      return (t === "发布图文" || t === "发布作品") && el.getClientRects().length;
+    }) || null)`;
+    const entry = await pointOf(page, findEntryExpr);
+    if (entry) {
+      await page.mouse(entry);
+      await sleep(5000);
+    }
+    if (!/\/builder\/rc\/edit/.test(String(await page.url()))) {
+      await page.evaluate(`(() => { const el = ${findEntryExpr}; if (el) el.click(); })()`).catch(() => {});
+      await sleep(3500);
+    }
+    if (!/\/builder\/rc\/edit/.test(String(await page.url()))) {
+      await page.navigate("https://baijiahao.baidu.com/builder/rc/edit?type=news");
+      await sleep(5000);
+    }
+    const finalUrl = String(await page.url());
+    if (BAIJIAHAO.loginRequired(finalUrl)) throw fail("GEO_LOGIN_REQUIRED", "百家号需要重新扫码登录。");
+    if (!/\/builder\/rc\/edit/.test(finalUrl)) throw fail("GEO_FORM_CHANGED", "点了「发布作品」没有进入写文章页面。");
   },
   loginRequired: (url) => /passport\.baidu|\/login/.test(url),
   holdText: /百度安全验证|请完成下方验证/,
@@ -1165,20 +1330,76 @@ const BAIJIAHAO = {
     }
     if (!input) throw fail("GEO_FORM_CHANGED", "没有找到百家号的封面上传入口，平台页面可能和预想的不同。");
     const preparedCover = prepareUploadImageFile(file);
+    let shown = false;
     try {
       await page.setFile(input, preparedCover.uploadFile);
+      let pressed = false;
+      let switchedToBodyThumb = false;
+      for (let tries = 0; !shown && tries < 22; tries++) {
+        await sleep(1000);
+        // If local upload thumbnail broke after 8s while valid body-uploaded photo thumbnails exist in the same modal,
+        // unselect the broken badge-1 thumbnail first (so selection count stays 1, never 2) and pick the first valid loaded photo.
+        if (tries >= 8 && !switchedToBodyThumb) {
+          const switched = await page.evaluate(`(() => {
+            const modal = [...document.querySelectorAll(".cheetah-modal, [role='dialog']")].find((m) => m.getClientRects().length);
+            if (!modal) return false;
+            const imgs = [...modal.querySelectorAll("img")].filter((img) => {
+              const r = img.getBoundingClientRect();
+              return r.width >= 36 && r.height >= 36 && r.width <= 220 && r.height <= 220;
+            });
+            const broken = imgs.find((img) => img.complete && img.naturalWidth === 0);
+            const valid = imgs.find((img) => img.complete && img.naturalWidth >= 200 && !String(img.src || "").startsWith("data:"));
+            if (!broken || !valid) return false;
+            (broken.closest("li, [class*='item'], div") || broken).click();
+            (valid.closest("li, [class*='item'], div") || valid).click();
+            return true;
+          })()`).catch(() => false);
+          if (switched) {
+            switchedToBodyThumb = true;
+            pressed = false;
+            await sleep(800);
+          }
+        }
+        const clickedNow = await page.evaluate(`(() => {
+          const modal = [...document.querySelectorAll(".cheetah-modal, [role='dialog']")].find((m) => m.getClientRects().length && m.querySelector("button"));
+          const scope = modal || document;
+          const el = [...scope.querySelectorAll(".cheetah-modal button, button")].find((item) => /^确定/.test((item.innerText || "").trim()) && item.getClientRects().length && !item.disabled);
+          if (!el) return false;
+          if (${tries} < 5 && modal) {
+            const spinning = [...modal.querySelectorAll("[class*='spin' i], [class*='loading' i], [class*='uploading' i], [class*='progress' i]")].some((s) => s.getClientRects().length);
+            const imgs = [...modal.querySelectorAll("img")].filter((img) => img.getClientRects().length);
+            const pendingImg = imgs.some((img) => !img.complete);
+            if (spinning || pendingImg) return false;
+          }
+          el.click();
+          return true;
+        })()`).catch(() => false);
+        if (clickedNow) pressed = true;
+        if (!pressed) continue;
+        await sleep(800);
+        shown = Boolean(await page.evaluate(`(() => {
+          const box = document.querySelector("#bjhNewsCover");
+          const modalStillOpen = Boolean(document.querySelector(".cheetah-modal .cheetah-upload-select")?.getClientRects().length)
+            || [...document.querySelectorAll(".cheetah-modal, [role='dialog']")].some((m) => m.getClientRects().length && [...m.querySelectorAll("button")].some((b) => /^确定/.test((b.innerText || "").trim()) && b.getClientRects().length));
+          return Boolean(box) && !modalStillOpen && (Boolean(box.querySelector("img")) || /更换/.test(box.innerText || ""));
+        })()`).catch(() => false));
+        // If synthetic el.click() did not dismiss the modal after 2 attempts, also dispatch a real mouse click on 确定.
+        if (!shown && tries >= 2 && typeof page.mouse === "function") {
+          const pt = await pointOf(page, `[...document.querySelectorAll(".cheetah-modal button")].find((item) => /^确定/.test((item.innerText || "").trim()) && item.getClientRects().length && !item.disabled)`);
+          if (pt && typeof pt.x === "number") {
+            await page.mouse(pt);
+            await sleep(800);
+            shown = Boolean(await page.evaluate(`(() => {
+              const box = document.querySelector("#bjhNewsCover");
+              const modalStillOpen = Boolean(document.querySelector(".cheetah-modal .cheetah-upload-select")?.getClientRects().length)
+                || [...document.querySelectorAll(".cheetah-modal, [role='dialog']")].some((m) => m.getClientRects().length && [...m.querySelectorAll("button")].some((b) => /^确定/.test((b.innerText || "").trim()) && b.getClientRects().length));
+              return Boolean(box) && !modalStillOpen && (Boolean(box.querySelector("img")) || /更换/.test(box.innerText || ""));
+            })()`).catch(() => false));
+          }
+        }
+      }
     } finally {
       preparedCover.cleanup();
-    }
-    let pressed = false;
-    for (let tries = 0; !pressed && tries < 20; tries++) {
-      await sleep(1000);
-      pressed = await page.evaluate(`(() => { const el = [...document.querySelectorAll(".cheetah-modal button")].find((item) => /^确定/.test((item.innerText || "").trim()) && item.getClientRects().length && !item.disabled); if (!el) return false; el.click(); return true; })()`);
-    }
-    let shown = false;
-    for (let tries = 0; pressed && !shown && tries < 10; tries++) {
-      await sleep(800);
-      shown = await page.evaluate(`(() => { const box = document.querySelector("#bjhNewsCover"); return Boolean(box) && !document.querySelector(".cheetah-modal .cheetah-upload-select")?.getClientRects().length && (Boolean(box.querySelector("img")) || /更换封面/.test(box.innerText || "")); })()`);
     }
     if (!shown) throw fail("GEO_FORM_CHANGED", "百家号的封面没有传成功，这篇没有发布。");
   },
@@ -1197,7 +1418,7 @@ const DOUBAO = {
   name: "豆包", url: "https://www.doubao.com/chat/", hosts: ["doubao.com"], loginCookies: ["sessionid", "sessionid_ss"],
   // The page follows the browser's language: a Traditional-Chinese profile shows 登入 (seen 2026-11-26).
   loginRequired: (url, text) => /\/login/.test(url) || /手机号登录|扫码登录|登录后|手機號登入|掃碼登入|登入後|手機號登錄|掃碼登錄|登錄後/.test(text) && !/用[户戶]\d+/.test(text),
-  input: `document.querySelector('[data-testid="chat_input_input"][contenteditable="true"], [data-testid="chat_input_input"] [contenteditable="true"], [contenteditable="true"]')`,
+  input: `(() => { const sels = ['[data-testid="chat_input_input"][contenteditable="true"]', '[data-testid="chat_input_input"] [contenteditable="true"]', 'textarea[data-testid="chat_input_input"]', '[data-testid="chat_input_input"] textarea', '[contenteditable="true"]', 'textarea']; for (const sel of sels) { for (const el of document.querySelectorAll(sel)) { const r = el.getBoundingClientRect(); if (r.width > 0 && r.height > 0) return el; } } return document.querySelector('[data-testid="chat_input_input"], [contenteditable="true"], textarea'); })()`,
   answer: `[...document.querySelectorAll('[data-testid="receive_message"]')].at(-1)?.querySelector('[data-testid="message_text_content"]')`,
   finished: `[...document.querySelectorAll('[data-testid="receive_message"]')].at(-1)?.querySelector('[data-testid="message_action_bar"]')`,
   answers: `document.querySelectorAll('[data-testid="receive_message"]').length`,
@@ -1209,7 +1430,7 @@ const DOUBAO = {
   references: `[...[...document.querySelectorAll('[data-testid="receive_message"]')].at(-1).querySelectorAll('[data-testid="message_content"] a[href^="http"]')].filter((a) => /^\\s*\\d+[.、]/.test(a.innerText || "")).map((a) => ({ title: a.innerText.replace(/^\\s*\\d+[.、]\\s*/, "").replace(/\\s+/g, " ").trim().slice(0, 200), url: a.href })).slice(0, 50)`
 };
 
-DOUBAO.typed = `(${DOUBAO.input})?.innerText || ""`;
+DOUBAO.typed = `(() => { const el = ${DOUBAO.input}; if (!el) return ""; return typeof el.value === "string" ? el.value : (el.innerText || el.textContent || ""); })()`;
 DOUBAO.conversation = /^\/chat\/[^/]+/;
 DOUBAO.referencesBy = "mouse";
 
@@ -1243,7 +1464,7 @@ const DEEPSEEK = {
   answers: `document.querySelectorAll('.ds-assistant-message-main-content').length`,
   answer: `[...document.querySelectorAll('.ds-assistant-message-main-content')].at(-1)`,
   finished: `Boolean([...document.querySelectorAll('.ds-assistant-message-main-content')].at(-1)?.closest('[data-virtual-list-item-key]')?.querySelector('[aria-label="朗读"], [aria-label="Read aloud"]'))`,
-  clickSend: "false",
+  clickSend: `(() => { const isVisible = (el) => { if (!el) return false; if (el.disabled || el.getAttribute("aria-disabled") === "true") return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }; const explicit = [...document.querySelectorAll('[aria-label*="发送"], [aria-label*="Send"], button[type="submit"]')].find(isVisible); if (explicit) { explicit.click(); return true; } const ta = document.querySelector("textarea"); let box = ta?.parentElement || null; while (box && box.getBoundingClientRect().height < 420) { const btns = [...box.querySelectorAll('button, [role="button"]')].filter((b) => isVisible(b) && !b.classList.contains("ds-toggle-button") && b.querySelector("svg")); if (btns.length) { btns.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right); btns[0].click(); return true; } box = box.parentElement; } return false; })()`,
   referencesControl: `[...([...document.querySelectorAll('.ds-assistant-message-main-content')].at(-1)?.closest('[data-virtual-list-item-key]')?.querySelectorAll("span") || [])].filter((n) => /^[0-9]+ 个网页$/.test((n.innerText || "").trim())).at(-1)`, referencesBy: "mouse",
   // The panel's cards, plus the numbered links inside the answer (the panel list can be cut short).
   references: `(() => { const rows = [...document.querySelectorAll('a[href^="http"]')].filter((a) => a.querySelector('.search-view-card__title')).map((a) => ({ title: a.querySelector('.search-view-card__title').innerText.replace(/\\s+/g, " ").trim().slice(0, 200), url: a.href })); const seen = new Set(rows.map((row) => row.url)); for (const a of [...document.querySelectorAll('.ds-assistant-message-main-content')].at(-1)?.querySelectorAll('a[href^="http"]') || []) if (!seen.has(a.href)) { seen.add(a.href); rows.push({ title: "", url: a.href }); } return rows.slice(0, 50); })()`
@@ -1302,9 +1523,11 @@ async function sendQuestion(page, engine, { waitMs = 15_000, step = 500 } = {}) 
   const conversation = async () => { const now = await where(); return now !== start && engine.conversation.test(now); };
   const sent = async () => !squash(await page.evaluate(engine.typed)) || await conversation() || (Number(await page.evaluate(engine.answers)) || 0) > before;
   const settle = async () => { for (let waited = 0; waited < waitMs; waited += step) { await sleep(step); if (await sent()) return true; } return false; };
+  // Focus the input explicitly and send Enter with nativeVirtualKeyCode before falling back to clickSend.
+  await page.evaluate(`(() => { const el = ${engine.input}; if (el && typeof el.focus === "function") el.focus(); })()`).catch(() => {});
   // No text on the key event: with "\r" the editor types a line break instead of sending.
-  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
-  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
   if (await settle()) return true;
   if (!(await page.evaluate(engine.clickSend))) return false;
   return settle();
@@ -1384,11 +1607,11 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
       return await work(makePage(browser, sessionId), browser);
     } finally { open.delete(browser); await browser.close().catch(() => {}); }
   }
-  async function publish({ platform, profileDir, title, body, richPayload = null, aiWritten = false, shouldStop = () => false, onDetail = () => {}, beforeClick = () => {} }) {
+  async function publish({ platform, profileDir, title, body, richPayload = null, aiWritten = false, exclusiveFirstPublish = false, shouldStop = () => false, onDetail = () => {}, beforeClick = () => {} }) {
     const driver = DRIVERS[platform];
     if (!driver) throw fail("GEO_CHANNEL_UNAVAILABLE", "这个平台还没开放发布。");
     return withPage(profileDir, async (page, browser) => {
-      const job = { title, body, richPayload, aiWritten, shouldStop };
+      const job = { title, body, richPayload, aiWritten, exclusiveFirstPublish: Boolean(exclusiveFirstPublish), shouldStop };
       const existingCover = (richPayload?.coverFiles || []).find((f) => f && fs.existsSync(f));
       const cover = driver.needsCover && !existingCover ? await makeCover(page, title) : null;
       job.coverFile = existingCover || cover?.file;
@@ -1524,17 +1747,30 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
         if (await signedOut(page)) throw needLogin();
         throw fail("GEO_FORM_CHANGED", `没有找到${site.name}的输入框，平台页面可能改版了。`);
       }
-      await page.mouse(spot);
-      await sleep(400);
-      if (site.focus) { await page.evaluate(`(${site.input})?.focus()`); await sleep(300); }
-      // Clear any leftover draft before inserting the prompt so read-back matches the question.
-      await page.evaluate(`(() => { const el = ${site.input}; if (!el) return; el.focus(); if (typeof el.select === "function") { el.select(); } else { const range = document.createRange(); range.selectNodeContents(el); const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(range); } })()`);
-      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
-      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
-      await page.send("Input.insertText", { text: question });
-      await sleep(1200);
-      const typed = String(await page.evaluate(site.typed) || "");
-      if (squash(typed) !== squash(question)) throw fail("GEO_FORM_MISMATCH", `${site.name}输入框里的问题和要问的不一致，没有发送。`);
+      const fillInput = async (useExecCommand = false) => {
+        const curSpot = await page.evaluate(`(() => { const el = ${site.input}; if (!el) return null; const r = el.getBoundingClientRect(); if (!r.width || !r.height) return null; return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+        if (curSpot) { await page.mouse(curSpot); await sleep(350); }
+        if (site.focus) { await page.evaluate(`(${site.input})?.focus()`); await sleep(250); }
+        // Clear any leftover draft before inserting the prompt so read-back matches the question.
+        await page.evaluate(`(() => { const el = ${site.input}; if (!el) return; el.focus(); if (typeof el.select === "function") { el.select(); } else { const range = document.createRange(); range.selectNodeContents(el); const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(range); } })()`);
+        await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+        await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+        if (useExecCommand) {
+          await page.evaluate(`(() => { const el = ${site.input}; if (!el) return; el.focus(); const q = ${JSON.stringify(question)}; if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") { const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set; if (setter) setter.call(el, q); else el.value = q; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); } else { document.execCommand("insertText", false, q); el.dispatchEvent(new Event("input", { bubbles: true })); } })()`);
+        } else {
+          await page.send("Input.insertText", { text: question });
+        }
+        await sleep(1200);
+        return String(await page.evaluate(site.typed) || "");
+      };
+      let typed = await fillInput(false);
+      if (squash(typed) !== squash(question)) typed = await fillInput(false);
+      if (squash(typed) !== squash(question)) typed = await fillInput(true);
+      if (squash(typed) !== squash(question)) {
+        const meta = await page.evaluate(`(() => { const el = ${site.input}; return { tag: el?.tagName || "", testid: el?.getAttribute?.("data-testid") || "" }; })()`).catch(() => ({ tag: "", testid: "" }));
+        console.warn("[geo-ask] input mismatch", { engine, tag: meta.tag, testid: meta.testid, typedLen: typed.length, expectedLen: question.length });
+        throw fail("GEO_FORM_MISMATCH", `${site.name}输入框里的问题和要问的不一致，没有发送。`);
+      }
       if (!(await sendQuestion(page, site))) {
         if (await signedOut(page)) throw needLogin();
         throw fail("GEO_NOT_SENT", "问题没有发出去，可以再查一次。");

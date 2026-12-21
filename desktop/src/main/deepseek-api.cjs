@@ -424,7 +424,7 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
 
   async function request({ key, messages, maxTokens = 180, responseFormat, disableThinking = false, temperature = 0.4, billingFeature = "wechat", operationId, timeoutMs = 0 }) {
     if (managedGateway && !gatewayReady()) throw gatewayUnavailable();
-    const budgetMs = timeoutMs > 0 ? Math.max(effectiveRequestTimeoutMs, timeoutMs) : effectiveRequestTimeoutMs;
+    const budgetMs = timeoutMs > 0 ? timeoutMs : effectiveRequestTimeoutMs;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), budgetMs);
     const useGateway = managedGateway;
@@ -482,7 +482,7 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
         });
         return payload;
       } catch (error) {
-        if (error?.name === "AbortError") throw error;
+        if (error?.name === "AbortError" || error?.code === "ABORT_ERR" || error?.cause?.code === "ABORT_ERR") throw error;
         throw Object.assign(new DeepSeekApiError("AI_RESPONSE_INVALID", "DeepSeek 返回的数据无法解析，请稍后重试。"), { httpStatus: response.status });
       }
     } catch (error) {
@@ -499,7 +499,8 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
         operation.end({ ok: false, error, ...diagMeta(error) }, diagMeta(error));
         throw error;
       }
-      if (error?.name === "AbortError") {
+      const isAbort = error?.name === "AbortError" || error?.code === "ABORT_ERR" || error?.cause?.code === "ABORT_ERR";
+      if (isAbort) {
         const failure = new DeepSeekApiError("AI_REQUEST_TIMEOUT", "DeepSeek 请求超时，请检查网络后重试。");
         operation.end({ ok: false, error: failure, ...diagMeta(failure) }, diagMeta(failure));
         throw failure;
@@ -766,7 +767,7 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
     async geoExpertPlan({ prompt }) {
       if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 40000) throw new DeepSeekApiError('AI_INPUT_INVALID', '请先填写有效的公司资料。');
       const messages = [{ role: 'system', content: promptRef("geo.expert.planner_visual.system", 1) }, { role: 'user', content: prompt }];
-      let payload = await request({ key: readCredential(), maxTokens: 8000, responseFormat: { type: 'json_object' }, disableThinking: false, timeoutMs: 150_000, billingFeature: 'geo', messages });
+      let payload = await request({ key: readCredential(), maxTokens: 8000, responseFormat: { type: 'json_object' }, disableThinking: true, timeoutMs: 90_000, billingFeature: 'geo', messages });
       let completion = completionChoice(payload);
       if (completion.finishReason === 'length') {
         payload = await request({ key: readCredential(), maxTokens: 4000, responseFormat: { type: 'json_object' }, disableThinking: true, timeoutMs: 90_000, billingFeature: 'geo', messages });
@@ -783,8 +784,8 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
         key: readCredential(),
         maxTokens: 8000,
         responseFormat: { type: 'json_object' },
-        disableThinking: expertMode,
-        timeoutMs: expertMode ? 150_000 : 180_000,
+        disableThinking: true,
+        timeoutMs: 150_000,
         billingFeature: 'geo',
         messages
       });
@@ -803,6 +804,23 @@ function createDeepSeekClient({ keyStore, gatewayClient, fetchImpl = global.fetc
       }
       if (completion.finishReason === 'length') throw new DeepSeekApiError('AI_RESPONSE_TRUNCATED', '内容较长未能在单次上限内写完，请再试一次。');
       if (completion.finishReason !== 'stop') throw new DeepSeekApiError('AI_RESPONSE_INCOMPLETE', '这次没有写完，请再试一次。');
+      return { content: completion.content, usage: { promptTokens: payload?.usage?.prompt_tokens ?? null, completionTokens: payload?.usage?.completion_tokens ?? null } };
+    },
+    async geoSemanticCritic({ prompt }) {
+      if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 50000) throw new DeepSeekApiError('AI_INPUT_INVALID', '请先提供有效的待审校稿件与公司资料。');
+      const messages = [{ role: 'system', content: promptRef("geo.expert.semantic_critic.system", 1) }, { role: 'user', content: prompt }];
+      const payload = await request({
+        key: readCredential(),
+        maxTokens: 8000,
+        responseFormat: { type: 'json_object' },
+        disableThinking: true,
+        timeoutMs: 120_000,
+        billingFeature: 'geo',
+        messages
+      });
+      const completion = completionChoice(payload);
+      if (completion.finishReason === 'length') throw new DeepSeekApiError('AI_RESPONSE_TRUNCATED', '审校精修内容较长未能在单次上限内完成，已保留初稿。');
+      if (completion.finishReason !== 'stop') throw new DeepSeekApiError('AI_RESPONSE_INCOMPLETE', '审校精修未完整结束，已保留初稿。');
       return { content: completion.content, usage: { promptTokens: payload?.usage?.prompt_tokens ?? null, completionTokens: payload?.usage?.completion_tokens ?? null } };
     },
     async expertInterview({ messages, expertRules = "", businessKnowledge = "" }) {

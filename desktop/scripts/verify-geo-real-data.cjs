@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { app, nativeImage } = require("electron");
+const { app, BrowserWindow, nativeImage } = require("electron");
 const { prepareUploadImageFile } = require("../src/main/geo-publish-drivers.cjs");
 const { buildPublishPayload, createGeoMediaService } = require("../src/main/geo-rich-media.cjs");
 
@@ -44,6 +44,30 @@ function makeOversizedPngFixture(tmpDir) {
   const file = path.join(tmpDir, "synthetic-oversized.png");
   fs.writeFileSync(file, png);
   return file;
+}
+
+async function rasterizeSvgTemp(svg, pngFile) {
+  const matchW = String(svg || "").match(/\bwidth="(\d+)"/u);
+  const matchH = String(svg || "").match(/\bheight="(\d+)"/u);
+  const width = Math.max(400, Math.min(1600, Number(matchW?.[1]) || 820));
+  const height = Math.max(200, Math.min(1600, Number(matchH?.[1]) || 420));
+  const win = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    useContentSize: true,
+    enableLargerThanScreen: true,
+    webPreferences: { offscreen: true, contextIsolation: true, sandbox: true, javascript: false }
+  });
+  try {
+    const html = `<!doctype html><meta charset="utf-8"><body style="margin:0;padding:0;background:#ffffff;overflow:hidden">${svg}</body>`;
+    await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    await new Promise((r) => setTimeout(r, 80));
+    const image = await win.webContents.capturePage({ x: 0, y: 0, width, height });
+    if (!image.isEmpty()) fs.writeFileSync(pngFile, image.toPNG());
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
 }
 
 async function run() {
@@ -93,6 +117,28 @@ async function run() {
     if (fs.existsSync(statePath)) {
       const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
       const mediaService = createGeoMediaService({ dataDir: geoDir });
+      // Read-only sanity check on a temp copy of index.json: verify load-time sanitization strips stale dates & noisy albums.
+      const copyDir = path.join(tmpDir, "geo_index_copy");
+      const copyChartsDir = path.join(copyDir, "media-cache", "charts");
+      fs.mkdirSync(copyChartsDir, { recursive: true });
+      const copyMedia = fs.existsSync(indexPath)
+        ? (fs.copyFileSync(indexPath, path.join(copyDir, "media-cache", "index.json")), createGeoMediaService({ dataDir: copyDir, nativeImage, rasterizeSvg: rasterizeSvgTemp }))
+        : createGeoMediaService({ dataDir: copyDir, nativeImage, rasterizeSvg: rasterizeSvgTemp });
+      if (fs.existsSync(indexPath)) {
+        const digest = copyMedia.getEvolutionDigest();
+        const digestJson = JSON.stringify(digest || {});
+        assert.equal(/26\.5\.22|全家福|个人专辑/u.test(digestJson), false, `Stale/irrelevant data leaked in evolution digest: ${digestJson.slice(0, 200)}`);
+        summary.evolutionDigestClean = true;
+        const strictDroneHits = copyMedia.retrievePhotosForQuestion({
+          questionText: "上海清洁无人机实操培训怎么避坑",
+          intentGroup: "选购",
+          strictTopicMatch: true,
+          limit: 4
+        });
+        const badDroneMatch = strictDroneHits.find((h) => /洗地机|Star50|扫地机|清扫车/iu.test(h.summary || "") && !/无人机|高空|幕墙/iu.test(h.summary || ""));
+        assert.equal(Boolean(badDroneMatch), false, `Strict drone retrieval matched ground machine: ${JSON.stringify(badDroneMatch)}`);
+        summary.strictDroneHits = strictDroneHits.length;
+      }
       const richArticles = (state.articles || []).filter((a) =>
         a && (a.richStructured || (Array.isArray(a.mediaSlots) && a.mediaSlots.length > 0))
       );
@@ -101,13 +147,29 @@ async function run() {
       const targetArt = richArticles.find((a) => a.id === targetId);
       if (targetArt && !sample.some((a) => a.id === targetId)) sample.push(targetArt);
 
+      // Rasterize unpublished draft chart/table SVG slots into tmpDir so real state dir stays strictly read-only.
+      const srcChartsDir = path.join(geoDir, "media-cache", "charts");
+      for (const art of sample) {
+        for (const slot of art.mediaSlots || []) {
+          if (!slot?.assetId || (slot.kind !== "chart" && slot.kind !== "table_card")) continue;
+          if (mediaService.resolveAssetFile(slot.assetId)) continue;
+          const srcSvg = path.join(srcChartsDir, `${slot.assetId}.svg`);
+          const dstSvg = path.join(copyChartsDir, `${slot.assetId}.svg`);
+          if (fs.existsSync(srcSvg)) {
+            if (!fs.existsSync(dstSvg)) fs.copyFileSync(srcSvg, dstSvg);
+            await copyMedia.ensureRasterized(slot.assetId);
+          }
+        }
+      }
+      const resolveCombined = (id) => mediaService.resolveAssetFile(id) || copyMedia.resolveAssetFile(id);
+
       for (const art of sample) {
         summary.realArticlesChecked += 1;
         for (const platform of ["toutiao", "baijiahao", "sohu", "zhihu"]) {
           const payload = buildPublishPayload({
             article: art,
             platform,
-            resolveAssetFile: mediaService.resolveAssetFile,
+            resolveAssetFile: resolveCombined,
             strictMedia: true
           });
           summary.realPlatformPayloadsChecked += 1;
@@ -127,6 +189,8 @@ async function run() {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
+
+app.on("window-all-closed", () => {});
 
 app.whenReady()
   .then(() => run())
