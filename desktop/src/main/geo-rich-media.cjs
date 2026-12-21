@@ -4528,12 +4528,12 @@ function createGeoMediaService({
 
   async function verifyGeneratedAiAsset(dataUrl, { expectedTopic = "", role = "inline" } = {}) {
     if (!gatewayClient || typeof gatewayClient.fetch !== "function" || !dataUrl || !SAFE_IMAGE_DATA_URL.test(dataUrl)) {
-      return { usable: true, qualityScore: 7, reason: "skipped_no_gateway" };
+      return { usable: true, qualityScore: 7, note: "skipped_no_gateway" };
     }
     const caps = gatewayClient.status()?.capabilities || {};
-    if (caps.volcengine_ark !== true) return { usable: true, qualityScore: 7, reason: "skipped_no_vlm" };
+    if (caps.volcengine_ark !== true) return { usable: true, qualityScore: 7, note: "skipped_no_vlm" };
     try {
-      const prompt = `请作为商业图文美术总监质检这张 AI 生成${role === "hero" ? "文章首图封面" : "正文配图"}（目标主题：${str(expectedTopic, 80) || "工商业清洁设备与真实场景"}）。严格检查：1.有无乱码/多余文字/水印；2.是否严重跑题错位（如把清洁无人机画成农田打药机、现代写字楼窗外画古镇小桥）；3.有无明显机械/人体畸形（悬空滚刷、假手指、室内干展厅戴安全帽）；4.是否像廉价图库假摆拍（白领举平板假笑看镜头）。只返回紧凑 JSON：{"usable":true,"qualityScore":8,"reason":""}`;
+      const prompt = `请作为商业图文美术总监质检这张 AI 生成${role === "hero" ? "文章首图封面" : "正文配图"}（目标主题：${str(expectedTopic, 80) || "真实商业产品与作业场景"}）。严格检查：1.有无乱码/多余文字/水印；2.是否严重跑题错位（如把清洁无人机画成农田打药机、现代写字楼窗外画古镇小桥）；3.有无明显机械/人体畸形（悬空滚刷、假手指、室内干展厅戴安全帽）；4.是否像廉价图库假摆拍（白领举平板假笑看镜头）。只返回紧凑 JSON：{"usable":true,"qualityScore":8,"reason":""}`;
       const res = await withBillingFeature("geo", () => gatewayClient.fetch(gatewayClient.url("/volcengine/ark/chat/completions"), {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -4545,22 +4545,22 @@ function createGeoMediaService({
           messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: dataUrl } }, { type: "text", text: prompt }] }]
         })
       }));
-      if (!res.ok) return { usable: true, qualityScore: 7, reason: "vlm_unavailable" };
+      if (!res.ok) return { usable: true, qualityScore: 7, note: "vlm_unavailable" };
       const payload = await res.json().catch(() => null);
       const parsed = parseModelJsonObject(payload?.choices?.[0]?.message?.content);
-      if (!parsed || typeof parsed !== "object") return { usable: true, qualityScore: 7, reason: "vlm_unparsed" };
+      if (!parsed || typeof parsed !== "object") return { usable: true, qualityScore: 7, note: "vlm_unparsed" };
       const q = Math.max(1, Math.min(10, Math.round(Number(parsed.qualityScore) || 6)));
       return {
         usable: parsed.usable !== false && q >= (role === "hero" ? 7 : 6),
         qualityScore: q,
-        reason: withoutPromptTokens(str(parsed.reason, 80))
+        note: withoutPromptTokens(str(parsed.reason, 80))
       };
     } catch {
-      return { usable: true, qualityScore: 7, reason: "vlm_timeout" };
+      return { usable: true, qualityScore: 7, note: "vlm_timeout" };
     }
   }
 
-  const AI_DOCUMENTARY_GUARD_SUFFIX = ". Natural candid documentary photography, realistic modern Chinese commercial building interior or clean epoxy floor, subtle practical lighting, shot on 35mm mirrorless camera. Strictly avoid: smiling stock models, white-collar group posing with tablets, agricultural farmland crop-spraying drone, ancient Chinese garden bridge, neon sci-fi hologram, indoor hardhats in dry showroom, floating mechanical parts, any text, letters, numbers, logos, or watermarks.";
+  const AI_DOCUMENTARY_GUARD_SUFFIX = ". Natural candid documentary photography, realistic modern Chinese commercial building interior or authentic commercial workspace, subtle practical lighting, shot on 35mm mirrorless camera. Strictly avoid: smiling stock models, white-collar group posing with tablets, agricultural farmland crop-spraying drone, ancient Chinese garden bridge, neon sci-fi hologram, indoor hardhats in dry showroom, floating mechanical parts, any text, letters, numbers, logos, or watermarks.";
 
   async function generateSceneSupplement({ sceneHint, existingTaskId = "", role = "inline", expectedTopic = "", onPersistJob = () => {}, _retried = false }) {
     if (!gatewayClient || typeof gatewayClient.fetch !== "function" || !gatewayClient.isEnabled?.()) {
