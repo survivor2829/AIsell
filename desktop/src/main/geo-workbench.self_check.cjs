@@ -1095,6 +1095,7 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
     const qKeep = qs1.find((q) => q.text === "保留问题_写过文章");
     const qDrop = qs1.find((q) => q.text === "要单删的问题C");
     await geo.dispatch("write-article", { questionId: qKeep.id });
+    assert.ok(!geo.snapshot().plannedQuestionIds.includes(qKeep.id), "已生成过文章的问题应自动从 plannedQuestionIds 中跳过");
 
     await geo.dispatch("remove-questions", { ids: [qDrop.id] });
     assert.ok(!geo.snapshot().questions.some((q) => q.id === qDrop.id), "按 ids 删除应移除指定问题");

@@ -572,7 +572,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const job = state.imageJobs[article.id] || null;
     return { ...article, ...norm, imageJob: job ? { status: job.status, hasTaskId: Boolean(job.taskId), assetId: job.assetId || "", updatedAt: job.updatedAt || "" } : null };
   };
-  const snapshot = () => clone({ brand: state.brand, questions: state.questions.map((question) => ({ ...question, group: groupOf(question.text, state.brand.regions) })), plannedQuestionIds: pickQuestions(15).map((q) => q.id), articles: state.articles.map(articleView),
+  const snapshot = () => clone({ brand: state.brand, questions: state.questions.map((question) => ({ ...question, group: groupOf(question.text, state.brand.regions) })), plannedQuestionIds: pickQuestions(15, { onlyUnwritten: true }).map((q) => q.id), articles: state.articles.map(articleView),
     publications: state.publications.map(({ approved, ...item }) => item), visibilityRuns: state.visibilityRuns.slice(-120), inquiries: state.inquiries.slice(-200), plan: planView(),
     stats: computeStats(state, clock()), engines: ENGINES.map((engine) => ({ ...engine, available: engines.includes(engine.id) })), pausedToday: state.pausedDay === dayOf(stamp()),
     usage: usage(), channels: channelList(), aiPending: state.ledger.filter((entry) => entry.status === "outcome_unknown").map(({ id, kind, label, startedAt }) => ({ id, kind, label, startedAt })),
@@ -729,10 +729,11 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         return true;
       });
     }
+    const batchFreshAt = freshBatch ? clock() : 0;
     for (const text of incoming) {
       if (state.questions.length >= MAX_QUESTIONS) throw fail("GEO_QUESTION_LIMIT", `问题最多 ${MAX_QUESTIONS} 个，先删掉一些。`);
       const dup = state.questions.some((item) => item.text === text || (semanticDedup && areQuestionsNearDuplicate(item.text, text)));
-      if (!dup) state.questions.push({ id: randomUUID(), text, createdAt: stamp(), ...(freshBatch ? { freshAt: clock() } : {}) });
+      if (!dup) state.questions.push({ id: randomUUID(), text, createdAt: stamp(), ...(freshBatch ? { freshAt: batchFreshAt } : {}) });
     }
   }
   const isUnknownPromptErr = (err) => String(err?.code || "") === "AI_REQUEST_REJECTED" && (err?.httpStatus === 422 || /prompt/i.test(String(err?.message || "")));
@@ -1987,13 +1988,14 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   }
 
   // Never repeat the same or near-duplicate question within a batch; balance intent groups and prioritize fresh media topics.
-  function pickQuestions(count) {
+  function pickQuestions(count, { onlyUnwritten = false } = {}) {
     const now = clock(), stats = computeStats(state, now);
     const recentHit = (question) => (stats.questions[question.id] || []).some((rank) => rank === "top" || rank === "mention");
     const versions = (question) => state.articles.filter((item) => item.questionId === question.id).length;
     const recentFocus = (mediaService.publicSnapshot?.().recentFocus || []).filter(Boolean);
     const matchesFocus = (question) => recentFocus.some((topic) => topic.length >= 2 && question.text.includes(topic.replace(/^\d+[.、]/u, ""))) ? 0 : 1;
-    const ranked = [...state.questions].sort((a, b) => (versions(a) > 0) - (versions(b) > 0)
+    const candidates = onlyUnwritten ? state.questions.filter((q) => versions(q) === 0) : state.questions;
+    const ranked = [...candidates].sort((a, b) => (versions(a) > 0) - (versions(b) > 0)
       || (Number(b.freshAt) || 0) - (Number(a.freshAt) || 0)
       || recentHit(a) - recentHit(b)
       || matchesFocus(a) - matchesFocus(b)
@@ -2067,9 +2069,10 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     if (!multiPlatformMode && !publishingAccounts().length) throw fail("GEO_ACCOUNT_REQUIRED", "还没有登录发文章的平台，先扫码登录一个。");
     if (state.plan && ["writing", "ready"].includes(state.plan.status) && state.plan.items.length) throw fail("GEO_PLAN_OPEN", "上一批内容还没确认，先确认或者放弃它。");
     if (usage().ai >= AI_DAILY_LIMIT) throw fail("GEO_AI_LIMIT", `今天已经用了 ${AI_DAILY_LIMIT} 次 AI 写作，明天再来。`);
+    const onlyUnwritten = autoExpand || p?.skipWritten === true;
     const initialPicked = explicitQIds.length
       ? explicitQIds.map((qid) => state.questions.find((q) => q.id === qid)).filter(Boolean)
-      : (state.questions.length ? pickQuestions(targetQuestionCount) : []);
+      : (state.questions.length ? pickQuestions(targetQuestionCount, { onlyUnwritten }) : []);
     const platformFactor = multiPlatformMode ? targetPlatforms.length : 1;
     const plannedTotalArticles = (autoExpand ? targetQuestionCount : initialPicked.length) * platformFactor;
     const batchGroupId = multiPlatformMode ? randomUUID() : "";
@@ -2116,7 +2119,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           for (let round = 0; round < 2 && picked.length < targetQuestionCount && !closed && !stopping; round++) {
             try {
               await suggestQuestions();
-              picked = pickQuestions(targetQuestionCount);
+              picked = pickQuestions(targetQuestionCount, { onlyUnwritten });
               state.plan.total = picked.length * platformFactor;
               if (progress) progress.total = picked.length * platformFactor;
               commit();
