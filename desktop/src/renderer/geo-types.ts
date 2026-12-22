@@ -82,6 +82,9 @@ export type GeoMediaAsset = {
   height: number;
   rotation?: number;
   userTopicUpload?: boolean;
+  usableForArticle?: boolean;
+  humanDemeanor?: string;
+  curated?: boolean;
   previewDataUrl: string;
   createdAt: string;
 };
@@ -108,6 +111,9 @@ export type GeoAlignPhotoItem = {
   height: number;
   rotation?: number;
   userTopicUpload?: boolean;
+  usableForArticle?: boolean;
+  humanDemeanor?: string;
+  curated?: boolean;
   previewDataUrl: string;
 };
 export type GeoIdeaAlignPlan = {

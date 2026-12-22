@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, Ban, Bookmark, Check, CheckCircle2, ChevronRight, Clock, Copy, ExternalLink, Eye, FileText, FolderOpen, Globe, Image as ImageIcon, LayoutDashboard, Loader2, Pencil, Plus, RefreshCw, RotateCcw, RotateCw, Send, Sparkles, Star, Trash2, Users, X, ZoomIn } from "lucide-react";
+import { AlertCircle, Ban, Bookmark, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, Eye, FileText, FolderOpen, Globe, Image as ImageIcon, LayoutDashboard, Loader2, Pencil, Plus, RefreshCw, RotateCcw, RotateCw, Send, Sparkles, Star, Trash2, Users, X, ZoomIn } from "lucide-react";
 import type { GeoAccount, GeoAlignPhotoItem, GeoArticle, GeoBrand, GeoCoverMode, GeoIdeaAlignPlan, GeoMediaAsset, GeoMediaSlot, GeoPlanItem, GeoPublication, GeoResult, GeoState, GeoTopicVaultEntry } from "./geo-types";
 import "./GeoPanel.css";
 
@@ -167,6 +167,7 @@ function MediaLibraryBar({ state, run, busy, onCuratedChange }: { state: GeoStat
   const [browserData, setBrowserData] = useState<MediaBrowserData>({ total: 0, photoTotal: 0, curatedCount: 0, offset: 0, limit: 48, folders: [], items: [] });
   const [loadingPage, setLoadingPage] = useState(false);
   const [lightbox, setLightbox] = useState<MediaBrowserItem | null>(null);
+  const [hdPreviews, setHdPreviews] = useState<Record<string, { dataUrl: string; width: number; height: number }>>({});
   const PAGE_SIZE = 48;
   const media = state.media;
   const sources = media?.sources || [];
@@ -176,6 +177,35 @@ function MediaLibraryBar({ state, run, busy, onCuratedChange }: { state: GeoStat
   const curatedIds = media?.curatedIds || [];
   const curatedSet = new Set(curatedIds);
   const curatedCount = curatedIds.length || media?.curatedCount || 0;
+
+  useEffect(() => {
+    if (!lightbox || !window.xiaoxiGeo || hdPreviews[lightbox.id]) return;
+    let alive = true;
+    const id = lightbox.id;
+    void window.xiaoxiGeo.invoke("get-asset-previews", { assetIds: [id] }).then((res) => {
+      if (!alive || !res?.ok) return;
+      const previews = (res.result as { previews?: Record<string, { dataUrl: string; width: number; height: number }> } | undefined)?.previews;
+      const hit = previews?.[id];
+      if (hit?.dataUrl) {
+        setHdPreviews((prev) => ({ ...prev, [id]: hit }));
+      }
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [lightbox?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setLightbox(null); return; }
+      const list = browserData.items;
+      const idx = list.findIndex((it) => it.id === lightbox.id);
+      if (idx < 0) return;
+      if (e.key === "ArrowLeft" && idx > 0) setLightbox(list[idx - 1]);
+      if (e.key === "ArrowRight" && idx < list.length - 1) setLightbox(list[idx + 1]);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightbox, browserData.items]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { setDebouncedQuery(query); setPageOffset(0); }, 200);
@@ -243,12 +273,39 @@ function MediaLibraryBar({ state, run, busy, onCuratedChange }: { state: GeoStat
     }).catch(() => { onCuratedChange?.(prevIds); });
   };
 
+  const removeCuratedBatch = (ids: string[]) => {
+    if (!window.xiaoxiGeo || !ids.length) return;
+    const dropSet = new Set(ids);
+    const prevIds = [...curatedIds];
+    const nextIds = prevIds.filter((id) => !dropSet.has(id));
+    onCuratedChange?.(nextIds);
+    setBrowserData((prev) => ({
+      ...prev,
+      curatedCount: nextIds.length,
+      ...(filterMode === "curated"
+        ? { total: Math.max(0, prev.total - ids.length), items: prev.items.filter((it) => !dropSet.has(it.id)) }
+        : { items: prev.items.map((it) => (dropSet.has(it.id) ? { ...it, curated: false } : it)) })
+    }));
+    setLightbox((prev) => (prev && dropSet.has(prev.id) ? { ...prev, curated: false } : prev));
+    void window.xiaoxiGeo.invoke("set-curated-media", { op: "remove", assetIds: ids }).then((res) => {
+      const serverIds = (res?.result as { curatedIds?: string[] } | undefined)?.curatedIds;
+      if (res?.ok && Array.isArray(serverIds)) onCuratedChange?.(serverIds);
+      else onCuratedChange?.(prevIds);
+    }).catch(() => { onCuratedChange?.(prevIds); });
+  };
+
   const rotateItem = (assetId: string, deltaDeg: number) => {
     void run(`rot-${assetId}-${deltaDeg}`, "rotate-media-asset", { assetId, deltaDeg }, deltaDeg < 0 ? "已左转 90°。" : "已右转 90°。").then((res) => {
       const updated = res?.result as GeoAlignPhotoItem | undefined;
       if (!res?.ok || !updated?.id) return;
       setBrowserData((prev) => ({ ...prev, items: prev.items.map((it) => (it.id === updated.id ? { ...it, ...updated } : it)) }));
       setLightbox((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev));
+      setHdPreviews((prev) => {
+        if (!prev[updated.id]) return prev;
+        const copy = { ...prev };
+        delete copy[updated.id];
+        return copy;
+      });
     });
   };
   const deleteItem = (assetId: string, label: string) => {
@@ -263,6 +320,11 @@ function MediaLibraryBar({ state, run, busy, onCuratedChange }: { state: GeoStat
 
   const curPage = Math.floor(pageOffset / PAGE_SIZE) + 1;
   const totalPages = Math.max(1, Math.ceil(browserData.total / PAGE_SIZE));
+  const awkwardCuratedIds = filterMode === "curated"
+    ? browserData.items.filter((it) => it.humanDemeanor === "awkward_freeze").map((it) => it.id)
+    : [];
+  const lbIdx = lightbox ? browserData.items.findIndex((it) => it.id === lightbox.id) : -1;
+  const lbHd = lightbox ? hdPreviews[lightbox.id] : undefined;
 
   return <div className="ga-media-bar">
     <div className="ga-media-top">
@@ -271,9 +333,14 @@ function MediaLibraryBar({ state, run, busy, onCuratedChange }: { state: GeoStat
           <FolderOpen size={15} />
           <strong>{cleanFolderName ? `配图文件夹：${cleanFolderName}` : "还没选配图文件夹"}</strong>
         </span>
-        {total > 0 && <span className={`ga-curated-pill${curatedCount > 0 ? " is-on" : ""}`}>
-          {curatedCount > 0 ? <><Star size={13} />已精选 {curatedCount} 张（写稿优先轮流用）</> : "未挑精选图"}
-        </span>}
+        {total > 0 && <button
+          type="button"
+          className={`ga-curated-pill${curatedCount > 0 ? " is-on" : ""}`}
+          title="点此直达精选类目，集中查看或一键取消不要的精选图"
+          onClick={() => { setManageOpen(true); setFilterMode("curated"); setPageOffset(0); }}
+        >
+          {curatedCount > 0 ? <><Star size={13} />精选类目（{curatedCount} 张）· 点此管理</> : "未挑精选图 · 点此去挑"}
+        </button>}
       </div>
       <div className="ga-actions">
         <button type="button" className="ga-btn sm is-quiet" disabled={busy} title="切换成只使用你新选的文件夹" onClick={() => void run("choose-media", "choose-media-folder", {}, "已切换配图文件夹，现在只从这里挑图。")}><FolderOpen size={14} /><strong>{cleanFolderName ? "换文件夹" : "选配图文件夹"}</strong></button>
@@ -285,36 +352,49 @@ function MediaLibraryBar({ state, run, busy, onCuratedChange }: { state: GeoStat
     {manageOpen && <div className="ga-lib-manager">
       <div className="ga-row-head" style={{ gap: 10 }}>
         <div className="ga-choice-list">
-          <button type="button" className={`ga-choice-pill${filterMode === "all" ? " is-on" : ""}`} style={{ padding: "4px 11px", fontSize: 12.5 }} onClick={() => { setFilterMode("all"); setPageOffset(0); }}>全部（{total}）</button>
+          <button type="button" className={`ga-choice-pill${filterMode === "curated" ? " is-on" : ""}`} style={{ padding: "4px 11px", fontSize: 12.5 }} onClick={() => { setFilterMode("curated"); setPageOffset(0); }}><Star size={12} />精选类目（{curatedCount}）</button>
           <button type="button" className={`ga-choice-pill${filterMode === "photo" ? " is-on" : ""}`} style={{ padding: "4px 11px", fontSize: 12.5 }} onClick={() => { setFilterMode("photo"); setPageOffset(0); }}>只看实拍{typeof browserData.photoTotal === "number" ? `（${browserData.photoTotal}）` : ""}</button>
-          <button type="button" className={`ga-choice-pill${filterMode === "curated" ? " is-on" : ""}`} style={{ padding: "4px 11px", fontSize: 12.5 }} onClick={() => { setFilterMode("curated"); setPageOffset(0); }}>只看已选（{curatedCount}）</button>
+          <button type="button" className={`ga-choice-pill${filterMode === "all" ? " is-on" : ""}`} style={{ padding: "4px 11px", fontSize: 12.5 }} onClick={() => { setFilterMode("all"); setPageOffset(0); }}>全部（{total}）</button>
         </div>
         <div className="ga-actions" style={{ gap: 8 }}>
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜文件夹或画面" style={{ width: 190, padding: "5px 10px", fontSize: 13 }} />
-          {curatedCount > 0 && <button type="button" className="ga-btn sm is-quiet" onClick={clearCurated}>清空已选</button>}
+          {curatedCount > 0 && <button type="button" className="ga-btn sm is-quiet" onClick={clearCurated}>清空全部精选</button>}
         </div>
       </div>
+      {awkwardCuratedIds.length > 0 && <div className="ga-curated-warn-bar">
+        <span><AlertCircle size={14} />当前精选里有 <b>{awkwardCuratedIds.length}</b> 张疑似闭眼/表情欠佳的图，建议移出以免影响宣传效果。</span>
+        <button type="button" className="ga-btn sm is-now" onClick={() => removeCuratedBatch(awkwardCuratedIds)}>一键移出这 {awkwardCuratedIds.length} 张</button>
+      </div>}
       {browserData.folders.length > 1 && <div className="ga-choice-list">
         <button type="button" className={`ga-choice-pill${activeFolder === "" ? " is-on" : ""}`} style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => { setActiveFolder(""); setPageOffset(0); }}>全部</button>
         {browserData.folders.map((f) => (
           <button key={f.name} type="button" className={`ga-choice-pill${activeFolder === f.name ? " is-on" : ""}`} style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => { setActiveFolder(f.name); setPageOffset(0); }}>{f.name}（{f.count}）</button>
         ))}
       </div>}
-      {loadingPage ? <p className="ga-muted">正在加载照片…</p> : browserData.items.length === 0 ? <p className="ga-muted" style={{ padding: "16px 0", textAlign: "center" }}>{filterMode === "curated" ? "还没挑精选图，点「全部」或「只看实拍」直接点图片就能选。" : "当前筛选下没有素材。"}</p> : <div className="ga-align-photo-grid">
+      <small className="ga-muted" style={{ fontSize: 12 }}>提示：点图片可直接放大看高清原图（支持 ← → 键盘翻看），点「加入精选 / 移出精选」按钮勾选。</small>
+      {loadingPage ? <p className="ga-muted">正在加载照片…</p> : browserData.items.length === 0 ? <p className="ga-muted" style={{ padding: "16px 0", textAlign: "center" }}>{filterMode === "curated" ? "精选类目目前是空的，点「只看实拍」或「全部」去挑选喜欢的图。" : "当前筛选下没有素材。"}</p> : <div className="ga-align-photo-grid">
         {browserData.items.map((a) => {
           const isCurated = curatedSet.has(a.id) || Boolean(a.curated);
+          const isAwkward = a.humanDemeanor === "awkward_freeze";
           return <div key={a.id} className={`ga-align-photo${isCurated ? " is-on" : ""}`}>
-            <div className="ga-align-stage" title={isCurated ? "点击取消精选" : "点击加入精选"} onClick={() => toggleCurated(a.id)}>
+            <div className="ga-align-stage" title="点击放大查看高清原图" onClick={() => setLightbox(a)}>
               {a.previewDataUrl && <img src={a.previewDataUrl} alt={a.visionSummary || a.label} decoding="async" style={a.rotation ? { transform: `rotate(${a.rotation}deg)` } : undefined} />}
-              <span className={`ga-pick-badge${isCurated ? " is-on" : ""}`}>{isCurated ? <><Check size={12} />已选</> : "选图"}</span>
+              <button
+                type="button"
+                className={`ga-pick-badge${isCurated ? " is-on" : ""}`}
+                title={isCurated ? "点击取消精选" : "点击加入精选"}
+                onClick={(e) => { e.stopPropagation(); toggleCurated(a.id); }}
+              >{isCurated ? <><Check size={12} />已精选</> : <><Star size={11} />精选</>}</button>
+              <span className="ga-align-zoom-hint"><ZoomIn size={11} />放大</span>
               <span className="ga-align-subtag">{a.subFolder || "素材"}{a.kind === "video_frame" ? " · 截帧" : ""}</span>
+              {isAwkward && <span className="ga-media-warn-tag" title="AI 审图检测到人物可能闭眼或表情欠佳">疑似闭眼</span>}
               <button type="button" className="ga-align-del" disabled={busy} title="从素材库删掉" onClick={(e) => { e.stopPropagation(); deleteItem(a.id, a.visionSummary || a.label); }}><Trash2 size={12} /></button>
             </div>
             <div className="ga-align-cap" title={a.visionSummary || a.label}>{a.visionSummary || a.label}</div>
             <div className="ga-align-actions">
+              <button type="button" className={isCurated ? "is-curated-btn" : ""} onClick={() => toggleCurated(a.id)}>{isCurated ? <><X size={12} />移出精选</> : <><Star size={12} />加入精选</>}</button>
               <button type="button" disabled={busy} onClick={() => rotateItem(a.id, -90)}><RotateCcw size={12} />左转</button>
               <button type="button" disabled={busy} onClick={() => rotateItem(a.id, 90)}><RotateCw size={12} />右转</button>
-              <button type="button" onClick={() => setLightbox(a)}><ZoomIn size={12} />放大</button>
             </div>
           </div>;
         })}
@@ -329,19 +409,28 @@ function MediaLibraryBar({ state, run, busy, onCuratedChange }: { state: GeoStat
       <div className="ga-lightbox-backdrop" onClick={() => setLightbox(null)}>
         <div className="ga-lightbox-card" role="dialog" aria-modal="true" aria-label="查看大图" onClick={(e) => e.stopPropagation()}>
           <div className="ga-row-head">
-            <b>{lightbox.visionSummary || lightbox.label}（{lightbox.width}×{lightbox.height}）</b>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
+              {lbIdx >= 0 && <span className="ga-muted" style={{ fontSize: 12.5, fontWeight: 800 }}>{lbIdx + 1} / {browserData.items.length}</span>}
+              <b>{lightbox.visionSummary || lightbox.label}（{lbHd?.width || lightbox.width}×{lbHd?.height || lightbox.height}）</b>
+              {lightbox.humanDemeanor === "awkward_freeze" && <span className="ga-media-warn-pill">AI 提示：疑似闭眼/表情欠佳</span>}
+            </div>
             <button type="button" className="ga-icon" aria-label="关闭大图" onClick={() => setLightbox(null)}><X size={18} /></button>
           </div>
           <div className="ga-lightbox-stage">
-            <img src={lightbox.previewDataUrl} alt={lightbox.visionSummary || lightbox.label} style={lightbox.rotation ? { transform: `rotate(${lightbox.rotation}deg)` } : undefined} />
+            <button type="button" className="ga-lightbox-nav is-prev" aria-label="上一张" disabled={lbIdx <= 0} onClick={() => { if (lbIdx > 0) setLightbox(browserData.items[lbIdx - 1]); }}><ChevronLeft size={22} /></button>
+            <img src={lbHd?.dataUrl || lightbox.previewDataUrl} alt={lightbox.visionSummary || lightbox.label} style={lightbox.rotation && !lbHd ? { transform: `rotate(${lightbox.rotation}deg)` } : undefined} />
+            <button type="button" className="ga-lightbox-nav is-next" aria-label="下一张" disabled={lbIdx < 0 || lbIdx >= browserData.items.length - 1} onClick={() => { if (lbIdx >= 0 && lbIdx < browserData.items.length - 1) setLightbox(browserData.items[lbIdx + 1]); }}><ChevronRight size={22} /></button>
           </div>
-          <div className="ga-row-head" style={{ justifyContent: "flex-end", gap: 8 }}>
-            <button type="button" className={`ga-btn sm ${curatedSet.has(lightbox.id) ? "is-quiet" : ""}`} onClick={() => toggleCurated(lightbox.id)}>
-              {curatedSet.has(lightbox.id) ? <><Check size={14} />取消精选</> : <><Star size={14} />加入精选</>}
-            </button>
-            <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => rotateItem(lightbox.id, -90)}><RotateCcw size={14} />左转 90°</button>
-            <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => rotateItem(lightbox.id, 90)}><RotateCw size={14} />右转 90°</button>
-            <button type="button" className="ga-btn sm is-quiet" style={{ color: "#b91c1c" }} disabled={busy} onClick={() => deleteItem(lightbox.id, lightbox.visionSummary || lightbox.label)}><Trash2 size={14} />从素材库删掉</button>
+          <div className="ga-row-head" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+            <small className="ga-muted">键盘 ← / → 切换上一张/下一张，Esc 关闭</small>
+            <div className="ga-actions" style={{ gap: 8 }}>
+              <button type="button" className={`ga-btn sm ${curatedSet.has(lightbox.id) ? "is-now" : ""}`} onClick={() => toggleCurated(lightbox.id)}>
+                {curatedSet.has(lightbox.id) ? <><X size={14} />取消精选</> : <><Star size={14} />加入精选</>}
+              </button>
+              <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => rotateItem(lightbox.id, -90)}><RotateCcw size={14} />左转 90°</button>
+              <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => rotateItem(lightbox.id, 90)}><RotateCw size={14} />右转 90°</button>
+              <button type="button" className="ga-btn sm is-quiet" style={{ color: "#b91c1c" }} disabled={busy} onClick={() => deleteItem(lightbox.id, lightbox.visionSummary || lightbox.label)}><Trash2 size={14} />从素材库删掉</button>
+            </div>
           </div>
         </div>
       </div>
@@ -726,6 +815,16 @@ function ArticleSheet({ id, initialPlatform, state, run, busy, open, close, erro
   const [editingTodo, setEditingTodo] = useState<string | null>(null);
   const [todoDraft, setTodoDraft] = useState("");
   const [rewriteMenuIdx, setRewriteMenuIdx] = useState<number | null>(null);
+  const [pickerMode, setPickerMode] = useState<"all" | "photo" | "curated">("all");
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [pickerDebouncedQuery, setPickerDebouncedQuery] = useState("");
+  const [pickerOffset, setPickerOffset] = useState(0);
+  const [pickerData, setPickerData] = useState<MediaBrowserData>({ total: 0, photoTotal: 0, curatedCount: 0, offset: 0, limit: 24, folders: [], items: [] });
+  const [pickerLoaded, setPickerLoaded] = useState(false);
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [extraAssets, setExtraAssets] = useState<Record<string, GeoMediaAsset>>({});
+  const [editLightbox, setEditLightbox] = useState<{ id: string; label: string; previewDataUrl: string; width: number; height: number; rotation?: number; humanDemeanor?: string; kind?: string; fromPicker?: boolean } | null>(null);
+  const PICKER_PAGE_SIZE = 24;
   const lockedPlatform = article?.targetPlatform || "";
   const lockedPlatformName = lockedPlatform ? platformLabelOf(lockedPlatform) : "";
   const titleSafeLimit = lockedPlatform ? platformLimitOf(lockedPlatform) : 0;
@@ -768,9 +867,72 @@ function ArticleSheet({ id, initialPlatform, state, run, busy, open, close, erro
     return () => { alive = false; };
   }, [id, slotAssetKey]);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setPickerDebouncedQuery(pickerQuery); setPickerOffset(0); }, 200);
+    return () => window.clearTimeout(timer);
+  }, [pickerQuery]);
+
+  useEffect(() => {
+    const api = window.xiaoxiGeo;
+    if (mode !== "edit" || !api) return;
+    let alive = true;
+    setPickerLoading(true);
+    void api.invoke("list-media-assets", {
+      query: pickerDebouncedQuery,
+      kind: pickerMode === "photo" ? "photo" : "all",
+      curatedOnly: pickerMode === "curated",
+      offset: pickerOffset,
+      limit: PICKER_PAGE_SIZE
+    }).then((res) => {
+      if (!alive || !res?.ok) return;
+      const data = res.result as MediaBrowserData | undefined;
+      if (data && Array.isArray(data.items)) {
+        setPickerData(data);
+        setPickerLoaded(true);
+      }
+    }).finally(() => { if (alive) setPickerLoading(false); });
+    return () => { alive = false; };
+  }, [mode, pickerDebouncedQuery, pickerMode, pickerOffset, state.media?.curatedIds?.length]);
+
+  useEffect(() => {
+    const api = window.xiaoxiGeo;
+    if (!editLightbox || !api || fullPreviews[editLightbox.id]) return;
+    let alive = true;
+    const targetId = editLightbox.id;
+    void api.invoke("get-asset-previews", { assetIds: [targetId] }).then((res) => {
+      if (!alive || !res?.ok) return;
+      const previews = (res.result?.previews || (res.state as { result?: { previews?: Record<string, { dataUrl: string; width: number; height: number }> } } | undefined)?.result?.previews) as Record<string, { dataUrl: string; width: number; height: number }> | undefined;
+      const hit = previews?.[targetId];
+      if (hit?.dataUrl) setFullPreviews((prev) => ({ ...prev, [targetId]: hit }));
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [editLightbox?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!editLightbox) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setEditLightbox(null); return; }
+      if (!editLightbox.fromPicker) return;
+      const list = pickerLoaded ? pickerData.items : (state.media?.assets || []).filter((a) => a.kind === "photo" || a.kind === "video_frame").slice(0, 24);
+      const idx = list.findIndex((it) => it.id === editLightbox.id);
+      if (idx < 0) return;
+      const toLb = (it: MediaBrowserItem | GeoMediaAsset) => ({
+        id: it.id, label: it.visionSummary || it.label, previewDataUrl: it.previewDataUrl,
+        width: it.width, height: it.height, rotation: it.rotation, humanDemeanor: it.humanDemeanor, kind: it.kind, fromPicker: true
+      });
+      if (e.key === "ArrowLeft" && idx > 0) setEditLightbox(toLb(list[idx - 1]));
+      if (e.key === "ArrowRight" && idx < list.length - 1) setEditLightbox(toLb(list[idx + 1]));
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editLightbox, pickerLoaded, pickerData.items, state.media?.assets]);
+
   if (!article) return <SheetFrame title="文章" close={close}><p className="ga-muted">这篇文章已经删了。</p></SheetFrame>;
 
-  const assetsById = new Map<string, GeoMediaAsset>((state.media?.assets || []).map((a) => [a.id, a]));
+  const assetsById = new Map<string, GeoMediaAsset>([
+    ...Object.entries(extraAssets),
+    ...(state.media?.assets || []).map((a) => [a.id, a] as [string, GeoMediaAsset])
+  ]);
   const slotsEqual = JSON.stringify(slots) === JSON.stringify(article.mediaSlots || []);
   const changed = title !== article.title || body !== article.body || !slotsEqual || coverMode !== (article.coverMode || "auto");
   const publications = state.publications.filter((item) => item.articleId === id);
@@ -865,6 +1027,9 @@ function ArticleSheet({ id, initialPlatform, state, run, busy, open, close, erro
         afterSection = tied[simpleHashIdx(asset.id, tied.length)];
       }
     }
+    if (!slots.some((s) => s.assetId === asset.id)) {
+      setExtraAssets((prev) => ({ ...prev, [asset.id]: asset }));
+    }
     setSlots([...slots, {
       slotId: `slot_${Date.now().toString(36)}`,
       role: hasHero ? "inline" : "hero",
@@ -874,6 +1039,23 @@ function ArticleSheet({ id, initialPlatform, state, run, busy, open, close, erro
       caption: ""
     }]);
   };
+
+  const toMediaAsset = (item: MediaBrowserItem | GeoMediaAsset): GeoMediaAsset => ({
+    id: item.id,
+    kind: (item.kind === "video_frame" ? "video_frame" : "photo"),
+    label: item.label || "",
+    visionSummary: item.visionSummary || "",
+    tags: "tags" in item && Array.isArray(item.tags) ? item.tags : [],
+    width: item.width || 0,
+    height: item.height || 0,
+    rotation: item.rotation || 0,
+    userTopicUpload: Boolean(item.userTopicUpload),
+    usableForArticle: item.usableForArticle,
+    humanDemeanor: item.humanDemeanor,
+    curated: item.curated,
+    previewDataUrl: item.previewDataUrl || "",
+    createdAt: "createdAt" in item && item.createdAt ? item.createdAt : ""
+  });
 
   const promoteHero = (index: number) => {
     const next = slots.map((s, idx) => ({ ...s, role: (idx === index ? "hero" : "inline") as "hero" | "inline" }));
@@ -1149,12 +1331,31 @@ function ArticleSheet({ id, initialPlatform, state, run, busy, open, close, erro
 
         {slots.length > 0 ? slots.map((slot, idx) => {
           const asset = assetsById.get(slot.assetId);
+          const thumbSrc = fullPreviews[slot.assetId]?.dataUrl || asset?.previewDataUrl;
           return <div key={slot.slotId} className="ga-slot-row">
-            {asset?.previewDataUrl ? <img src={asset.previewDataUrl} alt={slot.caption} /> : <div style={{ width: 76, height: 52, background: "#eef0f4", borderRadius: 6 }} />}
+            {thumbSrc ? <button
+              type="button"
+              className="ga-slot-thumb-btn"
+              title="点击放大查看高清原图"
+              onClick={() => setEditLightbox({
+                id: slot.assetId,
+                label: slot.caption || asset?.visionSummary || asset?.label || "配图",
+                previewDataUrl: thumbSrc,
+                width: fullPreviews[slot.assetId]?.width || asset?.width || 0,
+                height: fullPreviews[slot.assetId]?.height || asset?.height || 0,
+                rotation: asset?.rotation,
+                humanDemeanor: asset?.humanDemeanor,
+                kind: slot.kind,
+                fromPicker: false
+              })}
+            >
+              <img src={thumbSrc} alt={slot.caption} />
+            </button> : <div style={{ width: 76, height: 52, background: "#eef0f4", borderRadius: 6 }} />}
             <div style={{ display: "grid", gap: 4 }}>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 <span className={`ga-src-badge is-${slot.kind}`}>{SOURCE_BADGE[slot.kind]}</span>
                 <small className="ga-muted">{slot.role === "hero" ? "首图 / 主封面" : `第 ${slot.afterSection + 1} 节后插图`}</small>
+                {asset?.humanDemeanor === "awkward_freeze" && <span className="ga-media-warn-pill">疑似闭眼</span>}
               </div>
               <input value={slot.caption} placeholder="配图说明（选填）" onChange={(e) => setSlots(slots.map((s, sIdx) => (sIdx === idx ? { ...s, caption: e.target.value } : s)))} style={{ padding: "5px 9px", fontSize: 13 }} />
             </div>
@@ -1168,21 +1369,66 @@ function ArticleSheet({ id, initialPlatform, state, run, busy, open, close, erro
               <button type="button" className="ga-icon" aria-label="移除这张配图" onClick={() => setSlots(slots.filter((_, sIdx) => sIdx !== idx))}><Trash2 size={14} /></button>
             </div>
           </div>;
-        }) : <p className="ga-muted">当前还没有绑定配图，点击下方素材缩略图或生成 1 张 AI 场景补位图即可。</p>}
+        }) : <p className="ga-muted">当前还没有绑定配图，点击下方素材的「+ 选入本文」或生成 1 张 AI 场景补位图即可。</p>}
 
-        {libraryPool.length > 0 && <>
-          <small className="ga-muted">点击视觉档案库中的实拍图/视频帧加入或移除（最多 8 张图/表混排）</small>
-          <div className="ga-media-thumbs">
-            {libraryPool.slice(0, 24).map((asset) => {
-              const picked = slots.some((s) => s.assetId === asset.id);
-              return <button key={asset.id} type="button" className={`ga-media-thumb${picked ? " is-picked" : ""}`} title={asset.visionSummary || asset.label} onClick={() => addAssetSlot(asset)}>
-                {asset.previewDataUrl && <img src={asset.previewDataUrl} alt={asset.visionSummary || asset.label} />}
-                {asset.categoryLabel && <em className="ga-media-cat" style={{ fontStyle: "normal" }}>{asset.categoryLabel}</em>}
-                <span>{picked ? "✓ " : ""}{asset.visionSummary || asset.label}</span>
-              </button>;
-            })}
-          </div>
-        </>}
+        {(libraryPool.length > 0 || pickerLoaded) && (() => {
+          const curatedTotal = state.media?.curatedIds?.length ?? pickerData.curatedCount ?? 0;
+          const totalLib = state.media?.visionTotalCount ?? libraryPool.length;
+          const listItems: (MediaBrowserItem | GeoMediaAsset)[] = pickerLoaded ? pickerData.items : libraryPool.slice(0, 24);
+          const curPage = Math.floor(pickerOffset / PICKER_PAGE_SIZE) + 1;
+          const totalPages = Math.max(1, Math.ceil(pickerData.total / PICKER_PAGE_SIZE));
+          const curatedSetForEdit = new Set(state.media?.curatedIds || []);
+          return <>
+            <div className="ga-row-head" style={{ gap: 8, flexWrap: "wrap", paddingTop: 4 }}>
+              <div className="ga-choice-list">
+                <button type="button" className={`ga-choice-pill${pickerMode === "curated" ? " is-on" : ""}`} style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => { setPickerMode("curated"); setPickerOffset(0); }}><Star size={11} />精选（{curatedTotal}）</button>
+                <button type="button" className={`ga-choice-pill${pickerMode === "photo" ? " is-on" : ""}`} style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => { setPickerMode("photo"); setPickerOffset(0); }}>只看实拍{typeof pickerData.photoTotal === "number" && pickerLoaded ? `（${pickerData.photoTotal}）` : ""}</button>
+                <button type="button" className={`ga-choice-pill${pickerMode === "all" ? " is-on" : ""}`} style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => { setPickerMode("all"); setPickerOffset(0); }}>全部（{totalLib}）</button>
+              </div>
+              <input value={pickerQuery} onChange={(e) => setPickerQuery(e.target.value)} placeholder="搜画面或文件夹" style={{ width: 160, padding: "4px 9px", fontSize: 12.5 }} />
+            </div>
+            <small className="ga-muted">点图片可放大查看高清原图（看清是否闭眼），点「+ 选入本文 / ✓ 已选」按钮加入或移除（最多 8 张）。</small>
+            {pickerLoading ? <p className="ga-muted">正在加载素材…</p> : listItems.length === 0 ? <p className="ga-muted" style={{ padding: "10px 0", textAlign: "center" }}>{pickerMode === "curated" ? "还没有精选图，可切到「只看实拍」或「全部」挑选。" : "当前筛选下没有素材。"}</p> : <div className="ga-media-thumbs">
+              {listItems.map((asset) => {
+                const picked = slots.some((s) => s.assetId === asset.id);
+                const isCur = curatedSetForEdit.has(asset.id) || Boolean(asset.curated);
+                const isAwkward = asset.humanDemeanor === "awkward_freeze";
+                const desc = asset.visionSummary || asset.label;
+                return <div key={asset.id} className={`ga-media-thumb${picked ? " is-picked" : ""}`}>
+                  <div
+                    className="ga-media-thumb-stage"
+                    title="点击放大查看高清原图"
+                    onClick={() => setEditLightbox({
+                      id: asset.id, label: desc, previewDataUrl: asset.previewDataUrl,
+                      width: asset.width, height: asset.height, rotation: asset.rotation,
+                      humanDemeanor: asset.humanDemeanor, kind: asset.kind, fromPicker: true
+                    })}
+                  >
+                    {asset.previewDataUrl && <img src={asset.previewDataUrl} alt={desc} style={asset.rotation ? { transform: `rotate(${asset.rotation}deg)` } : undefined} />}
+                    {isCur && <em className="ga-media-cat is-curated" style={{ fontStyle: "normal" }}>★ 精选</em>}
+                    {!isCur && "categoryLabel" in asset && asset.categoryLabel && <em className="ga-media-cat" style={{ fontStyle: "normal" }}>{asset.categoryLabel}</em>}
+                    <span className="ga-media-thumb-zoom"><ZoomIn size={11} /></span>
+                    {isAwkward && <span className="ga-media-warn-tag" title="AI 审图检测到人物可能闭眼或表情欠佳">疑似闭眼</span>}
+                  </div>
+                  <div className="ga-media-thumb-cap" title={desc}>{desc}</div>
+                  <button
+                    type="button"
+                    className={`ga-media-thumb-pick${picked ? " is-picked" : ""}`}
+                    disabled={!picked && slots.length >= 8}
+                    onClick={() => addAssetSlot(toMediaAsset(asset))}
+                  >
+                    {picked ? <><Check size={12} />已选 · 移出</> : slots.length >= 8 ? "已满 8 张" : <><Plus size={12} />选入本文</>}
+                  </button>
+                </div>;
+              })}
+            </div>}
+            {pickerLoaded && pickerData.total > PICKER_PAGE_SIZE && <div className="ga-row-head" style={{ justifyContent: "center", gap: 10, paddingTop: 4 }}>
+              <button type="button" className="ga-btn sm is-quiet" disabled={pickerOffset === 0 || pickerLoading} onClick={() => setPickerOffset(Math.max(0, pickerOffset - PICKER_PAGE_SIZE))}>上一页</button>
+              <span className="ga-muted" style={{ fontSize: 12.5 }}>第 {curPage} / {totalPages} 页</span>
+              <button type="button" className="ga-btn sm is-quiet" disabled={pickerOffset + PICKER_PAGE_SIZE >= pickerData.total || pickerLoading} onClick={() => setPickerOffset(pickerOffset + PICKER_PAGE_SIZE)}>下一页</button>
+            </div>}
+          </>;
+        })()}
 
         <div className="ga-ai-box">
           <input value={sceneHint} placeholder="缺少实拍图时，可填一句场景描述（如：现代化车间产线实景 / 商业门店交付现场）" onChange={(e) => setSceneHint(e.target.value)} />
@@ -1243,6 +1489,63 @@ function ArticleSheet({ id, initialPlatform, state, run, busy, open, close, erro
         <div className="ga-checks">{visibleAccounts.map((account) => { const value = `${account.platform}|${account.id}`; return <label key={account.id} className="ga-check"><input type="checkbox" checked={targets.has(value)} onChange={() => toggle(value)} />{channelName(state, account.platform)} · {account.label}</label>; })}</div>
         <div><button type="button" className="ga-btn sm" disabled={busy || changed || !targets.size || (titleSafeLimit > 0 && title.length > titleSafeLimit)} onClick={publish}>{changed ? "先保存修改再发布" : titleSafeLimit > 0 && title.length > titleSafeLimit ? `标题超 ${titleSafeLimit} 字，请先改短` : "确认发布图文"}</button></div>
       </details>;
+    })()}
+    {editLightbox && (() => {
+      const lbList: (MediaBrowserItem | GeoMediaAsset)[] = editLightbox.fromPicker
+        ? (pickerLoaded ? pickerData.items : libraryPool.slice(0, 24))
+        : [];
+      const lbIdx = editLightbox.fromPicker ? lbList.findIndex((it) => it.id === editLightbox.id) : -1;
+      const lbHd = fullPreviews[editLightbox.id];
+      const slotIndex = slots.findIndex((s) => s.assetId === editLightbox.id);
+      const isPicked = slotIndex >= 0;
+      const isHero = isPicked && slots[slotIndex].role === "hero";
+      const navTo = (it: MediaBrowserItem | GeoMediaAsset) => setEditLightbox({
+        id: it.id, label: it.visionSummary || it.label, previewDataUrl: it.previewDataUrl,
+        width: it.width, height: it.height, rotation: it.rotation,
+        humanDemeanor: it.humanDemeanor, kind: it.kind, fromPicker: true
+      });
+      const canRotate = !editLightbox.kind || editLightbox.kind === "photo" || editLightbox.kind === "video_frame" || editLightbox.kind === "library";
+      return createPortal(<div className="ga-portal">
+        <div className="ga-lightbox-backdrop" onClick={() => setEditLightbox(null)}>
+          <div className="ga-lightbox-card" role="dialog" aria-modal="true" aria-label="查看大图" onClick={(e) => e.stopPropagation()}>
+            <div className="ga-row-head">
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
+                {editLightbox.fromPicker && lbIdx >= 0 && <span className="ga-muted" style={{ fontSize: 12.5, fontWeight: 800 }}>{lbIdx + 1} / {lbList.length}</span>}
+                <b>{editLightbox.label}（{lbHd?.width || editLightbox.width}×{lbHd?.height || editLightbox.height}）</b>
+                {editLightbox.humanDemeanor === "awkward_freeze" && <span className="ga-media-warn-pill">AI 提示：疑似闭眼/表情欠佳</span>}
+              </div>
+              <button type="button" className="ga-icon" aria-label="关闭大图" onClick={() => setEditLightbox(null)}><X size={18} /></button>
+            </div>
+            <div className="ga-lightbox-stage">
+              {editLightbox.fromPicker && <button type="button" className="ga-lightbox-nav is-prev" aria-label="上一张" disabled={lbIdx <= 0} onClick={() => { if (lbIdx > 0) navTo(lbList[lbIdx - 1]); }}><ChevronLeft size={22} /></button>}
+              <img src={lbHd?.dataUrl || editLightbox.previewDataUrl} alt={editLightbox.label} style={editLightbox.rotation && !lbHd ? { transform: `rotate(${editLightbox.rotation}deg)` } : undefined} />
+              {editLightbox.fromPicker && <button type="button" className="ga-lightbox-nav is-next" aria-label="下一张" disabled={lbIdx < 0 || lbIdx >= lbList.length - 1} onClick={() => { if (lbIdx >= 0 && lbIdx < lbList.length - 1) navTo(lbList[lbIdx + 1]); }}><ChevronRight size={22} /></button>}
+            </div>
+            <div className="ga-row-head" style={{ justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <small className="ga-muted">{editLightbox.fromPicker ? "键盘 ← / → 切换上一张/下一张，Esc 关闭" : "Esc 关闭"}</small>
+              <div className="ga-actions" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className={`ga-btn sm ${isPicked ? "is-now" : ""}`}
+                  disabled={!isPicked && slots.length >= 8}
+                  onClick={() => {
+                    const hit = lbList.find((x) => x.id === editLightbox.id) || assetsById.get(editLightbox.id);
+                    if (hit) addAssetSlot(toMediaAsset(hit));
+                    else if (isPicked) setSlots(slots.filter((_, sIdx) => sIdx !== slotIndex));
+                  }}
+                >
+                  {isPicked ? <><X size={14} />已选 · 移出本文</> : slots.length >= 8 ? "已满 8 张" : <><Plus size={14} />选入本文</>}
+                </button>
+                {isPicked && !isHero && <button type="button" className="ga-btn sm is-quiet" onClick={() => promoteHero(slotIndex)}>设为首图</button>}
+                {canRotate && <>
+                  <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run(`rot-l-${editLightbox.id}`, "rotate-media-asset", { assetId: editLightbox.id, deltaDeg: -90 }, "图片已左转 90°。").then((r) => { if (r?.ok) setFullPreviews((p) => { const c = { ...p }; delete c[editLightbox.id]; return c; }); })}><RotateCcw size={14} />左转 90°</button>
+                  <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run(`rot-r-${editLightbox.id}`, "rotate-media-asset", { assetId: editLightbox.id, deltaDeg: 90 }, "图片已右转 90°。").then((r) => { if (r?.ok) setFullPreviews((p) => { const c = { ...p }; delete c[editLightbox.id]; return c; }); })}><RotateCw size={14} />右转 90°</button>
+                </>}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>, document.body);
     })()}
   </SheetFrame>;
 }
@@ -2179,10 +2482,12 @@ function GeoArticlesTab({ state, run, busy, open, onOpenPublish, onCuratedChange
   const plan = state.plan;
   const ready = plan?.status === "ready";
   const confirmed = plan?.status === "confirmed";
+  const writtenQuestionIds = new Set(state.articles.map((a) => a.questionId).filter(Boolean));
   const plannedPool = (state.plannedQuestionIds || [])
     .map((qid) => state.questions.find((q) => q.id === qid))
-    .filter((q): q is NonNullable<typeof q> => Boolean(q));
-  const orderedQuestions = plannedPool.length ? plannedPool : sortedQuestions(state);
+    .filter((q): q is NonNullable<typeof q> => Boolean(q) && !writtenQuestionIds.has(q!.id));
+  const unwrittenFallback = sortedQuestions(state).filter((q) => !writtenQuestionIds.has(q.id));
+  const orderedQuestions = plannedPool.length ? plannedPool : unwrittenFallback;
   const shownQuestions = orderedQuestions.slice(0, articleCount);
 
   return <section className="ga-tab" aria-label="写文章">
@@ -2423,7 +2728,7 @@ function GeoArticlesTab({ state, run, busy, open, onOpenPublish, onCuratedChange
             <button type="button" className="ga-icon" aria-label={`移除问题：${q.text}`} title="不想写这个，点此换下一个" disabled={busy} onClick={() => void run(`rq-${q.id}`, "remove-question", { id: q.id })}><X size={14} /></button>
           </li>;
         })}
-      </ol> : <p className="ga-muted">还没有客户问题，点右上角「重新生成这批客户问题」或直接点「开始写 {articleCount} 篇」，AI 会自动帮你出好题。</p>}
+      </ol> : state.questions.length > 0 ? <p className="ga-muted">现有 {state.questions.length} 个客户问题都已生成过文章（已自动跳过），点右上角「重新生成这批客户问题」、在下方输入新问题，或直接点「开始写 {batchTotalArticles} 篇」自动出新题。</p> : <p className="ga-muted">还没有客户问题，点右上角「重新生成这批客户问题」或直接点「开始写 {articleCount} 篇」，AI 会自动帮你出好题。</p>}
       <AddQuestion run={run} busy={busy} placeholder="自己输入一个客户常问的问题（回车后优先排入本次第 1 篇），例如：本地选靠谱厂家合作要先核对哪几项" />
     </section>
 

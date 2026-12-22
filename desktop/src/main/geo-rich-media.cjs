@@ -2434,20 +2434,41 @@ function createGeoMediaService({
     const nowMs = clock();
 
     if (!isVideo) {
-      // Preserve original pixels & format without resizing or JPEG recompression.
+      // Preserve original pixels & format for normal photos; downscale oversized (>15 MB) masters to avoid bloating local disk cache.
       const rawExt = path.extname(fullPath).toLowerCase();
       const origExt = /^\.(jpe?g|png|webp)$/i.test(rawExt) ? (rawExt === ".jpeg" ? ".jpg" : rawExt) : ".jpg";
-      const cachedOrig = path.join(libCacheDir, `${baseId}${origExt}`);
-      await withTimeout(fsp.copyFile(fullPath, cachedOrig), ioTimeoutMs, "GEO_MEDIA_OFFLINE", "素材读取超时");
-      const head = fs.readFileSync(cachedOrig).subarray(0, 64);
-      if (!detectImageMime(head)) {
-        try { fs.unlinkSync(cachedOrig); } catch {}
-        if (nativeImage && typeof nativeImage.createFromPath === "function") {
+      let cachedOrig = path.join(libCacheDir, `${baseId}${origExt}`);
+      let wroteResizedLarge = false;
+      if (Number(stat?.size) > 15 * 1024 * 1024 && nativeImage && typeof nativeImage.createFromPath === "function") {
+        try {
           const img = nativeImage.createFromPath(fullPath);
-          if (!img.isEmpty()) fs.writeFileSync(cachedOrig, img.toJPEG(95));
-          else throw fail("GEO_MEDIA_UNREADABLE", "图片无法读取。");
-        } else {
-          throw fail("GEO_MEDIA_UNREADABLE", "图片无法读取。");
+          if (!img.isEmpty()) {
+            const { width, height } = img.getSize();
+            const maxDim = Math.max(width || 0, height || 0);
+            const scaled = maxDim > 2400
+              ? (width >= height ? img.resize({ width: 2400, quality: "good" }) : img.resize({ height: 2400, quality: "good" }))
+              : img;
+            const jpgBuf = scaled.toJPEG(90);
+            if (jpgBuf && jpgBuf.length > 0 && jpgBuf.length < Number(stat.size)) {
+              cachedOrig = path.join(libCacheDir, `${baseId}.jpg`);
+              fs.writeFileSync(cachedOrig, jpgBuf);
+              wroteResizedLarge = true;
+            }
+          }
+        } catch {}
+      }
+      if (!wroteResizedLarge) {
+        await withTimeout(fsp.copyFile(fullPath, cachedOrig), ioTimeoutMs, "GEO_MEDIA_OFFLINE", "素材读取超时");
+        const head = fs.readFileSync(cachedOrig).subarray(0, 64);
+        if (!detectImageMime(head)) {
+          try { fs.unlinkSync(cachedOrig); } catch {}
+          if (nativeImage && typeof nativeImage.createFromPath === "function") {
+            const img = nativeImage.createFromPath(fullPath);
+            if (!img.isEmpty()) fs.writeFileSync(cachedOrig, img.toJPEG(95));
+            else throw fail("GEO_MEDIA_UNREADABLE", "图片无法读取。");
+          } else {
+            throw fail("GEO_MEDIA_UNREADABLE", "图片无法读取。");
+          }
         }
       }
       const thumb = await makeThumbAsync(cachedOrig);
@@ -2684,6 +2705,30 @@ function createGeoMediaService({
     const tail = rest.filter((a) => !recentSet.has(a.id));
     const combined = [...pinned, ...recentReserve, ...tail];
     store.assets = pinned.length >= MAX_TOTAL_ASSETS ? pinned : combined.slice(0, MAX_TOTAL_ASSETS);
+    gcOrphanedLibCache();
+  }
+
+  function gcOrphanedLibCache() {
+    try {
+      if (!fs.existsSync(libCacheDir)) return 0;
+      const keepFiles = new Set();
+      const keepIds = new Set();
+      for (const a of store.assets) {
+        if (a?.cacheFile) keepFiles.add(path.basename(String(a.cacheFile)).toLowerCase());
+        if (a?.id) keepIds.add(String(a.id).toLowerCase());
+      }
+      let removed = 0;
+      for (const name of fs.readdirSync(libCacheDir)) {
+        if (!/^lib_/i.test(name)) continue;
+        const lower = name.toLowerCase();
+        const stem = path.basename(lower, path.extname(lower));
+        if (keepFiles.has(lower) || keepIds.has(stem)) continue;
+        try { fs.unlinkSync(path.join(libCacheDir, name)); removed++; } catch {}
+      }
+      return removed;
+    } catch {
+      return 0;
+    }
   }
 
   // Two-phase BFS + O(1) incremental scan for multi-TB network shares:
@@ -3485,6 +3530,7 @@ function createGeoMediaService({
     if (Array.isArray(store.curatedAssetIds)) {
       store.curatedAssetIds = store.curatedAssetIds.filter((cid) => remainingIds.has(cid));
     }
+    gcOrphanedLibCache();
     saveStore();
     return publicSnapshot();
   }
@@ -3842,7 +3888,7 @@ function createGeoMediaService({
 
     const hasHeroActionAppeal = (a, hayText) => (
       (Number(a.width) || 0) >= (Number(a.height) || 0)
-      && a.audit?.humanDemeanor !== "awkward"
+      && a.audit?.humanDemeanor !== "awkward_freeze"
       && (a.audit?.humanDemeanor === "natural" || a.category === "handson" || a.category === "showroom" || /人群|围观|实操|体验|试机|讲解|实训|展厅/u.test(hayText))
     );
 
@@ -4764,6 +4810,8 @@ function createGeoMediaService({
         height: a.height || 0,
         rotation: Number(a.rotation) || 0,
         userTopicUpload: Boolean(a.userTopicUpload),
+        usableForArticle: a.usableForArticle !== false,
+        humanDemeanor: a.audit?.humanDemeanor || "",
         curated: curatedIdSet.has(a.id),
         previewDataUrl: a.previewDataUrl || "",
         createdAt: a.createdAt || ""
@@ -4828,6 +4876,8 @@ function createGeoMediaService({
       height: Number(a.height) || 0,
       rotation: Number(a.rotation) || 0,
       userTopicUpload: Boolean(a.userTopicUpload),
+      usableForArticle: a.usableForArticle !== false,
+      humanDemeanor: a.audit?.humanDemeanor || "",
       curated: curSet.has(a.id),
       previewDataUrl: a.previewDataUrl || ""
     }));
