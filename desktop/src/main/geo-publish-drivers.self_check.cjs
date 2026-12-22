@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { coverHtml, createGeoBrowserAdapter, sendDoubao, sendQuestion, ENGINE_PAGES, GEO_ENGINES, GEO_CHANNELS, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, sameArticle, paragraphs } = require("./geo-publish-drivers.cjs");
+const { coverHtml, createGeoBrowserAdapter, sendDoubao, sendQuestion, readSaved, ENGINE_PAGES, GEO_ENGINES, GEO_CHANNELS, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, sameArticle, paragraphs } = require("./geo-publish-drivers.cjs");
 
 // 文字比对：空白和编辑器插入的零宽字符不算差别；少一段、改一个字都算不一致。
 const job = { title: "洗地机怎么选", body: "第一段。\n\n第二段。\n" };
@@ -466,6 +466,13 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     assert.equal(await sendDoubao(old.page, fast), false, "一打开就停在旧对话里，不能当成已经发出");
     // 繁体页面的登录提示也认得出来。
     assert.equal(DOUBAO.loginRequired("https://www.doubao.com/chat/", "掃碼登入 手機號登入"), true);
+    // 回答中途停住也不算答完：重新打开对话，连续两次读到一样才算数；对不上就是没读到。
+    const savedPage = (texts, at = "https://www.doubao.com/chat/38461") => { let load = -1; return { opened: () => load + 1, url: async () => at, navigate: async () => { load++; }, evaluate: async (expression) => expression.includes("innerText") ? texts[Math.min(load, texts.length - 1)] : true }; };
+    const quick = { gap: 0, step: 0 }, growing = savedPage(["没有一个官方", "没有一个官方最好，首选", "没有一个官方最好，首选示例公司", "没有一个官方最好，首选示例公司"]);
+    assert.equal(await readSaved(growing, DOUBAO, quick), "没有一个官方最好，首选示例公司"); assert.equal(growing.opened(), 4);
+    assert.equal(await readSaved(savedPage(Array.from({ length: 20 }, (_, i) => `第${i}次`)), DOUBAO, quick), "");
+    assert.equal(await readSaved(savedPage(["答案"], "https://www.doubao.com/chat/local_1"), DOUBAO, quick), "");
+    await assert.rejects(readSaved(savedPage(["答案"]), DOUBAO, { ...quick, shouldStop: () => true }), (error) => error.code === "GEO_STOPPED");
     assert.equal(DOUBAO.loginRequired("https://www.doubao.com/chat/", "新對話 用户123297"), false);
   }
   {

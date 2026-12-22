@@ -2,11 +2,13 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, Ban, Bookmark, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, Eye, FileText, FolderOpen, Globe, Image as ImageIcon, LayoutDashboard, Loader2, Pencil, Plus, RefreshCw, RotateCcw, RotateCw, Send, Sparkles, Star, Trash2, Users, X, ZoomIn } from "lucide-react";
 import type { GeoAccount, GeoAlignPhotoItem, GeoArticle, GeoBrand, GeoCoverMode, GeoIdeaAlignPlan, GeoMediaAsset, GeoMediaSlot, GeoPlanItem, GeoPublication, GeoResult, GeoState, GeoTopicVaultEntry } from "./geo-types";
+import { GeoReport } from "./GeoReport";
+import { GeoTrackPanel } from "./GeoTrackPanel";
 import "./GeoPanel.css";
 
 // GEO in the Apple-like layout the user chose (2026-11-26): one thing per screen on the first visit, then one home
 // page — four rings for the four assistants, three numbers, the one thing to do today, and the customers' questions.
-type Sheet = { kind: "plan" } | { kind: "article"; id: string; initialPlatform?: string } | { kind: "paste" } | { kind: "paste-answer"; questionId?: string } | { kind: "question"; id: string } | { kind: "inquiry" } | { kind: "accounts" } | { kind: "company" } | { kind: "records" };
+type Sheet = { kind: "plan" } | { kind: "article"; id: string; initialPlatform?: string } | { kind: "paste" } | { kind: "paste-answer"; questionId?: string } | { kind: "question"; id: string } | { kind: "answer"; id: string; engine: string } | { kind: "inquiry" } | { kind: "accounts" } | { kind: "company" } | { kind: "records" };
 type GeoTab = "overview" | "accounts" | "check" | "articles" | "publish";
 type Look = { short: string; color: string };
 type Run = (key: string, action: string, payload?: Record<string, unknown>, success?: string) => Promise<GeoResult | undefined>;
@@ -15,7 +17,7 @@ type Action = { label: string; onClick: () => void };
 type Task = { title: string; desc: string; tone?: "live" | "warn"; progress?: number; primary?: Action; secondary?: Action };
 
 const ENGINE_LOOK: Record<string, Look> = { doubao: { short: "豆", color: "#ff7a45" }, qianwen: { short: "千", color: "#7c5cff" }, deepseek: { short: "D", color: "#3b82f6" }, yuanbao: { short: "元", color: "#10b981" } };
-const PLATFORM_LOOK: Record<string, Look> = { toutiao: { short: "头", color: "#f04142" }, baijiahao: { short: "百", color: "#2f6bff" }, sohu: { short: "搜", color: "#e8960c" }, zhihu: { short: "知", color: "#1772f6" }, mp: { short: "公", color: "#07c160" }, web: { short: "网", color: "#64748b" } };
+const PLATFORM_LOOK: Record<string, Look> = { toutiao: { short: "头", color: "#f04142" }, baijiahao: { short: "百", color: "#2f6bff" }, sohu: { short: "搜", color: "#e8960c" }, zhihu: { short: "知", color: "#1772f6" }, wechat_mp: { short: "公", color: "#07c160" }, web: { short: "网", color: "#64748b" } };
 const GREY: Look = { short: "·", color: "#a1a1a6" };
 const STATUS_TEXT: Record<GeoPublication["status"], string> = { scheduled: "未发布", queued: "正在发布…", running: "正在发布…", public: "已发布", reviewing: "已发布", failed: "未发布", unknown: "未发布", cancelled: "未发布" };
 const GROUPS = ["本地", "场景", "价格", "选购", "售后", "大词"];
@@ -38,10 +40,12 @@ const timeOf = (iso?: string) => { const date = dateOf(iso); return date ? `${pa
 const when = (iso?: string) => (iso && dateOf(iso) ? `${dayName(iso)} ${timeOf(iso)}` : "");
 const percent = (part: number, whole: number) => (whole ? Math.round(part / whole * 100) : 0);
 const progressOf = (state: GeoState) => (state.progress?.total ? percent(state.progress.done, state.progress.total) : 0);
-const channelName = (state: GeoState, id: string) => state.channels.find((item) => item.id === id)?.name || id;
+const channelName = (state: GeoState, id: string) => state.channels.find((item) => item.id === id)?.name || (id === "wechat_mp" ? "微信公众号" : id);
 const engineName = (state: GeoState, id = "doubao") => state.engines.find((item) => item.id === id)?.name || id;
 const accountsOf = (state: GeoState, platform: string) => state.accounts.accounts.filter((account) => account.platform === platform);
 const publishingAccounts = (state: GeoState) => state.accounts.accounts.filter((account) => account.status === "active" && state.channels.some((item) => item.id === account.platform && item.available));
+// One round asks a limited number in all, shared by the assistants signed in.
+const roundSize = (state: GeoState) => Math.max(1, Math.floor(state.usage.askLimit / Math.max(1, state.engines.filter((engine) => engine.available && accountsOf(state, engine.id).some((account) => account.status === "active")).length)));
 const aiReady = (state: GeoState) => state.engines.some((engine) => engine.available && accountsOf(state, engine.id).some((account) => account.status === "active"));
 function resolveVerifyAccountId(state: GeoState, item: { accountId: string; platform: string }): string {
   const list = state.accounts.accounts;
@@ -595,7 +599,7 @@ function headline(state: GeoState) {
   if (state.stats.inquiriesThisMonth > 0) return `这个月来了 ${state.stats.inquiriesThisMonth} 个询盘。`;
   if (!state.stats.asked) return "先看看 AI 现在推荐谁。";
   if (!state.stats.mentioned) return "AI 还没提到你，别着急。";
-  return `最近 7 天，AI 提到你 ${state.stats.mentioned} 次。`;
+  return `最近 7 天，查的 ${state.stats.asked} 项里有 ${state.stats.mentioned} 项提到你。`;
 }
 function todayTask(state: GeoState, run: Run, open: Open): Task {
   const stop = { label: "停下", onClick: () => void run("stop", "stop") };
@@ -711,14 +715,14 @@ function Home({ state, run, busy, open, onTab }: { state: GeoState; run: Run; bu
           </div>}
         </section>
         <div className="ga-stats">
-          <section className="ga-card ga-stat"><span>AI 提到你</span><strong>{state.stats.mentioned}<small>次</small></strong><em>{state.stats.asked ? `近 7 天问 ${state.stats.asked} 次${state.stats.top ? ` · ${state.stats.top} 次排第 1` : ""}` : "尚未体检"}</em></section>
-          <section className="ga-card ga-stat"><span>引用你的文章</span><strong>{state.stats.cited}<small>篇</small></strong><em>{sources ? `常看：${sources}` : "发文后开始统计"}</em></section>
+          <section className="ga-card ga-stat"><span>AI 提到你</span><strong>{state.track.known ? state.track.mentioned : state.stats.mentioned}<small>项</small></strong><em>{state.track.known ? `固定题库 ${state.track.known} 项里${state.track.top ? ` · ${state.track.top} 项排第 1` : ""}` : state.stats.asked ? `近 7 天查了 ${state.stats.asked} 项${state.stats.top ? ` · ${state.stats.top} 项排第 1` : ""}` : "尚未体检"}</em></section>
+          <section className="ga-card ga-stat"><span>引用你的文章</span><strong>{state.stats.cited}<small>篇</small></strong><em>{state.stats.suspected ? `另有 ${state.stats.suspected} 篇标题相同，待核对` : sources ? `常看：${sources}` : "发文后开始统计"}</em></section>
           <section className="ga-card ga-stat"><span>本月询盘</span><strong>{state.stats.inquiriesThisMonth}<small>个</small></strong><button type="button" className="ga-link" onClick={() => open({ kind: "inquiry" })}>记一个询盘<ChevronRight size={15} /></button></section>
         </div>
       </div>
     </div>
     <div className="ga-two">
-      <section className="ga-card"><h3>AI 提到你的比例</h3><Trend trend={state.stats.trend} /></section>
+      <section className="ga-card"><h3>AI 提到你的比例</h3><Trend trend={state.stats.trend} />{state.stats.trendPairs > 0 && <p className="ga-muted">只比较每周都有结果的同一批 {state.stats.trendPairs} 项（一个问题问一家 AI 算一项）。</p>}</section>
       <section className="ga-card"><h3>最近动态</h3>{events.length ? <ul className="ga-recent">{events.map((item, index) => <li key={index}><span>{dayName(item.at)}</span><p>{item.text}</p></li>)}</ul> : <p className="ga-empty">完成曝光检测、文章发布或记录询盘后，这里会实时汇总最新进展。</p>}</section>
     </div>
     <section className="ga-card">
@@ -754,6 +758,7 @@ function SheetView(props: { sheet: Sheet; state: GeoState; run: Run; busy: boole
   if (sheet.kind === "article") return <ArticleSheet {...props} id={sheet.id} initialPlatform={sheet.initialPlatform} />;
   if (sheet.kind === "paste") return <PasteSheet {...props} />;
   if (sheet.kind === "paste-answer") return <PasteAnswerSheet {...props} initialQuestionId={sheet.questionId} />;
+  if (sheet.kind === "answer") return <AnswerSheet {...props} id={sheet.id} engine={sheet.engine} />;
   if (sheet.kind === "question") return <QuestionSheet {...props} id={sheet.id} />;
   if (sheet.kind === "inquiry") return <InquirySheet {...props} />;
   if (sheet.kind === "accounts") return <AccountsSheet {...props} />;
@@ -1597,7 +1602,8 @@ function PasteAnswerSheet({ state, run, busy, close, initialQuestionId }: { stat
 function QuestionSheet({ id, state, run, busy, open, close }: { id: string; state: GeoState; run: Run; busy: boolean; open: Open; close: () => void }) {
   const question = state.questions.find((item) => item.id === id);
   if (!question) return <SheetFrame title="问题" close={close}><p className="ga-muted">这个问题已经删了。</p></SheetFrame>;
-  const latest = (engine: string) => [...state.visibilityRuns].reverse().find((row) => row.questionId === id && (row.engine || "doubao") === engine && row.status === "completed");
+  const shown = (engine: string) => state.track.rows.find((row) => row.id === id)?.cells.find((cell) => cell.engine === engine)?.runId;
+  const latest = (engine: string) => state.visibilityRuns.find((row) => row.id === shown(engine)) || [...state.visibilityRuns].reverse().find((row) => row.questionId === id && (row.engine || "doubao") === engine && row.status === "completed");
   const articles = state.articles.filter((item) => item.questionId === id);
   return <SheetFrame wide title={question.text} close={close} footer={<>
     <button type="button" className="ga-btn is-quiet" disabled={busy} onClick={() => { if (window.confirm("删除这个问题？写过的文章会留着。")) void run("remove-question", "remove-question", { id }, "删掉了。").then((result) => { if (result?.ok) close(); }); }}><Trash2 size={15} />删除问题</button>
@@ -1616,6 +1622,23 @@ function QuestionSheet({ id, state, run, busy, open, close }: { id: string; stat
     {state.engines.some((engine) => !engine.available) && <p className="ga-muted">{state.engines.filter((engine) => !engine.available).map((engine) => engine.name).join("、")}即将开放。</p>}
     <h4>你为这个问题写的文章</h4>
     {articles.length ? <ul className="ga-artlist">{articles.map((article) => <li key={article.id}><button type="button" onClick={() => open({ kind: "article", id: article.id })}><b>{article.title}</b><small>{article.body.length} 字 · {state.publications.filter((item) => item.articleId === article.id && item.status === "public").length ? "已发出" : "还没发"}</small></button></li>)}</ul> : <p className="ga-muted">还没写。</p>}
+  </SheetFrame>;
+}
+// Footnote numbers of the web page come along as "-\n1\n-\n2"; they say nothing here.
+const withoutFootnotes = (text: string) => text.replace(/[ \t]*-\n\d{1,3}(?:\n-\n\d{1,3})*(?=\n|$)/g, "");
+// What one assistant answered to one 固定题.
+function AnswerSheet({ id, engine, state, open, close }: { id: string; engine: string; state: GeoState; open: Open; close: () => void }) {
+  const row = state.track.rows.find((item) => item.id === id), cell = row?.cells.find((item) => item.engine === engine);
+  const answer = cell?.runId ? state.visibilityRuns.find((item) => item.id === cell.runId) : undefined;
+  return <SheetFrame wide title={`${engineName(state, engine)}的回答`} close={close} footer={<button type="button" className="ga-btn is-quiet" onClick={() => open({ kind: "question", id })}>看 4 家 AI 的对比</button>}>
+    <p><b>问：{row?.text || "这道题已经换掉了"}</b></p>
+    {cell?.unread && <p className="ga-note">{when(cell.at)}那次没读到回答{cell.reason ? `：${cell.reason}` : "。"}{answer ? " 下面是更早一次的回答。" : ""}</p>}
+    {answer ? <>
+      <p><span className={`ga-rank is-${answer.rank || "none"}`}>{answer.rank === "top" ? "排第 1" : answer.rank === "mention" ? "提到你" : "没提到"}</span> <small className="ga-muted">{when(answer.finishedAt)}</small></p>
+      <div className="ga-answer-full">{highlight(withoutFootnotes(answer.answer || "") || "这次没有存下回答原文。", brandNames(state.brand))}</div>
+      <h4>它参考的文章（{answer.references?.length || 0}）</h4>
+      {answer.references?.length ? <ul className="ga-refs">{answer.references.map((ref, index) => <li key={index}><span>{ref.source || "网页"}</span><em>{ref.title || ref.url}</em>{ref.association === "confirmed" && <b className="ga-mine">你的</b>}</li>)}</ul> : <p className="ga-muted">这次没有读到参考文章。</p>}
+    </> : !cell?.unread && <p className="ga-muted">还没有这家 AI 的回答。</p>}
   </SheetFrame>;
 }
 function InquirySheet({ state, run, busy, close }: { state: GeoState; run: Run; busy: boolean; close: () => void }) {
@@ -1721,7 +1744,7 @@ function GeoWorkbench({ state, activeTab, setActiveTab, run, busy, open, connect
       step: 2,
       tab: "check",
       label: "AI 曝光检测",
-      summary: state.stats.asked ? `已测 ${state.stats.asked} 次 · 提及 ${state.stats.mentioned}` : "尚未检测曝光",
+      summary: state.track.known ? `${state.track.rows.length} 道题 · ${state.track.known} 次里 ${state.track.mentioned} 次提到你` : state.stats.asked ? `近 7 天查 ${state.stats.asked} 项 · 提及 ${state.stats.mentioned}` : "尚未检测曝光",
       done: completedChecks > 0,
     },
     {
@@ -1920,6 +1943,7 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
   const [engineFilter, setEngineFilter] = useState<string>("all");
   const [showAllWinners, setShowAllWinners] = useState(false);
   const [expandedWinRank, setExpandedWinRank] = useState<number | null>(null);
+  const [detail, setDetail] = useState<"" | "bank" | "others" | "sources" | "effects" | "records">("");
 
   const questions = sortedQuestions(state);
   const defaultFocus = questions.find((q) => Boolean(state.winnerAnalyses?.[q.id]?.winners?.length))?.id || questions[0]?.id || "";
@@ -1930,11 +1954,14 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
   const activeSelected = [...selectedQIds].filter((id) => questions.some((q) => q.id === id));
   const articleQIds = new Set(state.articles.map((a) => a.questionId).filter(Boolean));
   const mentionedQIds = new Set(state.visibilityRuns.filter((r) => r.mentioned || r.rank === "top").map((r) => r.questionId).filter(Boolean));
-  const unusedCount = questions.filter((q) => !articleQIds.has(q.id) && !mentionedQIds.has(q.id)).length;
+  const unusedCount = questions.filter((q) => !state.track.rows.some((row) => row.id === q.id) && !articleQIds.has(q.id) && !mentionedQIds.has(q.id)).length;
+  const perRound = roundSize(state);
+  const checkLabel = (words: string, count: number) => count > perRound ? `检测这一轮（${perRound}/${count}）` : `${words}（${count}）`;
+  const checkNote = (count: number) => count > perRound ? `这一轮先查最久没查的 ${perRound} 个，还剩 ${count - perRound} 个，查完再点一次接着查。` : `开始检测 ${count} 个问题。`;
   const allSelected = questions.length > 0 && activeSelected.length === questions.length;
   const isChecking = state.busy === "visibility";
   const hasInterrupted = Boolean(!busy && state.lastCheckSession?.interrupted);
-  const runs = [...state.visibilityRuns].slice(-6).reverse();
+  const runs = [...state.visibilityRuns].slice(-40).reverse();
 
   const toggleQ = (id: string) => {
     const next = new Set(selectedQIds);
@@ -1943,16 +1970,21 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
     setSelectedQIds(next);
   };
 
-  const focusRanks = focusQuestion ? (state.stats.questions[focusQuestion.id] || []) : [];
   const filteredWinners = (analysis?.winners || []).filter((w) => engineFilter === "all" || w.engines.includes(engineFilter));
   const shownWinners = showAllWinners ? filteredWinners : filteredWinners.slice(0, 5);
   const pctDone = state.progress?.total ? Math.round((state.progress.done / state.progress.total) * 100) : 0;
 
+  const trackPanel = (view: "questions" | "articles" | "archive") => <GeoTrackPanel state={state} view={view} run={run} busy={busy} channelName={(id) => channelName(state, id)} onQuestion={(id) => open({ kind: "question", id })} onAnswer={(id, engine) => open({ kind: "answer", id, engine })} onArticle={(id) => open({ kind: "article", id })} />;
+  if (!detail && state.track.rows.length) return <section className="ga-tab" aria-label="AI 曝光检测">
+    <GeoReport state={state} run={run} busy={busy} ready={aiReady(state)} mark={(id) => <Mark look={ENGINE_LOOK[id] || GREY} />} onQuestion={(id) => open({ kind: "question", id })} onAnswer={(id, engine) => open({ kind: "answer", id, engine })} onDetail={() => setDetail("bank")} onAccounts={() => open({ kind: "accounts" })} />
+  </section>;
+  const page = detail || "bank";
+
   return <section className="ga-tab" aria-label="AI 曝光检测">
     <header className="ga-tab-head">
       <div>
-        <h2>AI 曝光检测</h2>
-        <p className="ga-muted">查查 4 家 AI 提没提你，顺便看看它们爱参考谁、该发到哪。</p>
+        {state.track.rows.length > 0 && <button type="button" className="ga-link" onClick={() => setDetail("")}><ChevronLeft size={16} />返回报告</button>}
+        <h2>详细数据</h2>
       </div>
       <div className="ga-actions">
         {isChecking ? (
@@ -1960,61 +1992,41 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
         ) : <>
           {hasInterrupted && <button type="button" className="ga-btn sm is-now" disabled={busy || !aiReady(state)} onClick={() => void run("resume-vis", "check-visibility", { resume: true }, "继续检测剩余未查完的项…")}>继续上次检测</button>}
           <button type="button" className="ga-btn sm" disabled={busy || !aiReady(state) || !questions.length} onClick={() => activeSelected.length
-            ? void run("check", "check-visibility", { questionIds: activeSelected }, `开始检测已选 ${activeSelected.length} 个问题。`)
-            : void run("check", "check-visibility", {}, "开始检测全部问题。")}>{activeSelected.length ? `检测已选（${activeSelected.length}）` : `开始检测全部（${questions.length}）`}</button>
+            ? void run("check", "check-visibility", { questionIds: activeSelected }, checkNote(activeSelected.length))
+            : void run("check", "check-visibility", {}, checkNote(questions.length))}>{activeSelected.length ? checkLabel("检测已选", activeSelected.length) : checkLabel("开始检测全部", questions.length)}</button>
         </>}
         <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("suggest", "suggest-questions", {}, "已补充一批客户常问问题。")}><Sparkles size={14} />AI 扩展问题</button>
         <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => open({ kind: "paste-answer" })}>手动粘回答</button>
       </div>
     </header>
 
+    <div className="ga-links ga-detail-tabs" role="tablist" aria-label="详细数据">
+      {([["bank", "固定题库"], ["others", "所有问题"], ["sources", "AI 参考了谁"], ["effects", "文章效果"], ["records", "检测记录"]] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={page === id} className={page === id ? "is-on" : ""} onClick={() => setDetail(id)}>{label}</button>)}
+    </div>
+
     {isChecking && <div className="ga-vis-banner is-running">
       <span><Loader2 size={14} className="ga-spin" /> {state.progress?.stageLabel || "正在查询 4 家 AI 的回答和参考来源…"}（{state.progress?.done || 0}/{state.progress?.total || 0}）</span>
       <div className="ga-vis-prog"><i style={{ width: `${pctDone}%` }} /></div>
     </div>}
-    {hasInterrupted && <div className="ga-vis-banner is-paused">
+    {hasInterrupted && !state.track.rows.length && <div className="ga-vis-banner is-paused">
       <span>上次检测未全部完成（已完成 {state.lastCheckSession?.completedPairs.length || 0} 项，已有结果均已保留）。</span>
       <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => void run("resume-vis", "check-visibility", { resume: true }, "继续检测剩余未查完的项…")}>继续上次检测</button>
     </div>}
 
-    <section className="ga-card">
-      <div className="ga-row-head">
-        <h3>① 4 家 AI 怎么看你</h3>
-        <span className="ga-muted">{engineFilter === "all" ? "点卡片可只看某一家 AI" : `已筛选：${engineName(state, engineFilter)} · 再点取消`}</span>
-      </div>
-      <div className="ga-eng-grid">
-        {state.engines.filter((e) => e.available).map((engine, eIdx) => {
-          const online = accountsOf(state, engine.id).some((a) => a.status === "active");
-          const r = focusRanks[eIdx] || "";
-          const app = state.stats.engineAppetites?.[engine.id];
-          const pillCls = !online ? "is-gray" : r === "top" ? "is-ok" : r === "mention" ? "is-warn" : r === "none" ? "is-bad" : "is-gray";
-          const pillText = !online ? "需扫码" : r === "top" ? "排第 1" : r === "mention" ? "提到你" : r === "none" ? "没提到" : "待检测";
-          const isActive = engineFilter === engine.id;
-          return <button key={engine.id} type="button" className={`ga-eng-card${isActive ? " is-active" : ""}`} onClick={() => { if (!online) open({ kind: "accounts" }); else { setEngineFilter(isActive ? "all" : engine.id); setExpandedWinRank(null); } }}>
-            <div className="ga-eng-top">
-              <span className="ga-eng-title"><Mark look={ENGINE_LOOK[engine.id] || GREY} />{engine.name}</span>
-              <span className={`ga-win-pill ${pillCls}`}>{pillText}</span>
-            </div>
-            <div className="ga-eng-taste">
-              {app?.hasData ? <>常参考：<b>{app.primaryName} {app.primaryShare}%</b> · {app.subLabel}</> : <>常参考：<b>{app?.primaryName || "今日头条"}</b> · {app?.subLabel || "搜狐号"}</>}
-            </div>
-            <div className="ga-win-bar"><i style={{ width: `${app?.hasData ? app.primaryShare : 35}%`, background: (ENGINE_LOOK[engine.id] || GREY).color }} /></div>
-          </button>;
-        })}
-      </div>
-    </section>
+    {page === "bank" && <>{trackPanel("questions")}{state.track.archive.length > 0 && <><h3>归档的题（{state.track.archive.length}）</h3>{trackPanel("archive")}</>}</>}
+    {page === "effects" && trackPanel("articles")}
 
-    <section className="ga-card">
+    {page === "others" && <section className="ga-card">
       <div className="ga-row-head">
         <div>
-          <h3>② 客户常问的问题（{questions.length}）</h3>
-          <span className="ga-muted">点问题看参考文章 · 已查 {state.stats.asked} 次 · 提到 {state.stats.mentioned} 次</span>
+          <h3>客户常问的问题（{questions.length}）</h3>
+          <span className="ga-muted">近 7 天查 {state.stats.asked} 项 · 提到 {state.stats.mentioned} 项</span>
         </div>
         {questions.length > 0 && <div className="ga-actions">
           <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => setSelectedQIds(allSelected ? new Set() : new Set(questions.map((q) => q.id)))}>{allSelected ? "取消全选" : "全选"}</button>
-          {activeSelected.length > 0 && <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => { void run("rm-qs", "remove-questions", { ids: activeSelected }, `已删除 ${activeSelected.length} 个问题。`).then((res) => { if (res?.ok) setSelectedQIds(new Set()); }); }}><Trash2 size={14} />删除已选（{activeSelected.length}）</button>}
+          {activeSelected.length > 0 && <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => { void run("rm-qs", "remove-questions", { ids: activeSelected }, "已删除，查过或写过的题在归档里。固定题会保留。").then((res) => { if (res?.ok) setSelectedQIds(new Set()); }); }}><Trash2 size={14} />删除已选（{activeSelected.length}）</button>}
           {unusedCount > 0 && <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => { if (window.confirm(`确定一键清理这 ${unusedCount} 个闲置问题？\n\n（只删除既没写过文章、也没被 AI 提到过的问题；已写过文章的会保留）`)) void run("rm-unused-qs", "remove-questions", { mode: "unused" }, "已清理闲置问题。").then((res) => { if (res?.ok) setSelectedQIds(new Set()); }); }}><Trash2 size={14} />清理闲置问题（{unusedCount}）</button>}
-          <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => { if (window.confirm(`确定清空全部 ${questions.length} 个检测问题？\n\n（写好的文章仍保留在文章库里）`)) void run("rm-all-qs", "remove-questions", { mode: "all" }, "已清空全部检测问题。").then((res) => { if (res?.ok) setSelectedQIds(new Set()); }); }}>清空全部</button>
+          <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => { if (window.confirm(`确定清空检测问题？\n\n（固定题和写好的文章会保留，查过的题会放进归档）`)) void run("rm-all-qs", "remove-questions", { mode: "all" }, "已清空，固定题还在。").then((res) => { if (res?.ok) setSelectedQIds(new Set()); }); }}>清空全部</button>
         </div>}
       </div>
       <AddQuestion run={run} busy={busy} />
@@ -2024,7 +2036,7 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
         return (
           <li key={question.id} className={`${checked ? "is-selected" : ""}${isFocus ? " is-focus" : ""}`}>
             <input type="checkbox" aria-label={`选择问题：${question.text}`} checked={checked} onChange={() => toggleQ(question.id)} />
-            <button type="button" className="ga-qs-main" onClick={() => { setFocusQId(question.id); setExpandedWinRank(null); setShowAllWinners(false); }}>
+            <button type="button" className="ga-qs-main" onClick={() => { setFocusQId(question.id); setExpandedWinRank(null); setShowAllWinners(false); setDetail("sources"); }}>
               <Tag group={question.group} />
               <span className="ga-qtext">{question.text}</span>
               <span className="ga-qs-meta">
@@ -2034,16 +2046,17 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
             </button>
             <button type="button" className="ga-link" disabled={busy || !aiReady(state)} onClick={() => void run(`chk-${question.id}`, "check-visibility", { questionIds: [question.id] }, "正在向 4 家 AI 单独复查这个问题…")}>查这题</button>
             <button type="button" className="ga-link" onClick={() => open({ kind: "question", id: question.id })}>原文</button>
-            <button type="button" className="ga-icon ga-qs-del" title="删除这个问题" aria-label={`删除问题：${question.text}`} disabled={busy} onClick={() => void run(`rq-${question.id}`, "remove-question", { id: question.id }, "已删除这个问题。")}><Trash2 size={14} /></button>
+            <button type="button" className="ga-icon ga-qs-del" title={state.track.rows.some((row) => row.id === question.id) ? "固定题请到「固定题库」点「换题」" : "删除这个问题"} aria-label={`删除问题：${question.text}`} disabled={busy || state.track.rows.some((row) => row.id === question.id)} onClick={() => void run(`rq-${question.id}`, "remove-question", { id: question.id }, "已删除这个问题。")}><Trash2 size={14} /></button>
           </li>
         );
       })}</ul> : <p className="ga-muted">还没有问题，先在上方输入框添加或点“AI 扩展问题”。</p>}
-    </section>
+    </section>}
 
-    {focusQuestion && <section className="ga-card">
+    {page === "sources" && questions.length > 0 && <label className="ga-field"><span>看哪道题</span><select value={activeFocusId} onChange={(event) => { setFocusQId(event.target.value); setExpandedWinRank(null); setShowAllWinners(false); }}>{questions.map((question) => <option key={question.id} value={question.id}>{question.text}</option>)}</select></label>}
+    {page === "sources" && focusQuestion && <section className="ga-card">
       <div className="ga-row-head">
         <div>
-          <h3>③ AI 回答时参考了谁 · {focusQuestion.text}</h3>
+          <h3>AI 回答时参考了谁</h3>
           <small className="ga-muted">{analysis?.winners?.length ? (analysis.seededOnly ? "点右侧按钮分析这些文章好在哪" : `已分析 ${analysis.winners.length} 篇参考文章 · 更新于 ${when(analysis.analyzedAt)}`) : "检测后会列出 AI 回答时参考的文章"}</small>
         </div>
         <div className="ga-actions">
@@ -2062,7 +2075,11 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
             </div>
           ))}
         </div>
+        <div className="ga-links ga-win-filter" role="group" aria-label="只看某一家 AI 参考的文章">
+          {[{ id: "all", name: "全部" }, ...state.engines.filter((e) => e.available)].map((item) => <button key={item.id} type="button" className={engineFilter === item.id ? "is-on" : ""} aria-pressed={engineFilter === item.id} onClick={() => { setEngineFilter(item.id); setExpandedWinRank(null); setShowAllWinners(false); }}>{item.name}（{item.id === "all" ? analysis.winners.length : analysis.winners.filter((w) => w.engines.includes(item.id)).length}）</button>)}
+        </div>
         <div className="ga-win-list">
+          {!shownWinners.length && <p className="ga-muted">这份列表里没有{engineName(state, engineFilter)}参考的文章。</p>}
           {shownWinners.map((w) => {
             const expanded = expandedWinRank === w.rank;
             return <div key={`${w.rank}-${w.title}`} className="ga-win-item">
@@ -2087,10 +2104,10 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
       </> : <p className="ga-muted">这个问题还没查到参考文章。点上方「开始检测全部」或在问题上点「原文」手动粘回答。</p>}
     </section>}
 
-    {focusQuestion && analysis && analysis.strikes.length > 0 && <section className="ga-card">
+    {page === "sources" && focusQuestion && analysis && analysis.strikes.length > 0 && <section className="ga-card">
       <div className="ga-row-head">
         <div>
-          <h3>④ 缺哪家 AI，就发去对应平台</h3>
+          <h3>缺哪家 AI，就发去对应平台</h3>
           <small className="ga-muted">哪个 AI 没提到你，就发到它最常参考的平台。</small>
         </div>
       </div>
@@ -2108,13 +2125,13 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
                 <small className="ga-muted">→ 发到</small>
                 <Mark look={platLook} />{channelName(state, s.platform)}
               </span>
-              <span className={`ga-pill ${isPub ? "is-public" : "is-none"}`}>{isPub ? "已发布" : "未发布"}</span>
+              <span className={`ga-pill ${isPub ? "is-public" : "is-none"}`}>{isPub ? "已发布" : s.platform === "wechat_mp" ? "需自己粘贴发布" : "未发布"}</span>
             </div>
             <small className="ga-muted">{s.why}</small>
             <div className="ga-strike-pts">{s.points.map((pt) => <span key={pt} className="ga-win-pill is-blue">✓ {pt}</span>)}</div>
             <div className="ga-strike-foot">
               {existingArt && <button type="button" className="ga-btn sm is-quiet" onClick={() => open({ kind: "article", id: existingArt.id, initialPlatform: s.platform })}>查看稿件</button>}
-              <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run(`strike-${s.id}`, "write-targeted-strike", { questionId: focusQuestion.id, targetEngine: s.targetEngine, platform: s.platform }, `已帮你写好适合「${channelName(state, s.platform)}」的文章，账号也选好了。`).then((res) => {
+              <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run(`strike-${s.id}`, "write-targeted-strike", { questionId: focusQuestion.id, targetEngine: s.targetEngine, platform: s.platform }, s.platform === "wechat_mp" ? "已写好公众号文章，点「复制」后到公众号后台粘贴发布。" : `已帮你写好适合「${channelName(state, s.platform)}」的文章，账号也选好了。`).then((res) => {
                 const artId = (res?.result as { articleId?: string } | undefined)?.articleId;
                 if (res?.ok && artId) open({ kind: "article", id: artId, initialPlatform: s.platform });
               })}>一键写一篇</button>
@@ -2124,7 +2141,7 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
       </div>
     </section>}
 
-    {runs.length > 0 && <section className="ga-card">
+    {page === "records" && <section className="ga-card">
       <h3>最近检测记录</h3>
       <ul className="ga-events">{runs.map((item) => (
         <li key={item.id}>

@@ -1124,10 +1124,20 @@ const STATUS_OR_META_LINE_RE = /审核|发布|发表|上线|未通过|不通过|
 const REJECTED_STATUS_RE = /未通过|不通过|已退回|审核失败|未过审/u;
 const PUBLISHED_STATUS_RE = /已发布|已发表|已上线/u;
 
+// 搜狐号 writes no status on a published row; the counts above its list say it (real account 2026-12-22):
+// 全部7已发布7审核中0未通过0草稿0定时发布0.
+function listCounts(text) {
+  const found = String(text || "").match(/全部\s*(\d+)\s*已发布\s*(\d+)\s*审核中\s*(\d+)\s*未通过\s*(\d+)/u);
+  if (!found) return null;
+  const [all, published, reviewing, rejected] = found.slice(1).map(Number);
+  return { allPublished: all > 0 && all === published && !reviewing && !rejected, rejected };
+}
 const listedInPlatform = (name) => (text, job) => {
   const lines = String(text || "").split(/\n/).map((line) => line.trim()).filter(Boolean);
   const at = lines.indexOf(job.title);
   if (at < 0) return null;
+  const counts = listCounts(text);
+  if (counts?.allPublished) return { status: "public", reason: `已在${name}发布。` };
   // Collect lines strictly after this title, stopping at the next likely article title.
   const after = [];
   for (let i = at + 1; i < Math.min(lines.length, at + 6); i++) {
@@ -1144,12 +1154,16 @@ const listedInPlatform = (name) => (text, job) => {
   const hasPublished = PUBLISHED_STATUS_RE.test(near);
   const hasRejectedAfter = REJECTED_STATUS_RE.test(afterText);
   if (hasPublished && !hasRejectedAfter) return { status: "public", reason: `已在${name}发布。` };
-  if (hasRejectedAfter || (REJECTED_STATUS_RE.test(prevLine) && !hasPublished)) {
+  // A row shows the article's own opening too: words like 未通过 there mean nothing when the list counts none.
+  if (counts?.rejected !== 0 && (hasRejectedAfter || (REJECTED_STATUS_RE.test(prevLine) && !hasPublished))) {
     return { status: "failed", confirmed: true, reason: `${name}审核没通过，这篇没有公开。` };
   }
   if (/审核/u.test(near)) return { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
   return { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
 };
+// The public address on the platform's own list, from the link that carries this very title. None, or two articles of the
+// same title, gives no link rather than a guess. Read on both real accounts 2026-12-22.
+const titleLink = (address) => (job) => `(() => { const own = [...document.querySelectorAll("a[href]")].filter((a) => ${address}.test(a.href) && [(a.innerText || "").trim().split("\\n")[0].trim(), (a.getAttribute("title") || "").trim()].includes(${JSON.stringify(job.title)})).map((a) => a.href.split("#")[0]); return new Set(own).size === 1 ? own[0] : ""; })()`;
 const listedOrSaid = (pattern, name) => {
   const checkListed = listedInPlatform(name);
   return (url, text, job) => {
@@ -1223,10 +1237,11 @@ const SOHU = {
   },
   publishButton: `document.querySelector("li.publish-report-btn.active:not(.disable-button)")`,
   confirmButton: BUTTON("确认发布"),
-  listUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/page",
+  listUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/first/page",
   listReady: /^$/,
   covers: () => false,
   listed: listedInPlatform("搜狐号"),
+  linkOf: titleLink(/^https?:\/\/(?:www|m)\.sohu\.com\/a\/\d+/),
   published: listedOrSaid(/mp\.sohu\.com\/mpfe\/v4\/contentManagement\/(?!news\/addarticle)/, "搜狐号")
 };
 
@@ -1409,6 +1424,7 @@ const BAIJIAHAO = {
   listReady: /^$/,
   covers: () => false,
   listed: listedInPlatform("百家号"),
+  linkOf: titleLink(/^https?:\/\/baijiahao\.baidu\.com\/s\?(?:[^#]*&)?id=\d+/),
   published: listedOrSaid(/baijiahao\.baidu\.com\/builder\/rc\/(?!edit)/, "百家号")
 };
 
@@ -1433,6 +1449,9 @@ const DOUBAO = {
 DOUBAO.typed = `(() => { const el = ${DOUBAO.input}; if (!el) return ""; return typeof el.value === "string" ? el.value : (el.innerText || el.textContent || ""); })()`;
 DOUBAO.conversation = /^\/chat\/[^/]+/;
 DOUBAO.referencesBy = "mouse";
+// Its page can pause mid-answer with the action bar already there (2026-12-22: ten of ten answers were kept cut off, one
+// of them at 53 of 1006 characters, before the line naming the company). The conversation is opened again and read anew.
+DOUBAO.saved = /^\/chat\/\d+$/;
 
 // 千问, DeepSeek and 元宝: read from their real pages on 2026-11-26 (one question each, signed in with the user's
 // accounts). Each answers with web search and lists its sources behind a "N篇来源 / N 个网页 / 引用 N 篇资料" control
@@ -1503,7 +1522,7 @@ const GEO_ENGINES = ["doubao", "qianwen", "deepseek", "yuanbao"];
 const GEO_ACCOUNT_PLATFORMS = {
   zhihu: { name: "知乎", home: ZHIHU.home, worksUrl: ZHIHU.listUrl, hosts: ZHIHU.hosts, loginCookies: ZHIHU.loginCookies, gate: /^\/(signin|signup)/ },
   toutiao: { name: "今日头条", home: TOUTIAO.home, worksUrl: TOUTIAO.listUrl, hosts: TOUTIAO.hosts, loginCookies: TOUTIAO.loginCookies, gate: /\/login/ },
-  sohu: { name: SOHU.name, home: SOHU.home, worksUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/page", hosts: SOHU.hosts, loginCookies: SOHU.loginCookies, recoverUrl: SOHU.recoverUrl, gate: /\/login/ },
+  sohu: { name: SOHU.name, home: SOHU.home, worksUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/first/page", hosts: SOHU.hosts, loginCookies: SOHU.loginCookies, recoverUrl: SOHU.recoverUrl, gate: /\/login/ },
   baijiahao: { name: BAIJIAHAO.name, home: BAIJIAHAO.home, worksUrl: "https://baijiahao.baidu.com/builder/rc/content", hosts: BAIJIAHAO.hosts, loginCookies: BAIJIAHAO.loginCookies },
   doubao: { name: DOUBAO.name, home: DOUBAO.url, hosts: DOUBAO.hosts, loginCookies: DOUBAO.loginCookies },
   qianwen: { name: QIANWEN.name, home: QIANWEN.url, hosts: QIANWEN.hosts, loginCookies: QIANWEN.loginCookies },
@@ -1531,6 +1550,28 @@ async function sendQuestion(page, engine, { waitMs = 15_000, step = 500 } = {}) 
   if (await settle()) return true;
   if (!(await page.evaluate(engine.clickSend))) return false;
   return settle();
+}
+// The saved answer: the conversation is loaded until two loads in a row read the same. "" when that never happens.
+async function readSaved(page, site, { shouldStop = () => false, loads = 8, gap = 5000, step = 1000, tries = 15 } = {}) {
+  const path = async () => { try { return new URL(String(await page.url())).pathname; } catch { return ""; } };
+  for (let i = 0; i < tries && !site.saved.test(await path()); i++) { if (shouldStop()) throw fail("GEO_STOPPED", "已停下。"); await sleep(step); }
+  if (!site.saved.test(await path())) return "";
+  const address = String(await page.url());
+  let before = "";
+  for (let load = 0; load < loads; load++) {
+    if (load) await sleep(gap);
+    await page.navigate(address);
+    let now = "", still = 0;
+    for (let i = 0; i < tries && still < 3; i++) {
+      if (shouldStop()) throw fail("GEO_STOPPED", "已停下。");
+      await sleep(step);
+      const text = String(await page.evaluate(`(${site.answer})?.innerText || ""`).catch(() => "") || "");
+      still = text && text === now ? still + 1 : 0; now = text;
+    }
+    if (still >= 3 && now === before && await page.evaluate(`Boolean(${site.finished})`)) return now;
+    before = still >= 3 ? now : "";
+  }
+  return "";
 }
 const sendDoubao = (page, options) => sendQuestion(page, DOUBAO, options);
 
@@ -1783,6 +1824,10 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
         return still >= 3 && await page.evaluate(`Boolean(${site.finished})`);
       }, { ms: 180_000, shouldStop, onDetail });
       if (!answered) throw fail("GEO_ANSWER_EMPTY", `${site.name}长时间没有答完，可以再查一次。`);
+      if (site.saved) {
+        last = await readSaved(page, site, { shouldStop });
+        if (!last) throw fail("GEO_ANSWER_EMPTY", `没有读全${site.name}的回答，可以再查一次。`);
+      }
       // Cited pages sit behind the sources control; opening it asks nothing new. No control means no search was used.
       let opened;
       if (site.referencesBy === "dom") opened = await page.evaluate(`(() => { const el = ${site.referencesControl}; if (!el) return false; el.click(); return true; })()`);
@@ -1806,4 +1851,4 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
   return { publish, check, ask, stop, dispose: stop };
 }
 
-module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, geoPlatformSignedOut, sendDoubao, sendQuestion, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, writeRichBody, countEditorImages, insertInlineImage, prepareUploadImageFile, hasEditorImageUploadError, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };
+module.exports = { makeCover, coverHtml, createGeoBrowserAdapter, geoPlatformSignedOut, sendDoubao, sendQuestion, readSaved, GEO_CHANNELS, GEO_ENGINES, GEO_ACCOUNT_PLATFORMS, DRIVERS, DOUBAO, ENGINE_PAGES, sameArticle, paragraphs, writeRichBody, countEditorImages, insertInlineImage, prepareUploadImageFile, hasEditorImageUploadError, waitThroughVerify, findSoon, findFast, noticesOf, VERIFY };

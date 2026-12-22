@@ -211,19 +211,28 @@ export type GeoCheckSession = {
   interrupted: boolean;
   totalPairs: number;
   updatedAt: string;
+  engines?: string[];
+  auto?: boolean;
+};
+export type GeoTrackCell = { engine: string; rank: "" | GeoRank; at: string; unread: boolean; reason: string; runId: string };
+export type GeoArticleEffect = { articleId: string; title: string; platforms: string[]; publishedAt: string; question: string; cited: { engine: string; at: string; question: string }[]; results: { engine: string; before: "" | GeoRank; after: "" | GeoRank }[] };
+export type GeoTrack = {
+  limit: number; auto: boolean; nextAt: string; weeklyAt: string; rows: { id: string; text: string; cells: GeoTrackCell[] }[]; known: number; mentioned: number; top: number;
+  trend: (number | null)[]; trendPairs: number; effects: GeoArticleEffect[]; archive: { id: string; text: string; archivedAt: string; checks: number }[];
 };
 export type GeoStats = {
-  asked: number; mentioned: number; top: number; engines: { id: string; asked: number; mentioned: number; top: number }[]; trend: (number | null)[]; cited: number;
+  asked: number; mentioned: number; top: number; engines: { id: string; asked: number; mentioned: number; top: number }[]; trend: (number | null)[]; trendPairs: number; cited: number; suspected: number;
   sources: { name: string; share: number }[]; questions: Record<string, ("" | GeoRank)[]>; engineAppetites?: Record<string, GeoEngineAppetite>; inquiriesThisMonth: number; inquiriesFromAi: number;
 };
 export type GeoState = {
   brand: GeoBrand; questions: GeoQuestion[]; plannedQuestionIds?: string[]; articles: GeoArticle[]; publications: GeoPublication[]; visibilityRuns: GeoVisibilityRun[]; inquiries: GeoInquiry[]; plan: GeoPlan | null;
   stats: GeoStats; engines: GeoEngine[]; pausedToday: boolean;
-  usage: { ai: number; aiLimit: number; publishLimit: number; weekSize: number }; channels: GeoChannel[]; aiPending: { id: string; kind: string; label: string; startedAt: string }[];
+  usage: { ai: number; aiLimit: number; publishLimit: number; weekSize: number; askLimit: number }; channels: GeoChannel[]; aiPending: { id: string; kind: string; label: string; startedAt: string }[];
   media?: GeoMediaState;
   topicVault?: GeoTopicVault;
   winnerAnalyses?: Record<string, GeoWinnerAnalysis>;
   lastCheckSession?: GeoCheckSession | null;
+  track: GeoTrack;
   busy: string; progress: { done: number; total: number; activeExpert?: "planner" | "visual" | "writer" | "critic"; stage?: string; stageLabel?: string; currentItem?: string; currentPlatform?: string; estimatedRemainingSec?: number; startedAt?: number } | null; accounts: { browserReady: boolean; accounts: GeoAccount[] };
 };
 export type GeoResult = { ok: boolean; code?: string; error?: string; state?: GeoState; result?: Record<string, unknown> };
