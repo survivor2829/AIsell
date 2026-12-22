@@ -153,8 +153,10 @@ const DEFAULT_ENGINE_APPETITE = {
 const CHANNEL_DISPLAY_NAME = { toutiao: "今日头条", zhihu: "知乎", baijiahao: "百家号", sohu: "搜狐号", wechat_mp: "微信公众号" };
 const at = (run) => Date.parse(run.finishedAt || run.startedAt || "") || 0;
 const engineOf = (run) => run.engine || "doubao";
-// The same question put to the same assistant. By its words: a question deleted and added again is the same question.
-const pairOf = (run) => `${str(run.question) || run.questionId || ""}|${engineOf(run)}`;
+// The same question put to the same assistant. By its words: a question deleted and added again is the same question,
+// and so is one that differs only in punctuation or 的/得.
+const questionKey = (text) => str(text).toLowerCase().replace(/[\s\p{P}]/gu, "").replace(/[得地]/gu, "的");
+const pairOf = (run) => `${questionKey(run.question) || run.questionId || ""}|${engineOf(run)}`;
 // Asking one question five times is one result, the latest, not five.
 function latestPerPair(runs) {
   const latest = new Map();
@@ -186,7 +188,7 @@ function computeEngineAppetites(pool) {
 // of a long list). A week sharing less than half of this set is left empty.
 const WEEKS = 13, CARRY = 28 * DAY;
 function computeTrend(done, questions, now) {
-  const current = new Set(questions.flatMap((question) => ENGINES.flatMap(({ id }) => [`${str(question.text)}|${id}`, `${question.id}|${id}`])));
+  const current = new Set(questions.flatMap((question) => ENGINES.flatMap(({ id }) => [`${questionKey(question.text)}|${id}`, `${question.id}|${id}`])));
   const weeks = [];
   for (let back = 0; back < WEEKS; back++) {
     const end = now - back * 7 * DAY, start = end - 7 * DAY;
@@ -219,13 +221,10 @@ function computeStats(state, now) {
   for (const run of pool) for (const ref of run.references || []) if (ref.source) counts.set(ref.source, (counts.get(ref.source) || 0) + 1);
   const total = [...counts.values()].reduce((sum, value) => sum + value, 0);
   const sources = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([name, count]) => ({ name, share: Math.round(count / total * 100) }));
-  const latest = {};
-  for (const run of done) {
-    if (!run.questionId) continue;
-    const key = `${run.questionId}|${engineOf(run)}`;
-    if (!latest[key] || at(latest[key]) <= at(run)) latest[key] = run;
-  }
-  const questions = Object.fromEntries(state.questions.map((question) => [question.id, ENGINES.map(({ id }) => { const run = latest[`${question.id}|${id}`]; return run ? run.rank || (run.mentioned ? "mention" : "none") : ""; })]));
+  const byWords = latestPerPair(done), byId = new Map();
+  for (const run of done) if (run.questionId) { const key = `${run.questionId}|${engineOf(run)}`, held = byId.get(key); if (!held || at(held) <= at(run)) byId.set(key, run); }
+  const latestOf = (question, id) => [byId.get(`${question.id}|${id}`), byWords.get(`${questionKey(question.text)}|${id}`)].filter(Boolean).sort((a, b) => at(b) - at(a))[0];
+  const questions = Object.fromEntries(state.questions.map((question) => [question.id, ENGINES.map(({ id }) => { const run = latestOf(question, id); return run ? run.rank || (run.mentioned ? "mention" : "none") : ""; })]));
   const month = new Date(now), monthStart = new Date(month.getFullYear(), month.getMonth(), 1).getTime();
   const inquiries = state.inquiries.filter((item) => Date.parse(item.at) >= monthStart);
   return { asked: recent.length, mentioned: recent.filter((run) => run.mentioned).length, top: recent.filter((run) => run.rank === "top").length, engines, ...computeTrend(done, state.questions, now), cited: cited.size, suspected: suspected.length, sources, questions, engineAppetites: computeEngineAppetites(pool),
@@ -239,4 +238,4 @@ function leastRecentlyAsked(questions, runs) {
   return [...questions].sort((a, b) => (last.get(a.id) || 0) - (last.get(b.id) || 0));
 }
 
-module.exports = { ENGINES, CHANNEL_DISPLAY_NAME, DEFAULT_ENGINE_APPETITE, articleKey, sourceOf, channelOfSource, platformOfSource, readMention, classifyVisibility, relinkReferences, recheckMentions, computeStats, leastRecentlyAsked };
+module.exports = { ENGINES, questionKey, CHANNEL_DISPLAY_NAME, DEFAULT_ENGINE_APPETITE, articleKey, sourceOf, channelOfSource, platformOfSource, readMention, classifyVisibility, relinkReferences, recheckMentions, computeStats, leastRecentlyAsked };

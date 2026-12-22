@@ -20,7 +20,8 @@ const {
   inspectWinnerPageHtml,
   createGeoMediaService
 } = require("./geo-rich-media.cjs");
-const { ENGINES, CHANNEL_DISPLAY_NAME, DEFAULT_ENGINE_APPETITE, articleKey, channelOfSource, platformOfSource, classifyVisibility, relinkReferences, recheckMentions, computeStats, leastRecentlyAsked } = require("./geo-workbench-visibility.cjs");
+const { ENGINES, CHANNEL_DISPLAY_NAME, DEFAULT_ENGINE_APPETITE, articleKey, channelOfSource, platformOfSource, classifyVisibility, relinkReferences, recheckMentions, computeStats, leastRecentlyAsked, questionKey } = require("./geo-workbench-visibility.cjs");
+const { CORE_LIMIT, ARCHIVE_LIMIT, normalizeTrack, autoStep, remainingPairs, trackView } = require("./geo-workbench-track.cjs");
 
 // GEO: the company writes down what is true about itself, the AI turns that into articles answering
 // the questions customers ask, the user confirms, the software publishes on the user's own media
@@ -377,6 +378,10 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     return changed;
   };
   if (pruneLastCheckSession()) migratedSubmitted = true;
+  // Cut off mid-round (the software closed): what was read is kept, the rest can be taken up again.
+  if (state.lastCheckSession?.running) { Object.assign(state.lastCheckSession, { running: false, interrupted: true, cut: true }); migratedSubmitted = true; }
+  state.track = normalizeTrack(state.track);
+  state.track.ids = state.track.ids.filter((id) => state.questions.some((question) => question.id === id));
   let busy = "", progress = null, closed = false, stopping = false, current = null, running = Promise.resolve();
   const save = () => writeJsonAtomic(file, state, { mode: 0o600 });
   if (migratedSubmitted) save();
@@ -459,13 +464,16 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const job = state.imageJobs[article.id] || null;
     return { ...article, ...norm, imageJob: job ? { status: job.status, hasTaskId: Boolean(job.taskId), assetId: job.assetId || "", updatedAt: job.updatedAt || "" } : null };
   };
-  const snapshot = () => clone({ brand: state.brand, questions: state.questions.map((question) => ({ ...question, group: groupOf(question.text, state.brand.regions) })), plannedQuestionIds: pickQuestions(15, { onlyUnwritten: true }).map((q) => q.id), articles: state.articles.map(articleView),
-    publications: state.publications.map(({ approved, ...item }) => item), visibilityRuns: state.visibilityRuns.slice(-120), inquiries: state.inquiries.slice(-200), plan: planView(),
+  // The page gets the latest runs, and always the answer behind each cell of 固定题库, however old.
+  const runsShown = (track) => { const kept = new Set(track.rows.flatMap((row) => row.cells.map((cell) => cell.runId))), from = state.visibilityRuns.length - 120; return state.visibilityRuns.filter((run, index) => index >= from || kept.has(run.id)); };
+  const snapshot = (track = trackView(state, clock())) => clone({ brand: state.brand, questions: state.questions.map((question) => ({ ...question, group: groupOf(question.text, state.brand.regions) })), plannedQuestionIds: pickQuestions(15, { onlyUnwritten: true }).map((q) => q.id), articles: state.articles.map(articleView),
+    publications: state.publications.map(({ approved, ...item }) => item), visibilityRuns: runsShown(track), inquiries: state.inquiries.slice(-200), plan: planView(),
     stats: computeStats(state, clock()), engines: ENGINES.map((engine) => ({ ...engine, available: engines.includes(engine.id) })), pausedToday: state.pausedDay === dayOf(stamp()),
     usage: usage(), channels: channelList(), aiPending: state.ledger.filter((entry) => entry.status === "outcome_unknown").map(({ id, kind, label, startedAt }) => ({ id, kind, label, startedAt })),
     topicVault: state.topicVault,
     winnerAnalyses: state.winnerAnalyses,
     lastCheckSession: state.lastCheckSession || null,
+    track,
     media: mediaService.publicSnapshot(), busy, progress, accounts: accounts.snapshot() });
   const emit = () => { if (!closed) onChange(snapshot()); };
   const commit = () => { save(); emit(); };
@@ -602,13 +610,64 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     };
   }
   // Only line breaks separate questions: a comma is part of what the customer asks.
+  // A question asked or written about before, then removed: added again it takes its old id, and its history with it.
+  function knownQuestionId(text) {
+    const key = questionKey(text), free = (id) => id && !state.questions.some((question) => question.id === id);
+    const held = state.track.archive.find((item) => questionKey(item.text) === key && free(item.id));
+    if (held) { state.track.archive = state.track.archive.filter((item) => item !== held); return held.id; }
+    return state.visibilityRuns.findLast((run) => free(run.questionId) && questionKey(run.question) === key)?.questionId
+      || state.articles.findLast((article) => free(article.questionId) && questionKey(article.question) === key)?.questionId || "";
+  }
+  // Removed questions with a history go to 归档; one never asked nor written about is simply gone.
+  function archiveQuestions(items) {
+    for (const { id, text, createdAt } of items) {
+      if (!state.track.archive.some((item) => item.id === id) && (state.visibilityRuns.some((run) => run.questionId === id) || state.articles.some((article) => article.questionId === id))) state.track.archive.push({ id, text, createdAt, archivedAt: stamp() });
+    }
+    state.track.archive = state.track.archive.slice(-ARCHIVE_LIMIT);
+  }
+  function ensureQuestion(text) {
+    const key = questionKey(text);
+    if (!key) throw fail("GEO_QUESTION_REQUIRED", "请先填写问题。");
+    const held = state.questions.find((question) => questionKey(question.text) === key);
+    if (held) return held.id;
+    if (state.questions.length >= MAX_QUESTIONS) throw fail("GEO_QUESTION_LIMIT", `问题最多 ${MAX_QUESTIONS} 个，先删掉一些。`);
+    const question = { id: knownQuestionId(text) || randomUUID(), text: str(text, 200), createdAt: stamp() };
+    state.questions.push(question);
+    return question.id;
+  }
+  const notChecking = () => { if (busy === "visibility") throw fail("GEO_BUSY", "正在检测，查完或暂停后再改题库。"); };
+  function setCoreQuestions(p = {}) {
+    notChecking();
+    if (state.track.ids.length) throw fail("GEO_CORE_SET", "题库已经定好了，要改请一道一道换。");
+    const byKey = new Map(list(Array.isArray(p.texts) ? p.texts : str(p.texts).split(/\n+/), 200, 200).map((text) => [questionKey(text), text]));
+    byKey.delete("");
+    if (!byKey.size) throw fail("GEO_QUESTION_REQUIRED", "请先填写问题。");
+    if (byKey.size > CORE_LIMIT) throw fail("GEO_CORE_LIMIT", `固定题库最多 ${CORE_LIMIT} 道题。`);
+    state.track.ids = [...byKey.values()].map(ensureQuestion);
+  }
+  function swapCoreQuestion(p = {}) {
+    notChecking();
+    const at = state.track.ids.indexOf(p.id), key = questionKey(p.text);
+    if (at < 0) throw fail("GEO_NOT_FOUND", "没有找到这道固定题。");
+    if (state.questions.some((question) => state.track.ids.includes(question.id) && questionKey(question.text) === key)) throw fail("GEO_CORE_SET", "这道题已经在题库里了。");
+    const next = ensureQuestion(p.text), old = need(state.questions, p.id, "没有找到这道固定题。");
+    state.track.ids[at] = next;
+    dropQuestions(new Set([old.id]));
+  }
+  function setAutoCheck(p = {}) {
+    if (p.on === true && !state.track.ids.length) throw fail("GEO_QUESTION_REQUIRED", "先定好固定题库，再开自动复查。");
+    if (p.on === true && !state.track.auto) state.track.autoSince = stamp();
+    state.track.auto = p.on === true;
+    if (state.track.auto) setImmediate(tick);
+  }
   function addQuestions(texts, { semanticDedup = false, freshBatch = false } = {}) {
     const incoming = list(Array.isArray(texts) ? texts : str(texts).split(/\n+/), 200, MAX_QUESTIONS);
     if (freshBatch && state.questions.length + incoming.length > MAX_QUESTIONS) {
       const needFree = state.questions.length + incoming.length - MAX_QUESTIONS;
       const usedQIds = new Set([
         ...state.articles.map((a) => a.questionId).filter(Boolean),
-        ...state.visibilityRuns.map((r) => r.questionId).filter(Boolean)
+        ...state.visibilityRuns.map((r) => r.questionId).filter(Boolean),
+        ...state.track.ids
       ]);
       let removed = 0;
       state.questions = state.questions.filter((q) => {
@@ -620,7 +679,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     for (const text of incoming) {
       if (state.questions.length >= MAX_QUESTIONS) throw fail("GEO_QUESTION_LIMIT", `问题最多 ${MAX_QUESTIONS} 个，先删掉一些。`);
       const dup = state.questions.some((item) => item.text === text || (semanticDedup && areQuestionsNearDuplicate(item.text, text)));
-      if (!dup) state.questions.push({ id: randomUUID(), text, createdAt: stamp(), ...(freshBatch ? { freshAt: batchFreshAt } : {}) });
+      if (!dup) state.questions.push({ id: knownQuestionId(text) || randomUUID(), text, createdAt: stamp(), ...(freshBatch ? { freshAt: batchFreshAt } : {}) });
     }
   }
   const isUnknownPromptErr = (err) => String(err?.code || "") === "AI_REQUEST_REJECTED" && (err?.httpStatus === 422 || /prompt/i.test(String(err?.message || "")));
@@ -2302,7 +2361,19 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       if (due) { due.status = "queued"; changed = true; }
     }
     if (changed) { commit(); setImmediate(() => void pump()); }
-    else recheck();
+    else if (!autoCheck()) recheck();
+  }
+  // 自动复查, only when the user turned it on: asks with the assistants signed in, never writes nor publishes. Publishing
+  // and look-ups under way go first.
+  function autoCheck() {
+    if (checking || !state.brand.name || state.publications.some((item) => item.status === "queued")) return false;
+    const step = autoStep(state, clock(), engines.filter((engine) => accountList().some((item) => item.platform === engine && item.status === "active")));
+    if (!step) return false;
+    try { checkVisibility({ ...step, auto: true }); }
+    catch { return false; }
+    for (const id of step.articleIds || []) state.track.followed[id] = stamp();
+    commit();
+    return true;
   }
   async function pump() {
     if (busy || closed) return;
@@ -2863,11 +2934,13 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     if (!questions.length) throw fail("GEO_QUESTION_REQUIRED", Array.isArray(p.questionIds) ? "请选择要查的问题。" : "还没有问题，先加几个客户会问的问题。");
     const seenAskers = new Set();
     const uniqueAskers = askers.filter((account) => {
+      // Taking a round up again asks the assistants that round was for, not one signed in since.
+      if (isResume && state.lastCheckSession.engines && !state.lastCheckSession.engines.includes(account.platform)) return false;
       if (seenAskers.has(account.id)) return false;
       seenAskers.add(account.id);
       return true;
     });
-    const perEngine = Math.max(1, Math.floor(MAX_ASKS / uniqueAskers.length));
+    const perEngine = Math.max(1, Math.floor(MAX_ASKS / Math.max(1, uniqueAskers.length)));
     const donePairs = new Set(isResume ? (state.lastCheckSession?.completedPairs || []) : []);
     // One round asks a limited number; what waited longest goes first, so the next round takes the rest of the list.
     const waiting = isResume ? questions.filter((q) => uniqueAskers.some((account) => !donePairs.has(`${q.id}|${account.platform}`))) : leastRecentlyAsked(questions, state.visibilityRuns);
@@ -2878,6 +2951,9 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     }));
     const totalTodo = pairsByAccount.reduce((sum, x) => sum + x.todo.length, 0);
     if (!totalTodo) {
+      // What is left belongs to assistants signed out by now: the round is kept until they are back.
+      const waitingFor = isResume ? [...new Set(remainingPairs(state.lastCheckSession).map((pair) => pair.split("|")[1]))] : [];
+      if (waitingFor.length) throw fail("GEO_ACCOUNT_REQUIRED", `${waitingFor.map((id) => ENGINES.find((item) => item.id === id)?.name || id).join("、")}需要重新扫码登录，登录后接着查。`);
       state.lastCheckSession = null;
       return;
     }
@@ -2887,11 +2963,15 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         completedPairs: [],
         interrupted: false,
         totalPairs: chosen.length * uniqueAskers.length,
+        engines: uniqueAskers.map((account) => account.platform),
+        auto: p.auto === true,
+        running: true,
         updatedAt: stamp()
       };
+      if (state.track.ids.length && state.track.ids.every((id) => state.lastCheckSession.questionIds.includes(id))) state.track.weeklyAt = stamp();
     } else {
-      state.lastCheckSession.interrupted = false;
-      state.lastCheckSession.updatedAt = stamp();
+      const { cut, retries = 0 } = state.lastCheckSession;
+      Object.assign(state.lastCheckSession, { interrupted: false, running: true, stopped: false, cut: false, retries: p.auto === true && !cut ? retries + 1 : retries, updatedAt: stamp() });
     }
     busy = "visibility"; progress = { done: donePairs.size, total: Math.max(donePairs.size + totalTodo, state.lastCheckSession.totalPairs || totalTodo), stageLabel: "正在检测四大 AI 曝光与引用来源…" }; stopping = false;
     emit();
@@ -2925,7 +3005,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
                 if (error?.code !== "GEO_STOPPED" && error?.code !== "SOCIAL_ACCOUNT_BUSY") {
                   report({ platform: account.platform, clickedAt: "" }, /^(GEO|SOCIAL)_/.test(String(error?.code || "")) ? String(error.code) : "GEO_CHECK_FAILED", { step: "visibility_check" });
                 }
-                Object.assign(run, { status: "failed", reason: /^(GEO|SOCIAL)_/.test(String(error.code || "")) ? error.message : "这次没查成，可以再查一次。" });
+                Object.assign(run, { status: "failed", code: str(error?.code, 60), reason: /^(GEO|SOCIAL)_/.test(String(error.code || "")) ? error.message : "这次没查成，可以再查一次。" });
                 if (/LOGIN|VERIFY/.test(String(error.code))) { run.finishedAt = stamp(); progress.done = Math.min(progress.total, progress.done + 1); commit(); break; }
               }
               run.finishedAt = stamp(); progress.done = Math.min(progress.total, progress.done + 1); commit();
@@ -2951,11 +3031,9 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           }
         }
         if (state.lastCheckSession) {
-          if (stopping || closed || hadErrorOrStop || (isResume && left > 0)) {
-            state.lastCheckSession.interrupted = true;
-          } else {
-            state.lastCheckSession.interrupted = false;
-          }
+          const session = state.lastCheckSession;
+          session.interrupted = session.engines ? remainingPairs(session).length > 0 : stopping || closed || hadErrorOrStop || (isResume && left > 0);
+          Object.assign(session, { running: false, cut: closed, stopped: stopping && !closed });
           state.lastCheckSession.updatedAt = stamp();
         }
       } finally {
@@ -3124,28 +3202,28 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     });
   }
 
+  function dropQuestions(ids) {
+    archiveQuestions(state.questions.filter((item) => ids.has(item.id)));
+    state.questions = state.questions.filter((item) => !ids.has(item.id));
+    for (const id of ids) delete state.winnerAnalyses[id];
+    if (Array.isArray(state.plannedQuestionIds)) state.plannedQuestionIds = state.plannedQuestionIds.filter((id) => !ids.has(id));
+    pruneLastCheckSession();
+  }
+  // 固定题 stay: they are changed one at a time with 换题.
   function removeQuestions(p = {}) {
-    const before = state.questions.length;
+    const before = state.questions.length, core = new Set(state.track.ids), drop = (match) => dropQuestions(new Set(state.questions.filter((item) => !core.has(item.id) && match(item)).map((item) => item.id)));
     if (Array.isArray(p.ids)) {
-      const drop = new Set(p.ids.map((x) => str(x, 80)).filter(Boolean));
-      state.questions = state.questions.filter((item) => !drop.has(item.id));
+      const ids = new Set(p.ids.map((x) => str(x, 80)).filter(Boolean));
+      drop((item) => ids.has(item.id));
     } else if (p.mode === "unused") {
       const keep = new Set([
         ...state.articles.map((a) => a.questionId).filter(Boolean),
         ...state.visibilityRuns.filter((r) => r.mentioned === true || r.rank === "top").map((r) => r.questionId).filter(Boolean)
       ]);
-      state.questions = state.questions.filter((item) => keep.has(item.id));
+      drop((item) => !keep.has(item.id));
     } else if (p.mode === "all") {
-      state.questions = [];
+      drop(() => true);
     }
-    const validIds = new Set(state.questions.map((item) => item.id));
-    if (Array.isArray(state.plannedQuestionIds)) {
-      state.plannedQuestionIds = state.plannedQuestionIds.filter((id) => validIds.has(id));
-    }
-    for (const qId of Object.keys(state.winnerAnalyses || {})) {
-      if (!validIds.has(qId)) delete state.winnerAnalyses[qId];
-    }
-    pruneLastCheckSession();
     return { removed: before - state.questions.length };
   }
 
@@ -3153,11 +3231,13 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     "save-brand": saveBrand,
     "add-questions": (p) => addQuestions(p.text, { freshBatch: Boolean(p?.prioritize) }),
     "remove-question": (p) => {
-      state.questions = state.questions.filter((item) => item.id !== p.id);
-      if (state.winnerAnalyses && p.id in state.winnerAnalyses) delete state.winnerAnalyses[p.id];
-      if (Array.isArray(state.plannedQuestionIds)) state.plannedQuestionIds = state.plannedQuestionIds.filter((id) => id !== p.id);
-      pruneLastCheckSession();
+      if (state.track.ids.includes(p.id)) throw fail("GEO_CORE_SET", "这是固定题，不能直接删。请在固定题库里点「换题」。");
+      dropQuestions(new Set([p.id]));
     },
+    "set-core-questions": setCoreQuestions,
+    "swap-core-question": swapCoreQuestion,
+    "set-auto-check": setAutoCheck,
+    "dismiss-check-session": () => { if (busy !== "visibility") state.lastCheckSession = null; },
     "remove-questions": removeQuestions,
     "add-article": addArticle,
     "save-article": saveArticle,

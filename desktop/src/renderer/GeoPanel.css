@@ -869,9 +869,7 @@ html[data-beat="1"] .ga-live-dot { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .ga-vis-prog > i { display: block; height: 100%; background: #2563eb; transition: width .25s ease; }
 .ga-eng-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
 @media (max-width: 900px) { .ga-eng-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.ga-eng-card { display: grid; gap: 7px; padding: 11px 12px; border: 1.5px solid var(--line); border-radius: 14px; background: #fff; text-align: left; cursor: pointer; transition: .15s; }
-.ga-eng-card:hover { border-color: #cbd5e1; }
-.ga-eng-card.is-active { border-color: #0f172a; background: #f8fafc; }
+.ga-eng-card { display: grid; gap: 7px; padding: 11px 12px; border: 1.5px solid var(--line); border-radius: 14px; background: #fff; align-content: start; }
 .ga-eng-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .ga-eng-title { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 800; }
 .ga-eng-taste { font-size: 12px; color: var(--mute); }
@@ -928,3 +926,41 @@ html[data-beat="1"] .ga-live-dot { box-shadow: 0 0 0 5px rgba(230, 0, 0, .22); }
 .ga-wx-contact-line { margin: 0; font-size: 14.5px; color: #1e293b; }
 .ga-wx-contact-line strong { color: #1d4ed8; font-size: 16px; }
 .ga-wx-contact-note { margin: 4px 0 0; font-size: 12.5px; color: #64748b; line-height: 1.6; }
+
+/* 固定题库 */
+.ga-track { gap: 14px; }
+.ga-switch { display: inline-flex; align-items: center; gap: 8px; padding: 6px 4px; border: 0; background: none; color: var(--ink2); font-size: 13px; font-weight: 800; }
+.ga-switch i { position: relative; width: 38px; height: 22px; border-radius: 99px; background: #c9c9d0; }
+.ga-switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; }
+.ga-switch.is-on i { background: var(--ok); }
+.ga-switch.is-on i::after { left: 19px; }
+.ga-track-sum { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; align-items: end; }
+.ga-track-sum strong { font-size: 34px; line-height: 1.1; }
+.ga-track-sum div > span { font-weight: 700; color: var(--ink2); }
+.ga-track-bars { display: flex; align-items: end; gap: 14px; min-height: 110px; }
+.ga-track-bars > span { display: grid; justify-items: center; gap: 3px; font-size: 13px; }
+.ga-track-bars i { width: 40px; border-radius: 6px 6px 0 0; background: var(--red); }
+.ga-win-filter { margin: 10px 0; }
+.ga-track-cell { border: 0; cursor: pointer; }
+.ga-track-cell:hover { outline: 2px solid var(--line); text-decoration: underline; }
+.ga-answer-full { white-space: pre-wrap; overflow-wrap: anywhere; padding: 14px 16px; border-radius: 14px; background: #f7f7f9; line-height: 1.75; }
+.ga-win-filter .is-on, .ga-track .ga-links .is-on { background: var(--soft); color: var(--red-d); border-color: transparent; }
+.ga-track-scroll { overflow-x: auto; }
+.ga-track table { width: 100%; min-width: 680px; border-collapse: collapse; table-layout: auto; }
+.ga-track th:first-child { width: 46%; }
+.ga-track th { padding: 6px 8px; text-align: left; font-size: 13px; color: var(--mute); }
+.ga-track td { padding: 9px 8px; border-top: 1px solid var(--line); }
+.ga-track .ga-pill.is-top { background: var(--ok); color: #fff; }
+.ga-track-q { padding: 0; border: 0; background: none; color: var(--ink); font-weight: 700; text-align: left; }
+.ga-track-q:hover { color: var(--red-d); text-decoration: underline; }
+.ga-track-edit { display: grid; gap: 8px; padding: 12px 14px; border-radius: 14px; background: #f7f7f9; }
+.ga-track-edit p { margin: 0; }
+.ga-track-pick { padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; text-align: left; }
+.ga-track-list { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.ga-track-list > li { display: grid; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+.ga-track-list small { display: block; }
+.ga-track-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.ga-track-two p { display: grid; gap: 2px; margin: 0; padding: 10px 12px; border-radius: 12px; background: #f7f7f9; }
+.ga-track-two p.is-on { background: var(--ok-bg); }
+.ga-track-two span { color: var(--mute); font-size: 13px; }
+.ga-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
