@@ -20,6 +20,7 @@ const {
   inspectWinnerPageHtml,
   createGeoMediaService
 } = require("./geo-rich-media.cjs");
+const { ENGINES, CHANNEL_DISPLAY_NAME, DEFAULT_ENGINE_APPETITE, articleKey, channelOfSource, platformOfSource, classifyVisibility, relinkReferences, recheckMentions, computeStats, leastRecentlyAsked } = require("./geo-workbench-visibility.cjs");
 
 // GEO: the company writes down what is true about itself, the AI turns that into articles answering
 // the questions customers ask, the user confirms, the software publishes on the user's own media
@@ -44,7 +45,9 @@ const REPORT_STATUSES = ["public", "reviewing", "failed", "unknown"];
 // An unconfirmed article is looked up 10 minutes, an hour, 6 hours and a day after its click, then daily, for a week.
 // Missing from a list that did show, twice and at least 6 hours on, it did not go out.
 const CHECK_AFTER = [10 * 60_000, 60 * 60_000, 6 * 3_600_000, DAY], CHECK_FOR = 7 * DAY, GONE_MISSES = 2, GONE_AFTER = 6 * 3_600_000;
-const ENGINES = [{ id: "doubao", name: "豆包" }, { id: "qianwen", name: "千问" }, { id: "deepseek", name: "DeepSeek" }, { id: "yuanbao", name: "元宝" }];
+// A published article whose link is not known is looked up for its link alone, a few times: without the link a
+// citation of it cannot be recognised.
+const LINK_TRIES = 3, LINK_GAP = 6 * 3_600_000, LINK_FOR = 30 * DAY;
 const PLATFORM_ORDER = ["toutiao", "zhihu", "baijiahao", "sohu"];
 const INQUIRY_VIA = ["电话", "微信", "抖音私信", "上门", "其他"];
 const INQUIRY_FROM = ["豆包", "千问", "DeepSeek", "元宝", "抖音", "搜公司名", "其他", "不记得"];
@@ -128,10 +131,6 @@ function areQuestionsNearDuplicate(a, b) {
   const jaccard = inter / (ga.size + gb.size - inter);
   return jaccard >= 0.56;
 }
-// Where a cited page lives, by the address the AI linked to.
-const SOURCES = [[/toutiao\.com|toutiaocdn|snssdk\.com/, "今日头条"], [/douyin\.com|iesdouyin\.com/, "抖音"], [/zhihu\.com/, "知乎"], [/baijiahao\.baidu\.com|mbd\.baidu\.com/, "百家号"],
-  [/sohu\.com/, "搜狐"], [/mp\.weixin\.qq\.com|weixin\.qq\.com/, "公众号"], [/csdn\.net/, "CSDN"], [/163\.com/, "网易"], [/baike\.baidu\.com/, "百度百科"], [/baidu\.com/, "百度"], [/qq\.com/, "腾讯"],
-  [/bilibili\.com/, "B站"], [/xiaohongshu\.com/, "小红书"], [/sina\.com\.cn|sina\.cn|weibo\.com/, "新浪"], [/36kr\.com/, "36氪"], [/chinanews\.com/, "中新网"], [/ifeng\.com/, "凤凰网"], [/people\.com\.cn/, "人民网"], [/xinhuanet\.com|news\.cn/, "新华网"]];
 // The request never went out or was plainly refused: nothing was bought, so it is free to try again.
 const AI_NOT_SENT = /^(API_KEY_|SECURE_STORAGE_|AI_INPUT_INVALID$|AI_BALANCE_INSUFFICIENT$|AI_RATE_LIMITED$|AI_REQUEST_REJECTED$|PROVIDER_GATEWAY_UNAVAILABLE$)/;
 // The AI answered, but with something unusable: it counts, and asking again is safe.
@@ -152,124 +151,6 @@ function groupOf(text, regions = []) {
   if (/怎么选|如何选|注意|区别|对比|哪个好|还是/.test(value)) return "选购";
   return "场景";
 }
-function sourceOf(url) {
-  let host = "";
-  try { host = new URL(url).hostname.toLowerCase(); } catch { return { domain: "", source: "" }; }
-  const found = SOURCES.find(([pattern]) => pattern.test(host));
-  return { domain: host, source: found ? found[1] : host.replace(/^www\./, "") };
-}
-// The first item of a numbered recommendation list counts as first place; anywhere else is a mention.
-function firstItemNames(answer, names) {
-  const lines = String(answer).split(/\n+/);
-  const start = lines.findIndex((line) => /^\s*(?:\*\*)?\s*(?:1\s*[.、．)）]|一[、.．]|①)/.test(line));
-  if (start < 0) return false;
-  const next = lines.findIndex((line, index) => index > start && /^\s*(?:\*\*)?\s*(?:2\s*[.、．)）]|二[、.．]|②)/.test(line));
-  const block = lines.slice(start, next < 0 ? start + 3 : next).join("\n").toLowerCase();
-  return names.some((name) => block.includes(name.toLowerCase()));
-}
-
-// Whether an answer names the company, whether first, and which cited pages are this company's published articles.
-function classifyVisibility({ answer = "", references, brand, articles, publications }) {
-  const names = [brand.name, ...(brand.aliases || [])].filter(Boolean);
-  const hits = names.flatMap((name) => { const at = answer.toLowerCase().indexOf(name.toLowerCase()); return at < 0 ? [] : [{ name, snippet: answer.slice(Math.max(0, at - 50), at + name.length + 80) }]; });
-  const normal = (value) => { try { const url = new URL(value); url.hash = ""; return url.href; } catch { return ""; } };
-  const mentioned = hits.length > 0;
-  return { hits, mentioned, rank: !mentioned ? "none" : firstItemNames(answer, names) ? "top" : "mention", referenceStatus: Array.isArray(references) ? "extracted" : "unknown", references: (references || []).map((ref) => {
-    const published = publications.find((item) => item.status === "public" && normal(item.url) && normal(item.url) === normal(ref.url));
-    const similar = articles.find((item) => item.title && str(ref.title).toLowerCase() === item.title.toLowerCase());
-    const url = /^https?:\/\//.test(ref.url || "") ? str(ref.url, 3000) : "";
-    return { title: str(ref.title, 1000), url, ...sourceOf(url), association: published ? "confirmed" : similar ? "suspected" : "unmatched", articleId: published?.articleId || similar?.id || null };
-  }) };
-}
-
-// The numbers the home page shows, from what was recorded: the last seven days per assistant, thirteen weekly
-// rates, the company's own articles any assistant cited, where the assistants look, and this month's inquiries.
-const SOURCE_TO_PLATFORM = (source) => {
-  const s = String(source || "");
-  if (/今日头条|头条|抖音/.test(s)) return "toutiao";
-  if (/知乎/.test(s)) return "zhihu";
-  if (/百家号|百度/.test(s)) return "baijiahao";
-  if (/搜狐/.test(s)) return "sohu";
-  if (/公众号/.test(s)) return "mp";
-  return "web";
-};
-const SOURCE_TO_CHANNEL = (source) => {
-  const p = SOURCE_TO_PLATFORM(source);
-  if (p === "mp") return "sohu";
-  return ["toutiao", "zhihu", "baijiahao", "sohu"].includes(p) ? p : "";
-};
-const DEFAULT_ENGINE_APPETITE = {
-  doubao: { primaryPlatform: "toutiao", primaryName: "今日头条", subLabel: "搜狐号" },
-  qianwen: { primaryPlatform: "baijiahao", primaryName: "百家号", subLabel: "知乎" },
-  deepseek: { primaryPlatform: "zhihu", primaryName: "知乎", subLabel: "搜狐号" },
-  yuanbao: { primaryPlatform: "sohu", primaryName: "搜狐号", subLabel: "今日头条" }
-};
-const CHANNEL_DISPLAY_NAME = { toutiao: "今日头条", zhihu: "知乎", baijiahao: "百家号", sohu: "搜狐号" };
-const ENGINE_DISPLAY_NAME = { doubao: "豆包", qianwen: "千问", deepseek: "DeepSeek", yuanbao: "元宝" };
-
-function computeEngineAppetites(pool) {
-  const out = {};
-  for (const { id } of ENGINES) {
-    const def = DEFAULT_ENGINE_APPETITE[id] || DEFAULT_ENGINE_APPETITE.doubao;
-    const runs = pool.filter((r) => (r.engine || "doubao") === id);
-    const chCounts = new Map();
-    const srcCounts = new Map();
-    let totalRefs = 0;
-    for (const run of runs) {
-      for (const ref of run.references || []) {
-        if (!ref?.source) continue;
-        totalRefs += 1;
-        srcCounts.set(ref.source, (srcCounts.get(ref.source) || 0) + 1);
-        const ch = SOURCE_TO_CHANNEL(ref.source);
-        if (ch) chCounts.set(ch, (chCounts.get(ch) || 0) + 1);
-      }
-    }
-    if (!totalRefs || !chCounts.size) {
-      out[id] = { engineId: id, primaryPlatform: def.primaryPlatform, primaryName: def.primaryName, primaryShare: 0, subLabel: def.subLabel, hasData: false };
-      continue;
-    }
-    const sortedCh = [...chCounts.entries()].sort((a, b) => b[1] - a[1]);
-    const primaryPlatform = sortedCh[0][0];
-    const primaryShare = Math.round((sortedCh[0][1] / totalRefs) * 100);
-    const primaryName = CHANNEL_DISPLAY_NAME[primaryPlatform] || primaryPlatform;
-    const otherSrc = [...srcCounts.entries()]
-      .filter(([name]) => SOURCE_TO_CHANNEL(name) !== primaryPlatform)
-      .sort((a, b) => b[1] - a[1])[0];
-    const subLabel = otherSrc ? `${otherSrc[0]} ${Math.round((otherSrc[1] / totalRefs) * 100)}%` : def.subLabel;
-    out[id] = { engineId: id, primaryPlatform, primaryName, primaryShare, subLabel, hasData: true };
-  }
-  return out;
-}
-
-function computeStats(state, now) {
-  const at = (run) => Date.parse(run.finishedAt || run.startedAt || "") || 0;
-  const done = state.visibilityRuns.filter((run) => run.status === "completed");
-  const recent = done.filter((run) => at(run) > now - 7 * DAY);
-  const engines = ENGINES.map(({ id }) => { const runs = recent.filter((run) => (run.engine || "doubao") === id); return { id, asked: runs.length, mentioned: runs.filter((run) => run.mentioned).length, top: runs.filter((run) => run.rank === "top").length }; });
-  const trend = [];
-  for (let week = 12; week >= 0; week--) {
-    const runs = done.filter((run) => at(run) > now - (week + 1) * 7 * DAY && at(run) <= now - week * 7 * DAY);
-    trend.push(runs.length ? Math.round(runs.filter((run) => run.mentioned).length / runs.length * 100) : null);
-  }
-  const cited = new Set(done.flatMap((run) => (run.references || []).filter((ref) => ref.association === "confirmed" && ref.articleId).map((ref) => ref.articleId)));
-  const counts = new Map();
-  for (const run of (recent.length ? recent : done.slice(-200))) for (const ref of run.references || []) if (ref.source) counts.set(ref.source, (counts.get(ref.source) || 0) + 1);
-  const total = [...counts.values()].reduce((sum, value) => sum + value, 0);
-  const sources = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([name, count]) => ({ name, share: Math.round(count / total * 100) }));
-  const latest = {};
-  for (const run of done) {
-    if (!run.questionId) continue;
-    const key = `${run.questionId}|${run.engine || "doubao"}`;
-    if (!latest[key] || at(latest[key]) <= at(run)) latest[key] = run;
-  }
-  const questions = Object.fromEntries(state.questions.map((question) => [question.id, ENGINES.map(({ id }) => { const run = latest[`${question.id}|${id}`]; return run ? run.rank || (run.mentioned ? "mention" : "none") : ""; })]));
-  const month = new Date(now), monthStart = new Date(month.getFullYear(), month.getMonth(), 1).getTime();
-  const inquiries = state.inquiries.filter((item) => Date.parse(item.at) >= monthStart);
-  const engineAppetites = computeEngineAppetites(recent.length ? recent : done.slice(-200));
-  return { asked: recent.length, mentioned: recent.filter((run) => run.mentioned).length, top: recent.filter((run) => run.rank === "top").length, engines, trend, cited: cited.size, sources, questions, engineAppetites,
-    inquiriesThisMonth: inquiries.length, inquiriesFromAi: inquiries.filter((item) => ["豆包", "千问", "DeepSeek", "元宝"].includes(item.from)).length };
-}
-
 function deriveLocalIdeaAlignment(ideaText, brand = {}) {
   const raw = str(ideaText, 2000).replace(/\s+/g, " ");
   if (/无人机|飞手|高空|幕墙|外墙/u.test(raw)) {
@@ -496,7 +377,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   const channelList = () => channels.map(({ id, name, available, reason, trial, titleLimit }) => ({ id, name, available: available === true, reason: reason || "", trial: trial === true, titleLimit: titleLimit || 0 }));
   const usage = () => {
     const today = dayOf(stamp());
-    return { ai: state.ledger.filter((entry) => entry.status !== "not_sent" && entry.kind !== "geo-expert-plan" && entry.kind !== "geo-semantic-critic" && entry.kind !== "geo-idea-align" && dayOf(entry.startedAt) === today).length, aiLimit: AI_DAILY_LIMIT, publishLimit: PUBLISH_DAILY_LIMIT, weekSize: WEEK_SIZE };
+    return { ai: state.ledger.filter((entry) => entry.status !== "not_sent" && entry.kind !== "geo-expert-plan" && entry.kind !== "geo-semantic-critic" && entry.kind !== "geo-idea-align" && dayOf(entry.startedAt) === today).length, aiLimit: AI_DAILY_LIMIT, publishLimit: PUBLISH_DAILY_LIMIT, weekSize: WEEK_SIZE, askLimit: MAX_ASKS };
   };
   const publishedToday = (accountId) => state.publications.filter((item) => item.accountId === accountId && item.clickedAt && dayOf(item.clickedAt) === dayOf(stamp()) && item.status !== "failed").length;
   const accountList = () => accounts.snapshot().accounts || [];
@@ -2484,7 +2365,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       // Only a publish the platform never confirmed carries the page with it, and only that one is reported.
       if (status === "unknown" && result?.evidence) report(item, "GEO_RESULT_UNCONFIRMED", result.evidence);
       Object.assign(item, { status, url: /^https?:\/\//.test(result?.url || "") ? str(result.url, 3000) : "", reason: str(result?.reason, 500), finishedAt: stamp() });
-      if (status === "public") succeed("geo_publish");
+      if (status === "public") { relink(); succeed("geo_publish"); }
     } catch (error) {
       // The account's window is in use (signing in again, refreshing): nothing was clicked, so a scheduled article just waits.
       const waitable = !item.clickedAt && item.dueAt && error.code === "SOCIAL_ACCOUNT_BUSY";
@@ -2517,7 +2398,8 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       }
     }
     const due = state.publications.filter((row) => (row.status === "unknown" || row.status === "reviewing") && row.clickedAt && active.has(row.accountId)
-      && !row.lookupEnded && (!row.retryAt || Date.parse(row.retryAt) <= now) && checkDueAt(row) <= now);
+      && !row.lookupEnded && (!row.retryAt || Date.parse(row.retryAt) <= now) && checkDueAt(row) <= now)
+      .concat(state.publications.filter((row) => active.has(row.accountId) && linkDue(row, now)));
     // An account whose window is in use (signing in, publishing) waits; the others are looked up meanwhile.
     // At most one due publication per distinct accountId is leased in a batch so same-account checks stay serialized across ticks.
     const batch = [], seenAccounts = new Set();
@@ -2536,11 +2418,23 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       try { result = await adapter.check({ platform: item.platform, profileDir: accounts.profileDir(item.accountId), title: item.approved?.title || item.title, clickedAtMs: Date.parse(item.clickedAt) }); }
       catch { report(item, "GEO_RECHECK_EXCEPTION", { step: "recheck" }); result = { status: "unchecked" }; }
       finally { release?.(); }
-      if (!closed) settleChecked(item, result);
+      if (closed) return;
+      if (item.status === "public") settleLink(item, result);
+      else settleChecked(item, result);
     })).finally(() => {
-      if (!closed) commit();
+      if (!closed) { relink(); commit(); }
       checking = null;
     });
+  }
+  const linkDue = (row, now) => row.status === "public" && !row.url && Boolean(row.clickedAt) && now - Date.parse(row.clickedAt) < LINK_FOR
+    && (row.linkTries || 0) < LINK_TRIES && (!row.linkRetryAt || Date.parse(row.linkRetryAt) <= now);
+  // The article is out, that is settled: only its link is filled in, and nothing read here changes its status.
+  function settleLink(item, result) {
+    if (result?.status === "signed_out") return void accounts.markSignedOut?.(item.accountId);
+    if (result?.status === "unsupported") return void Object.assign(item, { linkTries: LINK_TRIES });
+    const url = str(result?.url, 3000), key = articleKey(url);
+    if (result?.status === "public" && key.startsWith(`${item.platform}:`) && !state.publications.some((row) => row.id !== item.id && articleKey(row.url) === key)) return void Object.assign(item, { url });
+    Object.assign(item, { linkTries: (item.linkTries || 0) + 1, linkRetryAt: new Date(clock() + LINK_GAP).toISOString() });
   }
   function settleChecked(item, result) {
     const now = stamp(), url = /^https?:\/\//.test(result?.url || "") ? str(result.url, 3000) : item.url;
@@ -2581,7 +2475,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     if (item.status !== "unknown" && item.status !== "reviewing") throw fail("GEO_PUBLICATION_SETTLED", "这条记录已经有结果了。");
     if (!["public", "failed"].includes(p.outcome)) throw fail("GEO_PUBLICATION_OUTCOME", "结果不对。");
     Object.assign(item, { status: p.outcome, reason: p.outcome === "public" ? "你确认已发出。" : "你确认没有发出。", url: /^https?:\/\//.test(p.url || "") ? str(p.url, 3000) : item.url, finishedAt: stamp() });
-    if (p.outcome === "public") succeed("geo_publish");
+    if (p.outcome === "public") { relink(); succeed("geo_publish"); }
   }
   function cancelScheduled(p) {
     const item = need(state.publications, p.id, "没有找到这条发布记录。");
@@ -2750,7 +2644,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
             url: cleanUrl,
             title: title || cleanUrl,
             source: withoutPromptTokens(str(ref?.source || "", 40)) || "网页",
-            platform: SOURCE_TO_PLATFORM(ref?.source || ""),
+            platform: platformOfSource(ref?.source),
             association: ref?.association || "unmatched",
             articleId: ref?.articleId || null,
             engines: [eng],
@@ -2766,7 +2660,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const winners = topRefs.map((item, i) => {
       const isMine = item.association === "confirmed" || item.association === "suspected";
       const cached = item.url ? (inspectedByUrl.get(item.url) || state.winnerUrlCache[item.url]) : null;
-      const info = cached || inspectWinnerPageHtml("", { title: item.title, isMine });
+      const info = cached && (!isMine || cached.tags?.includes("你的文章 ✓")) ? cached : inspectWinnerPageHtml("", { title: item.title, isMine });
       return {
         rank: i + 1,
         url: item.url,
@@ -2807,14 +2701,14 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       // Pick the publishable platform cited most by THIS engine on THIS question; fallback to engineAppetites.
       const qChCounts = new Map();
       for (const ref of run?.references || []) {
-        const ch = SOURCE_TO_CHANNEL(ref?.source || "");
+        const ch = channelOfSource(ref?.source);
         if (ch) qChCounts.set(ch, (qChCounts.get(ch) || 0) + 1);
       }
       const qTop = [...qChCounts.entries()].sort((a, b) => b[1] - a[1])[0];
       const appetite = statsNow.engineAppetites?.[engId];
       const platform = qTop ? qTop[0] : (appetite?.primaryPlatform || DEFAULT_ENGINE_APPETITE[engId]?.primaryPlatform || "toutiao");
       const platName = CHANNEL_DISPLAY_NAME[platform] || platform;
-      const engName = ENGINE_DISPLAY_NAME[engId] || engId;
+      const engName = ENGINES.find((item) => item.id === engId)?.name || engId;
       const rankStatus = run ? (run.rank || (run.mentioned ? "mention" : "none")) : "unasked";
       const why = rankStatus === "mention"
         ? `${engName}提到了你，但没排第 1 · ${qTop ? `它参考了 ${qTop[1]} 篇${platName}` : `它常参考${platName}`}`
@@ -2849,6 +2743,20 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       traits,
       strikes
     };
+  }
+
+  // Citations matched again after a link became known, and the saved analyses of those questions with them. What was
+  // read from the pages is kept: nothing is fetched.
+  function rebuildAnalysis(question) {
+    const held = state.winnerAnalyses[question.id];
+    if (!held || !state.visibilityRuns.some((run) => run.questionId === question.id && run.status === "completed" && run.references?.length)) return;
+    const read = held.seededOnly ? new Map() : new Map((held.winners || []).filter((row) => row.url).map((row) => [row.url, row]));
+    state.winnerAnalyses[question.id] = { ...buildWinnerAnalysisFromRuns(question, read, Boolean(held.seededOnly)), analyzedAt: held.analyzedAt };
+  }
+  function relink() {
+    const touched = relinkReferences(state);
+    for (const question of state.questions) if (touched.has(question.id)) rebuildAnalysis(question);
+    return touched.size > 0;
   }
 
   async function analyzeWinnerSourcesForQuestion(questionId, { force = false, shouldStop = () => false } = {}) {
@@ -2897,7 +2805,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       analysis = await analyzeWinnerSourcesForQuestion(question.id, { shouldStop: () => closed || stopping });
     }
     const winnerBrief = {
-      目标攻克大模型: ENGINE_DISPLAY_NAME[targetEngine] || targetEngine,
+      目标攻克大模型: ENGINES.find((item) => item.id === targetEngine)?.name || targetEngine,
       定向投放平台: CHANNEL_DISPLAY_NAME[platform] || platform,
       TOP赢家共性特征: (analysis?.traits || []).map((t) => `${t.label}(${t.hits}/${t.total})`),
       对手高分标题与小标题参考_严禁抄袭原句_要比它们答得更全更实在: (analysis?.winners || [])
@@ -2953,8 +2861,11 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       seenAskers.add(account.id);
       return true;
     });
-    const perEngine = Math.max(1, Math.floor(MAX_ASKS / uniqueAskers.length)), chosen = questions.slice(0, perEngine);
+    const perEngine = Math.max(1, Math.floor(MAX_ASKS / uniqueAskers.length));
     const donePairs = new Set(isResume ? (state.lastCheckSession?.completedPairs || []) : []);
+    // One round asks a limited number; what waited longest goes first, so the next round takes the rest of the list.
+    const waiting = isResume ? questions.filter((q) => uniqueAskers.some((account) => !donePairs.has(`${q.id}|${account.platform}`))) : leastRecentlyAsked(questions, state.visibilityRuns);
+    const chosen = waiting.slice(0, perEngine), left = waiting.length - chosen.length;
     const pairsByAccount = uniqueAskers.map((account) => ({
       account,
       todo: chosen.filter((q) => !donePairs.has(`${q.id}|${account.platform}`))
@@ -3034,7 +2945,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           }
         }
         if (state.lastCheckSession) {
-          if (stopping || closed || hadErrorOrStop) {
+          if (stopping || closed || hadErrorOrStop || (isResume && left > 0)) {
             state.lastCheckSession.interrupted = true;
           } else {
             state.lastCheckSession.interrupted = false;
@@ -3046,6 +2957,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         busy = ""; progress = null; commit(); setImmediate(() => { void pump(); tick(); });
       }
     })();
+    return { checking: chosen.length, left };
   }
   function recordVisibility(p) {
     if (!state.brand.name) throw fail("GEO_BRAND_REQUIRED", "请先填好公司名称。");
@@ -3339,7 +3251,15 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       seededWinner = true;
     }
   }
-  if (seededWinner) save();
+  // Records counted the old way are read again once, from what was saved (statistics fixed 2026-12-22).
+  const recount = state.statsVersion !== 2 && state.visibilityRuns.length > 0;
+  if (recount) {
+    state.statsVersion = 2;
+    recheckMentions(state);
+    relinkReferences(state);
+    for (const q of state.questions) rebuildAnalysis(q);
+  }
+  if (seededWinner || recount) save();
   // A week cut off mid-way never got its accounts and days: hand them out now, the same way a finished week does.
   if (state.plan?.status === "ready" && state.plan.items.some((item) => !item.due)) { assignPlan(); save(); }
   const timer = scheduleEveryMs > 0 ? setInterval(tick, scheduleEveryMs) : null;

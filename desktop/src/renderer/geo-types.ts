@@ -213,13 +213,13 @@ export type GeoCheckSession = {
   updatedAt: string;
 };
 export type GeoStats = {
-  asked: number; mentioned: number; top: number; engines: { id: string; asked: number; mentioned: number; top: number }[]; trend: (number | null)[]; cited: number;
+  asked: number; mentioned: number; top: number; engines: { id: string; asked: number; mentioned: number; top: number }[]; trend: (number | null)[]; trendPairs: number; cited: number; suspected: number;
   sources: { name: string; share: number }[]; questions: Record<string, ("" | GeoRank)[]>; engineAppetites?: Record<string, GeoEngineAppetite>; inquiriesThisMonth: number; inquiriesFromAi: number;
 };
 export type GeoState = {
   brand: GeoBrand; questions: GeoQuestion[]; plannedQuestionIds?: string[]; articles: GeoArticle[]; publications: GeoPublication[]; visibilityRuns: GeoVisibilityRun[]; inquiries: GeoInquiry[]; plan: GeoPlan | null;
   stats: GeoStats; engines: GeoEngine[]; pausedToday: boolean;
-  usage: { ai: number; aiLimit: number; publishLimit: number; weekSize: number }; channels: GeoChannel[]; aiPending: { id: string; kind: string; label: string; startedAt: string }[];
+  usage: { ai: number; aiLimit: number; publishLimit: number; weekSize: number; askLimit: number }; channels: GeoChannel[]; aiPending: { id: string; kind: string; label: string; startedAt: string }[];
   media?: GeoMediaState;
   topicVault?: GeoTopicVault;
   winnerAnalyses?: Record<string, GeoWinnerAnalysis>;

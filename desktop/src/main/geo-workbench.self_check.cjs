@@ -455,7 +455,7 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
       { status: "failed", engine: "doubao", questionId: "q2", finishedAt: ago(1) }] }, now);
     assert.deepEqual([stats.asked, stats.mentioned, stats.top], [2, 1, 1], "没查成的不算");
     assert.deepEqual(stats.engines.map((item) => item.asked), [2, 0, 0, 0]);
-    assert.equal(stats.trend.at(-1), 50); assert.equal(stats.trend.at(-3), 100); assert.equal(stats.trend.at(-2), null, "那一周没查就空着");
+    assert.equal(stats.trend.at(-1), 100, "只比同一个问题：q2 三周前没查过，不能让曲线跌下来"); assert.equal(stats.trend.at(-3), 100); assert.equal(stats.trendPairs, 1); assert.equal(stats.trend.at(-2), null, "那一周没查就空着");
     assert.equal(stats.cited, 1);
     assert.deepEqual(stats.sources.map((item) => item.name), ["今日头条", "知乎"]);
     assert.deepEqual(stats.questions.q1, ["top", "", "", ""], "每个问题看最近一次的结果");

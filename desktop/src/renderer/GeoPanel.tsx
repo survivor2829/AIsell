@@ -15,7 +15,7 @@ type Action = { label: string; onClick: () => void };
 type Task = { title: string; desc: string; tone?: "live" | "warn"; progress?: number; primary?: Action; secondary?: Action };
 
 const ENGINE_LOOK: Record<string, Look> = { doubao: { short: "豆", color: "#ff7a45" }, qianwen: { short: "千", color: "#7c5cff" }, deepseek: { short: "D", color: "#3b82f6" }, yuanbao: { short: "元", color: "#10b981" } };
-const PLATFORM_LOOK: Record<string, Look> = { toutiao: { short: "头", color: "#f04142" }, baijiahao: { short: "百", color: "#2f6bff" }, sohu: { short: "搜", color: "#e8960c" }, zhihu: { short: "知", color: "#1772f6" }, mp: { short: "公", color: "#07c160" }, web: { short: "网", color: "#64748b" } };
+const PLATFORM_LOOK: Record<string, Look> = { toutiao: { short: "头", color: "#f04142" }, baijiahao: { short: "百", color: "#2f6bff" }, sohu: { short: "搜", color: "#e8960c" }, zhihu: { short: "知", color: "#1772f6" }, wechat_mp: { short: "公", color: "#07c160" }, web: { short: "网", color: "#64748b" } };
 const GREY: Look = { short: "·", color: "#a1a1a6" };
 const STATUS_TEXT: Record<GeoPublication["status"], string> = { scheduled: "未发布", queued: "正在发布…", running: "正在发布…", public: "已发布", reviewing: "已发布", failed: "未发布", unknown: "未发布", cancelled: "未发布" };
 const GROUPS = ["本地", "场景", "价格", "选购", "售后", "大词"];
@@ -38,10 +38,12 @@ const timeOf = (iso?: string) => { const date = dateOf(iso); return date ? `${pa
 const when = (iso?: string) => (iso && dateOf(iso) ? `${dayName(iso)} ${timeOf(iso)}` : "");
 const percent = (part: number, whole: number) => (whole ? Math.round(part / whole * 100) : 0);
 const progressOf = (state: GeoState) => (state.progress?.total ? percent(state.progress.done, state.progress.total) : 0);
-const channelName = (state: GeoState, id: string) => state.channels.find((item) => item.id === id)?.name || id;
+const channelName = (state: GeoState, id: string) => state.channels.find((item) => item.id === id)?.name || (id === "wechat_mp" ? "微信公众号" : id);
 const engineName = (state: GeoState, id = "doubao") => state.engines.find((item) => item.id === id)?.name || id;
 const accountsOf = (state: GeoState, platform: string) => state.accounts.accounts.filter((account) => account.platform === platform);
 const publishingAccounts = (state: GeoState) => state.accounts.accounts.filter((account) => account.status === "active" && state.channels.some((item) => item.id === account.platform && item.available));
+// One round asks a limited number in all, shared by the assistants signed in.
+const roundSize = (state: GeoState) => Math.max(1, Math.floor(state.usage.askLimit / Math.max(1, state.engines.filter((engine) => engine.available && accountsOf(state, engine.id).some((account) => account.status === "active")).length)));
 const aiReady = (state: GeoState) => state.engines.some((engine) => engine.available && accountsOf(state, engine.id).some((account) => account.status === "active"));
 function resolveVerifyAccountId(state: GeoState, item: { accountId: string; platform: string }): string {
   const list = state.accounts.accounts;
@@ -595,7 +597,7 @@ function headline(state: GeoState) {
   if (state.stats.inquiriesThisMonth > 0) return `这个月来了 ${state.stats.inquiriesThisMonth} 个询盘。`;
   if (!state.stats.asked) return "先看看 AI 现在推荐谁。";
   if (!state.stats.mentioned) return "AI 还没提到你，别着急。";
-  return `最近 7 天，AI 提到你 ${state.stats.mentioned} 次。`;
+  return `最近 7 天，查的 ${state.stats.asked} 项里有 ${state.stats.mentioned} 项提到你。`;
 }
 function todayTask(state: GeoState, run: Run, open: Open): Task {
   const stop = { label: "停下", onClick: () => void run("stop", "stop") };
@@ -711,14 +713,14 @@ function Home({ state, run, busy, open, onTab }: { state: GeoState; run: Run; bu
           </div>}
         </section>
         <div className="ga-stats">
-          <section className="ga-card ga-stat"><span>AI 提到你</span><strong>{state.stats.mentioned}<small>次</small></strong><em>{state.stats.asked ? `近 7 天问 ${state.stats.asked} 次${state.stats.top ? ` · ${state.stats.top} 次排第 1` : ""}` : "尚未体检"}</em></section>
-          <section className="ga-card ga-stat"><span>引用你的文章</span><strong>{state.stats.cited}<small>篇</small></strong><em>{sources ? `常看：${sources}` : "发文后开始统计"}</em></section>
+          <section className="ga-card ga-stat"><span>AI 提到你</span><strong>{state.stats.mentioned}<small>项</small></strong><em>{state.stats.asked ? `近 7 天查了 ${state.stats.asked} 项${state.stats.top ? ` · ${state.stats.top} 项排第 1` : ""}` : "尚未体检"}</em></section>
+          <section className="ga-card ga-stat"><span>引用你的文章</span><strong>{state.stats.cited}<small>篇</small></strong><em>{state.stats.suspected ? `另有 ${state.stats.suspected} 篇标题相同，待核对` : sources ? `常看：${sources}` : "发文后开始统计"}</em></section>
           <section className="ga-card ga-stat"><span>本月询盘</span><strong>{state.stats.inquiriesThisMonth}<small>个</small></strong><button type="button" className="ga-link" onClick={() => open({ kind: "inquiry" })}>记一个询盘<ChevronRight size={15} /></button></section>
         </div>
       </div>
     </div>
     <div className="ga-two">
-      <section className="ga-card"><h3>AI 提到你的比例</h3><Trend trend={state.stats.trend} /></section>
+      <section className="ga-card"><h3>AI 提到你的比例</h3><Trend trend={state.stats.trend} />{state.stats.trendPairs > 0 && <p className="ga-muted">只比较每周都有结果的同一批 {state.stats.trendPairs} 项（一个问题问一家 AI 算一项）。</p>}</section>
       <section className="ga-card"><h3>最近动态</h3>{events.length ? <ul className="ga-recent">{events.map((item, index) => <li key={index}><span>{dayName(item.at)}</span><p>{item.text}</p></li>)}</ul> : <p className="ga-empty">完成曝光检测、文章发布或记录询盘后，这里会实时汇总最新进展。</p>}</section>
     </div>
     <section className="ga-card">
@@ -1721,7 +1723,7 @@ function GeoWorkbench({ state, activeTab, setActiveTab, run, busy, open, connect
       step: 2,
       tab: "check",
       label: "AI 曝光检测",
-      summary: state.stats.asked ? `已测 ${state.stats.asked} 次 · 提及 ${state.stats.mentioned}` : "尚未检测曝光",
+      summary: state.stats.asked ? `近 7 天查 ${state.stats.asked} 项 · 提及 ${state.stats.mentioned}` : "尚未检测曝光",
       done: completedChecks > 0,
     },
     {
@@ -1931,6 +1933,9 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
   const articleQIds = new Set(state.articles.map((a) => a.questionId).filter(Boolean));
   const mentionedQIds = new Set(state.visibilityRuns.filter((r) => r.mentioned || r.rank === "top").map((r) => r.questionId).filter(Boolean));
   const unusedCount = questions.filter((q) => !articleQIds.has(q.id) && !mentionedQIds.has(q.id)).length;
+  const perRound = roundSize(state);
+  const checkLabel = (words: string, count: number) => count > perRound ? `检测这一轮（${perRound}/${count}）` : `${words}（${count}）`;
+  const checkNote = (count: number) => count > perRound ? `这一轮先查最久没查的 ${perRound} 个，还剩 ${count - perRound} 个，查完再点一次接着查。` : `开始检测 ${count} 个问题。`;
   const allSelected = questions.length > 0 && activeSelected.length === questions.length;
   const isChecking = state.busy === "visibility";
   const hasInterrupted = Boolean(!busy && state.lastCheckSession?.interrupted);
@@ -1960,8 +1965,8 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
         ) : <>
           {hasInterrupted && <button type="button" className="ga-btn sm is-now" disabled={busy || !aiReady(state)} onClick={() => void run("resume-vis", "check-visibility", { resume: true }, "继续检测剩余未查完的项…")}>继续上次检测</button>}
           <button type="button" className="ga-btn sm" disabled={busy || !aiReady(state) || !questions.length} onClick={() => activeSelected.length
-            ? void run("check", "check-visibility", { questionIds: activeSelected }, `开始检测已选 ${activeSelected.length} 个问题。`)
-            : void run("check", "check-visibility", {}, "开始检测全部问题。")}>{activeSelected.length ? `检测已选（${activeSelected.length}）` : `开始检测全部（${questions.length}）`}</button>
+            ? void run("check", "check-visibility", { questionIds: activeSelected }, checkNote(activeSelected.length))
+            : void run("check", "check-visibility", {}, checkNote(questions.length))}>{activeSelected.length ? checkLabel("检测已选", activeSelected.length) : checkLabel("开始检测全部", questions.length)}</button>
         </>}
         <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => void run("suggest", "suggest-questions", {}, "已补充一批客户常问问题。")}><Sparkles size={14} />AI 扩展问题</button>
         <button type="button" className="ga-btn sm is-ghost" disabled={busy} onClick={() => open({ kind: "paste-answer" })}>手动粘回答</button>
@@ -2008,7 +2013,7 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
       <div className="ga-row-head">
         <div>
           <h3>② 客户常问的问题（{questions.length}）</h3>
-          <span className="ga-muted">点问题看参考文章 · 已查 {state.stats.asked} 次 · 提到 {state.stats.mentioned} 次</span>
+          <span className="ga-muted">点问题看参考文章 · 近 7 天查 {state.stats.asked} 项 · 提到 {state.stats.mentioned} 项</span>
         </div>
         {questions.length > 0 && <div className="ga-actions">
           <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => setSelectedQIds(allSelected ? new Set() : new Set(questions.map((q) => q.id)))}>{allSelected ? "取消全选" : "全选"}</button>
@@ -2108,13 +2113,13 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
                 <small className="ga-muted">→ 发到</small>
                 <Mark look={platLook} />{channelName(state, s.platform)}
               </span>
-              <span className={`ga-pill ${isPub ? "is-public" : "is-none"}`}>{isPub ? "已发布" : "未发布"}</span>
+              <span className={`ga-pill ${isPub ? "is-public" : "is-none"}`}>{isPub ? "已发布" : s.platform === "wechat_mp" ? "需自己粘贴发布" : "未发布"}</span>
             </div>
             <small className="ga-muted">{s.why}</small>
             <div className="ga-strike-pts">{s.points.map((pt) => <span key={pt} className="ga-win-pill is-blue">✓ {pt}</span>)}</div>
             <div className="ga-strike-foot">
               {existingArt && <button type="button" className="ga-btn sm is-quiet" onClick={() => open({ kind: "article", id: existingArt.id, initialPlatform: s.platform })}>查看稿件</button>}
-              <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run(`strike-${s.id}`, "write-targeted-strike", { questionId: focusQuestion.id, targetEngine: s.targetEngine, platform: s.platform }, `已帮你写好适合「${channelName(state, s.platform)}」的文章，账号也选好了。`).then((res) => {
+              <button type="button" className="ga-btn sm" disabled={busy} onClick={() => void run(`strike-${s.id}`, "write-targeted-strike", { questionId: focusQuestion.id, targetEngine: s.targetEngine, platform: s.platform }, s.platform === "wechat_mp" ? "已写好公众号文章，点「复制」后到公众号后台粘贴发布。" : `已帮你写好适合「${channelName(state, s.platform)}」的文章，账号也选好了。`).then((res) => {
                 const artId = (res?.result as { articleId?: string } | undefined)?.articleId;
                 if (res?.ok && artId) open({ kind: "article", id: artId, initialPlatform: s.platform });
               })}>一键写一篇</button>

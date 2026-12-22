@@ -1150,6 +1150,9 @@ const listedInPlatform = (name) => (text, job) => {
   if (/审核/u.test(near)) return { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
   return { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
 };
+// The public address on the platform's own list, from the link that carries this very title. None, or two articles of the
+// same title, gives no link rather than a guess. The two lists' real markup has not been checked for it (2026-12-22).
+const titleLink = (address) => (job) => `(() => { const own = [...document.querySelectorAll("a[href]")].filter((a) => ${address}.test(a.href) && [(a.innerText || "").trim().split("\\n")[0].trim(), (a.getAttribute("title") || "").trim()].includes(${JSON.stringify(job.title)})).map((a) => a.href.split("#")[0]); return new Set(own).size === 1 ? own[0] : ""; })()`;
 const listedOrSaid = (pattern, name) => {
   const checkListed = listedInPlatform(name);
   return (url, text, job) => {
@@ -1227,6 +1230,7 @@ const SOHU = {
   listReady: /^$/,
   covers: () => false,
   listed: listedInPlatform("搜狐号"),
+  linkOf: titleLink(/^https?:\/\/(?:www|m)\.sohu\.com\/a\/\d+/),
   published: listedOrSaid(/mp\.sohu\.com\/mpfe\/v4\/contentManagement\/(?!news\/addarticle)/, "搜狐号")
 };
 
@@ -1409,6 +1413,7 @@ const BAIJIAHAO = {
   listReady: /^$/,
   covers: () => false,
   listed: listedInPlatform("百家号"),
+  linkOf: titleLink(/^https?:\/\/baijiahao\.baidu\.com\/s\?(?:[^#]*&)?id=\d+/),
   published: listedOrSaid(/baijiahao\.baidu\.com\/builder\/rc\/(?!edit)/, "百家号")
 };
 
