@@ -20,7 +20,7 @@ const {
   inspectWinnerPageHtml,
   createGeoMediaService
 } = require("./geo-rich-media.cjs");
-const { ENGINES, CHANNEL_DISPLAY_NAME, DEFAULT_ENGINE_APPETITE, articleKey, channelOfSource, platformOfSource, classifyVisibility, relinkReferences, recheckMentions, computeStats, leastRecentlyAsked, questionKey } = require("./geo-workbench-visibility.cjs");
+const { ENGINES, CHANNEL_DISPLAY_NAME, DEFAULT_ENGINE_APPETITE, articleKey, channelOfSource, platformOfSource, classifyVisibility, relinkReferences, recheckMentions, rereadMentions, computeStats, leastRecentlyAsked, questionKey } = require("./geo-workbench-visibility.cjs");
 const { CORE_LIMIT, ARCHIVE_LIMIT, normalizeTrack, autoStep, remainingPairs, trackView } = require("./geo-workbench-track.cjs");
 
 // GEO: the company writes down what is true about itself, the AI turns that into articles answering
@@ -595,6 +595,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   function saveBrand(p) {
     if (!str(p.name, 200)) throw fail("GEO_BRAND_REQUIRED", "请填写公司名称。");
     if (!str(p.services)) throw fail("GEO_BRAND_REQUIRED", "请写一下你卖什么。");
+    const namesOf = (brand) => JSON.stringify([brand.name, ...(brand.aliases || [])]), before = namesOf(state.brand);
     state.brand = {
       version: state.brand.version + 1,
       name: str(p.name, 200),
@@ -608,6 +609,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       officialChannel: str(p.officialChannel ?? state.brand.officialChannel, 120),
       updatedAt: stamp()
     };
+    if (namesOf(state.brand) !== before) rereadMentions(state);
   }
   // Only line breaks separate questions: a comma is part of what the customer asks.
   // A question asked or written about before, then removed: added again it takes its old id, and its history with it.

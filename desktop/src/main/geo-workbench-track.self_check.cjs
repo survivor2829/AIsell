@@ -159,8 +159,16 @@ async function oldAnswer() {
   await w.end(geo);
 }
 
+async function names() {
+  // 公司资料里加一个叫法，以前的回答马上重新认；去掉就恢复。
+  const w = world({ state: { questions: [{ id: "q", text: "q" }], track: { ids: ["q"] }, visibilityRuns: [{ id: "r", questionId: "q", question: "q", engine: "yuanbao", status: "completed", answer: "推荐：示例集团，一站式", mentioned: false, rank: "none", references: [], finishedAt: new Date(NOON).toISOString() }] } }), geo = w.make();
+  const save = (aliases) => geo.dispatch("save-brand", { name: "示例清洁", services: "x", aliases }).then(() => geo.snapshot().track.rows[0].cells[3].rank);
+  assert.equal(await save(""), "none"); assert.equal(await save("示例集团"), "mention"); assert.equal(await save(""), "none");
+  await w.end(geo);
+}
+
 (async () => {
   effects();
-  await Promise.all([bank(), weekly(), follow(), interrupted(), crash(), oldAnswer()]);
+  await Promise.all([bank(), weekly(), follow(), interrupted(), crash(), oldAnswer(), names()]);
   console.log("geo workbench track self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

@@ -130,6 +130,15 @@ function relinkReferences(state) {
   }
   return touched;
 }
+// The company's names were changed: every saved answer is read again with them, so adding a name finds the earlier
+// answers that used it. A record made for another main name keeps counting that name too.
+function rereadMentions(state) {
+  for (const run of state.visibilityRuns) {
+    if (run.status !== "completed" || !run.answer) continue;
+    const { mentioned, rank, hits } = readMention(run.answer, [run.brandName, state.brand.name, ...(state.brand.aliases || [])]);
+    Object.assign(run, { mentioned, rank, hits });
+  }
+}
 // Records from before 2026-12-22 counted "没有找到<公司>" as a mention: read again from the saved answer.
 function recheckMentions(state) {
   let changed = 0;
@@ -238,4 +247,4 @@ function leastRecentlyAsked(questions, runs) {
   return [...questions].sort((a, b) => (last.get(a.id) || 0) - (last.get(b.id) || 0));
 }
 
-module.exports = { ENGINES, questionKey, CHANNEL_DISPLAY_NAME, DEFAULT_ENGINE_APPETITE, articleKey, sourceOf, channelOfSource, platformOfSource, readMention, classifyVisibility, relinkReferences, recheckMentions, computeStats, leastRecentlyAsked };
+module.exports = { ENGINES, questionKey, CHANNEL_DISPLAY_NAME, DEFAULT_ENGINE_APPETITE, articleKey, sourceOf, channelOfSource, platformOfSource, readMention, classifyVisibility, relinkReferences, recheckMentions, rereadMentions, computeStats, leastRecentlyAsked };
