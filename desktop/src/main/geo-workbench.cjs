@@ -729,10 +729,11 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         return true;
       });
     }
+    const batchFreshAt = freshBatch ? clock() : 0;
     for (const text of incoming) {
       if (state.questions.length >= MAX_QUESTIONS) throw fail("GEO_QUESTION_LIMIT", `问题最多 ${MAX_QUESTIONS} 个，先删掉一些。`);
       const dup = state.questions.some((item) => item.text === text || (semanticDedup && areQuestionsNearDuplicate(item.text, text)));
-      if (!dup) state.questions.push({ id: randomUUID(), text, createdAt: stamp(), ...(freshBatch ? { freshAt: clock() } : {}) });
+      if (!dup) state.questions.push({ id: randomUUID(), text, createdAt: stamp(), ...(freshBatch ? { freshAt: batchFreshAt } : {}) });
     }
   }
   const isUnknownPromptErr = (err) => String(err?.code || "") === "AI_REQUEST_REJECTED" && (err?.httpStatus === 422 || /prompt/i.test(String(err?.message || "")));
