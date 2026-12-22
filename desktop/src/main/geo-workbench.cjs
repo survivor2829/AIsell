@@ -311,6 +311,12 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       migratedSubmitted = true;
     }
   }
+  // Until 2026-12-22 搜狐号 was looked up on a page that shows nothing, so its articles stayed 审核中: once, from the start.
+  for (const item of state.publications) if (item.platform === "sohu" && item.status === "reviewing" && item.clickedAt && !item.listPageRechecked) {
+    delete item.lookupEnded;
+    Object.assign(item, { checks: 0, retryAt: "", listPageRechecked: true });
+    migratedSubmitted = true;
+  }
   const isPlanItemDispatched = (item) => state.publications.some(
     (pub) => pub.articleId === item.articleId && pub.platform === item.platform && !["failed", "cancelled"].includes(pub.status)
   );

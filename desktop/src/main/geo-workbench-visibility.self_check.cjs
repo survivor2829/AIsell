@@ -87,6 +87,18 @@ function listLinks() {
   assert.equal(read("sohu", [["https://www.sohu.com/a/90_12#x", "", title]]), "https://www.sohu.com/a/90_12");
 }
 
+// 搜狐号 as its real list reads (made-up titles): no status on a row, counts above the list.
+function sohuList() {
+  const page = (counts, brief = "先看真机再算账") => `全部文章图集视频推广动态\n${counts}草稿0定时发布0\n洗地机怎么选\n2026-12-21 02:55\n\n${brief}\n\n阅读\n5\n评论\n0\n栏目0\n编辑\n更多\n另一篇文章\n2026-12-20 02:55`;
+  const read = (text, title = "洗地机怎么选") => DRIVERS.sohu.listed(text, { title, clickedAtMs: NOW })?.status;
+  assert.match(DRIVERS.sohu.listUrl, /contentManagement\/first\/page$/);
+  assert.equal(read(page("全部7已发布7审核中0未通过0")), "public");
+  assert.equal(read(page("全部 7\n已发布 7\n审核中 0\n未通过 0\n")), "public");
+  assert.equal(read(page("全部7已发布7审核中0未通过0"), "没有这篇"), undefined);
+  assert.equal(read(page("全部7已发布6审核中1未通过0")), "reviewing", "分不清是哪一篇在审核，就不说已公开");
+  assert.equal(read(page("全部7已发布6审核中1未通过0", "资质审核未通过怎么办")), "reviewing", "摘要里的字不当成平台结果");
+}
+
 const brand = { name: "示例清洁", aliases: [], regions: ["成都"], services: "洗地机", cases: "", restrictions: "" };
 function world({ state = {}, engines = ["doubao"], ask, check, clock = () => NOW }) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "geo-visibility-"));
@@ -153,8 +165,18 @@ async function oldRecords() {
   await never.end(other);
 }
 
+async function sohuRecheck() {
+  // 之前停在“审核中”、已经不再查的搜狐文章：打开后重新查一次，公开的连链接一起记下。
+  let checks = 0;
+  const w = world({ engines: ["sohu"], state: { publications: [{ id: "s1", articleId: "a1", title: "t", platform: "sohu", accountId: "sohu1", status: "reviewing", url: "", clickedAt: ago(2), checks: 5, lookupEnded: true, reason: "" }] }, check: async () => { checks += 1; return { status: "public", url: "https://www.sohu.com/a/90_12" }; } }), geo = w.make();
+  geo.tick(); await sleep(20);
+  const [item] = geo.snapshot().publications;
+  assert.deepEqual([checks, item.status, item.url], [1, "public", "https://www.sohu.com/a/90_12"]);
+  await w.end(geo);
+}
+
 (async () => {
-  links(); mentions(); numbers(); sources(); listLinks();
-  await rounds(); await oldRecords();
+  links(); mentions(); numbers(); sources(); listLinks(); sohuList();
+  await rounds(); await oldRecords(); await sohuRecheck();
   console.log("geo workbench visibility self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

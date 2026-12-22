@@ -1124,10 +1124,20 @@ const STATUS_OR_META_LINE_RE = /审核|发布|发表|上线|未通过|不通过|
 const REJECTED_STATUS_RE = /未通过|不通过|已退回|审核失败|未过审/u;
 const PUBLISHED_STATUS_RE = /已发布|已发表|已上线/u;
 
+// 搜狐号 writes no status on a published row; the counts above its list say it (real account 2026-12-22):
+// 全部7已发布7审核中0未通过0草稿0定时发布0.
+function listCounts(text) {
+  const found = String(text || "").match(/全部\s*(\d+)\s*已发布\s*(\d+)\s*审核中\s*(\d+)\s*未通过\s*(\d+)/u);
+  if (!found) return null;
+  const [all, published, reviewing, rejected] = found.slice(1).map(Number);
+  return { allPublished: all > 0 && all === published && !reviewing && !rejected, rejected };
+}
 const listedInPlatform = (name) => (text, job) => {
   const lines = String(text || "").split(/\n/).map((line) => line.trim()).filter(Boolean);
   const at = lines.indexOf(job.title);
   if (at < 0) return null;
+  const counts = listCounts(text);
+  if (counts?.allPublished) return { status: "public", reason: `已在${name}发布。` };
   // Collect lines strictly after this title, stopping at the next likely article title.
   const after = [];
   for (let i = at + 1; i < Math.min(lines.length, at + 6); i++) {
@@ -1144,14 +1154,15 @@ const listedInPlatform = (name) => (text, job) => {
   const hasPublished = PUBLISHED_STATUS_RE.test(near);
   const hasRejectedAfter = REJECTED_STATUS_RE.test(afterText);
   if (hasPublished && !hasRejectedAfter) return { status: "public", reason: `已在${name}发布。` };
-  if (hasRejectedAfter || (REJECTED_STATUS_RE.test(prevLine) && !hasPublished)) {
+  // A row shows the article's own opening too: words like 未通过 there mean nothing when the list counts none.
+  if (counts?.rejected !== 0 && (hasRejectedAfter || (REJECTED_STATUS_RE.test(prevLine) && !hasPublished))) {
     return { status: "failed", confirmed: true, reason: `${name}审核没通过，这篇没有公开。` };
   }
   if (/审核/u.test(near)) return { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
   return { status: "reviewing", reason: `已提交，${name}审核通过后公开。` };
 };
 // The public address on the platform's own list, from the link that carries this very title. None, or two articles of the
-// same title, gives no link rather than a guess. The two lists' real markup has not been checked for it (2026-12-22).
+// same title, gives no link rather than a guess. Read on both real accounts 2026-12-22.
 const titleLink = (address) => (job) => `(() => { const own = [...document.querySelectorAll("a[href]")].filter((a) => ${address}.test(a.href) && [(a.innerText || "").trim().split("\\n")[0].trim(), (a.getAttribute("title") || "").trim()].includes(${JSON.stringify(job.title)})).map((a) => a.href.split("#")[0]); return new Set(own).size === 1 ? own[0] : ""; })()`;
 const listedOrSaid = (pattern, name) => {
   const checkListed = listedInPlatform(name);
@@ -1226,7 +1237,7 @@ const SOHU = {
   },
   publishButton: `document.querySelector("li.publish-report-btn.active:not(.disable-button)")`,
   confirmButton: BUTTON("确认发布"),
-  listUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/page",
+  listUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/first/page",
   listReady: /^$/,
   covers: () => false,
   listed: listedInPlatform("搜狐号"),
@@ -1508,7 +1519,7 @@ const GEO_ENGINES = ["doubao", "qianwen", "deepseek", "yuanbao"];
 const GEO_ACCOUNT_PLATFORMS = {
   zhihu: { name: "知乎", home: ZHIHU.home, worksUrl: ZHIHU.listUrl, hosts: ZHIHU.hosts, loginCookies: ZHIHU.loginCookies, gate: /^\/(signin|signup)/ },
   toutiao: { name: "今日头条", home: TOUTIAO.home, worksUrl: TOUTIAO.listUrl, hosts: TOUTIAO.hosts, loginCookies: TOUTIAO.loginCookies, gate: /\/login/ },
-  sohu: { name: SOHU.name, home: SOHU.home, worksUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/news/page", hosts: SOHU.hosts, loginCookies: SOHU.loginCookies, recoverUrl: SOHU.recoverUrl, gate: /\/login/ },
+  sohu: { name: SOHU.name, home: SOHU.home, worksUrl: "https://mp.sohu.com/mpfe/v4/contentManagement/first/page", hosts: SOHU.hosts, loginCookies: SOHU.loginCookies, recoverUrl: SOHU.recoverUrl, gate: /\/login/ },
   baijiahao: { name: BAIJIAHAO.name, home: BAIJIAHAO.home, worksUrl: "https://baijiahao.baidu.com/builder/rc/content", hosts: BAIJIAHAO.hosts, loginCookies: BAIJIAHAO.loginCookies },
   doubao: { name: DOUBAO.name, home: DOUBAO.url, hosts: DOUBAO.hosts, loginCookies: DOUBAO.loginCookies },
   qianwen: { name: QIANWEN.name, home: QIANWEN.url, hosts: QIANWEN.hosts, loginCookies: QIANWEN.loginCookies },
