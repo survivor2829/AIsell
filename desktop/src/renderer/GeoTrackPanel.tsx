@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
 import type { GeoResult, GeoState, GeoTrackCell } from "./geo-types";
 
 type Run = (key: string, action: string, payload?: Record<string, unknown>, success?: string) => Promise<GeoResult | undefined>;
@@ -9,18 +8,14 @@ const cellText = (cell: GeoTrackCell) => cell.unread ? "没读到" : cell.rank ?
 const cellClass = (cell: GeoTrackCell) => cell.unread ? "is-unknown" : cell.rank === "top" ? "is-top" : cell.rank === "mention" ? "is-public" : "is-none";
 
 // 固定题库: the same questions asked every week, so the numbers can be compared (demo agreed 2026-12-22).
-export function GeoTrackPanel({ state, run, busy, ready, channelName, onQuestion, onAnswer, onArticle }: {
-  state: GeoState; run: Run; busy: boolean; ready: boolean; channelName: (id: string) => string; onQuestion: (id: string) => void; onAnswer: (id: string, engine: string) => void; onArticle: (id: string) => void;
+export function GeoTrackPanel({ state, view: tab, run, busy, channelName, onQuestion, onAnswer, onArticle }: {
+  state: GeoState; view: "questions" | "articles" | "archive"; run: Run; busy: boolean; channelName: (id: string) => string; onQuestion: (id: string) => void; onAnswer: (id: string, engine: string) => void; onArticle: (id: string) => void;
 }) {
   const track = state.track;
-  const [tab, setTab] = useState<"questions" | "articles" | "archive">("questions");
   const [draft, setDraft] = useState<string | null>(null);
   const [swap, setSwap] = useState<{ id: string; text: string } | null>(null);
   const [restoring, setRestoring] = useState<{ id: string; text: string } | null>(null);
   const engineName = (id: string) => state.engines.find((engine) => engine.id === id)?.name || id;
-  const checking = state.busy === "visibility";
-  const session = !busy && state.lastCheckSession?.interrupted ? state.lastCheckSession : null;
-  const left = session ? Math.max(0, session.questionIds.length * (session.engines?.length || 0) - session.completedPairs.length) : 0;
 
   if (!track.rows.length) {
     const text = draft ?? state.questions.slice(0, track.limit).map((question) => question.text).join("\n");
@@ -32,36 +27,7 @@ export function GeoTrackPanel({ state, run, busy, ready, channelName, onQuestion
     </section>;
   }
 
-  const toggleAuto = () => {
-    if (!track.auto && !window.confirm(`开启自动复查？\n\n· 每周把 ${track.rows.length} 道题问一遍，每轮最多 ${state.usage.askLimit} 次\n· 新文章发出后第 3 天，先单独查它对应的题\n· 用你已登录的 AI 账号提问，到时会弹出浏览器窗口\n· 只在软件开着的白天（9–21 点）进行\n· 不会自动写文章，也不会自动发布`)) return;
-    void run("auto-check", "set-auto-check", { on: !track.auto }, track.auto ? "自动复查已关闭。" : "自动复查已开启。");
-  };
-  const points = track.trend.flatMap((value, index) => value === null ? [] : [{ value, label: index === track.trend.length - 1 ? "最近 7 天" : `${track.trend.length - 1 - index} 周前` }]).slice(-6);
-
   return <section className="ga-card ga-track">
-    <div className="ga-row-head">
-      <div><h3>固定题库</h3><p className="ga-muted">{track.auto ? (track.nextAt ? `下次自动复查：${day(track.nextAt)}（软件开着、9–21 点）` : "自动复查已开启") : "自动复查没开，要查请点「现在查一次」"}</p></div>
-      <div className="ga-actions">
-        <button type="button" className={`ga-switch${track.auto ? " is-on" : ""}`} role="switch" aria-checked={track.auto} disabled={busy && !checking} onClick={toggleAuto}><i aria-hidden="true" />自动复查</button>
-        {!checking && <button type="button" className="ga-btn sm" disabled={busy || !ready} onClick={() => void run("core-check", "check-visibility", { questionIds: track.rows.map((row) => row.id) }, "开始检测，会弹出浏览器窗口去问 AI。")}><RefreshCw size={13} />现在查一次</button>}
-      </div>
-    </div>
-    {checking && <div className="ga-vis-banner is-running"><span><Loader2 size={14} className="ga-spin" /> 正在检测（{state.progress?.done || 0}/{state.progress?.total || 0}）</span>
-      <button type="button" className="ga-btn sm is-quiet" onClick={() => void run("stop-vis", "stop", {}, "已暂停，查完的结果都保留了。")}>暂停</button></div>}
-    {session && <div className="ga-vis-banner is-paused">
-      <span>上一轮还有 {left ? `${left} 项` : "一部分"}没查到。这些不算“没提到”，也不计入比例。</span>
-      <span className="ga-actions"><button type="button" className="ga-btn sm is-now" disabled={busy || !ready} onClick={() => void run("resume-vis", "check-visibility", { resume: true }, "只查剩下的，已查完的不重复问。")}>接着查</button>
-        <button type="button" className="ga-btn sm is-quiet" onClick={() => void run("dismiss-vis", "dismiss-check-session", {}, "好的，这一轮就到这里。")}>先这样</button></span>
-    </div>}
-    <div className="ga-track-sum">
-      <div><strong>{track.known ? track.mentioned : "—"}</strong><span>{track.known ? ` / ${track.known} 项提到你，${track.top} 项排第 1` : "还没有结果"}</span><p className="ga-muted">一道题问一家 AI 算一项，看最近一次的结果。</p></div>
-      <div>{points.length ? <div className="ga-track-bars">{points.map((point) => <span key={point.label}><b>{point.value}%</b><i style={{ height: `${Math.max(2, point.value * .7)}px` }} />{point.label}</span>)}</div> : null}
-        <p className="ga-muted">{track.trendPairs ? `每周提到你的比例，只比较同一批 ${track.trendPairs} 项。` : "查过之后，这里显示每周提到你的比例。"}</p></div>
-    </div>
-    <div className="ga-links" role="tablist" aria-label="固定题库内容">
-      {([["questions", `题库（${track.rows.length}）`], ["articles", `文章效果（${track.effects.length}）`], ["archive", `归档（${track.archive.length}）`]] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? "is-on" : ""} onClick={() => setTab(id)}>{label}</button>)}
-    </div>
-
     {tab === "questions" && <>
       {swap && <div className="ga-track-edit">
         <label className="ga-field"><span>把「{track.rows.find((row) => row.id === swap.id)?.text}」换成</span><input autoFocus maxLength={200} value={swap.text} onChange={(event) => setSwap({ ...swap, text: event.target.value })} /></label>

@@ -2,6 +2,7 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, Ban, Bookmark, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, Eye, FileText, FolderOpen, Globe, Image as ImageIcon, LayoutDashboard, Loader2, Pencil, Plus, RefreshCw, RotateCcw, RotateCw, Send, Sparkles, Star, Trash2, Users, X, ZoomIn } from "lucide-react";
 import type { GeoAccount, GeoAlignPhotoItem, GeoArticle, GeoBrand, GeoCoverMode, GeoIdeaAlignPlan, GeoMediaAsset, GeoMediaSlot, GeoPlanItem, GeoPublication, GeoResult, GeoState, GeoTopicVaultEntry } from "./geo-types";
+import { GeoReport } from "./GeoReport";
 import { GeoTrackPanel } from "./GeoTrackPanel";
 import "./GeoPanel.css";
 
@@ -714,7 +715,7 @@ function Home({ state, run, busy, open, onTab }: { state: GeoState; run: Run; bu
           </div>}
         </section>
         <div className="ga-stats">
-          <section className="ga-card ga-stat"><span>AI 提到你</span><strong>{state.stats.mentioned}<small>项</small></strong><em>{state.stats.asked ? `近 7 天查了 ${state.stats.asked} 项${state.stats.top ? ` · ${state.stats.top} 项排第 1` : ""}` : "尚未体检"}</em></section>
+          <section className="ga-card ga-stat"><span>AI 提到你</span><strong>{state.track.known ? state.track.mentioned : state.stats.mentioned}<small>项</small></strong><em>{state.track.known ? `固定题库 ${state.track.known} 项里${state.track.top ? ` · ${state.track.top} 项排第 1` : ""}` : state.stats.asked ? `近 7 天查了 ${state.stats.asked} 项${state.stats.top ? ` · ${state.stats.top} 项排第 1` : ""}` : "尚未体检"}</em></section>
           <section className="ga-card ga-stat"><span>引用你的文章</span><strong>{state.stats.cited}<small>篇</small></strong><em>{state.stats.suspected ? `另有 ${state.stats.suspected} 篇标题相同，待核对` : sources ? `常看：${sources}` : "发文后开始统计"}</em></section>
           <section className="ga-card ga-stat"><span>本月询盘</span><strong>{state.stats.inquiriesThisMonth}<small>个</small></strong><button type="button" className="ga-link" onClick={() => open({ kind: "inquiry" })}>记一个询盘<ChevronRight size={15} /></button></section>
         </div>
@@ -1743,7 +1744,7 @@ function GeoWorkbench({ state, activeTab, setActiveTab, run, busy, open, connect
       step: 2,
       tab: "check",
       label: "AI 曝光检测",
-      summary: state.stats.asked ? `近 7 天查 ${state.stats.asked} 项 · 提及 ${state.stats.mentioned}` : "尚未检测曝光",
+      summary: state.track.known ? `${state.track.rows.length} 道题 · ${state.track.known} 次里 ${state.track.mentioned} 次提到你` : state.stats.asked ? `近 7 天查 ${state.stats.asked} 项 · 提及 ${state.stats.mentioned}` : "尚未检测曝光",
       done: completedChecks > 0,
     },
     {
@@ -1942,6 +1943,7 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
   const [engineFilter, setEngineFilter] = useState<string>("all");
   const [showAllWinners, setShowAllWinners] = useState(false);
   const [expandedWinRank, setExpandedWinRank] = useState<number | null>(null);
+  const [detail, setDetail] = useState<"" | "bank" | "others" | "sources" | "effects" | "records">("");
 
   const questions = sortedQuestions(state);
   const defaultFocus = questions.find((q) => Boolean(state.winnerAnalyses?.[q.id]?.winners?.length))?.id || questions[0]?.id || "";
@@ -1959,7 +1961,7 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
   const allSelected = questions.length > 0 && activeSelected.length === questions.length;
   const isChecking = state.busy === "visibility";
   const hasInterrupted = Boolean(!busy && state.lastCheckSession?.interrupted);
-  const runs = [...state.visibilityRuns].slice(-6).reverse();
+  const runs = [...state.visibilityRuns].slice(-40).reverse();
 
   const toggleQ = (id: string) => {
     const next = new Set(selectedQIds);
@@ -1972,11 +1974,17 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
   const shownWinners = showAllWinners ? filteredWinners : filteredWinners.slice(0, 5);
   const pctDone = state.progress?.total ? Math.round((state.progress.done / state.progress.total) * 100) : 0;
 
+  const trackPanel = (view: "questions" | "articles" | "archive") => <GeoTrackPanel state={state} view={view} run={run} busy={busy} channelName={(id) => channelName(state, id)} onQuestion={(id) => open({ kind: "question", id })} onAnswer={(id, engine) => open({ kind: "answer", id, engine })} onArticle={(id) => open({ kind: "article", id })} />;
+  if (!detail && state.track.rows.length) return <section className="ga-tab" aria-label="AI 曝光检测">
+    <GeoReport state={state} run={run} busy={busy} ready={aiReady(state)} mark={(id) => <Mark look={ENGINE_LOOK[id] || GREY} />} onQuestion={(id) => open({ kind: "question", id })} onAnswer={(id, engine) => open({ kind: "answer", id, engine })} onDetail={() => setDetail("bank")} onAccounts={() => open({ kind: "accounts" })} />
+  </section>;
+  const page = detail || "bank";
+
   return <section className="ga-tab" aria-label="AI 曝光检测">
     <header className="ga-tab-head">
       <div>
-        <h2>AI 曝光检测</h2>
-        <p className="ga-muted">查查 4 家 AI 提没提你，顺便看看它们爱参考谁、该发到哪。</p>
+        {state.track.rows.length > 0 && <button type="button" className="ga-link" onClick={() => setDetail("")}><ChevronLeft size={16} />返回报告</button>}
+        <h2>详细数据</h2>
       </div>
       <div className="ga-actions">
         {isChecking ? (
@@ -1992,7 +2000,9 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
       </div>
     </header>
 
-    <GeoTrackPanel state={state} run={run} busy={busy} ready={aiReady(state)} channelName={(id) => channelName(state, id)} onQuestion={(id) => open({ kind: "question", id })} onAnswer={(id, engine) => open({ kind: "answer", id, engine })} onArticle={(id) => open({ kind: "article", id })} />
+    <div className="ga-links ga-detail-tabs" role="tablist" aria-label="详细数据">
+      {([["bank", "固定题库"], ["others", "所有问题"], ["sources", "AI 参考了谁"], ["effects", "文章效果"], ["records", "检测记录"]] as const).map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={page === id} className={page === id ? "is-on" : ""} onClick={() => setDetail(id)}>{label}</button>)}
+    </div>
 
     {isChecking && <div className="ga-vis-banner is-running">
       <span><Loader2 size={14} className="ga-spin" /> {state.progress?.stageLabel || "正在查询 4 家 AI 的回答和参考来源…"}（{state.progress?.done || 0}/{state.progress?.total || 0}）</span>
@@ -2003,34 +2013,14 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
       <button type="button" className="ga-btn sm is-now" disabled={busy} onClick={() => void run("resume-vis", "check-visibility", { resume: true }, "继续检测剩余未查完的项…")}>继续上次检测</button>
     </div>}
 
-    <section className="ga-card">
-      <div>
-        <h3>① 各家 AI 爱参考哪些平台</h3>
-        <span className="ga-muted">想让哪家 AI 提到你，文章就优先发到它常参考的平台。</span>
-      </div>
-      <div className="ga-eng-grid">
-        {state.engines.filter((e) => e.available).map((engine) => {
-          const online = accountsOf(state, engine.id).some((a) => a.status === "active");
-          const app = state.stats.engineAppetites?.[engine.id];
-          return <div key={engine.id} className="ga-eng-card">
-            <div className="ga-eng-top">
-              <span className="ga-eng-title"><Mark look={ENGINE_LOOK[engine.id] || GREY} />{engine.name}</span>
-              {!online && <button type="button" className="ga-link" onClick={() => open({ kind: "accounts" })}>去扫码</button>}
-            </div>
-            {app?.hasData ? <>
-              <div>{app.primaryShare < 10 ? "可以试试：" : "优先发："}<b>{app.primaryName}</b></div>
-              <div className="ga-eng-taste">占它参考来源的 {app.primaryShare}%，是能发文的平台里最高的{app.primaryShare < 10 ? "，但占比不高，仅供参考" : ""}。其他来源：{app.subLabel}</div>
-            </> : <div className="ga-eng-taste">还没有数据，查过几道题后才知道。</div>}
-          </div>;
-        })}
-      </div>
-    </section>
+    {page === "bank" && <>{trackPanel("questions")}{state.track.archive.length > 0 && <><h3>归档的题（{state.track.archive.length}）</h3>{trackPanel("archive")}</>}</>}
+    {page === "effects" && trackPanel("articles")}
 
-    <section className="ga-card">
+    {page === "others" && <section className="ga-card">
       <div className="ga-row-head">
         <div>
-          <h3>② 客户常问的问题（{questions.length}）</h3>
-          <span className="ga-muted">点问题看参考文章 · 近 7 天查 {state.stats.asked} 项 · 提到 {state.stats.mentioned} 项</span>
+          <h3>客户常问的问题（{questions.length}）</h3>
+          <span className="ga-muted">近 7 天查 {state.stats.asked} 项 · 提到 {state.stats.mentioned} 项</span>
         </div>
         {questions.length > 0 && <div className="ga-actions">
           <button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => setSelectedQIds(allSelected ? new Set() : new Set(questions.map((q) => q.id)))}>{allSelected ? "取消全选" : "全选"}</button>
@@ -2046,7 +2036,7 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
         return (
           <li key={question.id} className={`${checked ? "is-selected" : ""}${isFocus ? " is-focus" : ""}`}>
             <input type="checkbox" aria-label={`选择问题：${question.text}`} checked={checked} onChange={() => toggleQ(question.id)} />
-            <button type="button" className="ga-qs-main" onClick={() => { setFocusQId(question.id); setExpandedWinRank(null); setShowAllWinners(false); }}>
+            <button type="button" className="ga-qs-main" onClick={() => { setFocusQId(question.id); setExpandedWinRank(null); setShowAllWinners(false); setDetail("sources"); }}>
               <Tag group={question.group} />
               <span className="ga-qtext">{question.text}</span>
               <span className="ga-qs-meta">
@@ -2056,16 +2046,17 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
             </button>
             <button type="button" className="ga-link" disabled={busy || !aiReady(state)} onClick={() => void run(`chk-${question.id}`, "check-visibility", { questionIds: [question.id] }, "正在向 4 家 AI 单独复查这个问题…")}>查这题</button>
             <button type="button" className="ga-link" onClick={() => open({ kind: "question", id: question.id })}>原文</button>
-            <button type="button" className="ga-icon ga-qs-del" title={state.track.rows.some((row) => row.id === question.id) ? "固定题请在上方点「换题」" : "删除这个问题"} aria-label={`删除问题：${question.text}`} disabled={busy || state.track.rows.some((row) => row.id === question.id)} onClick={() => void run(`rq-${question.id}`, "remove-question", { id: question.id }, "已删除这个问题。")}><Trash2 size={14} /></button>
+            <button type="button" className="ga-icon ga-qs-del" title={state.track.rows.some((row) => row.id === question.id) ? "固定题请到「固定题库」点「换题」" : "删除这个问题"} aria-label={`删除问题：${question.text}`} disabled={busy || state.track.rows.some((row) => row.id === question.id)} onClick={() => void run(`rq-${question.id}`, "remove-question", { id: question.id }, "已删除这个问题。")}><Trash2 size={14} /></button>
           </li>
         );
       })}</ul> : <p className="ga-muted">还没有问题，先在上方输入框添加或点“AI 扩展问题”。</p>}
-    </section>
+    </section>}
 
-    {focusQuestion && <section className="ga-card">
+    {page === "sources" && questions.length > 0 && <label className="ga-field"><span>看哪道题</span><select value={activeFocusId} onChange={(event) => { setFocusQId(event.target.value); setExpandedWinRank(null); setShowAllWinners(false); }}>{questions.map((question) => <option key={question.id} value={question.id}>{question.text}</option>)}</select></label>}
+    {page === "sources" && focusQuestion && <section className="ga-card">
       <div className="ga-row-head">
         <div>
-          <h3>③ AI 回答时参考了谁 · {focusQuestion.text}</h3>
+          <h3>AI 回答时参考了谁</h3>
           <small className="ga-muted">{analysis?.winners?.length ? (analysis.seededOnly ? "点右侧按钮分析这些文章好在哪" : `已分析 ${analysis.winners.length} 篇参考文章 · 更新于 ${when(analysis.analyzedAt)}`) : "检测后会列出 AI 回答时参考的文章"}</small>
         </div>
         <div className="ga-actions">
@@ -2113,10 +2104,10 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
       </> : <p className="ga-muted">这个问题还没查到参考文章。点上方「开始检测全部」或在问题上点「原文」手动粘回答。</p>}
     </section>}
 
-    {focusQuestion && analysis && analysis.strikes.length > 0 && <section className="ga-card">
+    {page === "sources" && focusQuestion && analysis && analysis.strikes.length > 0 && <section className="ga-card">
       <div className="ga-row-head">
         <div>
-          <h3>④ 缺哪家 AI，就发去对应平台</h3>
+          <h3>缺哪家 AI，就发去对应平台</h3>
           <small className="ga-muted">哪个 AI 没提到你，就发到它最常参考的平台。</small>
         </div>
       </div>
@@ -2150,7 +2141,7 @@ function GeoCheckTab({ state, run, busy, open }: { state: GeoState; run: Run; bu
       </div>
     </section>}
 
-    {runs.length > 0 && <section className="ga-card">
+    {page === "records" && <section className="ga-card">
       <h3>最近检测记录</h3>
       <ul className="ga-events">{runs.map((item) => (
         <li key={item.id}>
