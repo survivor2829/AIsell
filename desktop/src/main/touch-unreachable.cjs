@@ -49,7 +49,7 @@ function createUnreachableRegistry(directory) {
       write(value);
       return true;
     },
-    // Lets a contact back in (the customer added them again).
+    // Lets touch reach a contact again (the customer put them back, e.g. after adding them again).
     release(contact) {
       const value = read();
       const entries = value.accounts[account(contact)];
@@ -88,7 +88,7 @@ function createUnreachableRegistry(directory) {
       if (removed.length) write(value);
       return removed;
     },
-    // Undo a removal: the contact comes back to the list (still skipped by touch until released).
+    // Undo a removal: the contact comes back to the list. The cleanup page releases them as well.
     restore(accountId, contactKey) {
       const value = read();
       const entry = value.accounts[String(accountId || "")]?.[String(contactKey)];
