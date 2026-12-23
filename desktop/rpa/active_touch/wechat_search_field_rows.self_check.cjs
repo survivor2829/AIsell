@@ -118,6 +118,8 @@ if (process.platform === "win32") {
     [ornament, "测试客户=6G", true, [], "True"],
     [ornament, "测试客户=6G", true, ["测试客户6G"], "False"], // that person exists
     [ornament, "测试客户=6G", true, ["测试客户\u1BD3\u2076\u1D33"], "False"],
+    ["Ali测试客户\u1BE4", "Ali测试客户", true, ["Al1测试客户"], "False"],
+    ["A-临-中测试", "A-I临-I中测试", true, ["A-I临-I中测试"], "False"],
     [ornament, "测试客户=6G", false, [], "False"],
     [ornament, "测试客户=5G", true, [], "False"]
   ].map(([expected, read, cut, others, verdict]) => [expected, read, cut,

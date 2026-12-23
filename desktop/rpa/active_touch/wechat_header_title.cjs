@@ -83,8 +83,8 @@ const HEADER_EXPECTATION = String.raw`    $expected=[Text.RegularExpressions.Reg
     # Same conditions as above, and never when another contact really has the name that was read.
     $knownMisread={ param([string]$text, [string]$reading)
       if ($null -eq $nearCjkNames -or -not $allowCutTitle -or $reading.Length -lt 4 -or $expectedFolded.Length -lt 4) { return $false }
-      # Compared without the ornament and with i, l and 1 as one: any look-alike contact refuses.
-      $alike={ param([string]$value) [Text.RegularExpressions.Regex]::Replace([Text.RegularExpressions.Regex]::Replace($value,'[\u1BC0-\u1BFF]',''),'[l1]','i') }
+      # Compared without the ornament and without any i, l or 1: any look-alike contact refuses.
+      $alike={ param([string]$value) [Text.RegularExpressions.Regex]::Replace($value,'[\u1BC0-\u1BFFil1]','') }
       $readAlike=& $alike $reading
       foreach ($near in $nearCjkNames) { if ((& $alike $near) -ceq $readAlike) { return $false } }
       $plain=[Text.RegularExpressions.Regex]::Replace($expectedFolded,'[\u1BC0-\u1BFF]','')
@@ -346,20 +346,12 @@ function titleNearNames(contacts, customer) {
   const near = new Set();
   // Names the $knownMisread rule must not mistake for this one; first, so the limit never drops them.
   const misread = new Set();
-  const bare = (folded) => folded.replace(/[\u1BC0-\u1BFF]/gu, "");
-  const plain = bare(expected);
-  const lookAlike = (folded) => {
-    const name = bare(folded);
-    if (name === plain) return true;
-    if (name.length !== plain.length + 1) return false;
-    for (let index = 0; index < name.length; index++) if ("il1".includes(name[index]) && name.slice(0, index) + name.slice(index + 1) === plain) return true;
-    return false;
-  };
+  const alike = (folded) => folded.replace(/[\u1BC0-\u1BFFil1]/gu, "");
   for (const row of Array.isArray(contacts) ? contacts : []) {
     if (!row || String(row.id ?? "") === String(customer?.id ?? "")) continue;
     for (const value of [row.name, row.remark, row.nickname]) {
       const folded = foldTitleForExpected(value, rawExpected);
-      if (lookAlike(folded)) misread.add(folded);
+      if (alike(folded) === alike(expected)) misread.add(folded);
       if (folded.length !== expected.length) continue;
       let diff = 0;
       for (let index = 0; index < folded.length && diff <= 2; index++) if (folded[index] !== expected[index]) diff++;
