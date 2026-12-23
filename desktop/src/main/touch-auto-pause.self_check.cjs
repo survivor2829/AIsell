@@ -17,7 +17,7 @@ async function main() {
   let ahead = 0;
   Date.now = () => realNow() + ahead;
   const handlers = new Map(), key = {};
-  let step = null, result = null, control;
+  let step = null, result = null, control, report;
   class Window extends EventEmitter {
     constructor(settings) { super(); this.settings = settings; this.webContents = Object.assign(new EventEmitter(), { send() {}, setWindowOpenHandler() {}, async executeJavaScript() { return true; } }); }
     isDestroyed() { return false; } isVisible() { return true; } setMenu() {} setBounds() {} setSize() {}
@@ -35,7 +35,7 @@ async function main() {
       rootDir, autoReplyDir: path.join(rootDir, "reply"), activeTouchDir: path.join(rootDir, "touch"), momentsDir: path.join(rootDir, "moments"),
       now: () => new Date(Date.now()), autoSchedule: false, getAccount: () => "wx", getMainWindow: () => mainWindow, rendererPath: __filename, preloadPath: __filename,
       executors: { touch: { prepareWorkflowTask: () => ({ contacts, script: "s" }), canRetryWorkflowTask: () => true,
-        runWorkflowStep: () => step ? step.promise : Promise.resolve(result) } },
+        runWorkflowStep: (_task, context) => { report = context.onProgress; return step ? step.promise : Promise.resolve(result); } } },
       electron: { ipcMain: { handle: (name, handler) => handlers.set(name, handler), on() {} }, BrowserWindow: Window,
         screen: { getPrimaryDisplay: () => display, getAllDisplays: () => [display], getCursorScreenPoint: () => ({ x: 1900, y: 1000 }), on() {}, removeListener() {} } }
     });
@@ -87,12 +87,24 @@ async function main() {
     ahead += 30_000;
     let release; step = { promise: new Promise((resolve) => { release = resolve; }) };
     const afterLogin = control.tick(); await settle();
+    for (const stage of ["contact_send", "prepare_window"]) {
+      report({ stage }); ahead += 6000; key.activity("mouse"); await settle();
+      assert.equal(control.status().phase, "working", "still looking whether the customer has logged in");
+    }
+    report({ stage: "click-search-result-dry-run" });
     assert.equal(key.watch, true);
-    release({ status: "pending", progress: { done: 1, total: 3 }, retryAfterMs: 5000, waitingReason: "wechat_environment_recovery" });
+    release({ status: "pending", progress: { done: 1, total: 3 }, retryAfterMs: 5000, waitingReason: "wechat_environment_recovery", reasonCode: "wechat_window_not_found" });
     await afterLogin; step = null;
     ahead += 6000; await invoke("status");
     key.activity("mouse"); await settle();
     assert.equal(control.status().enabled, true, "opening WeChat again is what this wait is for");
+    // Any other trouble with WeChat does not wait for the customer: their mouse pauses the run.
+    ahead += 30_000;
+    result = { status: "pending", progress: { done: 1, total: 3 }, retryAfterMs: 30_000, waitingReason: "wechat_environment_recovery", reasonCode: "visual_capture_failed" };
+    await control.tick(); await settle(); ahead += 6000;
+    key.activity("mouse"); await settle();
+    assert.equal(control.status().pauseNotice?.kind, "user");
+    ahead += 3000; assert.equal((await invoke("resume", click())).ok, true);
 
     // Another window takes the foreground.
     ahead += 30_000;
@@ -123,6 +135,13 @@ async function main() {
       executors: { touch: { prepareWorkflowTask: () => ({ contacts, script: "s" }), canRetryWorkflowTask: () => true, runWorkflowStep: async () => step ? step.promise : result } } };
     result = { status: "needs_attention", progress: { done: 1, total: 3 }, reasonCode: "wechat_send_point_obscured", error: "x" };
     const before = createWechatWorkflowController(config);
+    await before.addTask({ type: "touch", payload: {} }); await before.start(); await before.tick();
+    assert.equal(before.status().pauseNotice.kind, "window");
+    // Another task ran after it: its result is the news now, not the old covered window.
+    result = { status: "completed", progress: { done: 3, total: 3 } };
+    await before.addTask({ type: "touch", payload: {} }); await before.start(); await before.tick();
+    assert.equal(before.status().pauseNotice, null);
+    result = { status: "needs_attention", progress: { done: 1, total: 3 }, reasonCode: "wechat_send_point_obscured", error: "x" };
     await before.addTask({ type: "touch", payload: {} }); await before.start(); await before.tick();
     assert.equal(before.status().pauseNotice.kind, "window");
     await before.dispose();

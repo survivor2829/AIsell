@@ -1246,5 +1246,8 @@ export function FloatingWorkflowWindow() {
     spacePause: state.spacePauseReady === true
   } : outside ? { ...outside } : null;
   const alert = error || (notice ? "" : state.error) || sync?.error || state.replyError || (!wechatActive && outside?.attention ? outside.detail || "" : "");
-  return <XiaoxiSprite workflow={workflow} activity={activity} alert={alert} unfinished={state.phase === "paused" && state.tasks.some((task) => task.status === "pending")} />;
+  // A pause that took effect just as the last task ended left nothing undone.
+  const allDone = state.tasks.find((task) => task.id === state.lastTaskId)?.status === "completed"
+    && !state.replyEnabled && !state.tasks.some((task) => ["pending", "needs_attention"].includes(task.status));
+  return <XiaoxiSprite workflow={workflow} activity={activity} alert={alert} unfinished={state.phase === "paused" && !allDone} />;
 }

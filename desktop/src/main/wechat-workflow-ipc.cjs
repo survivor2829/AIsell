@@ -99,11 +99,16 @@ function registerWechatWorkflowIpc(options) {
   // 继续 appears a moment after the pause, so a click meant for 先暂停 cannot land on it.
   const RESUME_READY_MS = { user: 2500, window: 2500, space: 1000, manual: 1000 };
   let watchSince = 0, lastKeyAt = 0, lastMouseAt = 0, noticeSeen = { at: null, since: 0 };
-  const customerActs = (task) => ["wechat_login_wait", "wechat_send_point_obscured_wait", "wechat_environment_recovery"].includes(task?.waitingReason);
+  const customerActs = (task) => ["wechat_login_wait", "wechat_send_point_obscured_wait"].includes(task?.waitingReason)
+    || (task?.waitingReason === "wechat_environment_recovery" && ["personal_wechat_main_window_not_found", "wechat_window_not_found"].includes(task.reasonCode));
+  // The step after such a wait first looks whether the customer is done; up to these stages it has not found
+  // WeChat usable yet, and the task still carries the reason of the wait.
+  const STILL_CHECKING = new Set(["", "draft_generation", "prepare_contact", "contact_send", "select-customer", "calibrate", "session_reuse", "prepare_window"]);
   function touchToWatch(state) {
     if (!state?.enabled || state.phase === "pausing" || cleanupRunning) return false;
     const task = state.tasks?.find((item) => item.id === (state.currentTaskId || state.waitingTaskId || state.nextTaskId));
-    return task?.type === "touch" && (Boolean(state.currentTaskId) || !customerActs(task)); // A running step keeps the last wait's reason.
+    return task?.type === "touch" && (!customerActs(task)
+      || (state.currentTaskId === task.id && !STILL_CHECKING.has(state.currentExecution?.stage || "")));
   }
   function resumeReady(state) {
     const notice = state?.pauseNotice;

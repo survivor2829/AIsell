@@ -56,7 +56,7 @@ public static class XiaoxiSpacePause {
   private static readonly HookCallback mouseCallback = OnMouse;
   private static IntPtr mouseHook = IntPtr.Zero;
   private static volatile bool watchMouse;
-  private static int movedX, movedY;
+  private static int movedX, movedY, earlierX, earlierY;
   private static uint moveStarted, lastMousePost;
   [StructLayout(LayoutKind.Sequential)] private struct Point { public int x, y; }
   [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
@@ -109,25 +109,30 @@ public static class XiaoxiSpacePause {
     return CallNextHookEx(IntPtr.Zero, code, message, data);
   }
   // Movement is measured from where the pointer is now, so the automation moving it in between adds
-  // nothing. Only the net distance within a second counts: a jittery sensor goes nowhere.
+  // nothing. Only the net distance over this second and the one before counts: a jittery
+  // sensor goes nowhere, and a move across the boundary still counts whole.
   private static IntPtr OnMouse(int code, IntPtr message, IntPtr data) {
     if (code >= 0 && watchMouse && (Marshal.ReadInt32(data, 12) & 3) == 0) {
       uint time = unchecked((uint)Marshal.ReadInt32(data, 16));
       bool used = message.ToInt32() != 0x200;
       Point now;
       if (!used && GetCursorPos(out now)) {
-        if (unchecked(time - moveStarted) > 1000u) { movedX = 0; movedY = 0; moveStarted = time; }
+        uint age = unchecked(time - moveStarted);
+        if (age > 1000u) {
+          earlierX = age > 2000u ? 0 : movedX; earlierY = age > 2000u ? 0 : movedY;
+          movedX = 0; movedY = 0; moveStarted = time;
+        }
         movedX += Marshal.ReadInt32(data, 0) - now.x;
         movedY += Marshal.ReadInt32(data, 4) - now.y;
-        used = Math.Abs(movedX) + Math.Abs(movedY) >= 60;
+        used = Math.Abs(earlierX + movedX) + Math.Abs(earlierY + movedY) >= 60;
       }
-      if (used && unchecked(time - lastMousePost) >= 300u) { movedX = 0; movedY = 0; lastMousePost = time; Post("m " + time); }
+      if (used && unchecked(time - lastMousePost) >= 300u) { movedX = 0; movedY = 0; earlierX = 0; earlierY = 0; lastMousePost = time; Post("m " + time); }
     }
     return CallNextHookEx(IntPtr.Zero, code, message, data);
   }
   private static void SyncMouseHook() {
     if (watchMouse && mouseHook == IntPtr.Zero) {
-      movedX = 0; movedY = 0;
+      movedX = 0; movedY = 0; earlierX = 0; earlierY = 0;
       mouseHook = SetWindowsHookEx(14, mouseCallback, GetModuleHandle(null), 0);
       if (mouseHook == IntPtr.Zero) Post("nomouse " + Marshal.GetLastWin32Error());
     } else if (!watchMouse && mouseHook != IntPtr.Zero) { UnhookWindowsHookEx(mouseHook); mouseHook = IntPtr.Zero; }
