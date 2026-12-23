@@ -1223,6 +1223,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       logger,
       coordinator,
       createSpacePauseHotkey: require("./space-pause-hotkey.cjs").createSpacePauseHotkey,
+      idleSeconds: () => powerMonitor.getSystemIdleTime(),
+      screenLocked: () => powerMonitor.getSystemIdleState(60) === "locked",
       appVersion: components.businessVersion(app),
       buildId: build.buildId || process.env.XIAOXI_BUILD_ID || "",
       buildCommit: build.buildCommit || process.env.XIAOXI_BUILD_COMMIT || "",
@@ -1332,7 +1334,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         idleSeconds: () => powerMonitor.getSystemIdleTime(),
         busy: async () => {
           const workflow = workflowController?.status();
-          if (workflow?.enabled || workflow?.phase === "pausing" || workflow?.contactSync?.running || coordinator.status().lock) return true;
+          if (workflow?.enabled || workflow?.phase === "pausing" || workflow?.contactSync?.running || coordinator.status().lock
+            || workflowController?.idleResumePending?.()) return true;
           if (productVideoRegistration?.service?.isBusy?.() || digitalHumanRegistration?.service?.isBusy?.()) return true;
           // 地图、关键词等浏览器任务在跑，或者有登录/悬浮窗口正显示着，都算在用。
           if (businessWorkbenchRegistration?.controllers?.get("map-acquisition")?.snapshot().busy) return true;
