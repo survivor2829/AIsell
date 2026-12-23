@@ -96,4 +96,39 @@ function Band([int]$list, [bool]$bar) {
   assert.ok(left[0] >= 102 && left[0] <= 106, `the title starts right of the list and its + button: ${left}`);
   assert.deepEqual(left.slice(1), [0, 0], "a band without the list stays as it is, also with an upright stroke in the title");
 }
+// Opened chats whose title was still not recognised (field 2026-12-16 to 12-23).
+if (process.platform === "win32") {
+  const { WECHAT_HEADER_REPLAY_POWERSHELL, foldTitle, titleNearNames } = require("./wechat_header_title.cjs");
+  const ps = (script) => require("node:child_process").execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from("$ProgressPreference='SilentlyContinue'\n[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + script, "utf16le").toString("base64")],
+  { encoding: "utf8", windowsHide: true }).trim();
+  const ornament = "测试客户\u1BE4\u2076\u1D33";
+  // expected, read, cut titles allowed, other contacts (null: no list), confirmed
+  const titles = [
+    ["A-临测试服务  王小小", "A-I临测试服务王小小", true, [], "True"],
+    ["A-临测试服务  王小小", "A-I临测试服务王小小", false, [], "False"], // strict callers
+    ["A-临测试服务  王小小", "A-I临测试服务王小小", true, null, "False"], // nothing to compare with
+    ["A-临测试服务  王小小", "A-I临测试服务王小小", true, ["A-I临测试服务 王小小"], "False"], // that person exists
+    ["A-临测试服务  王小小", "A-I临测试服务王小小", true, ["A-l临测试服务 王小小"], "False"], // or looks like it
+    ["A-临测试服务  王小小", "A-I临测试服务王小小", true, ["A-1临测试服务 王小小"], "False"],
+    ["\u{20BB7}A-临测试服务", "\u{20BB7}A-I临测试服务", true, ["\u{20BB7}A-I临测试服务"], "False"],
+    ["A-临测试服务  王小小", "A-1临测试服务王小小", true, [], "False"], // a digit is part of a name
+    ["A-临测试服务  王小小", "A-I临测试服务王大小", true, [], "False"], // another person
+    ["A-I临测试服务", "A-临测试服务", true, [], "False"],
+    [ornament, "测试客户=6G", true, [], "True"],
+    [ornament, "测试客户=6G", true, ["测试客户6G"], "False"], // that person exists
+    [ornament, "测试客户=6G", true, ["测试客户\u1BD3\u2076\u1D33"], "False"],
+    ["Ali测试客户\u1BE4", "Ali测试客户", true, ["Al1测试客户"], "False"],
+    ["A-临-中测试", "A-I临-I中测试", true, ["A-I临-I中测试"], "False"],
+    [ornament, "测试客户=6G", false, [], "False"],
+    [ornament, "测试客户=5G", true, [], "False"]
+  ].map(([expected, read, cut, others, verdict]) => [expected, read, cut,
+    others ? JSON.stringify(titleNearNames(others.map((name, index) => ({ id: index + 2, name })), { id: 1, name: expected })) : "", verdict]);
+  const got = ps(`${WECHAT_HEADER_REPLAY_POWERSHELL}
+$rows = ConvertFrom-Json '${JSON.stringify(titles)}'
+(@(foreach ($row in $rows) { $env:XIAOXI_TITLE_NEAR_NAMES=$row[3]
+  [string](Test-WechatHeaderTitleReading $row[0] $row[2] @() ([pscustomobject]@{ text=$row[1]; score=0.98 })) }) -join ",")`);
+  assert.deepEqual(got.split(","), titles.map((row) => row[4]), "only the two known misreadings are forgiven, and never when that person exists");
+  assert.equal(foldTitle("\u1BE4\u1BE4"), "\u1BE4\u1BE4", "a name made only of the ornament still counts as a name");
+}
 console.log("field search rows passed: lookup row below the contact, recovered names, one part of the name; no guessing among several");

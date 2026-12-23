@@ -151,6 +151,7 @@ function finiteSearchEvidence(diagnostics = {}, includeAttempts = true) {
         ...(header.line_ocr && typeof header.line_ocr === 'object' ? { line_ocr: {
           read: header.line_ocr.read === true, match: header.line_ocr.match === true,
           ...(header.line_ocr.near_cjk === true ? { near_cjk: true } : {}),
+          ...(header.line_ocr.known_misread === true ? { known_misread: true } : {}),
           ...(Number.isInteger(header.line_ocr.observed_length) ? { observed_length: header.line_ocr.observed_length } : {}),
           ...(Number.isFinite(header.line_ocr.score) ? { score: Math.round(header.line_ocr.score * 1000) / 1000 } : {}),
           ...(/^[A-Za-z]{1,40}$/u.test(String(header.line_ocr.error || '')) ? { error: header.line_ocr.error } : {}) } } : {})
