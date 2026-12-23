@@ -444,6 +444,14 @@
     "classification": "blocker"
   },
   {
+    "id": "wx1-r050",
+    "file": "desktop/rpa/active_touch/wechat_window_driver.cjs",
+    "reason": "exact_search_result_not_found",
+    "condition": "chat_history_window_landing",
+    "line": 2714,
+    "classification": "recoverable"
+  },
+  {
     "id": "wx2-r001",
     "file": "desktop/rpa/active_touch/wechat_window_driver.dev.cjs",
     "reason": "real_send_session_changed",

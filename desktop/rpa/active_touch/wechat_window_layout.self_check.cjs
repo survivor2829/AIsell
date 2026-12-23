@@ -175,6 +175,7 @@ $titled = $legacy.Clone(); $titled.hWnd=108; $titled.title='微信'; $titled.pid
 $popout = $titled.Clone(); $popout.hWnd=109; $popout.title='测试客户甲'; $popout.layoutRank=1
 $otherAccount = $popout.Clone(); $otherAccount.hWnd=110; $otherAccount.pid=9
 $untitled = $popout.Clone(); $untitled.hWnd=111; $untitled.title=''
+$chatHistory = $titled.Clone(); $chatHistory.hWnd=113; $chatHistory.title='搜索聊天记录'
 $secondTitled = $titled.Clone(); $secondTitled.hWnd=112
 @{
   ok=$true
@@ -189,6 +190,7 @@ $secondTitled = $titled.Clone(); $secondTitled.hWnd=112
   popout=(Select-Fixture @($popout,$titled) | ConvertFrom-Json)
   otherAccount=(Select-Fixture @($titled,$otherAccount) | ConvertFrom-Json)
   untitled=(Select-Fixture @($titled,$untitled) | ConvertFrom-Json)
+  chatHistory=(Select-Fixture @($chatHistory,$titled) | ConvertFrom-Json)
   secondTitled=(Select-Fixture @($titled,$secondTitled,$popout) | ConvertFrom-Json)
 } | ConvertTo-Json -Depth 5 -Compress
 `, {}, { ensure: false, timeout: 60_000 });
@@ -199,6 +201,7 @@ assert.equal(selected.unknown.ok, false, "A large unknown Qt window or owned pop
 assert.equal(selected.visual.hWnd, 107, "A UIA-less Qt main window needs positive visual navigation evidence");
 assert.equal(selected.ownedVisual.ok, false, "Visual evidence must not promote an owned popup");
 assert.equal(selected.ambiguousVisual.reason, "wechat_window_ambiguous", "Visual fallback must not silently choose among two main windows");
+assert.equal(selected.chatHistory.hWnd, 108, "the 搜索聊天记录 window is not a second main window (field 2026-12-23)");
 assert.equal(selected.popout.hWnd, 108, "a chat pulled out into its own window is not a second main window (feedback 93774dde)");
 for (const key of ["otherAccount", "untitled", "secondTitled"]) assert.equal(selected[key].reason, "wechat_window_ambiguous", `${key} stays ambiguous`);
 assert.equal(selected.ambiguous.reason, "wechat_window_ambiguous", "Never choose a second main window merely because it is larger");

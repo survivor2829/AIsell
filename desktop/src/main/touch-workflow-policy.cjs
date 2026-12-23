@@ -146,8 +146,9 @@ const TOUCH_PRE_SEND_STOP_REASONS = new Set([
   "real_send_gate_failed", "real_send_not_armed", "real_send_session_not_verified", "send_gate_not_passed",
   "task_attention_reason_missing", "task_context_mismatch", "task_context_missing", "touch_image_changed",
   "touch_sequence_changed", "wechat_account_ambiguous", "wechat_account_changed", "wechat_account_directory_missing",
-  "wechat_account_identity_missing", "wechat_account_not_verified", "wechat_id_name_conflict",
-  "wechat_search_result_landing_unverified"
+  "wechat_account_identity_missing", "wechat_account_not_verified", "wechat_id_name_conflict"
+  // Not wechat_search_result_landing_unverified: nothing was typed or sent, and a run paused there met the same contact
+  // again after every resume. One retry, then the contact is skipped (user 2026-12-23).
 ]);
 const MANUAL_RESOLUTION_REASONS = {
   sent: "用户已确认发送成功",
