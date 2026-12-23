@@ -87,7 +87,7 @@ const { searchObservationEvidence } = require("./wechat_search_result_resolver.c
   assert.match(header, /first_diff_index=\$diff/u);
   assert.doesNotMatch(header, /headerTitleEvidence=@\{[^}]*text=/u, "the evidence never carries the title text");
   assert.match(header, /if \(\$text -ceq \$expected\) \{ return \$true \}/u, "the exact match still passes");
-  assert.match(header, /\[\\p\{P\}\\p\{S\}\\p\{Cs\}\\p\{Cf\}\\p\{Mn\}\\s\\u1BC0-\\u1BFF\]/u, "only symbols, punctuation and spaces are ignored");
+  assert.match(header, /\[\\p\{P\}\\p\{S\}\\p\{Cs\}\\p\{Cf\}\\p\{Mn\}\\s\]/u, "only symbols, punctuation and spaces are ignored");
   assert.match(header, /\(\$allowCutTitle -and \$cut -and \$textCase\.Length -ge 4\)\) -and \(& \$readsAsName \$textCase\)/u,
     "a cut title must show at least 4 letters/digits of the name");
   assert.doesNotMatch(header, /editDistance|-like/u, "no fuzzy title match");
