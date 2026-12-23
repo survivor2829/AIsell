@@ -96,7 +96,7 @@ function Band([int]$list, [bool]$bar) {
   assert.ok(left[0] >= 102 && left[0] <= 106, `the title starts right of the list and its + button: ${left}`);
   assert.deepEqual(left.slice(1), [0, 0], "a band without the list stays as it is, also with an upright stroke in the title");
 }
-// Opened chats whose title was still not recognised, and names with a dash that arrived mistyped (field 2026-12-16 to 12-23).
+// Opened chats whose title was still not recognised (field 2026-12-16 to 12-23).
 if (process.platform === "win32") {
   const { WECHAT_HEADER_REPLAY_POWERSHELL, foldTitle, titleNearNames } = require("./wechat_header_title.cjs");
   const ps = (script) => require("node:child_process").execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
@@ -109,11 +109,15 @@ if (process.platform === "win32") {
     ["A-临测试服务  王小小", "A-I临测试服务王小小", false, [], "False"], // strict callers
     ["A-临测试服务  王小小", "A-I临测试服务王小小", true, null, "False"], // nothing to compare with
     ["A-临测试服务  王小小", "A-I临测试服务王小小", true, ["A-I临测试服务 王小小"], "False"], // that person exists
+    ["A-临测试服务  王小小", "A-I临测试服务王小小", true, ["A-l临测试服务 王小小"], "False"], // or looks like it
+    ["A-临测试服务  王小小", "A-I临测试服务王小小", true, ["A-1临测试服务 王小小"], "False"],
+    ["\u{20BB7}A-临测试服务", "\u{20BB7}A-I临测试服务", true, ["\u{20BB7}A-I临测试服务"], "False"],
     ["A-临测试服务  王小小", "A-1临测试服务王小小", true, [], "False"], // a digit is part of a name
     ["A-临测试服务  王小小", "A-I临测试服务王大小", true, [], "False"], // another person
     ["A-I临测试服务", "A-临测试服务", true, [], "False"],
     [ornament, "测试客户=6G", true, [], "True"],
     [ornament, "测试客户=6G", true, ["测试客户6G"], "False"], // that person exists
+    [ornament, "测试客户=6G", true, ["测试客户\u1BD3\u2076\u1D33"], "False"],
     [ornament, "测试客户=6G", false, [], "False"],
     [ornament, "测试客户=5G", true, [], "False"]
   ].map(([expected, read, cut, others, verdict]) => [expected, read, cut,
@@ -124,42 +128,5 @@ $rows = ConvertFrom-Json '${JSON.stringify(titles)}'
   [string](Test-WechatHeaderTitleReading $row[0] $row[2] @() ([pscustomobject]@{ text=$row[1]; score=0.98 })) }) -join ",")`);
   assert.deepEqual(got.split(","), titles.map((row) => row[4]), "only the two known misreadings are forgiven, and never when that person exists");
   assert.equal(foldTitle("\u1BE4\u1BE4"), "\u1BE4\u1BE4", "a name made only of the ornament still counts as a name");
-
-  let search = "";
-  require("./wechat_window_driver.cjs").openWechatSearchResult("selfcheck", { pid: 1, hWnd: "1", runner(script) { search = script; return { ok: false }; } });
-  const helpers = /\$script:searchClipboardText = \$null\nfunction Paste-SearchQuery[\s\S]*?(?=\ntry \{\n\$script:searchInputPhase = "search_focus")/u.exec(search.replace(/\r\n/gu, "\n"))?.[0];
-  const choose = /  \$script:searchQueryPasted = \$false\r?\n  if \(\$query[\s\S]*?& \$writeUnicode \}/u.exec(search)?.[0];
-  assert.ok(helpers && choose, "the search script pastes names with a dash");
-  assert.match(search, /finally \{ \[WechatSearchInputGuard\]::Stop\(\) \} \} finally \{ Restore-SearchClipboard \}/u, "every way out gives the clipboard back");
-  // A stand-in clipboard: the person's real one is never touched.
-  const typed = ps(`Add-Type -TypeDefinition 'using System; public class FakeHeld { public string[] GetFormats(bool a) { return new string[]{"x"}; } }
-public static class FakeClipboard { public static string Kind="empty"; public static object Value; public static bool Busy;
- public static bool ContainsText(){return Kind=="text";} public static bool ContainsFileDropList(){return Kind=="files";} public static bool ContainsImage(){return Kind=="image";}
- public static string GetText(){return Kind=="text"?(string)Value:"";} public static object GetFileDropList(){return Value;} public static object GetImage(){return Value;}
- public static FakeHeld GetDataObject(){return Kind=="empty"?null:new FakeHeld();}
- static void Put(string k,object v){ if(Busy) throw new Exception("busy"); Kind=k;Value=v; }
- public static void SetText(string v){Put("text",v);} public static void SetFileDropList(object v){Put("files",v);} public static void SetImage(object v){Put("image",v);} public static void Clear(){Put("empty",null);} }
-public static class Win32WechatWindowSearch { public static string Keys=""; public static bool SearchKey(ushort k, bool c) { Keys += k + ":" + FakeClipboard.GetText().Length; return true; } }'
-$script:stopAt=0; $script:asserts=0
-function Assert-ExactSearchForeground { $script:asserts++; if ($script:asserts -eq $script:stopAt) { throw "stopped" } }
-function Rebase-ExactSearchInputLease {}
-function Stop-SearchForOwnedInputFailure { throw "stopped" }
-${helpers.replaceAll("[System.Windows.Forms.Clipboard]", "[FakeClipboard]")}
-$writeUnicode = { $script:typedCount++ }
-$out = foreach ($case in @(@("测试-王经理","text",$false,0), @("测试-王经理","image",$false,0), @("测试-王经理","files",$false,0), @("测试-王经理","empty",$false,0),
-    @("测试王经理","text",$false,0), @("测试-王经理","text",$true,0), @("测试-王经理","other",$false,0), @("测试-王经理","text",$false,1), @("测试-王经理","image",$false,2))) {
-  $query=$case[0]; $script:typedCount=0; $script:asserts=0; $script:stopAt=$case[3]; [Win32WechatWindowSearch]::Keys=""
-  [FakeClipboard]::Kind=$case[1]; [FakeClipboard]::Value=$(if ($case[1] -eq "empty") { $null } else { "mine" }); [FakeClipboard]::Busy=$case[2]
-  $during=""
-  try { try {
-${choose}
-    $during=[FakeClipboard]::GetText().Length
-  } finally { [FakeClipboard]::Busy=$false; Restore-SearchClipboard } } catch { $during=$_.Exception.Message }
-  "$([Win32WechatWindowSearch]::Keys)/$($script:typedCount)/$during/$([FakeClipboard]::Kind)=$([FakeClipboard]::Value)"
-}
-$out -join ","`);
-  assert.deepEqual(typed.split(","), ["86:6/0/6/text=mine", "86:6/0/6/image=mine", "86:6/0/6/files=mine", "86:6/0/6/empty=",
-    "/1/4/text=mine", "/1/4/text=mine", "/1/0/other=mine", "/0/stopped/text=mine", "86:6/0/stopped/image=mine"],
-  "a dash is pasted once and the name stays until the results are read; whatever was copied comes back on every way out");
 }
 console.log("field search rows passed: lookup row below the contact, recovered names, one part of the name; no guessing among several");

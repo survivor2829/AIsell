@@ -2262,53 +2262,6 @@ $currentInputTick = [Win32WechatWindowSearch]::GetLastInputTick()
 if ($currentInputTick -eq [uint32]::MaxValue) { Stop-SearchForInputLeaseUnavailable }
 Assert-XiaoxiSearchSurface
 if ($currentInputTick -ne $expectedInputTick) { Stop-SearchForExternalInput $expectedInputTick $currentInputTick }
-# Called as a statement, never inside an expression: a stop inside it writes the result the caller must see.
-# What the person had copied is put back in the finally below, after the results were read: WeChat may take the
-# paste late, and a stop leaves through there too. Only text, a picture or files can be kept; with anything else
-# on the clipboard the name is typed.
-$script:searchClipboardText = $null
-function Paste-SearchQuery([string]$text) {
-  $script:searchQueryPasted = $false
-  Add-Type -AssemblyName System.Windows.Forms
-  try {
-    $script:searchClipboardKind = "empty"; $script:searchClipboardOld = $null
-    if ([System.Windows.Forms.Clipboard]::ContainsText()) { $script:searchClipboardKind = "text"; $script:searchClipboardOld = [System.Windows.Forms.Clipboard]::GetText() }
-    elseif ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) { $script:searchClipboardKind = "files"; $script:searchClipboardOld = [System.Windows.Forms.Clipboard]::GetFileDropList() }
-    elseif ([System.Windows.Forms.Clipboard]::ContainsImage()) { $script:searchClipboardKind = "image"; $script:searchClipboardOld = [System.Windows.Forms.Clipboard]::GetImage() }
-    else {
-      $held = [System.Windows.Forms.Clipboard]::GetDataObject()
-      if ($held -and $held.GetFormats($false).Length) { return }
-    }
-    if ($script:searchClipboardKind -ne "empty" -and -not $script:searchClipboardOld) { return }
-    $script:searchClipboardText = $text
-    [System.Windows.Forms.Clipboard]::SetText($text)
-    if ([System.Windows.Forms.Clipboard]::GetText() -cne $text) { return }
-  } catch { return }
-  $script:searchInputPhase = "search_query_input"
-  Assert-ExactSearchForeground
-  if (-not [Win32WechatWindowSearch]::SearchKey(0x56, $true)) { Stop-SearchForOwnedInputFailure }
-  Rebase-ExactSearchInputLease
-  Assert-ExactSearchForeground
-  $script:searchQueryPasted = $true
-}
-function Restore-SearchClipboard {
-  if (-not $script:searchClipboardText) { return }
-  for ($try = 0; $try -lt 5; $try++) {
-    try {
-      # Something copied meanwhile is the person's: leave it.
-      if ([System.Windows.Forms.Clipboard]::GetText() -cne $script:searchClipboardText) { break }
-      switch ($script:searchClipboardKind) {
-        "text" { [System.Windows.Forms.Clipboard]::SetText($script:searchClipboardOld) }
-        "files" { [System.Windows.Forms.Clipboard]::SetFileDropList($script:searchClipboardOld) }
-        "image" { [System.Windows.Forms.Clipboard]::SetImage($script:searchClipboardOld) }
-        default { [System.Windows.Forms.Clipboard]::Clear() }
-      }
-      break
-    } catch { Start-Sleep -Milliseconds 80 }
-  }
-  $script:searchClipboardText = $null
-}
-try {
 $script:searchInputPhase = "search_focus"
 try {
   $mainEditRoot = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$matched.hWnd)
@@ -2361,12 +2314,7 @@ if ($searchBox) {
   Rebase-ExactSearchInputLease
   Assert-ExactSearchForeground
   Start-Sleep -Milliseconds 50
-  # Field (c4e40b85, 2026-12-22/23): this path cannot read the box back, and on that computer the character after a
-  # typed "-" arrived as a second "-" (22 of 24 readable searches), so no such contact was ever found. A name with
-  # a dash is pasted, as the message itself is; typing stays for every other name and when the clipboard is busy.
-  $script:searchQueryPasted = $false
-  if ($query.Contains("-")) { Paste-SearchQuery $query }
-  if (-not $script:searchQueryPasted) { & $writeUnicode }
+  & $writeUnicode
 }
 Start-Sleep -Milliseconds 300
 Assert-ExactSearchForeground
@@ -2616,7 +2564,7 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
   $resultOpened = $true
 }
 @{ ok = ([string]::IsNullOrWhiteSpace($resultAutomationId) -or $resultOpened); reason = $(if (-not [string]::IsNullOrWhiteSpace($resultAutomationId) -and -not $resultOpened) { "exact_search_result_not_found" } else { "" }); title = $matched.title; focused = $matched.focused; processName = $matched.processName; pid = $matched.pid; hWnd = $matched.hWnd; exactSearchOpened = [bool]$resultOpened; searchQuery = $query; resultAutomationId = $resultAutomationId } | ConvertTo-Json -Compress
-} finally { [WechatSearchInputGuard]::Stop() } } finally { Restore-SearchClipboard }
+} finally { [WechatSearchInputGuard]::Stop() }
 `;
 
 const CLICK_SEARCH_RESULT_SCRIPT = `
