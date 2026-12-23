@@ -43,7 +43,8 @@ const HEADER_EXPECTATION = String.raw`    $expected=[Text.RegularExpressions.Reg
       if ($expectedHasDash) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[一·・•]','') }
       elseif ($expectedHasYi) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[-‐‑‒–—―－]',[string][char]0x4E00) }
       if ($expectedHasPipe) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,[string][char]0x4E28,'') }
-      [Text.RegularExpressions.Regex]::Replace($folded,'[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]','').ToLowerInvariant() }
+      [Text.RegularExpressions.Regex]::Replace($folded,'[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s\u1BC0-\u1BFF]','').ToLowerInvariant() }
+    # U+1BC0-1BFF: the wave ornament some nicknames carry is a letter to Unicode, and no reader returns it (field 2026-12-16).
     $expectedFolded=& $fold $expectedTitle
     $expectedFlagTitle=& $expandFlagIso $expectedTitle
     $expectedFlagFolded=& $fold $expectedFlagTitle
@@ -84,6 +85,12 @@ const HEADER_LINE_COMPARISON = String.raw`          $readFolded=& $fold ([string
           $lineMatch=($readFolded -ceq $expectedFolded) -or ($hasFlagVariant -and $readFolded -ceq $expectedFlagFolded)
           $script:headerTitleEvidence.line_ocr=@{ read=$true; observed_length=$readFolded.Length; score=[double]$reading.score; match=$lineMatch }
           if ($lineMatch) { return $true }
+          # A dash before a Chinese character is sometimes read as a dash and a thin stroke, "A-I临" for "A-临"
+          # (field 2026-12-23, 95b08caa: the right chat was open and skipped). Never for strict callers.
+          if ($allowCutTitle -and $expectedHasDash) {
+            $strokeFree=[Text.RegularExpressions.Regex]::Replace([string]$reading.text,'(?<=[-‐‑‒–—―－])[Il](?=\p{IsCJKUnifiedIdeographs})','')
+            if ($strokeFree -cne [string]$reading.text -and (& $fold $strokeFree) -ceq $expectedFolded) { $script:headerTitleEvidence.line_ocr.dash_stroke=$true; return $true }
+          }
           if (& $nearCjkMatch $readFolded) { $script:headerTitleEvidence.line_ocr.near_cjk=$true; return $true }`;
 const HEADER_WINDOWS_COMPARISON = String.raw`    # Customer names carry emoji, punctuation and spaces that OCR drops or misreads,
     # and a long name is cut with "…": an exact match skipped about half of the
@@ -96,7 +103,7 @@ const HEADER_WINDOWS_COMPARISON = String.raw`    # Customer names carry emoji, p
       if ($expectedHasDash) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[一·・•]','') }
       elseif ($expectedHasYi) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,'[-‐‑‒–—―－]',[string][char]0x4E00) }
       if ($expectedHasPipe) { $folded=[Text.RegularExpressions.Regex]::Replace($folded,[string][char]0x4E28,'') }
-      [Text.RegularExpressions.Regex]::Replace($folded,'[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]','') }
+      [Text.RegularExpressions.Regex]::Replace($folded,'[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s\u1BC0-\u1BFF]','') }
     $expectedCase=& $foldKeepCase $expectedTitle
     $expectedFlagCase=& $foldKeepCase $expectedFlagTitle
     # True when the reading equals the name from its start.
@@ -305,7 +312,7 @@ ${HEADER_WINDOWS_COMPARISON}
 `;
 // The title check's own folding (see $fold above), for names compared in JavaScript.
 function foldTitle(value) {
-  return String(value ?? "").normalize("NFKC").replace(/[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]/gu, "").toLowerCase();
+  return String(value ?? "").normalize("NFKC").replace(/[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s\u1BC0-\u1BFF]/gu, "").toLowerCase();
 }
 
 // Mirror the PowerShell $fold rules (dash / yi / pipe) when finding near-neighbor names.
@@ -318,7 +325,7 @@ function foldTitleForExpected(value, rawExpected) {
   if (hasDash) folded = folded.replace(/[一·・•]/gu, "");
   else if (hasYi) folded = folded.replace(/[-‐‑‒–—―－]/gu, "一");
   if (hasPipe) folded = folded.replace(/丨/gu, "");
-  return folded.replace(/[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s]/gu, "").toLowerCase();
+  return folded.replace(/[\p{P}\p{S}\p{Cs}\p{Cf}\p{Mn}\s\u1BC0-\u1BFF]/gu, "").toLowerCase();
 }
 
 // Other contacts' names a one-character OCR misread of this customer's title could equally be:

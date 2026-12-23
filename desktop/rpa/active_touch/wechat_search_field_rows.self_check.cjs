@@ -96,4 +96,47 @@ function Band([int]$list, [bool]$bar) {
   assert.ok(left[0] >= 102 && left[0] <= 106, `the title starts right of the list and its + button: ${left}`);
   assert.deepEqual(left.slice(1), [0, 0], "a band without the list stays as it is, also with an upright stroke in the title");
 }
+// Opened chats whose title was still not recognised, and names with a dash that arrived mistyped (field 2026-12-16 to 12-23).
+if (process.platform === "win32") {
+  const { WECHAT_HEADER_REPLAY_POWERSHELL, foldTitle } = require("./wechat_header_title.cjs");
+  const ps = (script) => require("node:child_process").execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from("$ProgressPreference='SilentlyContinue'\n[Console]::OutputEncoding=[Text.Encoding]::UTF8\n" + script, "utf16le").toString("base64")],
+  { encoding: "utf8", windowsHide: true }).trim();
+  const titles = [
+    ["A-临测试服务  王小小", "A-I临测试服务王小小", true, "True"],
+    ["A-临测试服务  王小小", "A-I临测试服务王小小", false, "False"], // strict callers
+    ["A-临测试服务  王小小", "A-1临测试服务王小小", true, "False"], // a digit is part of a name
+    ["A-临测试服务  王小小", "A-I临测试服务王大小", true, "False"], // another person
+    ["A-I临测试服务", "A-临测试服务", true, "False"],
+    ["测试宝\u1BE4\u2076\u1D33", "测试宝=6G", true, "True"],
+    ["测试宝\u1BE4\u2076\u1D33", "测试宝=5G", true, "False"]
+  ];
+  const got = ps(`${WECHAT_HEADER_REPLAY_POWERSHELL}
+(@(ConvertFrom-Json '${JSON.stringify(titles)}') | ForEach-Object { $_ } | ForEach-Object { [string](Test-WechatHeaderTitleReading $_[0] $_[2] @() ([pscustomobject]@{ text=$_[1]; score=0.98 })) }) -join ","`);
+  assert.deepEqual(got.split(","), titles.map((row) => row[3]), "only the stray stroke and the ornament are forgiven");
+  assert.equal(foldTitle("测试宝\u1BE4\u2076\u1D33"), "测试宝6g", "the JavaScript folding agrees");
+
+  let search = "";
+  require("./wechat_window_driver.cjs").openWechatSearchResult("selfcheck", { pid: 1, hWnd: "1", runner(script) { search = script; return { ok: false }; } });
+  const paste = /function Paste-SearchQuery[\s\S]*?\r?\n\}\r?\n/u.exec(search)?.[0];
+  const choose = /  \$script:searchQueryPasted = \$false\r?\n  if \(\$query[\s\S]*?& \$writeUnicode \}/u.exec(search)?.[0];
+  assert.ok(paste && choose, "the search script pastes names with a dash");
+  // The person's real clipboard is only read here; every write goes to the stand-ins.
+  const typed = ps(`Add-Type -TypeDefinition 'public static class Win32WechatWindowSearch { public static string Keys=""; public static bool SearchKey(ushort k, bool c) { Keys += k; return true; } }'
+$script:clip=""; $script:busy=$false; $script:atPaste=""
+function Set-Clipboard { param($Value, $ErrorAction) if ($script:busy) { throw "busy" }; $script:clip=$Value }
+function Get-Clipboard { param([switch]$Raw, $ErrorAction) return $script:clip }
+function Assert-ExactSearchForeground {}
+function Rebase-ExactSearchInputLease {}
+function Stop-SearchForOwnedInputFailure { throw "stopped" }
+${paste}
+$writeUnicode = { $script:typedCount++ }
+$out = foreach ($case in @(@("测试-王经理", $false), @("测试王经理", $false), @("测试-王经理", $true))) {
+  $query=$case[0]; $script:busy=$case[1]; $script:typedCount=0; [Win32WechatWindowSearch]::Keys=""
+${choose}
+  "$([Win32WechatWindowSearch]::Keys)/$($script:typedCount)"
+}
+$out -join ","`);
+  assert.equal(typed, "86/0,/1,/1", "a dash is pasted once; other names, and a busy clipboard, are typed once");
+}
 console.log("field search rows passed: lookup row below the contact, recovered names, one part of the name; no guessing among several");

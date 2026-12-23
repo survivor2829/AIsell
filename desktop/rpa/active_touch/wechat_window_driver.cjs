@@ -2291,6 +2291,29 @@ $script:inputLeaseTick = $currentInputTick
 $script:inputLeaseActive = $exactWindowBinding
 try {
 if (-not [WechatSearchInputGuard]::Start([int64]$matched.hWnd)) { Stop-SearchForInputLeaseUnavailable }
+# Called as a statement, never inside an expression: a stop inside it writes the result the caller must see.
+function Paste-SearchQuery([string]$text) {
+  $script:searchQueryPasted = $false
+  Add-Type -AssemblyName System.Windows.Forms
+  $previous = $null
+  try {
+    if ([System.Windows.Forms.Clipboard]::ContainsText([System.Windows.Forms.TextDataFormat]::UnicodeText)) {
+      $previous = [System.Windows.Forms.Clipboard]::GetText([System.Windows.Forms.TextDataFormat]::UnicodeText)
+    }
+    Set-Clipboard -Value $text -ErrorAction Stop
+    if ([string](Get-Clipboard -Raw -ErrorAction Stop) -cne $text) { return }
+  } catch { return }
+  $script:searchInputPhase = "search_query_input"
+  Assert-ExactSearchForeground
+  $pasted = [Win32WechatWindowSearch]::SearchKey(0x56, $true)
+  if ($pasted) { Start-Sleep -Milliseconds 300 }
+  # Give the person's own text back, unless they copied something else meanwhile.
+  try { if ($previous -and [string](Get-Clipboard -Raw -ErrorAction Stop) -ceq $text) { Set-Clipboard -Value $previous -ErrorAction Stop } } catch {}
+  if (-not $pasted) { Stop-SearchForOwnedInputFailure }
+  Rebase-ExactSearchInputLease
+  Assert-ExactSearchForeground
+  $script:searchQueryPasted = $true
+}
 $writeUnicode = {
   $script:searchInputPhase = "search_query_input"
   Assert-ExactSearchForeground
@@ -2314,7 +2337,12 @@ if ($searchBox) {
   Rebase-ExactSearchInputLease
   Assert-ExactSearchForeground
   Start-Sleep -Milliseconds 50
-  & $writeUnicode
+  # Field (c4e40b85, 2026-12-22/23): this path cannot read the box back, and on that computer the character after a
+  # typed "-" arrived as a second "-" (22 of 24 readable searches), so no such contact was ever found. A name with
+  # a dash is pasted, as the message itself is; typing stays for every other name and when the clipboard is busy.
+  $script:searchQueryPasted = $false
+  if ($query.Contains("-")) { Paste-SearchQuery $query }
+  if (-not $script:searchQueryPasted) { & $writeUnicode }
 }
 Start-Sleep -Milliseconds 300
 Assert-ExactSearchForeground
