@@ -2576,6 +2576,12 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class Win32WechatSearchResultClick {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int maxCount);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+  public static string Title(IntPtr hWnd) { var text = new System.Text.StringBuilder(128); GetWindowText(hWnd, text, text.Capacity); return text.ToString(); }
+  public static bool Shown(IntPtr hWnd) { return IsWindowVisible(hWnd); }
+  public static void Close(IntPtr hWnd) { PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero); }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
@@ -2757,6 +2763,21 @@ function Invoke-SearchResultPress([bool]$onlyOverSameDropdown = $false) {
   [Win32WechatSearchResultClick]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero)
   return $true
 }
+function Resolve-ChatHistoryLanding([IntPtr]$landing) {
+  if ($landing.ToInt64() -eq $expectedHWnd -or [Win32WechatSearchResultClick]::Title($landing) -cne "搜索聊天记录") { return }
+  $ruleId = Write-XiaoxiFailure "wx1-r050" "exact_search_result_not_found"
+  $closed = $false
+  if ([uint64][Win32WechatSearchResultClick]::GetLastInputTick() -eq $ownedInputTick) {
+    [Win32WechatSearchResultClick]::Close($landing)
+    for ($historyWait = 0; $historyWait -lt 20 -and -not $closed; $historyWait++) {
+      Start-Sleep -Milliseconds 50
+      $closed = -not [Win32WechatSearchResultClick]::Shown($landing) -and [Win32WechatSearchResultClick]::GetForegroundWindow().ToInt64() -eq $expectedHWnd
+    }
+  }
+  # Back in the chat window the person is searched once more by a part of the name (state_machine.cjs); otherwise skipped.
+  return @{ ok=$false; reason=$(if ($closed) { "exact_search_result_not_found" } else { "search_result_not_opened" }); rule_id=$ruleId
+    error="搜索只找到聊天记录，没有打开这位联系人"; send_attempted=$false; landing_recovered=$closed; actionAttempted=$true; clickObservation=$clickEvidence }
+}
 # The dropdown is its own WeChat window; while that same window still covers the clicked point the click
 # did not open a chat (opening one closes it). Anything else there now (a profile card from a network
 # lookup row, another dialog) is never pressed again.
@@ -2827,6 +2848,11 @@ $landingHWnd = [Win32WechatSearchResultClick]::GetForegroundWindow()
 [uint32]$landingPid = 0; [void][Win32WechatSearchResultClick]::GetWindowThreadProcessId($landingHWnd, [ref]$landingPid)
 $script:searchInputPhase = "search_landing"
 if ([int]$landingPid -ne $expectedPid) { Stop-XiaoxiSearchSurface "wechat_window_not_foreground" $landingHWnd }
+# Field 2026-12-23 (1.4.35, WeChat 4.2.1.11): the only row for a name was the person's chat history. Pressing it opened the
+# separate 搜索聊天记录 window; it then counted as a second main window and the run paused on this contact, again after every
+# resume. Nothing was typed or sent. Only that window is closed, and only while nobody used the mouse or keyboard.
+$historyResult = Resolve-ChatHistoryLanding $landingHWnd
+if ($historyResult) { $historyResult | ConvertTo-Json -Compress -Depth 6; exit }
 $landingInspection = @{ inspected=$false; matched=$false }
 try { $landingInspection = Get-NetworkLookupLanding ([System.Windows.Automation.AutomationElement]::FromHandle($landingHWnd)) } catch {}
 if (-not $landingInspection.inspected) {

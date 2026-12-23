@@ -1482,6 +1482,18 @@ $dialogAccepted = Wait-PasteAccepted 1000
     stop();
     assert.deepEqual(diagnosticLevels, ["error"], `${reasonCode} takes an attention/unknown branch, not bounded recovery`);
   }
+  {
+    // Field 2026-12-23: a run stopped on one contact whose chat could not be confirmed and met that contact again after every
+    // resume. Nothing was sent: one retry, then the next contact.
+    const stuck = await testFailure("wechat_search_result_landing_unverified", { contactIds: [contact.id, secondContact.id, thirdContact.id],
+      successForContact: id => id !== secondContact.id });
+    for (let step = 0; step < 4; step += 1) {
+      assert.notEqual((await stuck.step()).status, "needs_attention");
+      clock.setTime(clock.getTime() + 60_000);
+    }
+    assert.deepEqual(stuck.attempts.map(item => item.contactId), [contact.id, secondContact.id, secondContact.id, thirdContact.id]);
+    assert.equal(stuck.state().results[2].status, "sent_verified");
+  }
   const pausedReason = await testFailure("workflow_paused");
   result = await pausedReason.step();
   assert.equal(result.status, "pending");
@@ -1496,7 +1508,7 @@ $dialogAccepted = Wait-PasteAccepted 1000
     "wechat_account_not_verified", "wechat_account_changed", "wechat_account_directory_missing", "wechat_account_ambiguous",
     "real_send_already_attempted", "real_send_not_armed", "real_send_explicit_allow_missing",
     "real_send_final_confirmation_missing", "real_send_gate_failed", "real_send_session_not_verified",
-    "send_gate_not_passed", "prepared_task_persist_failed", "wechat_search_result_landing_unverified",
+    "send_gate_not_passed", "prepared_task_persist_failed",
     "wechat_id_name_conflict", "contact_identity_ambiguous", "touch_image_changed", "image_attempt_context_missing",
     "task_attention_reason_missing", "invalid_unclassified_reason"];
   for (const reasonCode of excludedCodes) {

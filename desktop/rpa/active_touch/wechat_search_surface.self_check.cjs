@@ -106,4 +106,49 @@ assert.deepEqual(rows.map(r => r.calls), ["","","click value","click select unic
 assert.equal(JSON.parse(rows[8].result).reason, "wechat_search_input_failed");
 for (const i of [0,1,4,5,7]) assert.match(foregroundPauseText(JSON.parse(rows[i].result)), /media_container/);
 assert.ok(!rows[2].result && !rows[3].result && !rows[6].result);
+// Field 2026-12-23: the pressed row was a chat-history row, which opens the separate 搜索聊天记录 window. The production function
+// runs against fake windows; the production C# around it is only compiled.
+{
+  let click;
+  openWechatSearchResult("测试客户甲", { ...env, searchIdentity: { query: "测试客户甲", expectedName: "测试客户甲" }, searchQueryType: "name",
+    uiaRunner: () => ({ ok: false }),
+    runner: () => ({ ok: true, searchResultObservation: { ocrOk: true, visualCandidates: [], cellCandidates: [{ name: "测试客户甲", section: "联系人", left: 80, top: 40, right: 200, bottom: 60, x: 140, y: 50 }] } }),
+    clickRunner: script => { click = script; return { ok: false, reason: "search_result_not_opened" }; } });
+  assert.ok(click, "the click script was reached");
+  const part = (start, end) => { const i = click.indexOf(start), j = click.indexOf(end, i); assert.ok(i >= 0 && j > i, start); return click.slice(i, j); };
+  const landing = part("function Resolve-ChatHistoryLanding", "# The dropdown is its own WeChat window");
+  assert.ok(click.indexOf("$historyResult = Resolve-ChatHistoryLanding $landingHWnd") > click.indexOf("$landingHWnd ="), "checked right after the press");
+  assert.ok(click.indexOf("$historyResult = Resolve-ChatHistoryLanding") < click.indexOf("Get-NetworkLookupLanding ([System.Windows.Automation.AutomationElement]::FromHandle($landingHWnd))"));
+  const body = `$ErrorActionPreference = "Stop"
+$production = @'
+using System; using System.Runtime.InteropServices;
+${part("public static class Win32WechatSearchResultClick {", '\n"@')}
+'@
+Add-Type $production
+$compiled = [bool][Win32WechatSearchResultClick].GetMethod("Close")
+Add-Type 'using System; public static class FakeClick { public static string Name=""; public static long Front=9; public static ulong Tick=1; public static bool Stuck=false; public static int Closed=0;
+  public static string Title(IntPtr h){return Name;} public static bool Shown(IntPtr h){return Stuck || Closed==0;} public static ulong GetLastInputTick(){return Tick;}
+  public static IntPtr GetForegroundWindow(){return new IntPtr(Front);} public static void Close(IntPtr h){Closed++; if(!Stuck) Front=5;} }'
+function Write-XiaoxiFailure($rule, $reason) { return $rule }
+$expectedHWnd = 5; $ownedInputTick = 1; $clickEvidence = @{}
+${landing.replaceAll("[Win32WechatSearchResultClick]", "[FakeClick]")}
+$rows = foreach ($case in @("history","main","other","person","stuck")) {
+  [FakeClick]::Name = $(if ($case -eq "other") { "测试客户乙" } else { "搜索聊天记录" }); [FakeClick]::Front = 9; [FakeClick]::Closed = 0
+  [FakeClick]::Tick = $(if ($case -eq "person") { 2 } else { 1 }); [FakeClick]::Stuck = $case -eq "stuck"
+  $r = Resolve-ChatHistoryLanding ([IntPtr]$(if ($case -eq "main") { 5 } else { 9 }))
+  @{ case=$case; reason=[string]$r.reason; rule=[string]$r.rule_id; closed=[FakeClick]::Closed; attempted=[bool]$r.send_attempted }
+}
+ConvertTo-Json -InputObject @{ compiled=$compiled; rows=@($rows) } -Depth 4 -Compress`;
+  const run = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())); & ([ScriptBlock]::Create($s))"],
+  { input: Buffer.from(body).toString("base64"), timeout: 30000, windowsHide: true, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr || String(run.error));
+  const got = JSON.parse(run.stdout.trim());
+  assert.equal(got.compiled, true);
+  assert.deepEqual(got.rows.map(r => [r.case, r.reason, r.closed]), [
+    ["history", "exact_search_result_not_found", 1], ["main", "", 0], ["other", "", 0],
+    ["person", "search_result_not_opened", 0], ["stuck", "search_result_not_opened", 1]
+  ], "only that window is closed, and never while a person is using the computer");
+  assert.ok(got.rows.every(r => r.attempted === false));
+}
 console.log("Contact search passed: UIA/Unicode replacement, missing-box fallback, overlay before, during and after search.");
