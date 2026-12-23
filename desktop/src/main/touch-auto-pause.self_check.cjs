@@ -151,6 +151,13 @@ async function main() {
     result = { status: "needs_attention", progress: { done: 1, total: 3 }, reasonCode: "wechat_send_point_obscured", error: "x" };
     await before.addTask({ type: "touch", payload: {} }); await before.start(); await before.tick();
     assert.equal(before.status().pauseNotice.kind, "window");
+    // WeChat hangs in a later run: that is what the customer must read, not the old covered window.
+    result = { status: "needs_attention", progress: { done: 1, total: 3 }, reasonCode: "wechat_send_point_obscured", error: "x" };
+    await before.addTask({ type: "touch", payload: {} }); await before.start(); await before.tick();
+    assert.equal(before.status().pauseNotice.kind, "window");
+    await before.pause("wechat_window_unresponsive");
+    assert.ok(before.status().error);
+    assert.equal(before.status().pauseNotice, null);
     await before.dispose();
     const after = createWechatWorkflowController(config);
     assert.equal(after.status().pauseNotice, null);
