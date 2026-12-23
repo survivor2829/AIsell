@@ -628,6 +628,53 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual("ready_for_review", resumed["status"])
         self.assertIsNone(resumed["resume_from_status"])
 
+    def test_a_slow_shared_drive_never_holds_up_the_material_list(self):
+        source = self._make_video("on-the-nas.mp4")
+        asset_id = self.service.import_files([str(source)])["items"][0]["asset_id"]
+        answer = threading.Event()
+        self.addCleanup(answer.set)
+        calls = []
+
+        def slow_drive(row, _folders=None):
+            calls.append(row["id"])
+            answer.wait(20)
+            return False
+
+        with mock.patch.object(self.service, "_location_matches_file", slow_drive), \
+                mock.patch("content_engine.service.LOCATION_CHECK_WAIT_S", .05):
+            started = time.monotonic()
+            for _ in range(3):
+                listed = self.service.list_assets()["items"]
+                self.assertEqual([(asset_id, 1)], [(item["asset_id"], item["available_location_count"]) for item in listed])
+            self.assertLess(time.monotonic() - started, 5)
+            self.assertEqual(1, len(calls), "one pass at a time")
+            answer.set()
+            self.assertTrue(self.service._location_check.done.wait(5))
+            self.assertEqual(0, self.service.list_assets()["items"][0]["available_location_count"])
+
+    def test_a_thumbnail_already_made_does_not_touch_the_source_drive(self):
+        from content_engine.auto_mix_v2 import canonical_hash
+        source = self._make_video("thumb.mp4")
+        asset_id = self.service.import_files([str(source)])["items"][0]["asset_id"]
+        self.assertIsNone(self.service._made_thumbnail(asset_id))
+        info = source.stat()
+        made = self.data_dir / "asset-previews" / (
+            canonical_hash([asset_id, info.st_size, info.st_mtime_ns, "thumbnail"]) + ".jpg")
+        made.parent.mkdir(parents=True, exist_ok=True)
+        made.write_bytes(b"\xff\xd8\xff\xd9")
+        with mock.patch.object(self.service, "resolve_asset_path", side_effect=AssertionError("source drive")):
+            preview = self.service.resolve_asset_preview(asset_id, "thumbnail")
+        self.assertEqual(str(made.resolve()), preview["absolute_path"])
+
+    def test_a_file_imported_again_during_a_check_stays_available(self):
+        source = self._make_video("again.mp4")
+        self.service.import_files([str(source)])
+        check = self.service._start_location_check([self.service.list_assets()["items"][0]["asset_id"]])
+        self.assertTrue(check.done.wait(5))
+        check.results = [({**row, "modified_ns": row["modified_ns"] - 1}, False) for row, _ in check.results]
+        self.assertEqual(0, self.service._store_location_check(check))
+        self.assertEqual(1, self.service.list_assets()["items"][0]["available_location_count"])
+
     def test_list_assets_recovers_reconnected_location_and_thumbnail_uses_keyframe_fallback(self):
         source = self._make_video("network-clip.mp4")
         imported = self.service.import_files([str(source)])["items"][0]
