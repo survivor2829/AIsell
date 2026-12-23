@@ -1219,8 +1219,11 @@ export function FloatingWorkflowWindow() {
   const cleanupRun = (state.external || []).find((item) => item.kind === "contactCleanup");
   // Paused and ready to go on (user 2026-12-23): not trouble, so no worried 小玺, just why and 继续.
   const notice = wechatActive || cleanupRun ? null : state.pauseNotice;
-  const pausedTask = notice && (state.tasks.find((task) => task.id === (notice.taskId || state.lastTaskId)) || state.tasks.find((task) => task.status === "pending"));
-  const activity: SpriteActivity | null = cleanupRun ? { ...cleanupRun } : notice ? {
+  const pausedTask = notice && (state.tasks.find((task) => task.id === (notice.taskId || state.lastTaskId) && task.status !== "completed") || state.tasks.find((task) => task.status === "pending"));
+  const activity: SpriteActivity | null = cleanupRun ? { ...cleanupRun } : notice && outside ? {
+    // Another feature is working: its progress stays, with 继续 for the paused WeChat run below it.
+    ...outside, resumable: state.resumeReady === true, resumeNote: notice.kind === "window" ? "微信被挡住，已停下" : "微信任务已停下"
+  } : notice ? {
     kind: "wechat", owner: "paused", paused: true,
     title: notice.kind === "user" ? "你在用电脑，我先停下" : notice.kind === "window" ? "微信被挡住，我先停下" : "已经暂停啦",
     detail: notice.kind === "window" ? notice.app ? `挡住的是${notice.app}，移开就能继续` : "移开挡住微信的窗口，就能继续" : notice.kind === "user" ? "用完了就能继续，不会重发" : "随时可以继续，不会重发",
@@ -1243,5 +1246,8 @@ export function FloatingWorkflowWindow() {
     spacePause: state.spacePauseReady === true
   } : outside ? { ...outside } : null;
   const alert = error || (notice ? "" : state.error) || sync?.error || state.replyError || (!wechatActive && outside?.attention ? outside.detail || "" : "");
-  return <XiaoxiSprite workflow={workflow} activity={activity} alert={alert} unfinished={state.phase === "paused"} />;
+  // A pause that took effect just as the last task ended left nothing undone.
+  const allDone = state.tasks.find((task) => task.id === state.lastTaskId)?.status === "completed"
+    && !state.replyEnabled && !state.tasks.some((task) => ["pending", "needs_attention"].includes(task.status));
+  return <XiaoxiSprite workflow={workflow} activity={activity} alert={alert} unfinished={state.phase === "paused" && !allDone} />;
 }
