@@ -1224,6 +1224,8 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       coordinator,
       createSpacePauseHotkey: require("./space-pause-hotkey.cjs").createSpacePauseHotkey,
       idleSeconds: () => powerMonitor.getSystemIdleTime(),
+      screenBusy: () => require("./screen-busy.cjs").screenBusy(),
+      updatePending: () => Boolean(global.__xiaoxiUpdateHold || cloudMaintenance?.status().updateRequested),
       screenLocked: () => powerMonitor.getSystemIdleState(60) === "locked",
       appVersion: components.businessVersion(app),
       buildId: build.buildId || process.env.XIAOXI_BUILD_ID || "",

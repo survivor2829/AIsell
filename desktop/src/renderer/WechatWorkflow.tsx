@@ -1223,13 +1223,14 @@ export function FloatingWorkflowWindow() {
   const pausedTask = notice && (state.tasks.find((task) => task.id === (notice.taskId || state.lastTaskId) && task.status !== "completed") || state.tasks.find((task) => task.status === "pending"));
   const activity: SpriteActivity | null = cleanupRun ? { ...cleanupRun } : notice && outside ? {
     // Another feature is working: its progress stays, with 继续 for the paused WeChat run below it.
-    ...outside, resumable: state.resumeReady === true, resumeNote: notice.kind === "window" ? "微信被挡住，已停下" : "微信任务已停下"
+    ...outside, resumable: state.resumeReady === true, stayable: Boolean(state.idleResume),
+    resumeNote: state.idleResume === "soon" ? "微信任务 30 秒内自动继续" : notice.kind === "window" ? "微信被挡住，已停下" : "微信任务已停下"
   } : notice ? {
     kind: "wechat", owner: "paused", paused: true,
     title: notice.kind === "user" ? "你在用电脑，我先停下" : notice.kind === "window" ? "微信被挡住，我先停下" : "已经暂停啦",
     detail: state.idleResume === "soon" ? "没人用电脑，30 秒内自动继续" : notice.kind === "window" ? notice.app ? `挡住的是${notice.app}，移开就能继续` : "移开挡住微信的窗口，就能继续" : notice.kind === "user" ? state.idleResume ? "没人用满 10 分钟，我会自动继续" : "用完了就能继续，不会重发" : "随时可以继续，不会重发",
     ...(pausedTask && pausedTask.progress?.total > 0 ? { done: pausedTask.progress.done, total: pausedTask.progress.total } : {}),
-    resumable: state.resumeReady === true,
+    resumable: state.resumeReady === true, stayable: Boolean(state.idleResume),
     spacePause: notice.kind !== "manual" && state.spacePauseReady === true
   } : wechatActive ? {
     kind: "wechat",

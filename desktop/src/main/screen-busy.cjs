@@ -1,0 +1,15 @@
+// Is something full screen or being presented (a film, a meeting, slides)? Someone may be watching without
+// touching the mouse, so nothing may take the screen then. When Windows cannot say, the answer is yes.
+const { execFile } = require("node:child_process");
+const SCRIPT = `Add-Type -Namespace X -Name S -MemberDefinition '[DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);'
+$s = 0; if ([X.S]::SHQueryUserNotificationState([ref]$s) -ne 0) { exit 1 }; [Console]::Out.Write($s)`;
+// 5: accepts notifications, 6: quiet time after a new Windows install, 7: a Store app is in front.
+const FREE = new Set(["5", "6", "7"]);
+function screenBusy({ run = execFile, platform = process.platform } = {}) {
+  if (platform !== "win32") return Promise.resolve(false);
+  return new Promise((resolve) => {
+    run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(SCRIPT, "utf16le").toString("base64")],
+      { windowsHide: true, timeout: 10_000 }, (error, stdout) => resolve(Boolean(error) || !FREE.has(String(stdout).trim())));
+  });
+}
+module.exports = { screenBusy };
