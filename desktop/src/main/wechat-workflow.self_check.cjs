@@ -1565,10 +1565,10 @@ async function checkFloatingProgress() {
   const begunOperations = [];
   const control = registerWechatWorkflowIpc({
     logger: { event: (...args) => diagnosticEvents.push(args), begin: (...args) => { begunOperations.push(args); return { end() {}, fail() {} }; } },
-    createSpacePauseHotkey: ({ onDoubleTap }) => {
-      spaceKey.press = onDoubleTap;
+    createSpacePauseHotkey: ({ onDoubleTap, onActivity }) => {
+      spaceKey.press = onDoubleTap; spaceKey.activity = onActivity;
       return { start() { if (!spaceKey.listening) { spaceKey.listening = true; spaceKey.starts += 1; } }, stop() { if (spaceKey.listening) { spaceKey.listening = false; spaceKey.stops += 1; } },
-        setSwallow(on) { spaceKey.swallow = on; }, ready: () => spaceKey.listening };
+        setSwallow(on) { spaceKey.swallow = on; }, setWatch(on) { spaceKey.watch = on; }, ready: () => spaceKey.listening };
     },
     rootDir, autoReplyDir: path.join(rootDir, "reply"), activeTouchDir: path.join(rootDir, "touch"), momentsDir: path.join(rootDir, "moments"),
     autoSchedule: false, getAccount: () => "test-account", getMainWindow: () => mainWindow,
@@ -1624,15 +1624,41 @@ async function checkFloatingProgress() {
   spaceKey.press();
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(control.status().enabled, false, "a double space pauses the run");
-  assert.equal(spaceKey.listening, false, "a paused run does not listen to the keyboard");
+  assert.equal(spaceKey.listening, true, "a run paused from the keyboard can be continued from it");
+  assert.equal(spaceKey.swallow, false, "a paused run never holds back a space");
+  assert.equal(control.status().pauseNotice.kind, "space");
   const spaceLines = windows[0].sent.filter(([channel]) => channel === "wechat-workflow:sprite-say").map(([, line]) => line.text);
   assert.deepEqual(spaceLines.slice(-2), ["收到！做完这一步就停", "已经暂停啦"]);
   assert.ok(diagnosticEvents.some((entry) => entry[1] === "space_pause.requested"));
   assert.equal(begunOperations.filter(([, name]) => name === "pause").at(-1)[2].trigger_code, "space_bar", "a keyboard pause is told apart from a click in the logs");
-  assert.equal((await invoke("status")).state.spacePauseReady, false, "a paused run shows no space-bar hint");
   spaceKey.press();
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(windows[0].sent.filter(([channel]) => channel === "wechat-workflow:sprite-say").length, spaceLines.length, "a late press on a paused run does nothing");
+  assert.equal(windows[0].sent.filter(([channel]) => channel === "wechat-workflow:sprite-say").length, spaceLines.length, "a late press right after the pause does nothing");
+  assert.equal(control.status().enabled, false);
+  const realNow = Date.now;
+  try {
+    let ahead = 3000;
+    Date.now = () => realNow() + ahead;
+    assert.equal((await invoke("status")).state.resumeReady, true);
+    spaceKey.activity("key");
+    spaceKey.press();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(control.status().enabled, false, "spaces typed in a sentence do not start the run");
+    ahead = 6000;
+    spaceKey.press();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(control.status().enabled, true, "a double space continues the paused run");
+    assert.equal(control.status().pauseNotice, null);
+    ahead = 60_000;
+    spaceKey.activity("mouse");
+    assert.equal(control.status().enabled, true, "only a touch is paused for the customer");
+  } finally { Date.now = realNow; }
+  await invoke("pause");
+  assert.equal(control.status().pauseNotice.kind, "manual");
+  assert.equal((await invoke("resume", { clickToken: "invalid" })).ok, false, "继续 needs a real click");
+  assert.equal((await invoke("resume", { clickToken: require("node:crypto").randomUUID() })).ok, true);
+  assert.equal(control.status().enabled, true, "继续 in the bubble continues the run");
+  await invoke("pause");
   await invoke("start", { clickToken: require("node:crypto").randomUUID() });
   assert.equal(spaceKey.listening, true, "starting again listens again");
   await invoke("pause");

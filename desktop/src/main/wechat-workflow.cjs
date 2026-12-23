@@ -1,6 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { foregroundPauseText } = require("../shared/wechat-foreground.cjs");
+const { foregroundPauseText, blockerName } = require("../shared/wechat-foreground.cjs");
 const { beginWechatAction } = require("./wechat-action-observer.cjs");
 const { randomUUID } = require("node:crypto");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
@@ -124,6 +124,21 @@ function createWechatWorkflowController(options) {
   let currentExecution = null;
   let lastTaskId = null;
   let error = "";
+  // Why the run is paused and can simply be continued (user 2026-12-23): 小玺 then offers 继续 instead of
+  // showing trouble. "user": the customer is using the computer; "window": another window covers WeChat;
+  // "space": double space; "manual": 先暂停. Null for every other pause.
+  let pauseNotice = null;
+  const PAUSE_KINDS = { user_active: "user", wechat_foreground_obstructed: "window", space_bar: "space", user: "manual", view_progress: "manual" };
+  // Covered for so long that the touch itself stopped on this contact: continuing puts it back first.
+  const COVERED_REASONS = new Set(["wechat_send_point_obscured", "touch_wechat_window_paused"]);
+  function currentPauseNotice(tasks) {
+    if (enabled || phase === "pausing") return null;
+    if (pauseNotice) return phase === "paused" && tasks.some((task) => task.status === "pending" && !task.accountMismatch)
+      ? pauseNotice : null;
+    const stopped = tasks.find((task) => task.id === lastTaskId);
+    return stopped?.status === "needs_attention" && stopped.canRetry && COVERED_REASONS.has(stopped.reasonCode)
+      ? { kind: "window", app: "", at: Date.parse(stopped.attentionAt) || 0, taskId: stopped.id } : null;
+  }
   let replyStatus = "尚未启动";
   let replyError = "";
   // Automatic reply recovers on its own after an error: 30 s, then 2 min, then every 5 min.
@@ -488,7 +503,7 @@ function createWechatWorkflowController(options) {
   function statusNow({ reconcile = true } = {}) {
     if (reconcile && phase !== "pausing") reconcileUnknownResolutions();
     const waiting = ["waiting_safety_interval", "waiting_recovery"].includes(phase) ? waitingTask() : null;
-    return {
+    const view = {
       enabled, phase, currentTaskId, currentExecution, lastTaskId, replyEnabled: store.replyEnabled === true,
       waitingTaskId: waiting?.id || null, waitUntil: waiting?.notBefore || null,
       nextTaskId: nextTask()?.id || null, error, replyStatus: replyStatus === TOUCH_FIRST_STATUS && !touchUnfinished() ? "" : replyStatus, replyError, replyBackoff, replyExcludedCount, replyExcludedReasons, replyEnrollExcludedCount, replyEnrollAmbiguousCount, revision,
@@ -502,6 +517,7 @@ function createWechatWorkflowController(options) {
       }),
       recipients: accountRecipients().map((contact) => ({ id: contact.id, label: contact.remark || contact.nickname || contact.name || contact.id }))
     };
+    return { ...view, pauseNotice: currentPauseNotice(view.tasks) };
   }
 
   const controlSnapshot = () => ({ enabled, phase, in_flight: Boolean(inFlight) });
@@ -937,7 +953,7 @@ function createWechatWorkflowController(options) {
       if (result.status === "pending" && reason === "wechat_foreground_obstructed" && enabled && !task.cancelRequested) {
         error = task.error;
         // pauseWorkflow synchronously closes the input permit. Its drain waits for this step.
-        void pauseWorkflow(reason).catch(() => {});
+        void pauseWorkflow(reason, false, result.result).catch(() => {});
       }
       if (task.status === "needs_attention") {
         applyTaskAttention(task, reason, result.error, result.requiresGlobalAttention === true);
@@ -1158,9 +1174,12 @@ function createWechatWorkflowController(options) {
     const observer = beginWechatAction(options.logger, "pause", "control", null, operation?.traceId);
     try {
       observer.step("close_permit");
+      const kind = forRetry ? "" : PAUSE_KINDS[trigger] || "";
+      // Pausing again what is already paused keeps the first reason.
+      if (enabled) pauseNotice = kind ? { kind, app: kind === "window" ? blockerName(obstruction) : "", at: new Date(now()).getTime() } : null;
       enabled = false; clearTimeout(timer);
       if (Object.hasOwn(WECHAT_RESPONSE_PAUSES, trigger)) error = WECHAT_RESPONSE_PAUSES[trigger];
-      if (trigger === "wechat_foreground_obstructed" && obstruction) error = foregroundPauseText(obstruction);
+      if (trigger === "wechat_foreground_obstructed" && obstruction) error = foregroundPauseText(obstruction) || error;
       stepAbort?.abort();
       observer.step("close_permit", "ok");
       currentExecution = null;
@@ -1464,7 +1483,7 @@ function createWechatWorkflowController(options) {
           operation?.end?.({ stage: "start_preflight", reason: "already_active_or_mutating" }, { ok: true });
           return { ok: true, state: status() };
         }
-        enabled = true; error = ""; phase = "listening";
+        enabled = true; error = ""; pauseNotice = null; phase = "listening";
         replyError = "";
         replyBackoff = false;
         lastReplyDiagnostic = "";

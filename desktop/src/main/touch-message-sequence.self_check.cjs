@@ -620,6 +620,7 @@ $dialogAccepted = Wait-PasteAccepted 1000
     await queue.start(); await queue.tick(); await new Promise(setImmediate); await queue.tick();
     assert.equal(queue.status().phase, "paused");
     assert.match(queue.status().error, /media_container 挡住了微信/);
+    assert.equal(queue.status().pauseNotice.kind, "window", "a covered WeChat can simply be continued");
     assert.equal(queue.status().tasks[0].status, "pending");
     assert.deepEqual([blocked, ...sent], [1, "text"]);
     covered = false;

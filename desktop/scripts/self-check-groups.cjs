@@ -167,6 +167,7 @@ const checks = [
   "src/main/product-detail-sidecar.self_check.cjs",
   "src/main/line-ocr-service.self_check.cjs",
   "src/main/space-pause-hotkey.self_check.cjs",
+  "src/main/touch-auto-pause.self_check.cjs",
   "src/main/remotion-compositor-route.self_check.cjs",
   "src/main/remotion-render-temp.self_check.cjs",
   "src/main/edit-context-menu.self_check.cjs",

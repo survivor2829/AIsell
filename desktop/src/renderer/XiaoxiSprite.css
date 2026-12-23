@@ -25,6 +25,9 @@ html:has(.xiaoxi-shell), body:has(.xiaoxi-shell), body:has(.xiaoxi-shell) #root 
 .xiaoxi-caret { display: inline-block; width: 1px; height: 1em; margin-left: 1px; vertical-align: -.12em; background: currentColor; animation: xiaoxi-caret .8s steps(1) infinite; }
 @keyframes xiaoxi-caret { 50% { opacity: 0 } }
 .xiaoxi-link { align-self: center; padding: 0; border: 0; background: none; color: var(--brand-red); font: inherit; font-size: 11.5px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.xiaoxi-resume { flex: 1 0 auto; min-height: 28px; padding: 4px 14px; border: 0; border-radius: 8px; background: var(--brand-red); color: #fff; font: inherit; font-size: 12.5px; font-weight: 800; cursor: pointer; }
+.xiaoxi-resume:disabled { opacity: .6; cursor: default; }
+.xiaoxi-resume:focus-visible { outline: 2px solid #1d2230; outline-offset: 2px; }
 .xiaoxi-pause-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; padding-top: 6px; border-top: 1.5px dashed #d9dde4; }
 .xiaoxi-pause-bar .xiaoxi-space-hint { margin-top: 0; padding-top: 0; border-top: 0; }
 /* Always there while a WeChat run can be paused: only the keys are stressed, no box around it. */
@@ -90,6 +93,7 @@ html:has(.xiaoxi-shell), body:has(.xiaoxi-shell), body:has(.xiaoxi-shell) #root 
 @media (prefers-reduced-motion: reduce) { .xiaoxi-log li.is-now { animation: none; } .xiaoxi-bar span { transition: none; } }
 .xiaoxi-bubble.is-card .xiaoxi-pause-bar { padding-top: 5px; border-top: 1px solid #eef0f3; }
 .xiaoxi-bubble.is-card .xiaoxi-space-hint { padding-top: 5px; border-top: 1px solid #eef0f3; color: #5d6573; font-size: 11.5px; font-weight: 600; }
+.xiaoxi-bubble.is-card .xiaoxi-pause-bar .xiaoxi-space-hint { padding-top: 0; border-top: 0; }
 .xiaoxi-bubble.is-card .xiaoxi-space-hint b { font-size: 12.5px; }
 .xiaoxi-bubble.is-card .xiaoxi-sub { font-size: 11px; }
 
