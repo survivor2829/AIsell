@@ -104,6 +104,9 @@ export type WorkflowState = {
   contactSync?: { running: boolean; stage: string; contactCount: number; error: string } | null;
   /** The double-space hook is up (space-pause-hotkey.cjs); without it 小玺 shows the 先暂停 link. */
   spacePauseReady?: boolean;
+  /** Paused and can simply be continued: why, and which program covered WeChat (wechat-workflow.cjs). */
+  pauseNotice?: { kind: "user" | "window" | "space" | "manual"; app: string; at: number; taskId?: string } | null;
+  resumeReady?: boolean;
   momentsProgress?: { stage: string; scanned: number; scrolled: number; liked: number; commented: number; skipped?: number; alreadyLiked?: number; skipReason?: string } | null;
   // Automation running outside the app in Chrome (养号, 一键分发), shown by 小玺 as well.
   external?: Array<{ kind: string; title: string; step?: string; detail?: string; done?: number; total?: number; attention?: boolean; pausable?: boolean; spacePause?: boolean }>;
@@ -122,6 +125,7 @@ declare global {
       status: () => Promise<WorkflowResult>;
       start: () => Promise<WorkflowResult>;
       pause: () => Promise<WorkflowResult>;
+      resume: () => Promise<WorkflowResult>;
       chooseTouchImages: () => Promise<{ ok: boolean; canceled?: boolean; images?: TouchImage[]; error?: string }>;
       showFloating: () => Promise<WorkflowResult>;
       spriteInteractive?: (interactive: boolean) => void;
@@ -251,7 +255,7 @@ export function workflowStatusText(state: WorkflowState) {
   if (state.phase === "completed") return "本轮任务已完成";
   if (state.phase === "needs_attention") return "有任务需要处理";
   if (state.phase === "idle") return hasRunnablePlan(state) ? "计划已就绪，等待启动" : "本轮没有待执行任务";
-  if (!state.enabled) return "已暂停";
+  if (!state.enabled) return state.pauseNotice?.kind === "user" ? "你在用电脑，已自动暂停" : "已暂停";
   if (state.phase === "waiting_for_idle") return "等待电脑空闲";
   if (state.phase === "waiting_safety_interval") {
     const task = state.tasks.find((item) => item.id === state.waitingTaskId);
@@ -1213,7 +1217,17 @@ export function FloatingWorkflowWindow() {
   const stepFooter = useStepFooter(touchStep || momentsStep) || (waitingObscured ? (waitingSeconds > 0 ? `${waitingSeconds} 秒后复查` : "正在复查") : "");
   // Deleting friends holds WeChat while it runs: 小玺 shows it first, so 先暂停 stops it and not the listening auto-reply.
   const cleanupRun = (state.external || []).find((item) => item.kind === "contactCleanup");
-  const activity: SpriteActivity | null = cleanupRun ? { ...cleanupRun } : wechatActive ? {
+  // Paused and ready to go on (user 2026-12-23): not trouble, so no worried 小玺, just why and 继续.
+  const notice = wechatActive || cleanupRun ? null : state.pauseNotice;
+  const pausedTask = notice && (state.tasks.find((task) => task.id === (notice.taskId || state.lastTaskId)) || state.tasks.find((task) => task.status === "pending"));
+  const activity: SpriteActivity | null = cleanupRun ? { ...cleanupRun } : notice ? {
+    kind: "wechat", owner: "paused", paused: true,
+    title: notice.kind === "user" ? "你在用电脑，我先停下" : notice.kind === "window" ? "微信被挡住，我先停下" : "已经暂停啦",
+    detail: notice.kind === "window" ? notice.app ? `挡住的是${notice.app}，移开就能继续` : "移开挡住微信的窗口，就能继续" : notice.kind === "user" ? "用完了就能继续，不会重发" : "随时可以继续，不会重发",
+    ...(pausedTask && pausedTask.progress?.total > 0 ? { done: pausedTask.progress.done, total: pausedTask.progress.total } : {}),
+    resumable: state.resumeReady === true,
+    spacePause: notice.kind !== "manual" && state.spacePauseReady === true
+  } : wechatActive ? {
     kind: "wechat",
     // Waiting for the customer to log in is the headline, not a log line: they have to act.
     title: pausing ? "正在暂停" : sync?.running ? sync.stage === "waiting_login_window" ? SYNC_STAGE_LABELS.waiting_login_window : "正在读取微信联系人"
@@ -1228,6 +1242,6 @@ export function FloatingWorkflowWindow() {
     pausable: state.enabled && state.phase !== "pausing",
     spacePause: state.spacePauseReady === true
   } : outside ? { ...outside } : null;
-  const alert = error || state.error || sync?.error || state.replyError || (!wechatActive && outside?.attention ? outside.detail || "" : "");
-  return <XiaoxiSprite workflow={workflow} activity={activity} alert={alert} />;
+  const alert = error || (notice ? "" : state.error) || sync?.error || state.replyError || (!wechatActive && outside?.attention ? outside.detail || "" : "");
+  return <XiaoxiSprite workflow={workflow} activity={activity} alert={alert} unfinished={state.phase === "paused"} />;
 }

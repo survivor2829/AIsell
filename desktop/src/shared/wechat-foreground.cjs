@@ -58,4 +58,17 @@ function foregroundPauseText(value) {
   return blocker ? (blocker.process || "其他程序") + " 挡住了微信，任务已暂停。请关闭遮挡窗口后点「启动程序」继续。" : "";
 }
 
-module.exports = { isWindowRefusal, inputWindow, windowToken, foregroundEvidence, blockingWindow, foregroundPauseText };
+// The covering program in words a customer knows ("explorer" is the desktop, a folder or the taskbar).
+// Empty when it has no plain name: the caller then says "其他窗口".
+const WINDOW_NAMES = [
+  [/^explorer$/u, "文件夹或桌面"], [/^(chrome|msedge|firefox|360se|360chrome|qqbrowser)/u, "浏览器"],
+  [/^(wps|et|wpp|winword|excel|powerpnt)$/u, "办公文档"], [/^(360|zhudongfangyu|huorong|hips|qqpc)/u, "安全软件"],
+  [/^(sogou|sgim|sgtool|qqpinyin|qqpy|baidupinyin|baiduime|textinputhost)/u, "输入法"],
+  [/^(dingtalk|feishu|lark|wxwork)/u, "办公聊天软件"], [/^qq$/u, "QQ"]
+];
+function blockerName(value) {
+  const process = String(blockingWindow(value)?.process || "").replace(/\.exe$/iu, "").toLowerCase();
+  return WINDOW_NAMES.find(([pattern]) => pattern.test(process))?.[1] || "";
+}
+
+module.exports = { blockerName, isWindowRefusal, inputWindow, windowToken, foregroundEvidence, blockingWindow, foregroundPauseText };

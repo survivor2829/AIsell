@@ -56,6 +56,7 @@ function registerWechatWorkflowIpc(options) {
       tasks: state.tasks.map((task) => task.id === current?.id && moments ? { ...task, progress: moments } : task),
       momentsProgress: moments || null,
       progressInTaskbar: spriteSuppressed,
+      resumeReady: resumeReady(state),
       spacePauseReady: Boolean(spaceHotkey.ready?.()),
       // A moments job the workflow is running already shows as the workflow's own task.
       external: [...external.values()].filter((item) => !(state.currentTaskId && item.kind === { publish: "moments-publish", interact: "moments-campaign" }[current?.type]))
@@ -67,7 +68,18 @@ function registerWechatWorkflowIpc(options) {
   // only exists while there is a run to pause.
   // The app passes the real hook (main.cjs); without one (tests) nothing listens to the keyboard.
   const spaceHotkey = (options.createSpacePauseHotkey || (() => ({ start() {}, stop() {}, setSwallow() {}, ready: () => false })))({
-    onDoubleTap: () => { void pauseFromSpaceBar(); },
+    onDoubleTap: () => {
+      const state = controller.status();
+      if (!state.pauseNotice || cleanupRunning) { void pauseFromSpaceBar(); return; }
+      // Typing in another program ("字  字") must not start the run again, nor the double space of
+      // someone who meant to pause just as the run paused by itself.
+      if (state.pauseNotice.kind === "manual" || !resumeReady(state) || Date.now() - lastKeyAt < RESUME_AFTER_TYPING_MS) return;
+      void resumeRun("space_bar").catch((failure) => say({ text: "这次没能继续", sub: failure?.message || "请回到软件点「启动程序」", mood: "error" }));
+    },
+    onActivity: (kind) => {
+      if (kind === "key") lastKeyAt = Date.now();
+      pauseForUser(kind);
+    },
     onEvent: (event, details) => {
       options.logger?.event?.("wechat_workflow", `space_pause.${event}`, details,
         { level: event === "unavailable" ? "warn" : "info", ...(details?.kind ? { code: `space_pause_${details.kind}` } : {}) });
@@ -75,9 +87,48 @@ function registerWechatWorkflowIpc(options) {
       if (!disposed) setImmediate(() => { if (!disposed) broadcast(controller.status()); });
     }
   });
+  // The customer uses the computer while a touch runs (user 2026-12-23): pause for them instead of fighting
+  // over the mouse until a step fails. Watched only during a touch, and not while it waits for the customer
+  // to do something (log in, move a window away): that wait continues by itself. The first seconds after a
+  // start belong to the hand still on the mouse.
+  const WATCH_AFTER_MS = 5000, RESUME_AFTER_TYPING_MS = 2000;
+  // 继续 appears a moment after the pause, so a click meant for 先暂停 cannot land on it.
+  const RESUME_READY_MS = { user: 2500, window: 2500, space: 1000, manual: 1000 };
+  let watchSince = 0, lastKeyAt = 0, noticeSeen = { at: null, since: 0 };
+  const customerActs = (task) => ["wechat_login_wait", "wechat_send_point_obscured_wait"].includes(task?.waitingReason);
+  function touchToWatch(state) {
+    if (!state?.enabled || state.phase === "pausing" || cleanupRunning) return false;
+    const task = state.tasks?.find((item) => item.id === (state.currentTaskId || state.waitingTaskId || state.nextTaskId));
+    return task?.type === "touch" && !customerActs(task);
+  }
+  function resumeReady(state) {
+    const notice = state?.pauseNotice;
+    if (!notice) { noticeSeen = { at: null, since: 0 }; return false; }
+    if (noticeSeen.at !== notice.at) noticeSeen = { at: notice.at, since: Date.now() };
+    return Date.now() - noticeSeen.since >= (RESUME_READY_MS[notice.kind] ?? 1000);
+  }
+  function pauseForUser(kind) {
+    if (disposed || pausePending || !watchSince || Date.now() - watchSince < WATCH_AFTER_MS || !touchToWatch(controller.status())) return;
+    watchSince = 0;
+    options.logger?.event?.("wechat_workflow", "user_activity.paused", { input: kind }, { level: "info", code: "user_activity_paused" });
+    pauseRun("user_active").catch((failure) => {
+      options.logger?.event?.("wechat_workflow", "user_activity.pause_failed", { error: failure }, { level: "error", code: "user_activity_pause_failed" });
+    });
+  }
+  async function resumeRun(trigger) {
+    const state = controller.status(), notice = state.pauseNotice;
+    if (disposed || !notice || pausePending || cleanupRunning) return { ok: true, started: false, state };
+    const revision = pauseRevision;
+    options.logger?.event?.("wechat_workflow", "resume.requested", { trigger, kind: notice.kind, paused_ms: Math.max(0, Date.now() - notice.at) }, { level: "info" });
+    if (notice.taskId) await controller.retryTask(notice.taskId, true);
+    return start(revision);
+  }
   // Deleting invalid friends in WeChat (清理无效好友) stops the same way as a run (user 2026-11-25: "无法暂停").
   let cleanupRunning = false;
   function syncSpaceHotkey(state) {
+    const watch = !disposed && touchToWatch(state);
+    if (!watch) watchSince = 0; else watchSince ||= Date.now();
+    spaceHotkey.setWatch?.(watch);
     if (!disposed && cleanupRunning) {
       spaceHotkey.start();
       spaceHotkey.setSwallow?.(true);
@@ -85,6 +136,11 @@ function registerWechatWorkflowIpc(options) {
       spaceHotkey.start();
       // Between steps (auto-reply listening, waiting for the next task) the customer may type in WeChat.
       spaceHotkey.setSwallow?.(Boolean(state.currentTaskId) && !["listening", "replying"].includes(state.phase));
+    } else if (!disposed && state?.phase === "pausing") {
+      spaceHotkey.setSwallow?.(false); // Kept up: the paused run may be continued with the same keys.
+    } else if (!disposed && state?.pauseNotice && state.pauseNotice.kind !== "manual") {
+      spaceHotkey.start();
+      spaceHotkey.setSwallow?.(false);
     } else spaceHotkey.stop();
   }
   async function pauseFromSpaceBar() {
@@ -100,7 +156,7 @@ function registerWechatWorkflowIpc(options) {
     say({ text: "收到！做完这一步就停", sub: "已经发出去的不会重发" });
     try {
       await pauseRun("space_bar");
-      say({ text: "已经暂停啦", sub: "想继续时，回到软件点「启动程序」" });
+      say({ text: "已经暂停啦", sub: controller.status().pauseNotice ? "想继续时，再双击空格或点「继续」" : "想继续时，回到软件点「启动程序」" });
     } catch (failure) {
       options.logger?.event?.("wechat_workflow", "space_pause.failed", { error: failure }, { level: "error", code: "space_pause_failed" });
       say({ text: "这次没停下来", sub: "请回到软件点「暂停程序」", mood: "error" });
@@ -338,6 +394,7 @@ function registerWechatWorkflowIpc(options) {
   handle("status", () => controller.refresh());
   handle("start", () => start(), true);
   handle("pause", () => pauseRun());
+  handle("resume", () => resumeRun("button"), true);
   handle("choose-touch-images", async () => {
     if (active()) throw new Error("请先暂停微信拓客，再添加图片。");
     const { dialog } = options.electron || require("electron");

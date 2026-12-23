@@ -44,6 +44,12 @@ assert.match(HOOK_CSHARP, /lastSpaceDownTime/u, "must recover from missed WM_KEY
 assert.match(HOOK_CSHARP, /MonitorLoop\(\)/u, "must keep a background monitor fallback for UIPI or detached hooks");
 assert.match(HOOK_CSHARP, /Held\(0x20\)/u, "fallback monitor must poll physical space key state");
 
+// Watching for the customer: the automation's own (injected) mouse input never counts, and no position leaves.
+const mouseCallbackBody = HOOK_CSHARP.match(/private static IntPtr OnMouse\([\s\S]*?\n  \}/u)?.[0] || "";
+assert.match(mouseCallbackBody, /Marshal\.ReadInt32\(data, 12\) & 3\) == 0/u);
+assert.match(mouseCallbackBody, /Post\("m " \+ time\)/u);
+assert.equal(mouseCallbackBody.match(/Post\(/gu).length, 1);
+
 function fakeChild() {
   const child = new EventEmitter();
   child.stdout = new EventEmitter();
@@ -58,11 +64,13 @@ let clock = 1_000_000;
 const spawned = [];
 const events = [];
 let taps = 0;
+const activity = [];
 const hotkey = createSpacePauseHotkey({
   platform: "win32",
   now: () => clock,
   spawnProcess: (file, args, options) => { const child = fakeChild(); spawned.push({ file, args, options, child }); return child; },
   onEvent: (event, details) => events.push({ event, ...details }),
+  onActivity: (kind) => activity.push(kind),
   onDoubleTap: () => { taps += 1; }
 });
 assert.equal(hotkey.start(), true);
@@ -82,6 +90,14 @@ hotkey.setSwallow(true);
 hotkey.setSwallow(false);
 assert.deepEqual(spawned[0].child.written, ["s0\n", "s1\n", "s0\n"]);
 assert.deepEqual(events[0], { event: "ready" });
+
+// The mouse is watched only when asked; mouse and other keys are activity, the space bar is not.
+hotkey.setWatch(true);
+hotkey.setWatch(true);
+hotkey.setWatch(false);
+assert.deepEqual(spawned[0].child.written.slice(3), ["w1\n", "w0\n"]);
+spawned[0].child.stdout.emit("data", "m 1300\r\no 1400\r\nd 1500\r\n");
+assert.deepEqual(activity, ["mouse", "key"]);
 
 // Stopped with the run: the pipe closes, nothing reported as a failure, it can start again at once.
 hotkey.stop();

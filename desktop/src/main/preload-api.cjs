@@ -775,6 +775,7 @@ function createPreloadApis(ipcRenderer) {
       status: () => ipcRenderer.invoke("wechat-workflow:status"),
       start: () => ipcRenderer.invoke("wechat-workflow:start", { clickToken: consumeWorkflowStart() }),
       pause: () => ipcRenderer.invoke("wechat-workflow:pause"),
+      resume: () => ipcRenderer.invoke("wechat-workflow:resume", { clickToken: consumeWorkflowStart() }),
       chooseTouchImages: () => ipcRenderer.invoke("wechat-workflow:choose-touch-images", { clickToken: consumeTouchImages() }),
       addTask: (payload) => ipcRenderer.invoke("wechat-workflow:add-task", { ...payload, clickToken: consumeWorkflowSave() }),
       updateTask: (payload) => ipcRenderer.invoke("wechat-workflow:update-task", { ...payload, clickToken: consumeWorkflowSave() }),
