@@ -1304,12 +1304,58 @@ function Resolve-MomentsChatRailTarget($entryState) {
   return $rows[0]
 }
 
+# The 收藏 page: its search box searches the favorites, so no contact list ever opens. Field 2026-12-22 (1.4.35): WeChat was
+# left on it and every following contact was skipped as search-r008.
+function Test-WechatFavoritesPage($entryState) {
+  if (-not $entryState.ok) { return $false }
+  $labels = @($entryState.entryObservedLabels | ForEach-Object { [string]$_ })
+  return @($labels | Where-Object { $_ -match '写笔记$' }).Count -gt 0 -and
+    @($labels | Where-Object { $_ -match '(全部收藏|最近使用)$' }).Count -gt 0
+}
+
+# The same four evenly spaced glyphs as above, here with 收藏 (right above Discover) as the only selected one.
+function Resolve-FavoritesChatRailTarget($entryState) {
+  $scale = [double]$entryState.scale
+  $all = @($entryState.discoverCandidateDiagnostics)
+  $discover = @($all | Where-Object { $_.matched })
+  if ($discover.Count -ne 1 -or $discover[0].selected) { return $null }
+  $marked = $discover[0].Clone(); $marked.selected = $true
+  $chat = Resolve-MomentsChatRailTarget @{ scale = $scale; discoverCandidateDiagnostics = @(@($all | Where-Object { -not $_.matched }) + $marked) }
+  if ($chat -eq $null -or $chat.selected) { return $null }
+  $gap = ([double]$marked.centerY - [double]$chat.centerY) / 3.0
+  $selected = @($all | Where-Object { $_.selected })
+  if ($selected.Count -ne 1 -or [Math]::Abs([double]$selected[0].centerY - ([double]$marked.centerY - $gap)) -gt (8.0 * $scale)) { return $null }
+  return $chat
+}
+
+function Return-FavoritesToChat($window, $entryState) {
+  $target = Resolve-FavoritesChatRailTarget $entryState
+  # Not sure where the chat button is: nothing is pressed, as before.
+  if ($target -eq $null) { Write-Result @{ ok = $true; changed = $false; pid = $window.pid; hWnd = [string]$window.hWnd } }
+  $x = [int][Math]::Round([double]$window.left + [double]$target.centerX)
+  $y = [int][Math]::Round([double]$window.top + [double]$target.centerY)
+  $clicked = Invoke-MomentsGuardedClick $x $y $window "wechat_chat_entry_not_owned" ([uint32]$entryState.inputTick)
+  if (-not $clicked.ok) { Write-Result $clicked }
+  for ($attempt = 0; $attempt -lt 4; $attempt++) {
+    Start-Sleep -Milliseconds 250
+    if (-not (Test-MomentsWindowStable $window) -or (Get-MomentsLastInputTick) -ne [uint32]$clicked.inputTick) {
+      Write-Result @{ ok = $false; reason = "wechat_window_changed"; rule_id = (Write-XiaoxiFailure "wx3-r089" "wechat_window_changed") }
+    }
+    $after = Get-IntegratedMomentsEntryState $window
+    if ($after.ok -and -not (Test-WechatFavoritesPage $after)) {
+      Write-Result @{ ok = $true; changed = $true; chatSelected = $true; pid = $window.pid; hWnd = [string]$window.hWnd }
+    }
+  }
+  Write-Result @{ ok = $false; reason = "wechat_chat_surface_unverified"; rule_id = (Write-XiaoxiFailure "wx3-r090" "wechat_chat_surface_unverified") }
+}
+
 function Return-MomentsToChat {
   $resolved = Resolve-ExpectedMomentsHost
   if (-not $resolved.ok) { Write-Result $resolved }
   $window = $resolved.window
   $entryState = Get-IntegratedMomentsEntryState $window
   if (-not (Test-IntegratedMomentsAlreadyOpen $entryState)) {
+    if (Test-WechatFavoritesPage $entryState) { Return-FavoritesToChat $window $entryState }
     # The existing chat scanner owns page/recipient verification. This helper
     # never navigates an unrecognized surface or opens a contact to clear a dot.
     Write-Result @{ ok = $true; changed = $false; pid = $window.pid; hWnd = [string]$window.hWnd }

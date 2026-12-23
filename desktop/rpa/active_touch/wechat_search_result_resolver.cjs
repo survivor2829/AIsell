@@ -107,7 +107,9 @@ function normalized(value) {
   let text = String(value ?? "").normalize("NFKC").replace(/\s+/gu, "").toLowerCase();
   for (const [traditional, simplified] of TRADITIONAL_LABELS) text = text.split(traditional).join(simplified);
   // WeChat 4.2 OCR reads the gray label as "微信．号"; it is still the label.
-  return text.replace(/微信[.·・。,，]号/gu, "微信号");
+  // Field 2026-12-22: 徵信号, 搜索网疳结果 and 网络过找微信号 are misreadings of these fixed captions.
+  return text.replace(/微信[.·・。,，]号/gu, "微信号").replace(/^[徵徽]信号/u, "微信号")
+    .replace(/搜索网.结果/gu, "搜索网络结果").replace(/网络.找微信号/gu, "网络查找微信号");
 }
 
 function distinctCandidates(candidates) {
@@ -309,11 +311,11 @@ function isNetworkSearchLabel(candidate, query) {
 
 function isLocalContactSection(value) {
   const text = normalized(value);
-  return /^(?:最)?常.{0,2}用$/u.test(text) || ["联系人", "最近联系人", "好友"].includes(text);
+  return /^.?常.{0,2}用$/u.test(text) || ["联系人", "最近联系人", "好友"].includes(text);
 }
 
 function isOtherSearchSection(value) {
-  return ["群聊", "聊天记录", "公众号", "小程序", "文件", "文件传输"].includes(normalized(value));
+  return ["群聊", "聊天记录", "公众号", "小程序", "文件", "文件传输"].includes(normalized(value).replace(/^[^\p{L}\p{N}]{1,2}/u, ""));
 }
 
 function composesNetworkEcho(candidate, webCandidate) {
@@ -706,6 +708,8 @@ function uniqueNamePrefixRow(observation, identity) {
 // results above the network rows, by mouse. The opened chat title is still checked exactly as
 // before; when only network rows (搜一搜、搜索网络结果、网络查找) are shown, nothing is clicked.
 const FIRST_ROW_RULES = new Set(["search-r015", "search-r022"]);
+// Here other rows were read as well, so only a name read again exactly inside the contact section is taken.
+const RECOVERED_ROW_RULES = new Set(["search-r014", "search-r019"]);
 const isNetworkRowText = (value) => {
   const text = normalized(value);
   return NETWORK_SEARCH_LABELS.some((label) => text.includes(normalized(label))) || isNetworkLookupText(value) || text.includes("查找");
@@ -733,10 +737,10 @@ function firstLocalContactRow(observation, identity) {
       && !isLocalContactSection(line.text) && !isUnsafeVisualText(line.text) && !isNetworkRowText(line.text)
       && wechatIdLabelValue(line) === null)
     .sort((a, b) => Number(a.top) - Number(b.top));
-  if (!rows.length) {
-    const recovered = observation.recoveredNameRow;
-    return hasValidBounds(recovered) && isInside(recovered, popup) && recovered.bottom <= bottom ? recovered : null;
-  }
+  // The name read again exactly inside the contact section says where to press, also beside specks (the row's info icon).
+  const recovered = observation.recoveredNameRow;
+  if (hasValidBounds(recovered) && isInside(recovered, popup) && recovered.bottom <= bottom) return recovered;
+  if (!rows.length) return null;
   // The row is the topmost line's band, but the press goes to that row's leftmost line (the name).
   // Field 47d2578f (1.3.55, 2026-11-24, passports 06:26/06:27): a 2-character box at the row's right
   // end (x 368-383) sat 2 px above the name (x 136-240) and was taken as "the first line"; the press
@@ -752,8 +756,17 @@ function firstLocalContactRow(observation, identity) {
   return { text: String(first.text || ""), left: Number(first.left), top: Number(first.top), right: Number(first.right), bottom: Number(first.bottom),
     x: Math.round((Number(first.left) + Number(first.right)) / 2), y: Math.round((Number(first.top) + Number(first.bottom)) / 2) };
 }
+// Searching by one part of the name (state_machine.cjs nameSegment): the first row is then not taken blindly.
+const NAME_SEGMENT_REASON = "name_segment";
 function resolveWechatSearchResultObservation(observation = {}, identity = {}) {
-  const result = resolveWechatSearchResultObservationStrict(observation, identity);
+  let result = resolveWechatSearchResultObservationStrict(observation, identity);
+  // One part of a name can list several people: a row is taken only for the whole name, or as the single row there is.
+  if (identity.fallbackReason === NAME_SEGMENT_REASON && result.status === "selected"
+    && !["exact_name_cell", "exact_name_contact_section_visual"].includes(result.mode)
+    && !sameDisplayName(result.candidate?.text || result.candidate?.name, identity.expectedName)) {
+    result = { status: "unverified", reason: "search_result_identity_unverified", rule_id: "search-r021",
+      diagnostics: { ...result.diagnostics, rule_id: "search-r021", candidate_count: 0 } };
+  }
   if (result.status === "selected" || !["name", "name_fallback"].includes(String(identity.queryType || ""))
     || !NAME_PREFIX_OVERRIDABLE_RULES.has(String(result.rule_id || ""))) return result;
   const row = uniqueNamePrefixRow(observation, identity);
@@ -762,8 +775,9 @@ function resolveWechatSearchResultObservation(observation = {}, identity = {}) {
 }
 // The driver's last resort for a name search whose rows could not be read (the place where Enter used to be).
 function firstLocalRowFallback(observation, identity, resolution, fallbackReason = "") {
-  if (resolution?.status === "selected" || fallbackReason === "wechat_id_unverified" || !["name", "name_fallback"].includes(String(identity.queryType || ""))
-    || !FIRST_ROW_RULES.has(String(resolution?.rule_id || ""))) return null;
+  if (resolution?.status === "selected" || ["wechat_id_unverified", NAME_SEGMENT_REASON].includes(fallbackReason) || !["name", "name_fallback"].includes(String(identity.queryType || ""))
+    || !(FIRST_ROW_RULES.has(String(resolution?.rule_id || ""))
+      || (hasValidBounds(observation?.recoveredNameRow) && RECOVERED_ROW_RULES.has(String(resolution?.rule_id || ""))))) return null;
   const first = firstLocalContactRow(observation, identity);
   return first ? { status: "selected", mode: "name_first_local_row", candidate: first, diagnostics: { ...(resolution.diagnostics || {}), prior_rule_id: resolution.rule_id } } : null;
 }
@@ -809,6 +823,8 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
   const visual = [];
   const web = [];
   for (const line of all) {
+    // The row's info icon (ⓘ, read as "G)") at the right edge opens the profile: it is never a row of its own.
+    if ([...normalized(line.text)].length <= 2 && column(line.left) > column(popup.right) - 60) continue;
     const words = Array.isArray(line.words) ? line.words : [];
     // Join first, then normalize: a Traditional label only folds as a whole phrase.
     const wordIndex = words.findIndex((_, index) => normalized(words.slice(index, index + 6)
@@ -832,7 +848,8 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
     // No network boundary at all: the WeChat 4.2 popup layout.
     return withEvidence(superstringVeto(classified, resolveSectionedPopup(visual, popup, identity, column, all)));
   }
-  let result = resolveBaselineObservation(classified, identity);
+  // For one part of a name only partialNameContactRow decides: the general rules take the nearest matching row.
+  let result = identity.fallbackReason === NAME_SEGMENT_REASON ? reject("search-r021") : resolveBaselineObservation(classified, identity);
 
   const headers = visual.filter((line) => isLocalContactSection(line.text) && column(line.left) >= 30 && column(line.left) <= 56);
   if (!headers.length) {
@@ -848,6 +865,17 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
       return withEvidence(reject("search-r015", "exact_search_result_not_found"));
     }
     return withEvidence(result);
+  }
+  // "更多" (网络查找微信号：…) and "功能" end the contact section. Field 2026-12-22, two computers: the only contact showed
+  // exactly the searched ID, yet the lookup row below 更多 made the search stop as search-r019/r024.
+  if (identity.queryType === "wechat_id") {
+    const contactHeader = [...headers].sort((a, b) => a.top - b.top)[0];
+    const nextTops = all.filter((line) => ["更多", "功能"].includes(normalized(line.text)) && column(line.left) >= 30 && column(line.left) <= 56
+      && Number(line.top) >= Number(contactHeader.bottom)).map((line) => Number(line.top));
+    if (nextTops.length) {
+      const section = superstringVeto(classified, resolveSectionedPopup(visual, { ...popup, bottom: Math.min(Number(popup.bottom), ...nextTops) }, identity, column, all));
+      if (section.status === "selected") return withEvidence(section);
+    }
   }
   let lookupTop = Infinity;
   // Name searches often show only the remark, without a gray WeChat-ID line.
@@ -872,6 +900,10 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
     else return withEvidence(reject(rows.length ? "search-r021" : "search-r015",
       rows.length ? "search_result_identity_unverified" : "exact_search_result_not_found"));
   }
+  if (result.status !== "selected" && ["name", "name_fallback"].includes(identity.queryType) && web.length === 1 && web[0].text === POPUP_NETWORK_LABEL) {
+    const row = partialNameContactRow(visual, headers, Number(web[0].top), popup, column, identity);
+    if (row) return withEvidence({ status: "selected", mode: "exact_name_contact_section_visual", candidate: row });
+  }
   if (result.status !== "selected") return withEvidence(result);
   const candidate = result.candidate;
   const header = headers.filter((line) => Number(line.bottom) <= Number(candidate.top) + 2)
@@ -889,6 +921,26 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
     return withEvidence(reject("search-r024"));
   }
   return withEvidence(superstringVeto(classified, result));
+}
+
+// The query is only a part of the name (emoji left out, or one segment of it): the contact section must hold
+// exactly one row with the full name, or be one single row that shows the searched part. The opened chat
+// title is still checked against the full name.
+function partialNameContactRow(visual, headers, webTop, popup, column, identity) {
+  const query = normalized(identity.query), expected = normalized(identity.expectedName);
+  if ([...query].length < 2 || query === expected || !expected.includes(query)) return null;
+  const header = [...headers].sort((a, b) => a.top - b.top)[0];
+  const end = Math.min(webTop, ...visual.filter((line) => Number(line.top) >= Number(header.bottom)
+    && (isOtherSearchSection(line.text) || ["更多", "功能"].includes(normalized(line.text)))).map((line) => Number(line.top)));
+  const rows = visual.filter((line) => hasValidBounds(line) && isInside(line, popup) && Number(line.top) >= Number(header.bottom)
+    && Number(line.bottom) <= end && column(line.left) > 60 && column(line.left) < column(popup.right) - 60 && !isLocalContactSection(line.text));
+  if (rows.some((line) => isUnsafeVisualText(line.text) || isNetworkLookupText(line.text))) return null;
+  const named = rows.filter((line) => sameDisplayName(line.text, identity.expectedName));
+  if (named.length) return named.length === 1 ? named[0] : null;
+  // One row is one avatar: about 70 px from its caption to the next section.
+  const oneRow = column(popup.left + end - Number(header.bottom)) <= 100;
+  const shown = rows.filter((line) => wechatIdLabelValue(line) === null);
+  return oneRow && shown.length === 1 && normalized(shown[0].text).includes(query) ? shown[0] : null;
 }
 
 // WeChat 4.2 (field 2026-11-03 on 4.2.0.8, reproduced on 4.2.0.12): the search
@@ -1019,4 +1071,4 @@ function isVerifiedWechatSearchResultMode(mode) {
   return ["uia_exact_name_unique", "unique_local_uia", "identity_matched_uia", "exact_wechat_id_visual", "unique_local_visual", "exact_wechat_id_local_visual", "unique_local_surface_visual", "unique_local_wechat_id_uia", "unique_local_wechat_id_visual", "exact_name_contact_section_visual", "sectioned_wechat_id_visual", "sectioned_name_visual"].includes(mode);
 }
 
-module.exports = { firstLocalContactRow, firstLocalRowFallback, NETWORK_SEARCH_LABELS, isNetworkSearchLabel, isVerifiedWechatSearchResultMode, resolveWechatSearchResultObservation, searchObservationEvidence };
+module.exports = { NAME_SEGMENT_REASON, firstLocalContactRow, firstLocalRowFallback, NETWORK_SEARCH_LABELS, isNetworkSearchLabel, isVerifiedWechatSearchResultMode, resolveWechatSearchResultObservation, searchObservationEvidence };

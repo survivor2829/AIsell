@@ -74,7 +74,7 @@ const cases = {
 const script = [
   take("Fold"), take("Convert-FlagEmojis"), take("Core"), take("Like"), take("Test-ReadbackTitle"), take("Get-DeleteReadbackKind"), VISUAL_DELETE_SCRIPT.match(/\$script:cardLabel = [^\r\n]*/u)[0], "$script:labelSet = @()",
   take("Find-CardLabels"), take("Test-IsLabel"), take("Test-Under"), take("Test-Follows"), take("Test-NameOnCard"),
-  take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"), take("Get-CardIdBandRect"), take("Select-CardWechatId"), take("Find-WrappedConfirmQuestion"), take("Read-Confirm"), take("Find-Confirm"),
+  take("Get-IdTail"), take("Get-IdShape"), take("Add-IdTail"), take("Get-CardIdBandRect"), take("Read-CardIdTail"), take("Select-CardWechatId"), take("Find-WrappedConfirmQuestion"), take("Read-Confirm"), take("Find-Confirm"),
   FAILURE_EVIDENCE_SCRIPT,
   take("Save-DeleteFrame").replace("[System.Windows.Forms.SystemInformation]::VirtualScreen", "[Drawing.Rectangle]::new(0, 0, 160, 120)"),
   String.raw`
@@ -289,6 +289,24 @@ const script = [
       (& { $wechatId = 'ldq13823239811'; $idTail = ''; Select-CardWechatId '|dq13823239811' 'Idq13823239811' $wechatId }),
       (& { $wechatId = 'ldq13823239811'; $idTail = ''; Select-CardWechatId 'M018666632971' 'MO18666632971' $wechatId })
     )
+    cardIdTail = & {
+      $script:lineOcrBudget = [Diagnostics.Stopwatch]::new()
+      function Read-SearchLineOcr { $script:tailReads++; $script:tailReading }
+      $idLine = @{ left = 1276; top = 187; right = 1475; bottom = 204 }; $card = @{ Left = 1121; Top = 89; Right = 1531; Bottom = 765 }
+      $script:tailReads = 0
+      $script:tailReading = @{ text = 'i'; score = 0.9 }
+      Read-CardIdTail 'testaccountkeq' 'testaccountkeqi' $idLine $card
+      Read-CardIdTail 'testaccountkeq' 'testaccountkeqa' $idLine $card
+      $script:tailReading = @{ text = 'i'; score = 0.6 }
+      Read-CardIdTail 'testaccountkeq' 'testaccountkeqi' $idLine $card
+      $script:tailReading = @{ text = '地区：上海'; score = 1.0 }
+      Read-CardIdTail 'testaccountkeq' 'testaccountkeqi' $idLine $card
+      $before = $script:tailReads
+      $script:tailReading = @{ text = 'i'; score = 0.9 }
+      Read-CardIdTail 'otheraccountke' 'testaccountkeqi' $idLine $card
+      Read-CardIdTail 'testaccountkeqi' 'testaccountkeqi' $idLine $card
+      $script:tailReads - $before
+    }
     nameFallbackCore = @(((Core '李代强….') -ceq (Core '李代强')), ((Core '李代强2….') -ceq (Core '李代强')))
     wrapped = Test-NameOnCard $wrapped (Core '长沙骏晴t8杨高见15116497065')
     wrappedHalf = Test-NameOnCard $wrapped (Core '长沙骏晴t8杨高见')
@@ -410,6 +428,9 @@ assert.ok(out.idBand045[2] <= 1494 && out.idBand2ef[2] <= 1494,
   "Get-CardIdBandRect clamps ID crop strictly inside WeChat white card excluding right shadow border: " + JSON.stringify([out.idBand045, out.idBand2ef]));
 assert.deepEqual(out.selectCardId, ["MO18666632971", "M018666632971", "Idq13823239811", "MO18666632971"],
   "Select-CardWechatId upgrades exact matches, preserves valid same_shape over truncated line reads, and never matches wrong contacts");
+assert.deepEqual(out.cardIdTail, ["i", "", "", "", "", "", 0],
+  "one wrapped character is taken only when it is read clearly and completes exactly the stored 微信号");
+assert.match(VISUAL_DELETE_SCRIPT, /\$lineReading = Read-SearchLineOcrScaled \$bandBitmap/u, "the card's 微信号 is read at twice its size");
 assert.deepEqual(out.nameFallbackCore, [true, false],
   "card single-line name fallback strips trailing ellipsis dots while rejecting different names");
 assert.equal(out.wrapped, true, "a name wrapped onto two lines is read as one");

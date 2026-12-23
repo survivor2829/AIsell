@@ -13,7 +13,7 @@ const {
   discardSearchCapture,
   verifyWechatCurrentConversation
 } = require("./wechat_window_driver.cjs");
-const { isVerifiedWechatSearchResultMode } = require("./wechat_search_result_resolver.cjs");
+const { NAME_SEGMENT_REASON, isVerifiedWechatSearchResultMode } = require("./wechat_search_result_resolver.cjs");
 const { titleNearNames } = require("./wechat_header_title.cjs");
 const { discardTitleCapture } = require("./wechat_title_strip.cjs");
 
@@ -239,6 +239,17 @@ function searchableName(value) {
   const stripped = text.replace(/\[([^\[\]]{1,12})\]/gu, (code, inner) => WECHAT_EMOJI_CODES.has(inner) ? "" : code)
     .replace(/(?![\u00A9\u00AE\u2122])(?:[\p{Extended_Pictographic}\uFE0F\u200D\u20E3]|[\u2600-\u27BF\u2B00-\u2BFF])/gu, "").replace(/\s+/gu, " ").trim();
   return stripped !== text && [...stripped.replace(/\s/gu, "")].length >= 2 ? stripped : text;
+}
+// One unbroken part of the name, for a second search when the whole name lists nobody: WeChat does not find a name whose
+// emoji sit between its words once they are left out, and one customer computer (1.4.33, 2026-12-22) lost the character
+// after every "-" while typing. The part with the most text wins (a Chinese character counts twice); "" when there is
+// none of 3+ characters, or the name has no break. The chat title is still checked against the full name.
+function nameSegment(value) {
+  const parts = String(value || "").normalize("NFC").match(/[\p{L}\p{N}]+/gu) || [];
+  if (parts.length < 2 && parts[0] === searchableName(value)) return "";
+  const weight = (part) => [...part].reduce((sum, character) => sum + (/\p{Script=Han}/u.test(character) ? 2 : 1), 0);
+  const best = parts.filter((part) => [...part].length >= 3).sort((a, b) => weight(b) - weight(a))[0] || "";
+  return best === searchableName(value) ? "" : best;
 }
 function customerSearchPlan(customer) {
   const wechatId = String(customer?.wechatId || "").trim();
@@ -873,6 +884,20 @@ function clickSearchResultDryRun(
       inputResult.searchFallbackReason = nameFallbackReason;
     }
   }
+  const segment = nameSegment(customerName);
+  if (!inputResult?.ok && inputResult?.reason === "exact_search_result_not_found" && !windowContext.visionPoint
+    && inputResult.searchQueryType !== "wechat_id" && segment && !["search-uia-group", "search-uia-title"].includes(inputResult?.rule_id)) {
+    const whole = inputResult;
+    const found = openResultDriver(segment, { ...exactWindow, searchIdentity: { query: segment, expectedName: customerName },
+      searchQueryType: "name_fallback", searchFallbackReason: NAME_SEGMENT_REASON });
+    rememberSearch(found, "name_fallback", NAME_SEGMENT_REASON);
+    // Listed nobody either: the whole-name search stays the reported result.
+    if (found?.ok || !["exact_search_result_not_found", "search_result_identity_unverified"].includes(String(found?.reason || ""))) {
+      discardSearchCapture(whole);
+      inputResult = found;
+      if (inputResult) { inputResult.searchQueryType = "name_fallback"; inputResult.searchFallbackReason = NAME_SEGMENT_REASON; }
+    } else discardSearchCapture(found);
+  }
   if (inputResult) inputResult.searchEvidence = { ...(inputResult.searchEvidence || {}),
     search_query_type: inputResult.searchQueryType || searchPlan.queryType,
     fallback_reason: inputResult.searchFallbackReason || searchPlan.fallbackReason || '', search_attempts: searchAttempts };
@@ -1371,6 +1396,7 @@ function verifySendResultDryRun(baseDir = __dirname, titleReader = readWindowTit
 
 module.exports = {
   customerSearchPlan,
+  nameSegment,
   searchableName,
   wechatWindowBlockText,
   calibrate,

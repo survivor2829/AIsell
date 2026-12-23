@@ -860,6 +860,8 @@ if ($phase -eq "commit") {
       $band = Get-WechatHeaderBounds $currentMain $dpi
       if (-not (Test-DeleteReadbackWindow)) { return @{ kind = "readback_interrupted" } }
       if (-not $band) { return @{ kind = "title_unreadable" } }
+      $paneBand = New-Object System.Drawing.Bitmap ([int]($band.Right - $band.Left)), ([int]($band.Bottom - $band.Top))
+      try { if ([XiaoxiScreenPixels]::Copy($paneBand, $band.Left, $band.Top)) { $band.Left += [int](Get-WechatTitleLeft $paneBand) } } finally { $paneBand.Dispose() }
       $band.TitleStartRight = $band.Left + 64 * $dpi / 96.0
       $band.TitleBottom = $band.Bottom
       # Leave room for glyphs extending below the title band; candidate centres must still lie within it.
@@ -1053,6 +1055,30 @@ function Get-CardIdBandRect($idLine, $cardRect, [int]$padRight = 40) {
   $bottom = [Math]::Min([int]$cardRect.Bottom - 4, [int]$idLine.bottom + 5)
   return @{ Left = $left; Top = $top; Right = $right; Bottom = $bottom; Width = [Math]::Max(1, $right - $left); Height = [Math]::Max(1, $bottom - $top) }
 }
+# Windows' OCR drops a single character that wrapped onto the card's second line. Only when
+# the stored 微信号 is the reading plus one to three characters: the line reader reads that place, and it must show exactly those.
+function Read-CardIdTail([string]$read, [string]$stored, $idLine, $cardRect) {
+  $base = (Fold $read).ToLowerInvariant(); $full = (Fold $stored).ToLowerInvariant()
+  $missing = $full.Length - $base.Length
+  if (-not $base -or $missing -lt 1 -or $missing -gt 3 -or -not $full.StartsWith($base, [StringComparison]::Ordinal)) { return "" }
+  $band = Get-CardIdBandRect $idLine $cardRect 40
+  $height = [Math]::Max(1, [int]$idLine.bottom - [int]$idLine.top)
+  $top = [int]$idLine.bottom + [Math]::Max(1, [int]($height * 0.05)); $rows = [int]($height * 1.3)
+  if ($rows -lt 6 -or $top + $rows -gt [int]$cardRect.Bottom - 4) { return "" }
+  $below = $null; $big = $null; $graphics = $null
+  try {
+    $below = New-Object System.Drawing.Bitmap $band.Width, $rows
+    if (-not [XiaoxiScreenPixels]::Copy($below, $band.Left, $top)) { return "" }
+    $big = New-Object System.Drawing.Bitmap ($band.Width * 3), ($rows * 3)
+    $graphics = [System.Drawing.Graphics]::FromImage($big)
+    $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $graphics.DrawImage($below, 0, 0, $big.Width, $big.Height)
+    $script:lineOcrBudget.Restart(); $script:lineOcrIdErrors = 0
+    $reading = Read-SearchLineOcr $big 0 0 $big.Width $big.Height
+    if ($reading -and [double]$reading.score -ge 0.8 -and (Fold ([string]$reading.text)).ToLowerInvariant() -ceq $full.Substring($base.Length)) { return (Fold ([string]$reading.text)) }
+    return ""
+  } finally { foreach ($resource in @($graphics, $big, $below)) { if ($null -ne $resource) { $resource.Dispose() } } }
+}
 function Select-CardWechatId([string]$ocrId, [string]$lineId, [string]$wechatId) {
   $candidates = @($lineId, $ocrId) | Where-Object { $_ } | ForEach-Object { Add-IdTail $_ }
   if (-not $candidates.Count) { return "" }
@@ -1083,7 +1109,8 @@ if ($idLine -and $wechatId -and (& $normal $shownId) -ne (& $normal $wechatId)) 
   try {
     if ([XiaoxiScreenPixels]::Copy($bandBitmap, $idBand.Left, $idBand.Top)) {
       $script:lineOcrBudget.Restart(); $script:lineOcrIdErrors = 0
-      $lineReading = Read-SearchLineOcr $bandBitmap 0 0 $idBand.Width $idBand.Height
+      # At twice the size: at the original size a run of one character (88888888) is read one short.
+      $lineReading = Read-SearchLineOcrScaled $bandBitmap 0 0 $idBand.Width $idBand.Height
       if ($lineReading -and [double]$lineReading.score -ge 0.8) {
         $read = [regex]::Match((Fold ([string]$lineReading.text)), '微信号[:：]?(.+)$').Groups[1].Value
         if ($read) { $lineIdRead = $read; $idCheck_line = $true; $shownId = Select-CardWechatId $ocrShownId $lineIdRead $wechatId }
@@ -1097,6 +1124,12 @@ if ($idLine -and $wechatId -and (& $normal $shownId) -ne (& $normal $wechatId)) 
     $again = @(Read-Lines $zoomBand.Left $zoomBand.Top $zoomBand.Width $zoomBand.Height $zoom) |
       Where-Object { $_.text -match '微信号[:：]?(.+)$' } | Select-Object -First 1
     if ($again) { $read = [regex]::Match($again.text, '微信号[:：]?(.+)$').Groups[1].Value; $read = Add-IdTail $read; if ((& $normal $read) -eq (& $normal $wechatId)) { $shownId = $read; break } }
+  }
+}
+if ($idLine -and $wechatId -and $env:XIAOXI_LINE_OCR_URL -and (& $normal $shownId) -ne (& $normal $wechatId)) {
+  foreach ($read in @($lineIdRead, $ocrShownId) | Where-Object { $_ } | Select-Object -Unique) {
+    $wrappedTail = Read-CardIdTail $read $wechatId $idLine $cr
+    if ($wrappedTail -and (& $normal ($read + $wrappedTail)) -eq (& $normal $wechatId)) { $idTail = $wrappedTail; $shownId = $read + $wrappedTail; $idCheck_line = $true; break }
   }
 }
 $idCheck = @{ id_label_kind = $(if ($idLine) { "inline" } else { "none" }); id_value_kind = "ocr"; shown_length = $shownId.Length; stored_length = $wechatId.Length;

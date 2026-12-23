@@ -75,6 +75,69 @@ public static class Win32WechatMomentsVisualReadOnly {
     }
     return total == 0 ? 0.0 : (double)selected / total;
   }
+  // The left rail's glyphs: green, or neutral and unlike the background (r, g, b; r < 0: background unknown).
+  private static bool RailGreen(byte[] bytes, int offset) {
+    int blue = bytes[offset], green = bytes[offset + 1], red = bytes[offset + 2];
+    return green >= 100 && green - red >= 25 && green - blue >= 10;
+  }
+  private static bool RailActive(byte[] bytes, int offset, int r, int g, int b) {
+    if (RailGreen(bytes, offset)) return true;
+    int blue = bytes[offset], green = bytes[offset + 1], red = bytes[offset + 2], sum = red + green + blue;
+    if (Math.Max(red, Math.Max(green, blue)) - Math.Min(red, Math.Min(green, blue)) > 32 || sum < 84 || sum > 615) return false;
+    return r < 0 || Math.Abs(red - r) >= 24 || Math.Abs(green - g) >= 24 || Math.Abs(blue - b) >= 24;
+  }
+  // Largest 16-level colour bucket: pixels in all, pixels in it, and its red, green and blue sums.
+  public static long[] RailBackground(byte[] bytes, int stride, int left, int top, int right, int bottom) {
+    var count = new long[4096]; var red = new long[4096]; var green = new long[4096]; var blue = new long[4096];
+    long total = 0;
+    for (int y = top; y < bottom; y++) {
+      for (int x = left; x < right; x++) {
+        int offset = y * stride + x * 4;
+        int key = (bytes[offset + 2] >> 4) << 8 | (bytes[offset + 1] >> 4) << 4 | bytes[offset] >> 4;
+        count[key]++; red[key] += bytes[offset + 2]; green[key] += bytes[offset + 1]; blue[key] += bytes[offset]; total++;
+      }
+    }
+    int best = 0;
+    for (int key = 1; key < 4096; key++) if (count[key] > count[best]) best = key;
+    return new long[] { total, count[best], red[best], green[best], blue[best] };
+  }
+  // The number of glyph pixels, then every row that has one.
+  public static int[] RailRows(byte[] bytes, int stride, int left, int top, int right, int bottom, int r, int g, int b) {
+    var rows = new List<int>(); rows.Add(0);
+    for (int y = top; y < bottom; y++) {
+      int active = 0;
+      for (int x = left; x < right; x++) if (RailActive(bytes, y * stride + x * 4, r, g, b)) active++;
+      if (active > 0) { rows[0] += active; rows.Add(y); }
+    }
+    return rows.ToArray();
+  }
+  // active, green, min x, min y, max x, max y, then pixels and total of: corners, ring, both diagonals.
+  public static int[] RailShape(byte[] bytes, int stride, int width, int height, int left, int top, int right, int bottom, int r, int g, int b) {
+    var s = new int[] { 0, 0, int.MaxValue, int.MaxValue, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0 };
+    left = Math.Max(0, left); top = Math.Max(0, top); right = Math.Min(width, right); bottom = Math.Min(height, bottom);
+    for (int y = top; y < bottom; y++) {
+      for (int x = left; x < right; x++) {
+        int offset = y * stride + x * 4;
+        if (!RailActive(bytes, offset, r, g, b)) continue;
+        s[0]++; if (RailGreen(bytes, offset)) s[1]++;
+        s[2] = Math.Min(s[2], x); s[3] = Math.Min(s[3], y); s[4] = Math.Max(s[4], x); s[5] = Math.Max(s[5], y);
+      }
+    }
+    if (s[0] == 0) return s;
+    double w = s[4] - s[2] + 1, h = s[5] - s[3] + 1;
+    double cx = s[2] + (w - 1.0) / 2.0, cy = s[3] + (h - 1.0) / 2.0, hw = Math.Max(1.0, w / 2.0), hh = Math.Max(1.0, h / 2.0);
+    for (int y = s[3]; y <= s[5]; y++) {
+      for (int x = s[2]; x <= s[4]; x++) {
+        double nx = (x - cx) / hw, ny = (y - cy) / hh, d = nx * nx + ny * ny;
+        int active = RailActive(bytes, y * stride + x * 4, r, g, b) ? 1 : 0;
+        if (d > 1.05) { s[7]++; s[6] += active; }
+        if (d >= 0.45 && d <= 1.10) { s[9]++; s[8] += active; }
+        if (Math.Abs(nx + ny) < 0.18) { s[11]++; s[10] += active; }
+        if (Math.Abs(nx - ny) < 0.18) { s[13]++; s[12] += active; }
+      }
+    }
+    return s;
+  }
   public static int[] SelectedGreenRows(byte[] bytes, int stride, int left, int top, int right, int bottom) {
     var rows = new List<int>();
     for (int y = top; y <= bottom; y++) {
