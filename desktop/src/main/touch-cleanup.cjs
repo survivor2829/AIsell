@@ -287,7 +287,11 @@ function createTouchCleanup(activeTouchDir) {
         if (!rows.some(sameContact)) writeRows(raw, [...rows, row]);
       }
       // Release the saved copy only after the contact list is safely updated.
+      const wasRemoved = registry.isRemoved({ wechatAccountId: accountId, wxid: contactKey });
       registry.restore(accountId, contactKey);
+      // 恢复 also lets touch reach them again. Before, the old "deleted" mark stayed and every later task skipped
+      // them with no way out, even when they were a friend again (user 2026-12-23). A new refusal marks them again.
+      if (wasRemoved) registry.release({ wechatAccountId: accountId, wxid: contactKey });
       return { ...this.list(), restored: Boolean(row) };
     }
   };

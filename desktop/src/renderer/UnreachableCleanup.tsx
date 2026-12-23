@@ -196,7 +196,7 @@ export function UnreachableCleanup({ onClose }: { onClose: () => void }) {
             <span className="cleanup-name">{entry.name}</span>
             {entry.wechatDelete ? <span className={`cleanup-wechat-result is-${entry.wechatDelete.status}`}>{wechatText(entry.wechatDelete)}</span>
               : <span className={`cleanup-kind is-${entry.kind}`}>{KIND[entry.kind]}</span>}
-            {entry.wechatDelete?.status !== "deleted" && <button type="button" data-xiaoxi-workflow-save disabled={locked} onClick={() => void run(() => api?.restoreUnreachable?.({ accountId: entry.accountId, key: entry.key }), (result) => result.restored ? `${entry.name} 已放回名单。` : `${entry.name} 没能放回名单，请重新同步联系人。`)}><RotateCcw />恢复</button>}
+            {entry.wechatDelete?.status !== "deleted" && <button type="button" data-xiaoxi-workflow-save disabled={locked} onClick={() => void run(() => api?.restoreUnreachable?.({ accountId: entry.accountId, key: entry.key }), (result) => result.restored ? `${entry.name} 已放回名单，之后触达会照常联系。` : `${entry.name} 没能放回名单，请重新同步联系人。`)}><RotateCcw />恢复</button>}
           </li>)}</ul></details>}
       </>}
     </section>

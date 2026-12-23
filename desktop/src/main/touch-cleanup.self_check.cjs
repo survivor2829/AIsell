@@ -50,14 +50,18 @@ try {
   assert.equal(registry.isRemoved(contacts[2]), false);
   fs.writeFileSync(roster, intact);
 
-  // Put one back: it returns to the list, keeps being skipped until released, and can be listed again.
+  // Put one back: it returns to the list and touch reaches it again; a new refusal lists it again.
   const restored = cleanup.restore({ accountId: "测试号", key: "wx_b" });
   assert.equal(restored.restored, true);
   assert.ok(names().includes("李四@测试号"));
   assert.equal(registry.isRemoved(contacts[1]), false);
-  assert.equal(restored.pending, 2);
+  assert.equal(restored.pending, 1);
+  assert.equal(registry.kindOf(contacts[1]), "", "restored: no longer skipped by touch");
+  assert.equal(registry.kindOf(contacts[0]), "blocked", "the others stay skipped");
   assert.equal(cleanup.restore({ accountId: "测试号", key: "wx_b" }).restored, false, "restoring twice adds nothing");
   assert.equal(names().filter((name) => name === "李四@测试号").length, 1);
+  registry.record(contacts[1], "deleted");
+  assert.equal(cleanup.list().pending, 2);
 
   // A contacts file wrapped as { contacts: [...] } keeps its shape.
   fs.writeFileSync(path.join(dir, "contacts.json"), JSON.stringify({ version: 1, contacts: [row("wx_c", "王五")] }));
