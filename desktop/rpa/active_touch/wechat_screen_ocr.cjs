@@ -73,22 +73,30 @@ function Find-XiaoxiContactNameInSearchCrop($source, $origin, [double]$dpi, $row
   $columns = $dpi / 96.0
   $contactLabels = @('常用','最常使用','联系人','最近联系人','好友','聯絡人','最近聯絡人')
   $otherLabels = @('群聊','聊天记录','公众号','小程序','文件','文件传输','群組','聊天記錄','公眾號','檔案','檔案傳輸')
+  # 最常使用 is often read as 常便用/常使用 (field 2026-12-22): the same loose rule as Test-LocalContactSection.
+  $isContactLabel = { param($text) $text -in $contactLabels -or $text -match '^.?常.{0,2}用$' }
   $header = $rows | Where-Object {
     $column = ($_.left - $origin.left) / $columns
-    $column -ge 24 -and $column -le 60 -and (& $fold $_.text) -in $contactLabels
+    $column -ge 24 -and $column -le 60 -and (& $isContactLabel (& $fold $_.text))
   } | Sort-Object top | Select-Object -First 1
   if (-not $header) { return }
   $ends = @(foreach ($row in $rows) {
     $text = & $fold $row.text
     $col = ($row.left - $origin.left) / $columns
-    $nextContactHeader = $row.top -ge $header.bottom -and $col -ge 24 -and $col -le 60 -and $text -in $contactLabels
+    $nextContactHeader = $row.top -ge $header.bottom -and $col -ge 24 -and $col -le 60 -and (& $isContactLabel $text)
     if ($nextContactHeader -or $text -in $otherLabels -or $text.Contains('查找') -or ($networkLabels | Where-Object { $text.Contains([string]$_) })) { [int]$row.top }
   })
   if (-not $ends.Count) { return }
   $bottom = ($ends | Measure-Object -Minimum).Minimum
   $height = $bottom - $origin.top
-  if ($bottom -le $header.bottom -or $height -gt $source.Height -or
-      @($rows | Where-Object { $_.top -ge $header.bottom -and $_.top -lt $bottom }).Count) { return }
+  if ($bottom -le $header.bottom -or $height -gt $source.Height) { return }
+  # Avatar specks (left of the names) and the row's info icon (right edge, read as "G)") are not a read name.
+  $between = @($rows | Where-Object { $_.top -ge $header.bottom -and $_.top -lt $bottom -and
+    ($_.right - $origin.left) / $columns -gt 74 -and ($_.left - $origin.left) -lt $source.Width - 60 * $columns })
+  # Text read there is read again only for one single contact row that is not already the wanted name (5 read as S,
+  # 于 as 二); several rows stay as they were read.
+  if ($between.Count -and ($bottom - $header.bottom -gt 100 * $columns -or
+      @($between | Where-Object { (& $fold $_.text) -ceq $wanted }).Count)) { return }
 
   $scale = 5
   $maxDimension = [Windows.Media.Ocr.OcrEngine]::MaxImageDimension
@@ -179,12 +187,22 @@ function Find-XiaoxiContactNameInSearchCrop($source, $origin, [double]$dpi, $row
 # Windows' reading stays. The reader may only cost accuracy, never the search: 1.5 s per caption,
 # 3 s for all of them, and no more calls after one failed.
 $script:lineOcrIdRows = 0; $script:lineOcrIdReplaced = 0; $script:lineOcrIdErrors = 0; $script:lineOcrIdError = ""
-$script:lineOcrBudget = [Diagnostics.Stopwatch]::StartNew()
+# Counted from the first reading, not from the start of the script: typing the query, waiting for the rows and Windows'
+# own reading take about 3 s, so on customer computers the reader was never asked (1.4.33-1.4.35, 2026-12-22).
+$script:lineOcrBudget = [Diagnostics.Stopwatch]::new()
 function Read-SearchLineOcr($source, [int]$x, [int]$y, [int]$width, [int]$height) {
   $lineOcrUrl = [Environment]::GetEnvironmentVariable("XIAOXI_LINE_OCR_URL")
   $lineOcrToken = [Environment]::GetEnvironmentVariable("XIAOXI_LINE_OCR_TOKEN")
-  if (-not ($lineOcrUrl -match '^http://127[.]0[.]0[.]1:[0-9]+/read$') -or $lineOcrToken.Length -lt 32 -or $width -lt 8 -or $height -lt 6) { return $null }
-  if ($script:lineOcrIdErrors -gt 0 -or $script:lineOcrBudget.ElapsedMilliseconds -gt 3000) { return $null }
+  if ($width -lt 8 -or $height -lt 6) { return $null }
+  # Why no reading was made is kept: a silent skip could not be told from "nothing to read".
+  if (-not ($lineOcrUrl -match '^http://127[.]0[.]0[.]1:[0-9]+/read$') -or $lineOcrToken.Length -lt 32) {
+    if (-not $script:lineOcrIdError) { $script:lineOcrIdError = 'LineReaderNotRunning' }; return $null
+  }
+  if ($script:lineOcrIdErrors -gt 0) { return $null }
+  if (-not $script:lineOcrBudget.IsRunning) { $script:lineOcrBudget.Start() }
+  if ($script:lineOcrBudget.ElapsedMilliseconds -gt 3000) {
+    if (-not $script:lineOcrIdError) { $script:lineOcrIdError = 'LineReaderBudgetUsed' }; return $null
+  }
   $band = $null; $pngStream = $null
   try {
     $band = $source.Clone([System.Drawing.Rectangle]::new($x, $y, $width, $height), $source.PixelFormat)
@@ -199,12 +217,43 @@ function Read-SearchLineOcr($source, [int]$x, [int]$y, [int]$width, [int]$height
     try { $reader = [IO.StreamReader]::new($response.GetResponseStream(), [Text.Encoding]::UTF8); return ($reader.ReadToEnd() | ConvertFrom-Json) } finally { $response.Close() }
   } catch { $script:lineOcrIdErrors++; $script:lineOcrIdError = $_.Exception.GetType().Name; return $null } finally { foreach ($resource in @($pngStream, $band)) { if ($null -ne $resource) { $resource.Dispose() } } }
 }
+# The same band at twice the size. On 19 captions from customer screens (2026-12-22) the reader read 15 IDs right at
+# the original size (it drops a doubled letter or an underscore) and all 19 at twice the size.
+function Read-SearchLineOcrScaled($source, [int]$x, [int]$y, [int]$width, [int]$height) {
+  if ($width -lt 8 -or $height -lt 6) { return $null }
+  $scaled = $null; $graphics = $null
+  try {
+    $scaled = [System.Drawing.Bitmap]::new($width * 2, $height * 2)
+    $graphics = [System.Drawing.Graphics]::FromImage($scaled)
+    $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $graphics.DrawImage($source, [System.Drawing.Rectangle]::new(0, 0, $scaled.Width, $scaled.Height),
+      $x, $y, $width, $height, [System.Drawing.GraphicsUnit]::Pixel)
+    return (Read-SearchLineOcr $scaled 0 0 $scaled.Width $scaled.Height)
+  } finally { foreach ($resource in @($graphics, $scaled)) { if ($null -ne $resource) { $resource.Dispose() } } }
+}
 `;
 
 const WECHAT_SEARCH_OCR_ROWS_POWERSHELL = String.raw`
 function Test-LocalContactSection($value) {
   $text = [Text.RegularExpressions.Regex]::Replace(([string]$value).Normalize([Text.NormalizationForm]::FormKC), '\s+', '').ToLowerInvariant()
-  return $text -match '^(?:最)?常.{0,2}用$' -or $text -in @('联系人','最近联系人','好友')
+  return $text -match '^.?常.{0,2}用$' -or $text -in @('联系人','最近联系人','好友')
+}
+
+# Windows often misses the popup's small gray first caption (联系人/最常使用), and without it neither a name nor an ID row can
+# be placed. Reads that one caption again; returns a row only when it is a contact caption.
+function Read-XiaoxiFirstSearchCaption($source, $origin, $popup, [double]$dpi) {
+  if ($dpi -le 0) { return }
+  $unit = $dpi / 96.0
+  $x = [int]($popup.left - $origin.left + 28 * $unit); $y = [int]($popup.top - $origin.top + 10 * $unit)
+  $width = [int](132 * $unit); $height = [int](28 * $unit)
+  if ($x -lt 0 -or $y -lt 0 -or $x + $width -gt $source.Width -or $y + $height -gt $source.Height) { return }
+  $reading = Read-SearchLineOcrScaled $source $x $y $width $height
+  if (-not $reading -or [double]$reading.score -lt 0.9 -or -not (Test-LocalContactSection $reading.text)) { return }
+  $text = ([string]$reading.text).Trim()
+  $left = [int]($popup.left + 36 * $unit); $right = [int]($popup.left + 84 * $unit)
+  $top = [int]($popup.top + 18 * $unit); $bottom = [int]($popup.top + 32 * $unit)
+  return @{ text = $text; words = @(@{ text = $text; left = $left; right = $right }); left = $left; top = $top; right = $right; bottom = $bottom
+    x = [int](($left + $right) / 2); y = [int](($top + $bottom) / 2); lineOcr = $true }
 }
 
 function Get-XiaoxiOcrBounds($words) {

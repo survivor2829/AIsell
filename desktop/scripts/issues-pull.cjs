@@ -77,11 +77,23 @@ if request.get("ticketsOnly"):
               for row in rows if row.get("installId") in devices]
     sys.stdout.write(json.dumps({"capsules":list(documents.values()),"scenarioHealth":health}))
     sys.exit(0)
-result = {"capsules": [], "groups": [], "feedback": [], "issues": [], "versions": [], "health": []}
+# Sent line by line, one capsule or picture at a time. Everything used to be collected in memory first: with 1,600 capsules
+# that ran the 3.7 GB server out of memory (2026-12-22). The cap stops this script instead of the services beside it.
+try:
+    import os, resource
+    resource.setrlimit(resource.RLIMIT_AS, (400 * 1024 * 1024, 400 * 1024 * 1024))
+    os.nice(15)
+except ImportError:
+    pass
+def put(kind, value):
+    sys.stdout.write(json.dumps({"k": kind, "v": value}) + "\n")
+    sys.stdout.flush()
+result = {}
 offset = 0
 while True:
     page = get(f"/api/capsules?offset={offset}")
-    result["groups"] = page["groups"]
+    if offset == 0:
+        put("groups", page["groups"])
     for item in page["items"]:
         known_attachments = known.get(item["id"] + ":attachments", [])
         latest_frame = item.get("latestCleanupAttachment")
@@ -89,24 +101,23 @@ while True:
                 and len(known_attachments) == item["attachments"]
                 and (not latest_frame or latest_frame in known_attachments)
                 and set(known.get(item["id"] + ":evidence", [])) == set(item["evidence"])):
-            result["capsules"].append({"id": item["id"], "unchanged": True, "updatedAt": item["updatedAt"]})
+            put("capsule", {"id": item["id"], "unchanged": True, "updatedAt": item["updatedAt"]})
             continue
         detail = get(f"/api/capsules/{item['id']}")
-        detail["images"] = {}
+        # images and files are filled in on the receiving side from the lines sent before this capsule's own.
         for evidence in detail["evidence"]:
             if known.get(item["id"]) is None or evidence not in known.get(item["id"] + ":evidence", []):
-                detail["images"][evidence] = base64.b64encode(get(f"/api/capsules/{item['id']}/evidence/{evidence}.png", True)).decode()
-        detail["files"] = {}
+                put("image", [evidence, base64.b64encode(get(f"/api/capsules/{item['id']}/evidence/{evidence}.png", True)).decode()])
         for name in list(detail.get("attachments", [])):
             # flight.json changes when a repeat of the day brings new steps: always fetched again.
             if name == "flight.json" or name not in known_attachments:
                 try:
-                    detail["files"][name] = base64.b64encode(get(f"/api/capsules/{item['id']}/attachments/{name}", True)).decode()
+                    put("file", [name, base64.b64encode(get(f"/api/capsules/{item['id']}/attachments/{name}", True)).decode()])
                 except urllib.error.HTTPError as error:
                     if error.code != 404:
                         raise
                     detail["attachments"].remove(name)
-        result["capsules"].append(detail)
+        put("capsule", detail)
     offset += len(page["items"])
     if not page["items"] or offset >= page["total"]:
         break
@@ -120,7 +131,7 @@ while True:
         if missing:
             item["imageData"] = {str(index): base64.b64encode(get(f"/api/feedback/{item['id']}/images/{index}.jpg", True)).decode()
                                  for index in missing}
-    result["feedback"].extend(page["items"])
+        put("feedback", item)
     offset += len(page["items"])
     if not page["items"] or offset >= page["total"] or offset >= 500:
         break
@@ -152,8 +163,42 @@ try:
         result["usageAlerts"] = json.loads(response.read()).get("usage_alerts") or []
 except Exception:
     result["usageAlerts"] = None
-sys.stdout.write(json.dumps(result, ensure_ascii=False))
+put("rest", result)
+put("end", True)
 `;
+
+// Puts the collector's lines together again; result() refuses an answer that was cut short.
+function collectorReader() {
+  const result = { capsules: [], groups: [], feedback: [], issues: [], versions: [], health: [] };
+  let pending = [], images = {}, files = {}, ended = false;
+  const line = (text) => {
+    if (!text) return;
+    const { k, v } = JSON.parse(text);
+    if (k === "image") images[v[0]] = v[1];
+    else if (k === "file") files[v[0]] = v[1];
+    else if (k === "capsule") {
+      result.capsules.push(v.unchanged ? v : { ...v, images, files });
+      images = {}; files = {};
+    } else if (k === "feedback") result.feedback.push(v);
+    else if (k === "groups") result.groups = v;
+    else if (k === "rest") Object.assign(result, v);
+    else if (k === "end") ended = true;
+  };
+  return {
+    push(chunk) {
+      let start = 0;
+      for (let at = chunk.indexOf(10); at >= 0; at = chunk.indexOf(10, start)) {
+        line(Buffer.concat([...pending, chunk.subarray(start, at)]).toString("utf8"));
+        pending = []; start = at + 1;
+      }
+      if (start < chunk.length) pending.push(chunk.subarray(start));
+    },
+    result() {
+      if (!ended) throw new Error("collector answer is incomplete");
+      return result;
+    }
+  };
+}
 
 function remoteCollect({ host = "115.159.88.100", known = {}, ticketsOnly = false, since = 0, spawnProcess = spawn } = {}) {
   const key = path.join(os.homedir(), ".ssh", "ai-release-server_ed25519");
@@ -163,13 +208,18 @@ function remoteCollect({ host = "115.159.88.100", known = {}, ticketsOnly = fals
   return new Promise((resolve, reject) => {
     const child = spawnProcess(ssh, ["-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
       "-o", "ConnectTimeout=15", `ubuntu@${host}`, command], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-    const chunks = [], errors = [];
-    child.stdout.on("data", chunk => chunks.push(chunk));
+    const chunks = [], errors = [], reader = collectorReader();
+    let broken = null;
+    child.stdout.on("data", chunk => {
+      if (ticketsOnly) return chunks.push(chunk);
+      try { reader.push(chunk); } catch (error) { broken ||= error; }
+    });
     child.stderr.on("data", chunk => errors.push(chunk));
     child.on("error", reject);
     child.on("close", code => {
       if (code !== 0) return reject(new Error(`collector exited ${code}: ${Buffer.concat(errors).toString("utf8").slice(-800)}`));
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch (error) { reject(error); }
+      if (broken) return reject(broken);
+      try { resolve(ticketsOnly ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : reader.result()); } catch (error) { reject(error); }
     });
     child.stdin.end(JSON.stringify(ticketsOnly ? { ticketsOnly, since } : { known }));
   });
@@ -637,7 +687,7 @@ async function ticketPull({ out = DEFAULT_OUT, offline = false, now = new Date()
   return writeTickets({ out, capsules, offlineReplay, now, days });
 }
 
-module.exports = { ticketPull, pull, cluster, closure, versionHealth, familyOf, TASK_KINDS, report, originFrame, compareVersions, DEFAULT_OUT, COLLECTOR };
+module.exports = { collectorReader, ticketPull, pull, cluster, closure, versionHealth, familyOf, TASK_KINDS, report, originFrame, compareVersions, DEFAULT_OUT, COLLECTOR };
 
 if (require.main === module) {
   (async () => {

@@ -865,7 +865,7 @@ process.stdout.write(chain.stdout);
 // Search green-text PP-OCRv4 fallback and second contact header boundary (森妮张卓丽 1.4.27 field fix).
 {
   const { WECHAT_SCREEN_OCR_POWERSHELL } = require("./wechat_screen_ocr.cjs");
-  assert.match(WECHAT_SCREEN_OCR_POWERSHELL, /\$nextContactHeader = \$row\.top -ge \$header\.bottom -and \$col -ge 24 -and \$col -le 60 -and \$text -in \$contactLabels/u);
+  assert.match(WECHAT_SCREEN_OCR_POWERSHELL, /\$nextContactHeader = \$row\.top -ge \$header\.bottom -and \$col -ge 24 -and \$col -le 60 -and \(& \$isContactLabel \$text\)/u);
   assert.match(WECHAT_SCREEN_OCR_POWERSHELL, /\$script:lineOcrBudget\.Restart\(\); \$script:lineOcrIdErrors = 0/u);
   assert.match(WECHAT_SCREEN_OCR_POWERSHELL, /\$reading = Read-SearchLineOcr \$lineScaled 0 0 \$lineScaled\.Width \$lineScaled\.Height/u);
   assert.match(WECHAT_SCREEN_OCR_POWERSHELL, /\[double\]\$reading\.score -ge 0\.8 -and \(& \$fold \(\[string\]\$reading\.text\)\) -ceq \$wanted/u);

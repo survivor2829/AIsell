@@ -24,45 +24,23 @@ function Get-MomentsNavigationBackgroundEvidence(
   [int]$right,
   [int]$bottom
 ) {
-  $buckets = @{}
-  $totalPixelCount = 0
-  for ($y = $top; $y -lt $bottom; $y++) {
-    for ($x = $left; $x -lt $right; $x++) {
-      $offset = $y * [int]$frame.stride + $x * 4
-      $red = [int]$frame.bytes[$offset + 2]
-      $green = [int]$frame.bytes[$offset + 1]
-      $blue = [int]$frame.bytes[$offset]
-      $key = (($red -shr 4) -shl 8) -bor (($green -shr 4) -shl 4) -bor ($blue -shr 4)
-      if (-not $buckets.ContainsKey($key)) {
-        $buckets[$key] = @{ count = 0; redTotal = [long]0; greenTotal = [long]0; blueTotal = [long]0 }
-      }
-      $bucket = $buckets[$key]
-      $bucket.count = [int]$bucket.count + 1
-      $bucket.redTotal = [long]$bucket.redTotal + $red
-      $bucket.greenTotal = [long]$bucket.greenTotal + $green
-      $bucket.blueTotal = [long]$bucket.blueTotal + $blue
-      $totalPixelCount += 1
-    }
-  }
-  if ($totalPixelCount -eq 0 -or $buckets.Count -eq 0) {
-    return @{ ok = $false; pixel = $null; coverage = 0.0 }
-  }
-  $backgroundBucket = $null
-  foreach ($bucket in $buckets.Values) {
-    if ($backgroundBucket -eq $null -or [int]$bucket.count -gt [int]$backgroundBucket.count) {
-      $backgroundBucket = $bucket
-    }
-  }
-  $backgroundCount = [Math]::Max(1, [int]$backgroundBucket.count)
+  $bucket = [Win32WechatMomentsVisualReadOnly]::RailBackground($frame.bytes, [int]$frame.stride, $left, $top, $right, $bottom)
+  if ($bucket[0] -eq 0) { return @{ ok = $false; pixel = $null; coverage = 0.0 } }
   return @{
     ok = $true
     pixel = @{
-      r = [int][Math]::Round([double]$backgroundBucket.redTotal / $backgroundCount)
-      g = [int][Math]::Round([double]$backgroundBucket.greenTotal / $backgroundCount)
-      b = [int][Math]::Round([double]$backgroundBucket.blueTotal / $backgroundCount)
+      r = [int][Math]::Round([double]$bucket[2] / $bucket[1])
+      g = [int][Math]::Round([double]$bucket[3] / $bucket[1])
+      b = [int][Math]::Round([double]$bucket[4] / $bucket[1])
     }
-    coverage = [double]$backgroundCount / [double]$totalPixelCount
+    coverage = [double]$bucket[1] / [double]$bucket[0]
   }
+}
+
+# r, g, b of the background for the compiled scans; r = -1 when it is unknown.
+function Get-MomentsRailBackgroundColor($backgroundEvidence) {
+  if ($backgroundEvidence -eq $null -or -not [bool]$backgroundEvidence.ok -or $backgroundEvidence.pixel -eq $null) { return @(-1, 0, 0) }
+  return @([int]$backgroundEvidence.pixel.r, [int]$backgroundEvidence.pixel.g, [int]$backgroundEvidence.pixel.b)
 }
 
 function Test-MomentsNavigationForegroundPixel($pixel, $backgroundEvidence) {
@@ -128,24 +106,10 @@ function Get-MomentsDiscoverShapeEvidence(
   [double]$scale,
   $backgroundEvidence = $null
 ) {
-  $activePixelCount = 0
-  $greenPixelCount = 0
-  $minimumX = [int]::MaxValue
-  $minimumY = [int]::MaxValue
-  $maximumX = -1
-  $maximumY = -1
-  for ($y = $top; $y -lt $bottom; $y++) {
-    for ($x = $left; $x -lt $right; $x++) {
-      $pixel = Get-MomentsPixel $frame $x $y
-      if (-not (Test-MomentsNavigationForegroundPixel $pixel $backgroundEvidence)) { continue }
-      $activePixelCount += 1
-      if (Test-MomentsWechatGreenGlyphPixel $pixel) { $greenPixelCount += 1 }
-      $minimumX = [Math]::Min($minimumX, $x)
-      $minimumY = [Math]::Min($minimumY, $y)
-      $maximumX = [Math]::Max($maximumX, $x)
-      $maximumY = [Math]::Max($maximumY, $y)
-    }
-  }
+  $color = @(Get-MomentsRailBackgroundColor $backgroundEvidence)
+  $shape = [Win32WechatMomentsVisualReadOnly]::RailShape($frame.bytes, [int]$frame.stride, [int]$frame.width, [int]$frame.height,
+    $left, $top, $right, $bottom, $color[0], $color[1], $color[2])
+  $activePixelCount, $greenPixelCount, $minimumX, $minimumY, $maximumX, $maximumY = $shape[0..5]
   if ($activePixelCount -eq 0) { return $null }
 
   $bounds = @{
@@ -158,42 +122,7 @@ function Get-MomentsDiscoverShapeEvidence(
   $discoverShapeFillRatio = $(if ($shapeArea -gt 0) { [double]$activePixelCount / $shapeArea } else { 0.0 })
   $centerX = [double]$bounds.left + ([double]$bounds.width / 2.0)
   $centerY = [double]$bounds.top + ([double]$bounds.height / 2.0)
-  $shapeCenterX = [double]$bounds.left + (([double]$bounds.width - 1.0) / 2.0)
-  $shapeCenterY = [double]$bounds.top + (([double]$bounds.height - 1.0) / 2.0)
-  $halfWidth = [Math]::Max(1.0, [double]$bounds.width / 2.0)
-  $halfHeight = [Math]::Max(1.0, [double]$bounds.height / 2.0)
-  $cornerPixels = 0
-  $cornerTotal = 0
-  $ringPixels = 0
-  $ringTotal = 0
-  $positiveDiagonalPixels = 0
-  $positiveDiagonalTotal = 0
-  $negativeDiagonalPixels = 0
-  $negativeDiagonalTotal = 0
-  for ($y = [int]$minimumY; $y -le [int]$maximumY; $y++) {
-    for ($x = [int]$minimumX; $x -le [int]$maximumX; $x++) {
-      $normalizedX = ([double]$x - $shapeCenterX) / $halfWidth
-      $normalizedY = ([double]$y - $shapeCenterY) / $halfHeight
-      $radiusSquared = ($normalizedX * $normalizedX) + ($normalizedY * $normalizedY)
-      $active = Test-MomentsNavigationForegroundPixel (Get-MomentsPixel $frame $x $y) $backgroundEvidence
-      if ($radiusSquared -gt 1.05) {
-        $cornerTotal += 1
-        if ($active) { $cornerPixels += 1 }
-      }
-      if ($radiusSquared -ge 0.45 -and $radiusSquared -le 1.10) {
-        $ringTotal += 1
-        if ($active) { $ringPixels += 1 }
-      }
-      if ([Math]::Abs($normalizedX + $normalizedY) -lt 0.18) {
-        $positiveDiagonalTotal += 1
-        if ($active) { $positiveDiagonalPixels += 1 }
-      }
-      if ([Math]::Abs($normalizedX - $normalizedY) -lt 0.18) {
-        $negativeDiagonalTotal += 1
-        if ($active) { $negativeDiagonalPixels += 1 }
-      }
-    }
-  }
+  $cornerPixels, $cornerTotal, $ringPixels, $ringTotal, $positiveDiagonalPixels, $positiveDiagonalTotal, $negativeDiagonalPixels, $negativeDiagonalTotal = $shape[6..13]
   $cornerRatio = $(if ($cornerTotal -gt 0) { [double]$cornerPixels / [double]$cornerTotal } else { 1.0 })
   $ringRatio = $(if ($ringTotal -gt 0) { [double]$ringPixels / [double]$ringTotal } else { 0.0 })
   $positiveDiagonalRatio = $(if ($positiveDiagonalTotal -gt 0) {
@@ -257,33 +186,11 @@ function Get-IntegratedDiscoverEntryEvidence($frame, $relativeSurfaceBounds, [do
 
   $backgroundEvidence = Get-MomentsNavigationBackgroundEvidence $frame $left $top $right $bottom
 
+  $color = @(Get-MomentsRailBackgroundColor $backgroundEvidence)
+  $rows = [Win32WechatMomentsVisualReadOnly]::RailRows($frame.bytes, [int]$frame.stride, $left, $top, $right, $bottom, $color[0], $color[1], $color[2])
+  $totalActivePixelCount = $rows[0]
   $activeRows = New-Object System.Collections.Generic.List[int]
-  $totalActivePixelCount = 0
-  for ($y = $top; $y -lt $bottom; $y++) {
-    $rowActive = $false
-    for ($x = $left; $x -lt $right; $x++) {
-      # Scan the frozen BGRA buffer directly: no per-pixel PowerShell calls or
-      # pixel hashtables. Keep the existing colour/contrast thresholds intact.
-      $offset = $y * [int]$frame.stride + $x * 4
-      $red = [int]$frame.bytes[$offset + 2]
-      $green = [int]$frame.bytes[$offset + 1]
-      $blue = [int]$frame.bytes[$offset]
-      $isGreen = $green -ge 100 -and ($green - $red) -ge 25 -and ($green - $blue) -ge 10
-      $maximum = [Math]::Max($red, [Math]::Max($green, $blue))
-      $minimum = [Math]::Min($red, [Math]::Min($green, $blue))
-      $sum = $red + $green + $blue
-      $neutral = ($maximum - $minimum) -le 32 -and $sum -ge 84 -and $sum -le 615
-      $contrast = -not [bool]$backgroundEvidence.ok -or
-        [Math]::Abs($red - [int]$backgroundEvidence.pixel.r) -ge 24 -or
-        [Math]::Abs($green - [int]$backgroundEvidence.pixel.g) -ge 24 -or
-        [Math]::Abs($blue - [int]$backgroundEvidence.pixel.b) -ge 24
-      if ($isGreen -or ($neutral -and $contrast)) {
-        $rowActive = $true
-        $totalActivePixelCount += 1
-      }
-    }
-    if ($rowActive) { [void]$activeRows.Add($y) }
-  }
+  for ($index = 1; $index -lt $rows.Length; $index++) { [void]$activeRows.Add($rows[$index]) }
   if ($activeRows.Count -eq 0) {
     return @{
       ok = $true

@@ -1,0 +1,99 @@
+"use strict";
+// Contact searches that listed the right person and still skipped them (field 2026-12-22, 1.4.29-1.4.35, 10 computers).
+// Row positions are those of the customers' popups; every name and WeChat ID here is made up.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { NAME_SEGMENT_REASON, firstLocalRowFallback, resolveWechatSearchResultObservation: resolve } = require("./wechat_search_result_resolver.cjs");
+const { clickSearchResultDryRun, loadState, nameSegment, saveState } = require("./state_machine.cjs");
+
+const row = (text, left, top, right, bottom) => ({ text, left, top, right, bottom, x: (left + right) / 2, y: (top + bottom) / 2,
+  words: [{ text, left, right }] });
+const popup = { left: 0, top: 0, right: 348, bottom: 280 };
+const observe = (visualCandidates, networkTop, extra = {}) => ({ uiaCandidates: [], cellCandidates: [], ocrOk: true, captureSource: "popup",
+  popupBounds: popup, popupDpi: 96, popupCandidateCount: 1, cropBounds: popup, visualCandidates,
+  webSearchCandidates: [row("搜索网络结果", 62, networkTop, 144, networkTop + 11)], webSearchTop: networkTop, ...extra });
+
+// 更多 / 网络查找微信号 below the one contact that shows exactly the searched ID.
+const byId = { query: "ren10000000001", expectedName: "测试客户甲", queryType: "wechat_id" };
+const listed = (id, lookup) => observe([row("常便用", 48, 20, 80, 31), row("测试客户甲", 80, 54, 170, 67), row("G)", 312, 64, 324, 79),
+  row(`微信号:${id}`, 80, 78, 200, 91), row("更多", 36, 116, 60, 127), row(lookup, 80, 162, 260, 175), row("0", 38, 242, 46, 254),
+  row(byId.query, 58, 244, 140, 254)], 212);
+for (const lookup of [`网络查找微信号:${byId.query}`, `网络过找微信号.${byId.query}`]) {
+  const found = resolve(listed(byId.query, lookup), byId);
+  assert.equal(found.mode, "sectioned_wechat_id_visual", lookup);
+  assert.equal(found.candidate.top, 78, "the contact row is pressed, never the lookup row");
+}
+assert.notEqual(resolve(listed("ren10000000001x", `网络查找微信号:${byId.query}`), byId).status, "selected", "a longer ID is another person");
+const nobody = observe([row("常便用", 48, 20, 80, 31), row("更多", 36, 46, 60, 57), row(`网络查找微信号:${byId.query}`, 80, 90, 260, 105)], 142);
+assert.notEqual(resolve(nobody, byId).status, "selected", "only the lookup row: nobody is listed");
+const speck = observe([row("联系人", 36, 20, 72, 31), row("测试客户甲", 80, 54, 170, 68), row(`微信号:${byId.query}`, 80, 79, 200, 90),
+  row("|聊天记录", 23, 116, 84, 127), row("测试客户甲", 80, 152, 170, 166), row(byId.query, 81, 174, 160, 184)], 215);
+assert.ok(resolve(speck, byId).candidate?.top < 116, "a section title with a speck before it still ends the contacts");
+
+// The green name was read again inside the contact section: it is pressed, also beside the row's info icon.
+const byName = { query: "测试乙", expectedName: "测试乙🎀", queryType: "name_fallback" };
+const recoveredNameRow = { left: 82, top: 64, right: 120, bottom: 80, x: 101, y: 72 };
+const unread = (extra) => observe([row("联系人", 36, 20, 72, 31), row("G)", 312, 64, 324, 79), row("0", 38, 150, 46, 162)], 116, extra);
+const decide = (observation, identity, reason = "") => { const strict = resolve(observation, identity); return firstLocalRowFallback(observation, identity, strict, reason) || strict; };
+assert.equal(decide(unread({ recoveredNameRow }), byName).candidate, recoveredNameRow);
+assert.notEqual(decide(unread({}), byName).status, "selected", "the info icon alone is never pressed");
+assert.notEqual(decide(unread({ recoveredNameRow }), byName, "wechat_id_unverified").status, "selected");
+
+// One part of the name.
+for (const [name, part] of [["Tester🍀云南织带🌈", "云南织带"], ["B-山西测试物业-王经理", "山西测试物业"], ["测试乙🎀", ""], ["测试客户甲", ""], ["甲-乙", ""]]) {
+  assert.equal(nameSegment(name), part, name);
+}
+const full = "B-山西测试物业-王经理", byPart = { query: "山西测试物业", expectedName: full, queryType: "name_fallback", fallbackReason: NAME_SEGMENT_REASON };
+const contacts = (...names) => observe([row("联系人", 36, 20, 72, 31), ...names.map((name, index) => row(name, 80, 64 + index * 70, 220, 78 + index * 70))], 46 + names.length * 70);
+assert.equal(decide(contacts("C-山西测试物业-李经理", full), byPart, NAME_SEGMENT_REASON).candidate?.top, 134, "the row with the whole name");
+assert.notEqual(decide(contacts("C-山西测试物业-李经理", "D-山西测试物业"), byPart, NAME_SEGMENT_REASON).status, "selected", "several others: nobody is guessed");
+assert.notEqual(decide(contacts(full, full), byPart, NAME_SEGMENT_REASON).status, "selected", "two of the same name: nobody is guessed");
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-name-part-"));
+try {
+  const start = (customer) => saveState(root, { ...loadState(root), target_selected: true, selected_customer: customer });
+  const run = (answers) => {
+    const asked = [];
+    const result = clickSearchResultDryRun(root, (query, context) => { asked.push([query, context.searchFallbackReason || "", context.searchIdentity.expectedName]); return { ...answers[asked.length - 1] }; },
+      () => [], () => ({ ok: false, title: "别人", reason: "customer_conversation_not_found" }));
+    return { asked, result };
+  };
+  const missing = { ok: false, reason: "exact_search_result_not_found", searchEvidence: { rule_id: "search-r015" } };
+  start({ name: full, wechatId: "" });
+  const none = run([missing, missing]);
+  assert.deepEqual(none.asked.map((item) => item[0]), [full, "山西测试物业"], "the part is searched once, after the whole name");
+  assert.equal(none.asked[1][2], full, "the person is still checked against the whole name");
+  assert.equal(none.result.blocked_reason, "exact_search_result_not_found");
+  const wrong = run([missing, { ok: true, title: "别人", searchResultMode: "exact_name_contact_section_visual" }]);
+  assert.equal(wrong.result.ok, false, "a chat with another title is never accepted");
+  start({ name: "测试客户甲", wechatId: "" });
+  assert.equal(run([missing]).asked.length, 1, "a name without a break is searched once, as before");
+} finally { fs.rmSync(root, { recursive: true, force: true }); }
+
+// A chat list dragged wider than the title band's fixed left edge put its "+" button into every title (field 2026-12-23, 200%).
+if (process.platform === "win32") {
+  const { WECHAT_HEADER_BOUNDS_POWERSHELL, WECHAT_HEADER_TITLE_POWERSHELL } = require("./wechat_header_title.cjs");
+  const { VISUAL_DELETE_SCRIPT } = require("./wechat_delete_contact_visual.cjs");
+  for (const script of [WECHAT_HEADER_TITLE_POWERSHELL, VISUAL_DELETE_SCRIPT]) assert.match(script, /\[int\]\(Get-WechatTitleLeft \$paneBand\)/u);
+  const script = `${WECHAT_HEADER_BOUNDS_POWERSHELL}
+Add-Type -AssemblyName System.Drawing
+function Band([int]$list, [bool]$bar) {
+  $bitmap = [System.Drawing.Bitmap]::new(1120, 80); $g = [System.Drawing.Graphics]::FromImage($bitmap)
+  $g.Clear([System.Drawing.Color]::FromArgb(250, 250, 250))
+  if ($list) {
+    $g.FillRectangle([System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(233, 233, 235)), 0, 0, $list, 80)
+    $g.DrawEllipse([System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb(60, 60, 60), 3), $list - 74, 32, 34, 34)
+  }
+  # A title with a tall upright stroke: it stays inside the band.
+  if ($bar) { $g.FillRectangle([System.Drawing.Brushes]::Black, $list + 60, 20, 5, 44) }
+  $g.Dispose(); return $bitmap
+}
+@((Get-WechatTitleLeft (Band 102 $true)), (Get-WechatTitleLeft (Band 0 $true)), (Get-WechatTitleLeft (Band 0 $false))) -join ","`;
+  const left = require("node:child_process").execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from("$ProgressPreference='SilentlyContinue'\n" + script, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true }).trim().split(",").map(Number);
+  assert.ok(left[0] >= 102 && left[0] <= 106, `the title starts right of the list and its + button: ${left}`);
+  assert.deepEqual(left.slice(1), [0, 0], "a band without the list stays as it is, also with an upright stroke in the title");
+}
+console.log("field search rows passed: lookup row below the contact, recovered names, one part of the name; no guessing among several");

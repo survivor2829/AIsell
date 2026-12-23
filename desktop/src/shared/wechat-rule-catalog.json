@@ -1300,6 +1300,20 @@
     "classification": "recoverable"
   },
   {
+    "id": "wx3-r089",
+    "file": "desktop/rpa/active_touch/moments_navigation.dev.cjs",
+    "reason": "wechat_window_changed",
+    "line": 1349,
+    "classification": "blocker"
+  },
+  {
+    "id": "wx3-r090",
+    "file": "desktop/rpa/active_touch/moments_navigation.dev.cjs",
+    "reason": "wechat_chat_surface_unverified",
+    "line": 1342,
+    "classification": "blocker"
+  },
+  {
     "id": "wx4-r001",
     "file": "desktop/rpa/active_touch/moments_publish_driver.dev.cjs",
     "reason": "moments_publish_media_manifest_invalid",

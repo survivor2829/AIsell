@@ -385,10 +385,14 @@ class CapsuleServiceTest(unittest.TestCase):
             return subprocess.check_output(["node", "-e", """
                 const fs = require("node:fs");
                 const { execFileSync } = require("node:child_process");
-                const { COLLECTOR, pull } = require("./desktop/scripts/issues-pull.cjs");
+                const { COLLECTOR, collectorReader, pull } = require("./desktop/scripts/issues-pull.cjs");
                 const [out, python, origin] = process.argv.slice(1);
-                const collect = async (state) => JSON.parse(execFileSync(python, ["-c", COLLECTOR.replace("http://127.0.0.1:8081", origin)],
-                  { input: JSON.stringify(state), encoding: "utf8", env: { ...process.env, PYTHONUTF8: "1" } }));
+                const collect = async (state) => {
+                  const reader = collectorReader();
+                  reader.push(execFileSync(python, ["-c", COLLECTOR.replace("http://127.0.0.1:8081", origin)],
+                    { input: JSON.stringify(state), env: { ...process.env, PYTHONUTF8: "1" } }));
+                  return reader.result();
+                };
                 pull({ out, collect })
                   .then(() => process.stdout.write(fs.readFileSync(require("node:path").join(out, "report.md"))))
                   .catch(error => { console.error(error); process.exitCode = 1; });

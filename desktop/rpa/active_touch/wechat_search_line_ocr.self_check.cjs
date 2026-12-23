@@ -25,7 +25,7 @@ const characterWords = (value, x, y, width, height) => [...value.replace(/\s+/gu
   Text: character, BoundingRect: { X: x + index * width / all.length, Y: y, Width: width / all.length, Height: height }
 }));
 
-function replay(script, env, captions = null) {
+function replay(script, env, captions = null, setup = "") {
   const initialization = script.split(/\r?\n/u).filter((line) =>
     line.startsWith("$compactQuery =") || line.startsWith("$networkSearchPattern =") || line.startsWith("$ocrScale =")).join("\n");
   const start = script.indexOf("      foreach ($reading in $ocrReadings)");
@@ -55,6 +55,7 @@ $bitmap = [System.Drawing.Bitmap]::new($cropWidth, $cropHeight)
 $visualCandidates = New-Object System.Collections.Generic.List[object]
 $webSearchCandidates = New-Object System.Collections.Generic.List[object]
 $webSearchTop = $null; $webSearchVisible = $false
+${setup}
 ${script.slice(start, end)}
 @{ searchResultObservation=@{
   uiaCandidates=@(); visualCandidates=$visualCandidates.ToArray()
@@ -142,6 +143,18 @@ function decide(observation) {
     assert.equal(exact.searchResultObservation.visualCandidates[0].text, "微信号:Abc10000000001");
     assert.equal(exact.searchResultObservation.visualCandidates[0].lineOcr, undefined);
   } finally { guarded.server.close(); }
+  // Typing, waiting for the rows and Windows' own reading take over 3 s before the first caption (field 2026-12-22): the
+  // reader's 3 s start with its first reading. The popup's unread first caption is read again too.
+  const late = await reader([{ text: "微信号：Abc10000000001", score: 0.97 }, { text: "微信号：Xyz20000000002", score: 0.96 }, { text: "联系人", score: 0.99 }]);
+  try {
+    const seen = (await replay(script, late.env, ["信.号：×10000000001", "徵信号：Xyz20000000002"], `Start-Sleep -Milliseconds 3200
+$captureSource = "popup"; $popupDpi = 96; $popupBounds = @{ left=58; top=72; right=430; bottom=490 }; $cropBounds = $popupBounds`)).searchResultObservation;
+    assert.equal(late.requests.length, 3, "the reader is asked although the script has run for over 3 s");
+    assert.equal(seen.lineOcrIdReplaced, 2, "also when Windows dropped or misread 微");
+    assert.equal(seen.visualCandidates.at(-1).text, "联系人");
+    assert.equal(seen.lineOcrIdError, "");
+  } finally { late.server.close(); }
+  assert.equal(none.searchResultObservation.lineOcrIdError, "LineReaderNotRunning", "a reading that was not made says why");
   // A hung reader costs at most one short wait: no further calls, and the failure is in the evidence.
   const slow = await reader({ text: "微信号：Abc10000000001", score: 0.99 }, { delayMs: 4000 });
   try {

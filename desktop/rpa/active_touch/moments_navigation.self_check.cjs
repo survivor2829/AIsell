@@ -195,6 +195,24 @@ $missing = Resolve-MomentsChatRailTarget @{ scale = 1; discoverCandidateDiagnost
 `, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true });
 assert.equal(chatRailProbe.status, 0, chatRailProbe.stderr || "chat rail resolver must run");
 assert.deepEqual(JSON.parse(chatRailProbe.stdout.trim()), { chatY: 114, missingRejected: true });
+// WeChat left on 收藏 (field 2026-12-22): glyph positions as the production reading gave them for that window at 200%.
+const favoritesProbe = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+  Buffer.from(`${chatRailResolver}
+function Row($y, $w, $h, $matched, $selected) { @{ centerX = 72; centerY = $y; bounds = @{ width = $w; height = $h }; matched = $matched; selected = $selected } }
+function State($rows, $labels = @('写笔记','全部收藏','最近使用')) { @{ ok = $true; scale = 2.0; discoverCandidateDiagnostics = @($rows); entryObservedLabels = @($labels) } }
+$specks = @((Row 162.5 75 5 $false $false), (Row 200.5 1 1 $false $false))
+$chat = Row 234.5 46 43 $false $false; $contacts = Row 339 50 42 $false $false; $favorites = Row 443 45 48 $false $true; $discover = Row 547 46 46 $true $false
+$chatSelected = Row 234.5 46 43 $false $true; $favoritesIdle = Row 443 45 48 $false $false
+@{
+  page = Test-WechatFavoritesPage (State @())
+  chatPage = Test-WechatFavoritesPage (State @() @('搜索','测试客户甲','全部收藏'))
+  chatY = (Resolve-FavoritesChatRailTarget (State @($specks + $chat + $contacts + $favorites + $discover))).centerY
+  onChat = $null -eq (Resolve-FavoritesChatRailTarget (State @($chatSelected, $contacts, $favoritesIdle, $discover)))
+  missing = $null -eq (Resolve-FavoritesChatRailTarget (State @($contacts, $favorites, $discover)))
+} | ConvertTo-Json -Compress
+`, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true });
+assert.equal(favoritesProbe.status, 0, favoritesProbe.stderr);
+assert.deepEqual(JSON.parse(favoritesProbe.stdout.trim()), { page: true, chatPage: false, chatY: 234.5, onChat: true, missing: true });
 assert.deepEqual(resolveMomentsScrollPlan({ renderPaneBounds: { height: 720 } }, "read_post_up"), {
   mode: "read_post_up",
   viewportHeight: 720,

@@ -11,6 +11,24 @@ function Get-WechatHeaderBounds($rect, [uint32]$dpi) {
   if ($right - $left -lt 120 -or $bottom - $top -lt 32) { return $null }
   return @{ Left = $left; Top = $top; Right = $right; Bottom = $bottom }
 }
+# The chat list can be dragged wider than the fixed share above (field 2026-12-23, 200%): its "+" button was then in the band
+# and every title was read with one character too many, so opened chats were skipped. The list and the chat meet in a
+# straight edge over the whole height of the band, which no title has: the band starts right of it.
+function Get-WechatTitleLeft($bitmap) {
+  $limit = [int]($bitmap.Width * 0.6); $height = $bitmap.Height
+  if ($height -lt 16) { return 0 }
+  $edge = { param([int]$x, [int]$y)
+    $a = $bitmap.GetPixel($x, $y); $b = $bitmap.GetPixel($x + 2, $y)
+    return [Math]::Max([Math]::Abs([int]$a.R - $b.R), [Math]::Max([Math]::Abs([int]$a.G - $b.G), [Math]::Abs([int]$a.B - $b.B))) -ge 5 }
+  for ($x = $limit; $x -ge 0; $x--) {
+    # The first and the last row first: a title never reaches them.
+    if (-not (& $edge $x 1) -or -not (& $edge $x ($height - 2))) { continue }
+    $straight = $true
+    for ($y = 2; $y -lt $height - 2; $y += 2) { if (-not (& $edge $x $y)) { $straight = $false; break } }
+    if ($straight) { return $x + 3 }
+  }
+  return 0
+}
 `;
 const HEADER_EXPECTATION = String.raw`    $expected=[Text.RegularExpressions.Regex]::Replace($expectedTitle.Normalize([Text.NormalizationForm]::FormKC),'\s+','')
     if ($expected.Length -eq 0) { return $false }
@@ -217,6 +235,8 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     $bounds = Get-WechatHeaderBounds $windowRect $dpi
     if (-not $bounds) { return $false }
     $left=$bounds.Left; $top=$bounds.Top; $right=$bounds.Right; $bottom=$bounds.Bottom
+    $paneBand=[System.Drawing.Bitmap]::new($right-$left,$bottom-$top)
+    try { if ([XiaoxiScreenPixels]::Copy($paneBand, $left, $top)) { $left+=[int](Get-WechatTitleLeft $paneBand) } } finally { $paneBand.Dispose() }
 ${HEADER_EXPECTATION}    # The chat-title reader first (PP-OCRv4 recognition, served by the desktop app). Windows' own
     # OCR read 26 of 64 field titles exactly, this reader 58 (2026-11-17); most skipped contacts had
     # the right chat open with an unreadable title. Its reading must equal the name exactly (only

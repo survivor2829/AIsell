@@ -171,6 +171,11 @@ $second = $main.Clone(); $second.hWnd=105; $second.area=900000
 $shell = $other.Clone(); $shell.hWnd=106; $shell.shellNavigation=$true
 $visual = $other.Clone(); $visual.hWnd=107; $visual.visualNavigation=$true
 $ownedVisual = $visual.Clone(); $ownedVisual.owner=101
+$titled = $legacy.Clone(); $titled.hWnd=108; $titled.title='微信'; $titled.pid=8
+$popout = $titled.Clone(); $popout.hWnd=109; $popout.title='测试客户甲'; $popout.layoutRank=1
+$otherAccount = $popout.Clone(); $otherAccount.hWnd=110; $otherAccount.pid=9
+$untitled = $popout.Clone(); $untitled.hWnd=111; $untitled.title=''
+$secondTitled = $titled.Clone(); $secondTitled.hWnd=112
 @{
   ok=$true
   main=(Select-Fixture @($main,$other) | ConvertFrom-Json)
@@ -181,6 +186,10 @@ $ownedVisual = $visual.Clone(); $ownedVisual.owner=101
   visual=(Select-Fixture @($visual) | ConvertFrom-Json)
   ownedVisual=(Select-Fixture @($ownedVisual) | ConvertFrom-Json)
   ambiguousVisual=(Select-Fixture @($visual,$main) | ConvertFrom-Json)
+  popout=(Select-Fixture @($popout,$titled) | ConvertFrom-Json)
+  otherAccount=(Select-Fixture @($titled,$otherAccount) | ConvertFrom-Json)
+  untitled=(Select-Fixture @($titled,$untitled) | ConvertFrom-Json)
+  secondTitled=(Select-Fixture @($titled,$secondTitled,$popout) | ConvertFrom-Json)
 } | ConvertTo-Json -Depth 5 -Compress
 `, {}, { ensure: false, timeout: 60_000 });
 assert.equal(selected.ok, true, JSON.stringify(selected));
@@ -190,6 +199,8 @@ assert.equal(selected.unknown.ok, false, "A large unknown Qt window or owned pop
 assert.equal(selected.visual.hWnd, 107, "A UIA-less Qt main window needs positive visual navigation evidence");
 assert.equal(selected.ownedVisual.ok, false, "Visual evidence must not promote an owned popup");
 assert.equal(selected.ambiguousVisual.reason, "wechat_window_ambiguous", "Visual fallback must not silently choose among two main windows");
+assert.equal(selected.popout.hWnd, 108, "a chat pulled out into its own window is not a second main window (feedback 93774dde)");
+for (const key of ["otherAccount", "untitled", "secondTitled"]) assert.equal(selected[key].reason, "wechat_window_ambiguous", `${key} stays ambiguous`);
 assert.equal(selected.ambiguous.reason, "wechat_window_ambiguous", "Never choose a second main window merely because it is larger");
 assert.equal(selected.legacy.hWnd, 104, "Retain the existing render-child adapter");
 assert.equal(selected.shell.hWnd, 106, "An independently verified chat/contact navigation shell can identify the Qt main host");

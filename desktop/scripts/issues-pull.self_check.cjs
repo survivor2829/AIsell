@@ -170,9 +170,10 @@ class Mock:
     def open(self, request, **kwargs):
         route = request.full_url.split("8081")[1]
         assert route in payload["pages"], route
-        return io.BytesIO(json.dumps(payload["pages"][route]).encode())
+        page = payload["pages"][route]
+        return io.BytesIO(page.encode() if isinstance(page, str) else json.dumps(page).encode())
 urllib.request.build_opener = lambda *args: Mock()
-sys.stdin = io.StringIO('{"ticketsOnly":true,"since":1}')
+sys.stdin = io.StringIO(json.dumps(payload.get("request", {"ticketsOnly": True, "since": 1})))
 exec(compile(payload["source"], "collector", "exec"))
 `;
   try {
@@ -183,6 +184,26 @@ exec(compile(payload["source"], "collector", "exec"))
       encoding: "utf8", windowsHide: true });
     assert.match(result, /media_container/);
     assert.ok(!result.includes(sample.client.installId) && !result.includes(A) && !result.includes("private title"));
+    // The full pull is sent in pieces (a whole answer in memory took the server down, 2026-12-22) and put together here.
+    const { COLLECTOR, collectorReader } = require("./issues-pull.cjs");
+    const full = detail(A, { evidence: [evidenceId] });
+    delete full.images;
+    const lines = execFileSync(python, ["-c", capture], { windowsHide: true, env: { ...process.env, PYTHONUTF8: "1" }, input: JSON.stringify({ source: COLLECTOR, request: { known: { [B]: 7 } }, pages: {
+      "/api/capsules?offset=0": { groups: [{ id: "g" }], total: 2, items: [{ id: A, updatedAt: 20, attachments: 1, evidence: [evidenceId] }, { id: B, updatedAt: 7, attachments: 0, evidence: [] }] },
+      ["/api/capsules/" + A]: { ...full, attachments: ["f1.jpg"] },
+      ["/api/capsules/" + A + "/evidence/" + evidenceId + ".png"]: "picture", ["/api/capsules/" + A + "/attachments/f1.jpg"]: "frame",
+      "/api/feedback?offset=0": { items: [{ id: "f1", text: "清理不了" }], total: 1 }, "/api/nicknames": { items: [] },
+      "/api/overview": { issues: [1], versions: [2] }, "/api/health": { successes: [], scenarioHealth: [] } } }) });
+    const reader = collectorReader();
+    for (let at = 0; at < lines.length; at += 7) reader.push(lines.subarray(at, at + 7));
+    const pulled = reader.result();
+    assert.equal(Buffer.from(pulled.capsules[0].images[evidenceId], "base64").toString(), "picture");
+    assert.equal(Buffer.from(pulled.capsules[0].files["f1.jpg"], "base64").toString(), "frame");
+    assert.deepEqual(pulled.capsules[1], { id: B, unchanged: true, updatedAt: 7 });
+    assert.deepEqual([pulled.groups.length, pulled.feedback[0].text, pulled.issues, pulled.versions], [1, "清理不了", [1], [2]]);
+    const cut = collectorReader();
+    cut.push(lines.subarray(0, Math.floor(lines.length / 2)));
+    assert.throws(() => cut.result(), /incomplete/, "an answer cut short is never taken as complete");
   }
   catch (error) { if (error.code !== "ENOENT" && !/not found|Microsoft Store/i.test(String(error.stderr || ""))) throw error; }
   console.log("issues pull: clustering across computers, feedback join, incremental pull, screenshots, report, capsule view and decision replay passed");
