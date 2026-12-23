@@ -99,16 +99,26 @@ function registerWechatWorkflowIpc(options) {
   // 继续 appears a moment after the pause, so a click meant for 先暂停 cannot land on it.
   const RESUME_READY_MS = { user: 2500, window: 2500, space: 1000, manual: 1000 };
   let watchSince = 0, lastKeyAt = 0, lastMouseAt = 0, noticeSeen = { at: null, since: 0 };
+  // Trouble the customer has to fix in WeChat's window themselves.
+  const CUSTOMER_FIXES = new Set(["personal_wechat_main_window_not_found", "wechat_window_not_found", "wechat_window_ambiguous", "wechat_window_not_ready",
+    "wechat_pid_missing", "personal_wechat_process_missing", "wechat_window_unresponsive"]);
   const customerActs = (task) => ["wechat_login_wait", "wechat_send_point_obscured_wait"].includes(task?.waitingReason)
-    || (task?.waitingReason === "wechat_environment_recovery" && ["personal_wechat_main_window_not_found", "wechat_window_not_found"].includes(task.reasonCode));
+    || (task?.waitingReason === "wechat_environment_recovery" && CUSTOMER_FIXES.has(task.reasonCode));
   // The step after such a wait first looks whether the customer is done; up to these stages it has not found
   // WeChat usable yet, and the task still carries the reason of the wait.
   const STILL_CHECKING = new Set(["", "draft_generation", "prepare_contact", "contact_send", "select-customer", "calibrate", "session_reuse", "prepare_window"]);
+  // Every message part reports the early stages again, so a step that got past them once stays watched.
+  let usableIn = null;
+  function noteStep(state) {
+    if (!state?.currentTaskId || !state.currentExecution) usableIn = null;
+    else if (!STILL_CHECKING.has(state.currentExecution.stage)) usableIn = state.currentTaskId;
+  }
   function touchToWatch(state) {
+    noteStep(state);
     if (!state?.enabled || state.phase === "pausing" || cleanupRunning) return false;
     const task = state.tasks?.find((item) => item.id === (state.currentTaskId || state.waitingTaskId || state.nextTaskId));
     return task?.type === "touch" && (!customerActs(task)
-      || (state.currentTaskId === task.id && !STILL_CHECKING.has(state.currentExecution?.stage || "")));
+      || usableIn === task.id);
   }
   function resumeReady(state) {
     const notice = state?.pauseNotice;

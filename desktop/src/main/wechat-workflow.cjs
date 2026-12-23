@@ -138,8 +138,8 @@ function createWechatWorkflowController(options) {
       // Paused for the customer during the last contact: automatic reply was still to come.
       || (pauseNotice.kind === "user" && store.replyEnabled === true && accountRecipients().length > 0 && !touchUnfinished()))
       ? pauseNotice : null;
-    // Only while it is the last thing that happened: a later task or a stop with its own reason speaks for itself.
-    const stopped = coveredTaskId && coveredTaskId === lastTaskId && phase !== "needs_attention" && tasks.find((task) => task.id === coveredTaskId);
+    // Kept while its contacts are still waiting, also after later tasks; a stop with its own reason speaks for itself.
+    const stopped = coveredTaskId && phase !== "needs_attention" && tasks.find((task) => task.id === coveredTaskId);
     return stopped?.status === "needs_attention" && stopped.canRetry
       ? { kind: "window", app: "", at: Date.parse(stopped.attentionAt) || 0, taskId: stopped.id } : null;
   }

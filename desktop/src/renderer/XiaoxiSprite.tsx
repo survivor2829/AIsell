@@ -113,7 +113,8 @@ export function XiaoxiSprite({ workflow, activity, alert, unfinished = false }: 
       window.setTimeout(() => setGreeting(""), 4200);
     }
     // A paused run is not a finished one: no 「都办好啦」.
-    if (!kind && lastKind.current && !alert && !unfinished) {
+    // unfinished is about the WeChat run; other features finish on their own.
+    if (!kind && lastKind.current && !alert && !(unfinished && lastKind.current === "wechat")) {
       const done = FINISHED.find(([pattern]) => pattern.test(lastKind.current));
       if (done) show(done[1]);
     }

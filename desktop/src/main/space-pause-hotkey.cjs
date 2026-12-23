@@ -124,7 +124,8 @@ public static class XiaoxiSpacePause {
         }
         movedX += Marshal.ReadInt32(data, 0) - now.x;
         movedY += Marshal.ReadInt32(data, 4) - now.y;
-        used = Math.Abs(earlierX + movedX) + Math.Abs(earlierY + movedY) >= 60;
+        used = Math.Abs(movedX) + Math.Abs(movedY) >= 60
+          || Math.Abs(earlierX + movedX) + Math.Abs(earlierY + movedY) >= 60;
       }
       if (used && unchecked(time - lastMousePost) >= 300u) { movedX = 0; movedY = 0; earlierX = 0; earlierY = 0; lastMousePost = time; Post("m " + time); }
     }

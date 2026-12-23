@@ -93,6 +93,8 @@ async function main() {
     }
     report({ stage: "click-search-result-dry-run" });
     assert.equal(key.watch, true);
+    report({ stage: "prepare_contact", partIndex: 2 });
+    assert.equal(key.watch, true, "the next message part is still watched");
     release({ status: "pending", progress: { done: 1, total: 3 }, retryAfterMs: 5000, waitingReason: "wechat_environment_recovery", reasonCode: "wechat_window_not_found" });
     await afterLogin; step = null;
     ahead += 6000; await invoke("status");
@@ -137,10 +139,15 @@ async function main() {
     const before = createWechatWorkflowController(config);
     await before.addTask({ type: "touch", payload: {} }); await before.start(); await before.tick();
     assert.equal(before.status().pauseNotice.kind, "window");
-    // Another task ran after it: its result is the news now, not the old covered window.
+    // Another task ran after it: the contacts still waiting can be continued all the same.
     result = { status: "completed", progress: { done: 3, total: 3 } };
-    await before.addTask({ type: "touch", payload: {} }); await before.start(); await before.tick();
-    assert.equal(before.status().pauseNotice, null);
+    const covered = before.status().pauseNotice.taskId;
+    await before.retryTask(covered, true); await before.addTask({ type: "touch", payload: {} }); await before.start();
+    result = { status: "needs_attention", progress: { done: 1, total: 3 }, reasonCode: "wechat_send_point_obscured", error: "x" };
+    await before.tick(); result = { status: "completed", progress: { done: 3, total: 3 } };
+    await before.tick(); await before.tick();
+    assert.deepEqual(before.status().tasks.map((task) => task.status).sort(), ["completed", "needs_attention"]);
+    assert.equal(before.status().pauseNotice?.taskId, before.status().tasks.find((task) => task.status === "needs_attention").id);
     result = { status: "needs_attention", progress: { done: 1, total: 3 }, reasonCode: "wechat_send_point_obscured", error: "x" };
     await before.addTask({ type: "touch", payload: {} }); await before.start(); await before.tick();
     assert.equal(before.status().pauseNotice.kind, "window");
