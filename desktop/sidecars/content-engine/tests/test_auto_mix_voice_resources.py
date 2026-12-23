@@ -1650,6 +1650,42 @@ class AutoMixVoiceCacheIntegrityTests(unittest.TestCase):
         self.assertEqual(2, analyzer.calls)
         self.assertEqual(2, len(analyzer.cloud_client.calls))
 
+    def test_a_doubtful_or_missing_check_does_not_hold_a_default_mix_back(self):
+        persona = {"id": "always-output@1", "provider": "volcengine", "catalog_version": "test-catalog-v1",
+                   "provider_model": "seed-tts-2.0", "provider_voice_id": "private-provider-voice", "instruction": ""}
+        phrase = {"phraseId": "phrase-1", "text": "这台机器一小时能洗3000平，效率很高"}
+        relaxed = {"id": "voice-integrity-run", "title": "测试", "private_state_json": '{"narrated_always_output": true}'}
+        strict = {**relaxed, "private_state_json": "{}"}
+        unknown = ContentEngineError("volcengine_outcome_unknown", "回听超时")
+        misheard = [{"text": "这台机器一小时能洗8000平，效率很高", "start_ms": 0, "end_ms": 90}]
+        garbage = [{"text": "啊", "start_ms": 0, "end_ms": 90}]
+        going = mock.patch.object(self.service.creative_domain, "_should_stop", return_value=False)
+        going.start()
+        self.addCleanup(going.stop)
+        for name, heard, reason in (("mismatch", misheard, "mismatch"), ("down", unknown, "unavailable")):
+            with self.subTest(name):
+                analyzer = _VerificationAnalyzer()
+                self.service.creative_domain.analyzer = analyzer
+                make = self.service.creative_domain._synthesize_and_verify_auto_mix_phrase
+                with mock.patch.object(analyzer.cloud_client, "transcribe", side_effect=[heard] * 4 if name == "mismatch" else heard) as asr:
+                    spoken = {**phrase, "text": phrase["text"] + name}
+                    result = make("unused-task", relaxed, persona, spoken)
+                    self.assertEqual((True, reason), (result["verification"]["matched"], result["verification"]["unverified"]))
+                    self.assertTrue(result["verification"]["alignment"]["sentences"], "captions still have a time")
+                    asked = asr.call_count
+                    if name == "down":
+                        make("unused-task", relaxed, persona, spoken)
+                        self.assertEqual(asked, asr.call_count, "an unclear request is never sent again")
+                with mock.patch.object(analyzer.cloud_client, "transcribe", side_effect=[heard] * 4 if name == "mismatch" else heard):
+                    with self.assertRaises(ContentEngineError):
+                        make("unused-task", strict, persona, {**phrase, "text": phrase["text"] + "严格" + name})
+        analyzer = _VerificationAnalyzer()
+        self.service.creative_domain.analyzer = analyzer
+        with mock.patch.object(analyzer.cloud_client, "transcribe", side_effect=[garbage] * 4):
+            with self.assertRaises(ContentEngineError, msg="a recording that is not the copy is no video"):
+                self.service.creative_domain._synthesize_and_verify_auto_mix_phrase(
+                    "unused-task", relaxed, persona, {**phrase, "text": phrase["text"] + "杂音"})
+
 
 class AutoMixVoiceMigrationTests(unittest.TestCase):
     def test_fresh_service_uses_official_default_without_preview_or_manual_approval(self):

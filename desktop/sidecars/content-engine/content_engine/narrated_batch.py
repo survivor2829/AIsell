@@ -3008,7 +3008,8 @@ class NarratedBatchDomain:
                 "narrated_copy_too_long", "解说超过整条作品的可用时长。")
         title = str(raw.get("title") or b["title"]).strip()[:100]
         timeline = timeline_for(shots)
-        minimum_ms = b.get("settings", {}).get("minimum_duration_seconds", 0) * 1000
+        minimum_ms = (0 if raw.get("_follow_script")
+                      else b.get("settings", {}).get("minimum_duration_seconds", 0) * 1000)
         require(timeline["selected_duration_ms"] >= minimum_ms,
                 "narrated_duration_too_short", "选定镜头不足最短时长，请补充相关镜头并扩展口播内容。")
         if b.get("_story_planning_version") == 2 and minimum_ms:
@@ -4751,7 +4752,10 @@ class NarratedBatchDomain:
                  "used_music_track_ids": [item["music_track_id"] for item in b["candidates"]
                                           if item.get("status") == "completed" and item.get("music_track_id")],
                  "narrated_cover_avoid": self.cover_avoid(b, c["candidate_id"]),
-                 "narrated_minimum_duration_ms": b.get("settings", {}).get("minimum_duration_seconds", 0) * 1000,
+                 # The minimum is what the AI aims for; in the default mode a shorter video is still a video.
+                 "narrated_minimum_duration_ms": 0 if narrated_production.follows_script(b)
+                 else b.get("settings", {}).get("minimum_duration_seconds", 0) * 1000,
+                 "narrated_always_output": narrated_production.follows_script(b),
                  "narrated_preserve_shot_duration": bool(b.get("_story_planning_version") == 2),
                  "narrated_candidate_id": c["candidate_id"], "narrated_snapshots": b["_snapshots"],
                  "narrated_versions": b["_versions"], "text_tracks": c["_tracks"],
@@ -4807,9 +4811,9 @@ class NarratedBatchDomain:
         previous = self._history(b["batch_id"]) + [x.get("actual_shots", x["shots"]) for x in b["candidates"]
                                                     if x["candidate_id"] != c["candidate_id"] and x["status"] == "completed"]
         if c.get("review_mode") == "follow_script":
-            # A confirmed script is never refused as a repeat; a variation was only
-            # staggered from this batch's works, and published works still refuse it.
-            previous = [] if c.get("_confirmed_script") else self._history(b["batch_id"])
+            # The arrangement already kept away from earlier works as far as the footage
+            # allows; a paid voice is never thrown away for looking alike.
+            previous = []
         require(not any(near_duplicate(actual, old) for old in previous), "narrated_duplicate", "配音拟合后的镜头与已有作品过于相似。")
 
     def _render_candidate(self, task_id, b, c, index, total):

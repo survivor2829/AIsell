@@ -1076,6 +1076,14 @@ def verify_spoken_phrase(
         (lexeme, form) for lexeme, form in numeric_tokens
         if not re.search(rf"(?<![0-9]){re.escape(form)}(?![0-9])", recognized_breaks)
     ]
+    if missing_numbers:
+        # ASR drops the gap between a model name and the figure after it ("S9 14000平" comes back
+        # as "S914000平"): neighbours written as one whole number were all read out.
+        for run in re.findall(r"[0-9]+(?: [0-9]+)+", _number_breaks(copy_digits)):
+            joined = run.replace(" ", "")
+            if re.search(rf"(?<![0-9]){joined}(?![0-9])", recognized_breaks):
+                heard = set(run.split())
+                missing_numbers = [item for item in missing_numbers if item[1] not in heard]
     matcher = SequenceMatcher(None, expected, recognized)
     similarity = matcher.ratio()
     # Mandarin ASR cannot distinguish a small number of same-sound characters

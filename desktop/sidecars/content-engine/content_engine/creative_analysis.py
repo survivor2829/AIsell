@@ -2295,7 +2295,11 @@ class FFmpegCreativeAnalyzer:
                             # speech signal failure. Keep going to visual
                             # understanding instead of discarding the asset.
                             "cloud_request_failed",
+                            "provider_unreachable",
                         }
+                        # The same for the other speech provider. An unclear outcome is not sent
+                        # again; the material goes on without its words (2026-12-22: 先出片).
+                        or error.code.startswith("volcengine_")
                     ):
                         audio_info["speech_status"] = "failed"
                         audio_info["asr_error_code"] = error.code

@@ -3116,6 +3116,11 @@ class CreativeWorkbenchTests(unittest.TestCase):
         )
 
     def test_visual_analysis_continues_when_asr_fails_and_records_audio_status(self):
+        for code in ("cloud_transcription_failed", "volcengine_outcome_unknown", "volcengine_request_rejected", "provider_unreachable"):
+            with self.subTest(code=code):
+                self._analysis_without_words(code)
+
+    def _analysis_without_words(self, code):
         root = Path(tempfile.mkdtemp(prefix="xiaoxi-asr-visual-fallback-"))
         source = root / "product.mp4"
         source.write_bytes(b"fixture")
@@ -3131,7 +3136,7 @@ class CreativeWorkbenchTests(unittest.TestCase):
             vision_model = "vision-fixture"
 
             def transcribe(self, _audio_path, _should_stop):
-                raise ContentEngineError("cloud_transcription_failed", "fixture ASR failed")
+                raise ContentEngineError(code, "fixture ASR failed")
 
             def understand_frames(self, frames, **_kwargs):
                 calls.append(frames)
