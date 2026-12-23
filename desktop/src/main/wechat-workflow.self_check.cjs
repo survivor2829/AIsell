@@ -1644,7 +1644,7 @@ async function checkFloatingProgress() {
     spaceKey.press();
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(control.status().enabled, false, "spaces typed in a sentence do not start the run");
-    ahead = 6000;
+    ahead = 20_000;
     spaceKey.press();
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(control.status().enabled, true, "a double space continues the paused run");

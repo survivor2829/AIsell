@@ -12,7 +12,7 @@ import "./XiaoxiSprite.css";
 // step is the broad step now; the card keeps the last three steps of the current owner and starts over
 // when it changes. owner defaults to the feature (kind), so a changing title or detail updates in place.
 // ticking: the detail changes every second (touch countdown), so it stays out of the spoken status.
-export type SpriteActivity = { kind: string; title: string; step?: string; owner?: string; detail?: string; ticking?: boolean; done?: number; total?: number; attention?: boolean; pausable?: boolean; spacePause?: boolean; paused?: boolean; resumable?: boolean };
+export type SpriteActivity = { kind: string; title: string; step?: string; owner?: string; detail?: string; ticking?: boolean; done?: number; total?: number; attention?: boolean; pausable?: boolean; spacePause?: boolean; paused?: boolean; resumable?: boolean; resumeNote?: string };
 type Line = { text: string; sub?: string; mood?: "done" | "error" | "" };
 
 const GREETINGS: [RegExp, string][] = [
@@ -233,7 +233,8 @@ export function XiaoxiSprite({ workflow, activity, alert, unfinished = false }: 
           <button type="button" className="xiaoxi-link" onClick={() => void (activity.kind === "contactCleanup" ? api?.stopUnreachableDelete?.() : workflow.run(() => api!.pause()))}>先暂停</button>
         </div>}
         {activity?.resumable && <div className="xiaoxi-pause-bar">
-          {activity.spacePause && <span className="xiaoxi-space-hint"><b>双击空格</b>或</span>}
+          {activity.resumeNote && <span className="xiaoxi-sub">{activity.resumeNote}</span>}
+          {!activity.resumeNote && activity.spacePause && <span className="xiaoxi-space-hint"><b>双击空格</b>或</span>}
           <button type="button" className="xiaoxi-resume" data-xiaoxi-workflow-start disabled={workflow.busy} onClick={() => void workflow.run(() => api!.resume())}>继续</button>
         </div>}
       </section>}

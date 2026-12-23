@@ -129,14 +129,17 @@ function createWechatWorkflowController(options) {
   // "space": double space; "manual": 先暂停. Null for every other pause.
   let pauseNotice = null;
   const PAUSE_KINDS = { user_active: "user", wechat_foreground_obstructed: "window", space_bar: "space", user: "manual", view_progress: "manual" };
-  // Covered for so long that the touch itself stopped on this contact: continuing puts it back first.
-  const COVERED_REASONS = new Set(["wechat_send_point_obscured", "touch_wechat_window_paused"]);
+  // Covered for so long that the touch itself stopped on this contact: continuing puts it back first. Only a
+  // stop seen in this session counts, so an old task never offers itself (or its keys) after a restart.
+  let coveredTaskId = null;
   function currentPauseNotice(tasks) {
     if (enabled || phase === "pausing") return null;
-    if (pauseNotice) return phase === "paused" && tasks.some((task) => task.status === "pending" && !task.accountMismatch)
+    if (pauseNotice) return phase === "paused" && (tasks.some((task) => task.status === "pending" && !task.accountMismatch)
+      // Paused for the customer during the last contact: automatic reply was still to come.
+      || (pauseNotice.kind === "user" && store.replyEnabled === true && accountRecipients().length > 0 && !touchUnfinished()))
       ? pauseNotice : null;
-    const stopped = tasks.find((task) => task.id === lastTaskId);
-    return stopped?.status === "needs_attention" && stopped.canRetry && COVERED_REASONS.has(stopped.reasonCode)
+    const stopped = coveredTaskId && tasks.find((task) => task.id === coveredTaskId);
+    return stopped?.status === "needs_attention" && stopped.canRetry
       ? { kind: "window", app: "", at: Date.parse(stopped.attentionAt) || 0, taskId: stopped.id } : null;
   }
   let replyStatus = "尚未启动";
@@ -772,6 +775,7 @@ function createWechatWorkflowController(options) {
     task.attentionAt = new Date(now()).toISOString();
     task.error = String(message || "任务需要处理，请查看任务详情。");
     task.reasonCode = reasonCode;
+    if (reasonCode === "wechat_send_point_obscured") coveredTaskId = task.id;
     task.reasonClassification = policy.classification;
     if (!policy.known) recordUnknownReason(task, reasonCode);
     const level = ALREADY_CAPSULED_REASONS.has(reasonCode) ? "warn" : "error";
@@ -1483,7 +1487,7 @@ function createWechatWorkflowController(options) {
           operation?.end?.({ stage: "start_preflight", reason: "already_active_or_mutating" }, { ok: true });
           return { ok: true, state: status() };
         }
-        enabled = true; error = ""; pauseNotice = null; phase = "listening";
+        enabled = true; error = ""; pauseNotice = null; coveredTaskId = null; phase = "listening";
         replyError = "";
         replyBackoff = false;
         lastReplyDiagnostic = "";

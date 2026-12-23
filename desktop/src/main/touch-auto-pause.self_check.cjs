@@ -61,12 +61,17 @@ async function main() {
     let state = (await invoke("status")).state;
     assert.deepEqual([state.phase, state.pauseNotice.kind, state.error], ["paused", "user", ""], "paused for the customer, not an error");
     assert.equal(state.resumeReady, false, "a click meant for 先暂停 cannot land on 继续");
-    assert.equal(key.watch, false);
+    assert.equal(key.watch, true, "still watched, to tell whether someone is using the computer");
     assert.equal(key.on, true, "a double space can continue it");
 
-    // Ten minutes later: continue from the same place.
+    // Ten minutes later: continue from the same place, but never from under the hands of someone still working.
     ahead += 600_000;
     assert.equal((await invoke("status")).state.resumeReady, true);
+    key.activity("key"); ahead += 5000; key.press(); await settle();
+    assert.equal(control.status().enabled, false, "two spaces in a text typed a few seconds ago do not send");
+    ahead += 20_000; key.activity("mouse"); key.press(); await settle();
+    assert.equal(control.status().enabled, false, "nor while the mouse is moving");
+    ahead += 4000;
     key.press(); await settle();
     state = control.status();
     assert.deepEqual([state.enabled, state.tasks[0].progress.done], [true, 1], "goes on after the contact already done");
@@ -77,6 +82,17 @@ async function main() {
     assert.equal(key.watch, false);
     key.activity("mouse"); await settle();
     assert.equal(control.status().enabled, true);
+
+    // Logged in: the next step is watched again although it still carries the old wait.
+    ahead += 30_000;
+    let release; step = { promise: new Promise((resolve) => { release = resolve; }) };
+    const afterLogin = control.tick(); await settle();
+    assert.equal(key.watch, true);
+    release({ status: "pending", progress: { done: 1, total: 3 }, retryAfterMs: 5000, waitingReason: "wechat_environment_recovery" });
+    await afterLogin; step = null;
+    ahead += 6000; await invoke("status");
+    key.activity("mouse"); await settle();
+    assert.equal(control.status().enabled, true, "opening WeChat again is what this wait is for");
 
     // Another window takes the foreground.
     ahead += 30_000;
@@ -95,6 +111,33 @@ async function main() {
     await control.tick();
     assert.equal(control.status().tasks[0].status, "completed");
     assert.equal(control.status().pauseNotice, null, "a finished run offers nothing to continue");
+    // An unusable WeChat window is not a covered one, and an old covered task never offers itself after a restart.
+    await control.addTask({ type: "touch", payload: {} });
+    result = { status: "needs_attention", progress: { done: 1, total: 3 }, reasonCode: "touch_wechat_window_paused", error: "x" };
+    await invoke("start", click()); await control.tick();
+    assert.equal(control.status().pauseNotice, null);
+    const { createWechatWorkflowController } = require("./wechat-workflow.cjs");
+    const stored = path.join(rootDir, "restart");
+    const config = { rootDir: stored, autoReplyDir: path.join(stored, "reply"), activeTouchDir: path.join(stored, "touch"), momentsDir: path.join(stored, "moments"),
+      autoSchedule: false, getAccount: () => "wx", reply: { runWorkflowStep: async () => ({ handled: false }) },
+      executors: { touch: { prepareWorkflowTask: () => ({ contacts, script: "s" }), canRetryWorkflowTask: () => true, runWorkflowStep: async () => step ? step.promise : result } } };
+    result = { status: "needs_attention", progress: { done: 1, total: 3 }, reasonCode: "wechat_send_point_obscured", error: "x" };
+    const before = createWechatWorkflowController(config);
+    await before.addTask({ type: "touch", payload: {} }); await before.start(); await before.tick();
+    assert.equal(before.status().pauseNotice.kind, "window");
+    await before.dispose();
+    const after = createWechatWorkflowController(config);
+    assert.equal(after.status().pauseNotice, null);
+    // Paused during the very last contact: reply still has to run, so 继续 stays.
+    await after.deleteTasks(after.status().tasks.map((task) => task.id));
+    await after.addTask({ type: "touch", payload: {} }); await after.setReplyEnabled(true); await after.start();
+    step = { promise: new Promise((resolve) => { release = resolve; }) };
+    const last = after.tick(); await settle();
+    const pausing = after.pause("user_active");
+    release({ status: "completed", progress: { done: 3, total: 3 } });
+    await last; await pausing;
+    assert.deepEqual([after.status().tasks[0].status, after.status().pauseNotice?.kind], ["completed", "user"]);
+    await after.dispose();
     assert.equal(blockerName({ foreground_external: true, foreground_process: "unknown_app" }), "");
   } finally {
     Date.now = realNow;

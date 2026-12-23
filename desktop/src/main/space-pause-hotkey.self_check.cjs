@@ -49,6 +49,7 @@ const mouseCallbackBody = HOOK_CSHARP.match(/private static IntPtr OnMouse\([\s\
 assert.match(mouseCallbackBody, /Marshal\.ReadInt32\(data, 12\) & 3\) == 0/u);
 assert.match(mouseCallbackBody, /Post\("m " \+ time\)/u);
 assert.equal(mouseCallbackBody.match(/Post\(/gu).length, 1);
+assert.match(mouseCallbackBody, /Math\.Abs\(movedX\) \+ Math\.Abs\(movedY\) >= 60/u, "jitter that goes nowhere never counts");
 
 function fakeChild() {
   const child = new EventEmitter();

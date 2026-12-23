@@ -73,11 +73,15 @@ function registerWechatWorkflowIpc(options) {
       if (!state.pauseNotice || cleanupRunning) { void pauseFromSpaceBar(); return; }
       // Typing in another program ("字  字") must not start the run again, nor the double space of
       // someone who meant to pause just as the run paused by itself.
-      if (state.pauseNotice.kind === "manual" || !resumeReady(state) || Date.now() - lastKeyAt < RESUME_AFTER_TYPING_MS) return;
+      if (state.pauseNotice.kind === "manual" || !resumeReady(state)) return;
+      if (Date.now() - lastKeyAt < RESUME_AFTER_TYPING_MS || Date.now() - lastMouseAt < RESUME_AFTER_MOUSE_MS) {
+        say({ text: "你还在用电脑，我先不动", sub: "想继续时，点一下「继续」" });
+        return;
+      }
       void resumeRun("space_bar").catch((failure) => say({ text: "这次没能继续", sub: failure?.message || "请回到软件点「启动程序」", mood: "error" }));
     },
     onActivity: (kind) => {
-      if (kind === "key") lastKeyAt = Date.now();
+      if (kind === "key") lastKeyAt = Date.now(); else lastMouseAt = Date.now();
       pauseForUser(kind);
     },
     onEvent: (event, details) => {
@@ -89,17 +93,17 @@ function registerWechatWorkflowIpc(options) {
   });
   // The customer uses the computer while a touch runs (user 2026-12-23): pause for them instead of fighting
   // over the mouse until a step fails. Watched only during a touch, and not while it waits for the customer
-  // to do something (log in, move a window away): that wait continues by itself. The first seconds after a
+  // to do something (log in, open WeChat, move a window away): that wait continues by itself. The first seconds after a
   // start belong to the hand still on the mouse.
-  const WATCH_AFTER_MS = 5000, RESUME_AFTER_TYPING_MS = 2000;
+  const WATCH_AFTER_MS = 5000, RESUME_AFTER_TYPING_MS = 15_000, RESUME_AFTER_MOUSE_MS = 3000;
   // 继续 appears a moment after the pause, so a click meant for 先暂停 cannot land on it.
   const RESUME_READY_MS = { user: 2500, window: 2500, space: 1000, manual: 1000 };
-  let watchSince = 0, lastKeyAt = 0, noticeSeen = { at: null, since: 0 };
-  const customerActs = (task) => ["wechat_login_wait", "wechat_send_point_obscured_wait"].includes(task?.waitingReason);
+  let watchSince = 0, lastKeyAt = 0, lastMouseAt = 0, noticeSeen = { at: null, since: 0 };
+  const customerActs = (task) => ["wechat_login_wait", "wechat_send_point_obscured_wait", "wechat_environment_recovery"].includes(task?.waitingReason);
   function touchToWatch(state) {
     if (!state?.enabled || state.phase === "pausing" || cleanupRunning) return false;
     const task = state.tasks?.find((item) => item.id === (state.currentTaskId || state.waitingTaskId || state.nextTaskId));
-    return task?.type === "touch" && !customerActs(task);
+    return task?.type === "touch" && (Boolean(state.currentTaskId) || !customerActs(task)); // A running step keeps the last wait's reason.
   }
   function resumeReady(state) {
     const notice = state?.pauseNotice;
@@ -128,7 +132,8 @@ function registerWechatWorkflowIpc(options) {
   function syncSpaceHotkey(state) {
     const watch = !disposed && touchToWatch(state);
     if (!watch) watchSince = 0; else watchSince ||= Date.now();
-    spaceHotkey.setWatch?.(watch);
+    // Still watched while paused: a double space must not take the computer from someone using it.
+    spaceHotkey.setWatch?.(watch || (!disposed && Boolean(state?.pauseNotice) && state.pauseNotice.kind !== "manual"));
     if (!disposed && cleanupRunning) {
       spaceHotkey.start();
       spaceHotkey.setSwallow?.(true);
