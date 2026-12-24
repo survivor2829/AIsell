@@ -87,6 +87,7 @@ function registerWechatWorkflowIpc(options) {
       if (kind === "key") lastKeyAt = Date.now(); else lastMouseAt = Date.now();
       pauseForUser(kind);
     },
+    onInput: (seen, tick) => noteSignal(seen, tick),
     onEvent: (event, details) => {
       options.logger?.event?.("wechat_workflow", `space_pause.${event}`, details,
         { level: event === "unavailable" ? "warn" : "info", ...(details?.kind ? { code: `space_pause_${details.kind}` } : {}) });
@@ -157,6 +158,75 @@ function registerWechatWorkflowIpc(options) {
   let idleInterrupted = 0, idleResumedAt = 0;
   let idleOff = false, idleTries = { key: "", count: 0, at: 0 }, idlePlan = { at: null, key: "" };
   let idleResumeAt = 0, idleCheckedAt = Date.now(), awakeSince = 0, idleRetryAt = 0, idleAsking = false, idleDock = null, idleTuck = null;
+  // How long nobody has used the computer. Windows' idle clock also starts over for signals no person made: some
+  // USB keyboards send one every 30 seconds, and the run never went on (user 2026-12-24). The clock stays the
+  // judge, so whatever somebody does holds the run; only a signal the hooks did not see that keeps time like a
+  // metronome is left out. The hook process times each one to the millisecond: such a keyboard is even to one
+  // tick of Windows (16 ms), no hand is within 20 ms four times over. Several devices may each keep their own time. Without that process every signal counts as a person.
+  const BEAT_SLACK_MS = 20, BURST_MS = 50, BEAT_MIN_MS = 10_000, BEAT_MAX_MS = 300_000, UNREPORTED_MS = 2500;
+  let pointer = null, pointerMovedAt = 0, reportedAt = 0, pendingInputAt = 0, seenAt = 0, unseenAt = 0, unreportedAt = 0, burstTick = null, signals = [], beats = [], idleBlocker = "";
+  const between = (tick, earlier) => (tick - earlier) >>> 0;
+  function noteSignal(seen, tick) {
+    // When it happened, however late this process hears of it.
+    const age = between(Math.round(options.tickCount?.() ?? require("node:os").uptime() * 1000), tick), time = Date.now() - (age < 60_000 ? age : 0);
+    // Somebody's input just before, which the hook process never told about. The clock may already have shown this
+    // signal too, up to a second late.
+    if (unreportedAt && unreportedAt < time - 300) unseenAt = Math.max(unseenAt, unreportedAt);
+    if (unreportedAt <= time + 1500) unreportedAt = 0;
+    if (pendingInputAt <= time + 1500) pendingInputAt = 0;
+    reportedAt = time;
+    if (seen) { seenAt = time; return; }
+    // Pressed and let go: one signal.
+    if (burstTick !== null && between(tick, burstTick) <= BURST_MS) return;
+    burstTick = tick;
+    for (const beat of beats) {
+      const passed = between(tick, beat.tick), steps = Math.round(passed / beat.period);
+      if (steps < 1 || Math.abs(passed - steps * beat.period) > BEAT_SLACK_MS) continue;
+      if (steps >= beat.steps) { beat.period = passed / steps; beat.steps = steps; }
+      beat.tick = tick; beat.at = time; beat.hits += 1;
+      return;
+    }
+    // Everything not explained by a beat is a person, until it turns out to be part of one.
+    signals.push({ tick, at: time });
+    if (signals.length > 24) unseenAt = Math.max(unseenAt, signals.shift().at);
+    const near = (gap, period) => Math.abs(gap - period) <= BEAT_SLACK_MS;
+    for (const earlier of signals.slice(0, -1)) {
+      const gap = between(tick, earlier.tick);
+      if (gap < BEAT_MIN_MS || gap > BEAT_MAX_MS) continue;
+      // After a long busy stretch a known beat is found again from two signals.
+      const lost = beats.filter((beat) => near(gap, beat.period) && time - beat.at > 1.5 * beat.period).sort((a, b) => a.at - b.at)[0];
+      const second = signals.find((signal) => near(between(earlier.tick, signal.tick), gap));
+      const first = second && signals.find((signal) => near(between(second.tick, signal.tick), gap));
+      const crowded = first && [first, second, earlier].some((start, idx) => {
+        const end = [second, earlier, { tick }][idx];
+        return signals.filter((s) => between(s.tick, start.tick) > BURST_MS && between(end.tick, s.tick) > BURST_MS && between(s.tick, start.tick) < between(end.tick, start.tick)).length > 2;
+      });
+      if (!lost && (!first || crowded)) continue;
+      const own = new Set(lost ? [earlier] : [earlier, second, first]);
+      signals = signals.filter((signal) => signal.tick !== tick && !own.has(signal));
+      if (lost) { lost.tick = tick; lost.at = time; }
+      // The beats heard most often stay.
+      else beats = [...beats.sort((a, b) => a.hits - b.hits).slice(-3), { tick, at: time, hits: 4, period: between(tick, first.tick) / 3, steps: 3 }];
+      return;
+    }
+  }
+  const lastPerson = () => Math.max(lastKeyAt, lastMouseAt, pointerMovedAt, seenAt, unseenAt, unreportedAt, signals.at(-1)?.at || 0);
+  function noteInput() {
+    const time = Date.now(), at = time - options.idleSeconds() * 1000, point = screen.getCursorScreenPoint?.();
+    if (point) {
+      if (pointer && (point.x !== pointer.x || point.y !== pointer.y)) pointerMovedAt = time;
+      pointer = { x: point.x, y: point.y };
+    }
+    // Input the hook process has not told about yet: wait briefly if the hook is running, otherwise count it as a person.
+    if (at > reportedAt + 1500) {
+      if (spaceHotkey.ready() && time - at < UNREPORTED_MS) pendingInputAt = Math.max(pendingInputAt, at);
+      else { unreportedAt = Math.max(unreportedAt, at); pendingInputAt = 0; }
+    } else pendingInputAt = 0;
+  }
+  function personIdleSeconds() {
+    noteInput();
+    return Math.max(options.idleSeconds(), (Date.now() - lastPerson()) / 1000);
+  }
   const progressKey = (state) => (state.tasks || []).map((task) => `${task.id}:${task.progress?.done || 0}`).join();
   const triesSoFar = (state) => idleTries.key === progressKey(state) && Math.max(lastKeyAt, lastMouseAt) <= idleTries.at ? idleTries.count : 0;
   function idleWaitSeconds(state = controller.status()) {
@@ -197,27 +267,44 @@ function registerWechatWorkflowIpc(options) {
     // Asleep in between: whoever woke the computer is sitting at it, whatever the idle time says.
     if (time - idleCheckedAt > 15_000) { awakeSince = time; endCountdown(); }
     idleCheckedAt = time;
+    noteInput();
     if (idleAsking) return;
     let counted = false;
+    // Why a paused run is not going on yet, noted once per reason: a run that stays paused can be explained later.
+    const held = (reason) => {
+      if (reason !== idleBlocker) {
+        idleBlocker = reason;
+        if (reason) options.logger?.event?.("wechat_workflow", "idle_resume.held", { reason, wait_seconds: idleWaitSeconds(), idle_seconds: Math.round(personIdleSeconds()),
+          clock_seconds: Math.round(options.idleSeconds()), beat_seconds: beats.map((beat) => Math.round(beat.period / 1000)).join() }, { level: "info" });
+      }
+      return null;
+    };
     const ready = () => {
-      if (disposed || options.screenLocked?.() === true || options.updatePending?.() === true) return null;
+      if (disposed) return null;
       const state = controller.status();
-      if (!idleResumeWaiting(state)) return null;
+      if (!["user", "window"].includes(state.pauseNotice?.kind)) return held("");
       const wait = idleWaitSeconds(state);
-      return options.idleSeconds() >= wait && Date.now() - Math.max(awakeSince, state.pauseNotice.at) >= wait * 1000
-        && !pausePending && !cleanupRunning && !contactSync?.running ? state : null;
+      if (Date.now() - Math.max(awakeSince, state.pauseNotice.at) < wait * 1000) return null;
+      if (!idleResumeWaiting(state)) return held(idleOff ? "customer_holds" : "plan_or_tries");
+      if (options.screenLocked?.() === true) return held("locked");
+      if (options.updatePending?.() === true) return held("update");
+      if (pausePending || cleanupRunning || contactSync?.running) return held("wechat_in_use");
+      return personIdleSeconds() >= wait ? state : held("in_use");
     };
     try {
       if (!ready()) {
         if (idleResumeAt) { endCountdown(); if (!disposed) broadcast(controller.status()); }
         return;
       }
+      if (pendingInputAt) return;
       if (time < idleRetryAt || (idleResumeAt && time < idleResumeAt)) return;
       // A film, a meeting or slides: someone may be watching without touching the mouse.
       idleAsking = true;
       const busy = await options.screenBusy?.();
       const state = ready();
+      if (busy) held("full_screen");
       if (busy || !state) { endCountdown(); if (busy) idleRetryAt = Date.now() + 60_000; if (!disposed) broadcast(controller.status()); return; }
+      if (pendingInputAt) return;
       if (!idleResumeAt) {
         await showFloating({ keepMain: true }); // Also when 小玺 was hidden or tucked away: the countdown must be seen.
         if (spriteDock && !spriteSuppressed) { idleDock = spriteDock; dockSprite(null); }
@@ -239,7 +326,7 @@ function registerWechatWorkflowIpc(options) {
   }
   // An update installed meanwhile restarts the app and the paused run is forgotten, so it waits: not
   // behind the lock screen, and at most until nobody has been there for an hour (a film, a meeting).
-  const idleResumePending = () => idleResumeWaiting() && options.screenLocked?.() !== true && (options.idleSeconds() < 3600 || Date.now() - awakeSince < (idleWaitSeconds() + 120) * 1000);
+  const idleResumePending = () => idleResumeWaiting() && options.screenLocked?.() !== true && (personIdleSeconds() < 3600 || Date.now() - awakeSince < (idleWaitSeconds() + 120) * 1000);
   const idleTimer = typeof options.idleSeconds === "function" ? setInterval(() => void checkIdleResume(), IDLE_CHECK_MS) : null;
   idleTimer?.unref?.();
   // Deleting invalid friends in WeChat (清理无效好友) stops the same way as a run (user 2026-11-25: "无法暂停").
@@ -1207,7 +1294,7 @@ function registerWechatWorkflowIpc(options) {
     // Held back until then: an update installed meanwhile restarts the app and the paused run is forgotten.
     idleResumePending, checkIdleResume,
     // A paused run they can still continue, 小玺 shown or not: until nobody has been there for an hour.
-    pausedRunWaiting: () => idleResumePending() || Boolean(controller.status().pauseNotice) && (options.idleSeconds?.() ?? 0) < 3600,
+    pausedRunWaiting: () => idleResumePending() || Boolean(controller.status().pauseNotice) && (typeof options.idleSeconds === "function" ? personIdleSeconds() : 0) < 3600,
     // 小玺 only standing there does not count as using the software; with a task it does.
     isIdleSprite(window) {
       if (!window || window !== floatingWindow) return false;

@@ -14,6 +14,8 @@
 // While a touch runs (setWatch) it also notices the customer using the computer (user 2026-12-23): a
 // physical mouse click, wheel or real movement, or any other key. Only that it happened leaves the hook,
 // never where the pointer is. The automation's own input is marked injected and never counts.
+// It also says when Windows' idle clock started over, to the millisecond: "i" with input the hooks saw, "x"
+// without (some keyboards send a signal of their own every 30 seconds; typing in a program run as administrator).
 const { spawn } = require("node:child_process");
 
 const DOUBLE_TAP_MS = 450;
@@ -62,6 +64,29 @@ public static class XiaoxiSpacePause {
   [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
   [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
   private static int hookError;
+  [StructLayout(LayoutKind.Sequential)] private struct LastInput { public uint size, time; }
+  [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInput info);
+  private static int lastHookedTick;
+  private static uint clockSeen, clockPending, lastSeenPost;
+  private static bool clockStarted, clockWaiting, seenPosted;
+  private static void JudgeClock() {
+    clockWaiting = false;
+    int after = unchecked(Volatile.Read(ref lastHookedTick) - (int)clockPending);
+    bool seen = after >= -20 && after < 5000; // Bounded: the tick count wraps, and starts out as 0 here.
+    if (!seen) Post("x " + clockPending);
+    else if (!seenPosted || unchecked(clockPending - lastSeenPost) >= 1000u) { seenPosted = true; lastSeenPost = clockPending; Post("i " + clockPending); }
+  }
+  // The hooks may hear of an input a moment after the clock does, so each change is judged a little later.
+  private static void WatchClock() {
+    var info = new LastInput { size = 8 };
+    if (!GetLastInputInfo(ref info)) return;
+    if (!clockStarted) { clockStarted = true; clockSeen = info.time; return; }
+    if (info.time != clockSeen) {
+      if (clockWaiting) JudgeClock();
+      clockSeen = clockPending = info.time; clockWaiting = true;
+    }
+    if (clockWaiting && unchecked((uint)Environment.TickCount - clockPending) >= 75u) JudgeClock();
+  }
 
   private static void Post(string line) { try { events.TryAdd(line); } catch (InvalidOperationException) { } }
   private static bool Held(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
@@ -82,6 +107,7 @@ public static class XiaoxiSpacePause {
       int vk = Marshal.ReadInt32(data, 0);
       uint flags = unchecked((uint)Marshal.ReadInt32(data, 8));
       uint time = unchecked((uint)Marshal.ReadInt32(data, 12));
+      Volatile.Write(ref lastHookedTick, unchecked((int)time));
       int kind = message.ToInt32();
       bool down = kind == 0x100 || kind == 0x104, up = kind == 0x101 || kind == 0x105;
       if ((flags & 0x10u) == 0) {
@@ -112,6 +138,7 @@ public static class XiaoxiSpacePause {
   // nothing. Only the net distance over this second and the one before counts: a jittery
   // sensor goes nowhere, and a move across the boundary still counts whole.
   private static IntPtr OnMouse(int code, IntPtr message, IntPtr data) {
+    if (code >= 0) Volatile.Write(ref lastHookedTick, Marshal.ReadInt32(data, 16));
     if (code >= 0 && watchMouse && (Marshal.ReadInt32(data, 12) & 3) == 0) {
       uint time = unchecked((uint)Marshal.ReadInt32(data, 16));
       bool used = message.ToInt32() != 0x200;
@@ -145,6 +172,7 @@ public static class XiaoxiSpacePause {
     int lastForegroundCheck = 0;
     while (!stopping.IsSet) {
       int tick = Environment.TickCount;
+      WatchClock();
       if (lastForegroundCheck == 0 || unchecked((uint)(tick - lastForegroundCheck)) >= 150u) {
         RefreshWechatInFront();
         lastForegroundCheck = tick;
@@ -223,12 +251,15 @@ public static class XiaoxiSpacePause {
 }
 `;
 
+// Windows allows 32767 characters on a command line, so comment lines and indentation stay here.
 const SCRIPT = `$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
-${HOOK_CSHARP}
+${HOOK_CSHARP.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("//")).join("\n")}
 '@
 [XiaoxiSpacePause]::Run()
 `;
+
+const ENCODED_SCRIPT = Buffer.from(SCRIPT, "utf16le").toString("base64");
 
 // "d <ms>" a bare physical space press, "o <ms>" anything else pressed (another key, or the space
 // with a modifier held). Two bare spaces in a row within DOUBLE_TAP_MS are a double press.
@@ -246,7 +277,7 @@ function createDoubleTapDetector({ windowMs = DOUBLE_TAP_MS } = {}) {
   };
 }
 
-function createSpacePauseHotkey({ onDoubleTap = () => {}, onActivity = () => {}, onEvent = () => {}, spawnProcess = spawn, platform = process.platform, now = () => Date.now() } = {}) {
+function createSpacePauseHotkey({ onDoubleTap = () => {}, onActivity = () => {}, onInput = () => {}, onEvent = () => {}, spawnProcess = spawn, platform = process.platform, now = () => Date.now() } = {}) {
   let child = null;
   let failedAt = 0;
   let ready = false;
@@ -269,7 +300,7 @@ function createSpacePauseHotkey({ onDoubleTap = () => {}, onActivity = () => {},
     let process_;
     try {
       process_ = spawnProcess("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-        "-EncodedCommand", Buffer.from(SCRIPT, "utf16le").toString("base64")], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+        "-EncodedCommand", ENCODED_SCRIPT], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     } catch {
       failedAt = now();
       onEvent("unavailable", { kind: "spawn_failed" });
@@ -288,6 +319,7 @@ function createSpacePauseHotkey({ onDoubleTap = () => {}, onActivity = () => {},
         else if (line.startsWith("failed")) failed(process_, "hook_failed", { win_error: Number(line.split(" ")[1]) || 0 });
         else if (line.startsWith("nomouse")) onEvent("mouse_unavailable", { win_error: Number(line.split(" ")[1]) || 0 });
         else if (child === process_) {
+          if (line.startsWith("i ") || line.startsWith("x ")) { onInput(line[0] === "i", Number(line.slice(2))); continue; }
           if (line.startsWith("m ")) onActivity("mouse");
           else if (line.startsWith("o ")) onActivity("key");
           if (detect(line)) onDoubleTap();
@@ -329,4 +361,4 @@ function createSpacePauseHotkey({ onDoubleTap = () => {}, onActivity = () => {},
   return { start, stop, setSwallow, setWatch, running: () => Boolean(child), ready: () => Boolean(child) && ready };
 }
 
-module.exports = { createSpacePauseHotkey, createDoubleTapDetector, DOUBLE_TAP_MS, HOOK_CSHARP };
+module.exports = { createSpacePauseHotkey, createDoubleTapDetector, DOUBLE_TAP_MS, HOOK_CSHARP, ENCODED_SCRIPT };
