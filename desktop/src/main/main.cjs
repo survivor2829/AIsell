@@ -1344,7 +1344,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
           if (keywordAcquisitionRegistration?.snapshot?.().runs?.some(run => run.status === "running")) return true;
           if (socialPublishRegistration?.isBusy() || socialAcquisitionRegistration?.isBusy() || geoWorkbenchRegistration?.isBusy() || socialNurtureRegistration?.isBusy()) return true;
           if (phoneMatrixRegistration?.batch.status()?.running) return true;
-          if (BrowserWindow.getAllWindows().some(window => window !== mainWindow && !window.isDestroyed() && window.isVisible())) return true;
+          if (BrowserWindow.getAllWindows().some(window => window !== mainWindow && !window.isDestroyed() && window.isVisible() && !workflowController?.isIdleSprite?.(window))) return true;
           const content = contentEngineController?.updateStatus();
           if (content?.pending || (content?.alive && content.state !== "ready")) return true;
           return content?.state === "ready" && (await contentEngineController.productionSummary()).active > 0;

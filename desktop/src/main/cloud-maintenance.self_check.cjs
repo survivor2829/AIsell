@@ -455,6 +455,13 @@ async function checkFullDownloadRetention(rootDir, config, manifest, sign) {
     assert(fs.existsSync(g), "Using a historical complete file cannot silently claim deletion ownership");
     assert(!fs.existsSync(g + ".verified.json"), "A newly created proof may retire independently of its historical installer");
     assert(fs.existsSync(h) && fs.existsSync(historical));
+    // Opened again with the update already on disk: installed at once, but only one try per version even across restarts.
+    controller.stop(); controller = create(); await controller.check();
+    assert.equal(controller.status().nextPrepared, true); assert.equal(controller.claimLaunchInstall(), true);
+    controller.stop(); controller = create(); await controller.check();
+    assert.equal(controller.status().nextPrepared, true); assert.equal(controller.claimLaunchInstall(), false);
+    select(9); await controller.check(); assert.equal(controller.status().nextPrepared, false);
+    assert.equal(controller.claimLaunchInstall(), true, "a newer version gets its own try");
   } finally { fs.renameSync = originalRename; controller.stop(); }
 }
 

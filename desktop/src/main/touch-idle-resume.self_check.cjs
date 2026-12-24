@@ -11,8 +11,9 @@ async function main() {
   let ahead = 0, idle = 0, locked = false, busy = false, asked = 0, updating = false, result = { status: "pending", progress: { done: 1, total: 3 } }, control;
   Date.now = () => realNow() + ahead;
   const handlers = new Map(), key = {};
+  const windows = [];
   class Window extends EventEmitter {
-    constructor(settings) { super(); this.settings = settings; this.webContents = Object.assign(new EventEmitter(), { send() {}, setWindowOpenHandler() {}, async executeJavaScript() { return true; } }); }
+    constructor(settings) { super(); windows.push(this); this.settings = settings; this.webContents = Object.assign(new EventEmitter(), { send() {}, setWindowOpenHandler() {}, async executeJavaScript() { return true; } }); }
     isDestroyed() { return false; } isVisible() { return true; } setMenu() {} setBounds() {} setSize() {}
     getSize() { return [this.settings.width, this.settings.height]; } getPosition() { return [this.settings.x, this.settings.y]; }
     setIgnoreMouseEvents() {} setAlwaysOnTop() {} async loadFile() {} showInactive() {} show() {} hide() {} destroy() {} minimize() {} focus() {}
@@ -86,6 +87,9 @@ async function main() {
     busy = "unknown"; await pass(3000, 3000);
     assert.equal(running(), false); assert.equal(asked, 3);
     busy = false; await resume();
+    // 小玺 standing there holds an update back only while there is something to continue.
+    await pauseByMouse(); await control.showFloating?.(); assert.equal(windows.some((window) => control.isIdleSprite(window)), false);
+    await resume();
     // A long film: the update waits for the run, but not for ever.
     await pauseByMouse(); busy = true; await pass(900, 900); assert.equal(control.idleResumePending(), true);
     idle = 3700; assert.equal(control.idleResumePending(), false);

@@ -56,6 +56,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
     consent: saved.consentChosen === true ? saved.consent === true : true, consentChosen: saved.consentChosen === true,
     consentNoticeSeen: saved.consentNoticeSeen === true, sequence: Number.isSafeInteger(saved.sequence) && saved.sequence >= 0 ? saved.sequence : 0,
     lastUpload: typeof saved.lastUpload === "string" ? saved.lastUpload : "", pending: saved.pending || null,
+    launchInstall: typeof saved.launchInstall === "string" ? saved.launchInstall : "",
     announcements: [],
     readAnnouncementVersions: Array.isArray(saved.readAnnouncementVersions) ? saved.readAnnouncementVersions.filter(value => typeof value === "string").slice(-100) : [],
     lastAnnouncementsCheck: typeof saved.lastAnnouncementsCheck === "string" ? saved.lastAnnouncementsCheck : "",
@@ -117,7 +118,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
   if (!state.consent) queue = [];
   let checking = null, uploading = false, stopped = false, unsubscribe, updateLaunching = false;
   let retryAt = 0, attempts = 0, checkTimer, uploadTimer, announcementTimer, latestRequest, latestComponentRequest;
-  let view = { stage: network ? "idle" : "disabled", progress: 0, downloadedBytes: 0, totalBytes: 0, nextVersion: "", nextUrgency: "", error: "", uploadError: "", announcementError: "", announcementsChecking: false };
+  let view = { stage: network ? "idle" : "disabled", progress: 0, downloadedBytes: 0, totalBytes: 0, nextVersion: "", nextUrgency: "", nextPrepared: false, error: "", uploadError: "", announcementError: "", announcementsChecking: false };
   const listeners = new Set();
   function save() { writeJsonAtomic(stateFile, state); }
   function commit(patch) {
@@ -334,7 +335,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
             if (envelope) {
               const paths = componentPaths.updatePaths(userData);
               const nextUrgency = manifest.urgency === "critical" ? "critical" : "normal";
-              notify({ stage: "preparing", nextVersion: manifest.version, nextUrgency, downloadedBytes: 0, totalBytes: 0, downloadResumedBytes: 0, downloadSlowReconnects: 0 });
+              notify({ stage: "preparing", nextVersion: manifest.version, nextUrgency, nextPrepared: preparedEarlier(envelope.payload), downloadedBytes: 0, totalBytes: 0, downloadResumedBytes: 0, downloadSlowReconnects: 0 });
               let lastPhase = "", lastProgressAt = 0;
               const prepared = await createComponentStore({ rootDir: paths.directory, baseRoot: componentBaseRoot, config, transport: network,
                 onMeasure: measurement => {
@@ -374,7 +375,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
       const created = fullDownloadPaths(manifest).filter(file => !fs.existsSync(file));
       if (!retainFullDownload(manifest, false, created)) fail("update_cache_registration_failed");
       const nextUrgency = manifest.urgency === "critical" ? "critical" : "normal";
-      notify({ stage: "downloading", nextVersion: manifest.version, nextUrgency, progress: 0, downloadedBytes: 0, totalBytes: manifest.size, downloadResumedBytes: 0, downloadSlowReconnects: 0 });
+      notify({ stage: "downloading", nextVersion: manifest.version, nextUrgency, nextPrepared: preparedEarlier(envelope.payload) && fs.existsSync(destination), progress: 0, downloadedBytes: 0, totalBytes: manifest.size, downloadResumedBytes: 0, downloadSlowReconnects: 0 });
       const { verifyDownload } = require("./download-verification.cjs");
       let existing = false;
       try { await verifyDownload(destination, manifest); existing = true; } catch { /* Missing or changed download must be fetched. */ }
@@ -437,6 +438,18 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
       checking = null; finishCheck();
     }
     return status();
+  }
+  // Downloaded and checked during an earlier run: only a short check is left before it can be installed.
+  function preparedEarlier(payload) {
+    const pending = state.pending;
+    if (!pending || (pending.envelope || pending).payload !== payload) return false;
+    return pending.kind !== "components" || fs.existsSync(path.join(pending.generationRoot || "", "component-complete.json"));
+  }
+  // One automatic install per version while the software opens. Remembered on disk before the restart, so an
+  // install that never takes hold cannot restart the software again and again; 立即更新 still works.
+  function claimLaunchInstall() {
+    if (!view.nextVersion || state.launchInstall === view.nextVersion) return false;
+    try { commit({ launchInstall: view.nextVersion }); return true; } catch { return false; }
   }
   async function prepareInstall() {
     if (stopped || checking || !state.pending || !canInstall()) return null;
@@ -568,7 +581,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
     uploadTimer = setInterval(() => void flush(), 15_000); uploadTimer.unref?.();
   }
   function stop() { stopped = true; clearInterval(checkTimer); clearInterval(uploadTimer); clearInterval(announcementTimer); unsubscribe?.(); network?.close(); retryArtifacts(dir, fullRetentionOptions()); }
-  return { status, check, refreshAnnouncements, markAnnouncementRead, markAnnouncementsRead, releaseHistory: history, flush, enqueue, setConsent, acknowledgeConsentNotice, identity, consentEnabled: () => Boolean(network) && state.consent && !stopped, installId: state.installId, start, stop, prepareInstall, installOnExit, beginInstall, setUpdateRequest, setInstallBlocked, setLaunchGate, acknowledgeUpdate, refreshLocalState: () => notify(),
+  return { status, check, claimLaunchInstall, refreshAnnouncements, markAnnouncementRead, markAnnouncementsRead, releaseHistory: history, flush, enqueue, setConsent, acknowledgeConsentNotice, identity, consentEnabled: () => Boolean(network) && state.consent && !stopped, installId: state.installId, start, stop, prepareInstall, installOnExit, beginInstall, setUpdateRequest, setInstallBlocked, setLaunchGate, acknowledgeUpdate, refreshLocalState: () => notify(),
     whenCheckFinished: () => checking,
     onUpdate(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
 }

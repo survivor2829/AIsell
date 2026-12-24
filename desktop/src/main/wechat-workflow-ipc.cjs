@@ -1176,6 +1176,12 @@ function registerWechatWorkflowIpc(options) {
     ...controller,
     // Held back until then: an update installed meanwhile restarts the app and the paused run is forgotten.
     idleResumePending, checkIdleResume,
+    // 小玺 only standing there does not count as using the software; with a task, or one that can be continued, it does.
+    isIdleSprite(window) {
+      if (!window || window !== floatingWindow) return false;
+      const state = controller.status();
+      return !active(state) && !state.pauseNotice && !state.currentTaskId && external.size === 0;
+    },
     start: () => start(), pause: pauseRun, showFloating, runContactSync, setExternalActivity, say, showSprite,
     dispose: async () => {
       disposed = true;
