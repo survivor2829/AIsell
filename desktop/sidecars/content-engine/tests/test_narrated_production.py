@@ -980,8 +980,19 @@ class NarratedProductionTests(unittest.TestCase):
         self.assertEqual(narration, candidate['narration'])
         self.assertEqual(narration, ''.join(phrase['text'] for phrase in candidate['phrases']))
 
+    def test_short_user_copy_still_becomes_a_video_in_the_default_mode(self):
+        state = self.domain._load(self.batch['batch_id'])
+        self.draft_options(state)
+        state['settings'].update(minimum_duration_seconds=30, strict_visual_review=False)
+        self.domain._initialize_speech_budget(state)
+        candidate = {**state['script_options'][0], '_user_supplied': True, 'narration': '这是一段很短的文案。'}
+        with self.paid_calls():
+            review_confirmed_candidate(self.domain, state, candidate)
+        self.assertEqual(('planned', '这是一段很短的文案。'), (candidate['status'], candidate['narration']))
+
     def test_short_user_copy_is_rejected_before_paid_mapping(self):
         state = self.domain._load(self.batch['batch_id'])
+        state['settings']['strict_visual_review'] = True
         state['settings']['minimum_duration_seconds'] = 30
         self.domain._initialize_speech_budget(state)
         candidate = {**state['script_options'][0], '_draft_only': True, '_user_supplied': True,
@@ -1770,18 +1781,57 @@ class NarratedProductionTests(unittest.TestCase):
         for name, mock in mocks.items():
             self.assertEqual(0, mock.call_count, name)
         brief_review.assert_not_called()
-        self.assertEqual(['completed', 'completed', 'skipped'], [job['status'] for job in result['production_jobs']])
-        self.assertEqual('completed_with_errors', result['status'])
-        self.assertEqual('narrated_variation_invalid', result['production_jobs'][2]['error_code'])
-        self.assertIn('AI 改写未通过格式检查', result['production_jobs'][2]['error'])
-        confirmed, variation = result['candidates']
-        self.assertEqual(rendered, [confirmed['candidate_id'], variation['candidate_id']])
+        self.assertEqual(['completed'] * 3, [job['status'] for job in result['production_jobs']], 'three asked for, three made')
+        self.assertEqual('completed', result['status'])
+        confirmed, variation, reused = result['candidates']
+        self.assertEqual(source, reused['narration'], 'a rewrite the AI could not deliver falls back to the confirmed copy')
+        self.assertNotEqual(confirmed['shots'][0]['segment_id'], reused['shots'][0]['segment_id'], 'over other footage')
+        self.assertEqual(rendered, [c['candidate_id'] for c in result['candidates']])
         self.assertEqual(source, confirmed['narration'])
         self.assertEqual('第1个问题我很想弄懂！', variation['narration'])
         self.assertEqual(('follow_script', self.options[0]['candidate_id'], 2),
                          (variation['review_mode'], variation['source_script_id'], variation['production_index']))
         self.assertNotEqual(confirmed['shots'][0]['segment_id'], variation['shots'][0]['segment_id'], 'staggered start')
         self.assertNotIn('_planning_inflight', self.domain._load(self.batch['batch_id']))
+
+    def test_one_failed_work_never_stops_the_others(self):
+        for code in ('narrated_copy_too_long', 'narrated_duration_too_short', 'auto_mix_voice_verification_failed'):
+            with self.subTest(code=code):
+                state = self.domain._load(self.batch['batch_id'])
+                self.draft_options(state)
+                attempts = []
+                def render(domain, task_id, batch, candidate, index, total):
+                    attempts.append(candidate['candidate_id'])
+                    if candidate['candidate_id'] == self.options[0]['candidate_id']:
+                        candidate.update(status='failed', error='这一条没做出来。', error_code=code)
+                    else:
+                        candidate.update(status='completed', generated_video_id=f'fake-{index}')
+                with self.paid_calls(), patch.object(NarratedBatchDomain, '_render_candidate', render):
+                    result = self.run_selection({'batch_id': self.batch['batch_id'], 'selections': [
+                        {'script_id': option['candidate_id'], 'revision': option['revision'], 'count': 1}
+                        for option in self.options[:2]]})
+                self.assertEqual(['skipped', 'completed'], [job['status'] for job in result['production_jobs']])
+                self.tearDown()
+                self.setUp()
+
+    def test_a_voice_longer_than_planned_gets_more_footage_once(self):
+        state = self.domain._load(self.batch['batch_id'])
+        self.draft_options(state)
+        source, seen = self.options[0]['narration'], []
+        def render(domain, task_id, batch, candidate, index, total):
+            seen.append(candidate['narration'])
+            if len(seen) == 1:
+                candidate['_run_id'] = 'measured-run'
+                candidate.update(status='failed', error='实际配音超过全部画面的可用时长。', error_code='narrated_copy_too_long')
+            else:
+                self.assertNotIn('_run_id', candidate)
+                candidate.update(status='completed', generated_video_id='fake')
+        with self.paid_calls(), patch.object(NarratedBatchDomain, '_render_candidate', render), \
+             patch('content_engine.narrated_production._unknown', return_value=False):
+            result = self.run_selection({'batch_id': self.batch['batch_id'], 'selections': [
+                {'script_id': self.options[0]['candidate_id'], 'revision': self.options[0]['revision'], 'count': 1}]})
+        self.assertEqual([source, source], seen, 'same words, never shortened')
+        self.assertEqual('completed', result['status'])
 
     def test_unknown_variation_rewrite_is_not_sent_again(self):
         state = self.domain._load(self.batch['batch_id'])
@@ -2238,9 +2288,9 @@ class NarratedProductionTests(unittest.TestCase):
         self.assertEqual(text, ''.join(p['text'] for p in other))
         tiny = {**state, 'available_shots': shots[:2]}
         only = follow_script_phrases(self.domain, tiny, '一句话。')
-        with self.assertRaises(ContentEngineError) as refused:
-            follow_script_phrases(self.domain, tiny, '一句话。', history=[[shots[0]]])
-        self.assertEqual(('narrated_duplicate', [[shots[0]['segment_id']]]), (refused.exception.code, [p['shot_ids'] for p in only]))
+        repeated = follow_script_phrases(self.domain, tiny, '一句话。', history=[[shots[0]]])
+        self.assertEqual([p['shot_ids'] for p in only], [p['shot_ids'] for p in repeated],
+                         'with no other footage a similar video still comes out')
         # End to end: the published work's shots are known before the rewrite is voiced.
         self.draft_options(state)
         responses = iter([{'title': '换个开头', 'narration': '第1个问题我很想弄懂！'}])

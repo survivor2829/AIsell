@@ -261,7 +261,7 @@ def confirm_selections(domain, request):
     else:
         _require_source_duration_upper_bound(domain, {**b, 'settings': settings}, total)
     minimum_seconds = int(settings.get('minimum_duration_seconds') or 0)
-    if minimum_seconds:
+    if minimum_seconds and strict_visual_review({**b, 'settings': settings}):
         probe = {**b, 'settings': settings}
         probe.pop('_speech_budget', None)
         for selected in selections:
@@ -430,7 +430,7 @@ def follow_script_footage(batch):
 
 
 def follow_script_phrases(domain, batch, narration, *, avoid=(), history=(), headroom=1.0, offset=0.0, phrase_texts=None,
-                          opening_avoid=()):
+                          opening_avoid=(), used_elsewhere=()):
     """Give each confirmed sentence enough following footage, spread across the materials.
 
     No model or frame is consulted: shots keep material and source-time order, each
@@ -536,11 +536,21 @@ def follow_script_phrases(domain, batch, narration, *, avoid=(), history=(), hea
     compact = [option for option in options if len(option[1]) <= 40]
     options = compact or options
     fresh = [option for option in options if not any(near_duplicate(option[1], old) for old in history)]
-    require(fresh, 'narrated_duplicate', '镜头组合与已有作品过于相似，请补充素材。')
+    if not fresh:  # Too little footage for a new look: a similar video beats none (user 2026-12-22: 先出片).
+        batch['_footage_repeats_history'] = True
+        fresh = options
     distinct = [option for option in fresh if not any(near_duplicate(option[1], old) for old in avoid)]
     groups = (distinct or fresh)[0][0]
     phrases = [{'text': text.strip(), 'shot_ids': [pool[index]['segment_id'] for index in range(start, end)]}
                for text, (start, end) in zip(texts, groups)]
+    matched = match_footage_to_words(phrases, pool, required, opening_avoid, used_elsewhere)
+    if matched != phrases:
+        by_id = {shot['segment_id']: shot for shot in pool}
+        shots = [by_id[ref] for phrase in matched for ref in phrase['shot_ids']]
+        if (len(shots) <= max(40, sum(len(phrase['shot_ids']) for phrase in phrases))
+                and not any(near_duplicate(shots, old) for old in [*history, *avoid])):
+            opened = matched[0]['shot_ids'] != phrases[0]['shot_ids'] and _said_alike(matched[0], pool) >= SAID_ALIKE
+            return matched if opened else lead_with_hook(matched, pool, opening_avoid)
     return lead_with_hook(phrases, pool, opening_avoid)
 
 
@@ -550,6 +560,110 @@ HOOK_PUNCTUATION = re.compile(r'[\W_]+')  # punctuation and spaces; Chinese char
 def _bigrams(text):
     text = HOOK_PUNCTUATION.sub('', str(text or ''))
     return {text[index:index + 2] for index in range(len(text) - 1)}
+
+
+SAID_ALIKE = 4  # about five characters said alike; a shared topic word alone is not a match
+
+
+def _shot_words(shot):
+    return _bigrams(' '.join([str(shot.get('verifiable_text') or ''), str(shot.get('description') or ''),
+                              ' '.join(str(tag) for tag in shot.get('tags') or [])]))
+
+
+def _telling_words(text, words_by_id):
+    """The sentence's words that point at a moment: said somewhere, but not by most of the footage."""
+    common = max(2, len(words_by_id) // 5)
+    return {word for word in _bigrams(text)
+            if 0 < sum(word in words for words in words_by_id.values()) <= common}
+
+
+def _said_alike(phrase, pool):
+    words = {shot['segment_id']: _shot_words(shot) for shot in pool}
+    said = set().union(*(words[ref] for ref in phrase['shot_ids']))
+    return len(_telling_words(phrase['text'], words) & said)
+
+
+def match_footage_to_words(phrases, pool, required, opening_avoid=(), used_elsewhere=()):
+    """Show each sentence over the footage where that very thing is said or shown.
+
+    The layout by material order ignores what a sentence talks about, so "lift the suction
+    valve" ran over people carrying a bucket while the demonstration lay unused. A sentence
+    takes the unbroken run of shots whose own speech and tags share most of its telling words;
+    the clearest match chooses first. Sentences without a match keep their planned footage and
+    are topped up from what is free. Every window is still used once and every sentence is still
+    covered: when a match would leave too little footage the weakest one is given up, and with
+    none left the plan is returned unchanged. ``used_elsewhere`` (shots of the batch's other
+    works) only yields to a comparable run that is still fresh.
+    """
+    words = {shot['segment_id']: _shot_words(shot) for shot in pool}
+    length = [int(shot['target_duration_ms']) for shot in pool]
+    index_of = {shot['segment_id']: index for index, shot in enumerate(pool)}
+    planned = [[index_of[ref] for ref in phrase['shot_ids']] for phrase in phrases]
+    opened = [(shot.get('asset_id'), shot.get('source_start_ms'), shot.get('source_end_ms'))
+              for shot in opening_avoid if isinstance(shot, dict)]
+    elsewhere = set(used_elsewhere)
+
+    def opens_like_another(shot):
+        return any(shot['asset_id'] == asset and shot['source_start_ms'] < end and start < shot['source_end_ms']
+                   for asset, start, end in opened)
+
+    runs = []
+    for number, phrase in enumerate(phrases):
+        telling = _telling_words(phrase['text'], words)
+        if len(telling) < SAID_ALIKE:
+            continue
+        for start, first in enumerate(pool):
+            if first.get('media_kind') != 'video' or first.get('replay_of') or (number == 0 and opens_like_another(first)):
+                continue
+            if not telling & words[first['segment_id']]:
+                continue
+            run, covered = [], 0
+            for index in range(start, len(pool)):
+                shot = pool[index]
+                if shot['asset_id'] != first['asset_id'] or shot.get('replay_of') or covered >= required[number]:
+                    break
+                run.append(index)
+                covered += length[index]
+            score = len(telling & set().union(*(words[pool[index]['segment_id']] for index in run)))
+            if score < SAID_ALIKE:
+                continue
+            fresh = sum(pool[index]['segment_id'] not in elsewhere for index in run) / len(run)
+            shown = sum(pool[index].get('shot_type') in ('operation', 'equipment') for index in run) / len(run)
+            quality = sum(float(pool[index].get('quality_score') or 0) for index in run) / len(run)
+            runs.append((score * (.7 + .3 * fresh) * (1 + .2 * shown), quality, -start, number, run))
+    chosen, taken = {}, set()
+    for *_, number, run in sorted(runs, key=lambda item: item[:3], reverse=True):
+        if number not in chosen and not taken & set(run):
+            chosen[number] = run
+            taken.update(run)
+
+    def fill(matches):
+        used = {index for run in matches.values() for index in run}
+        placed = [list(matches[number]) if number in matches else [index for index in planned[number] if index not in used]
+                  for number in range(len(phrases))]
+        used.update(index for group in placed for index in group)
+        for number, group in enumerate(placed):
+            missing = required[number] - sum(length[index] for index in group)
+            near = (group or planned[number])[-1]
+            for index in sorted((index for index in range(len(pool)) if index not in used),
+                                key=lambda index: (bool(pool[index].get('replay_of')), index < near, abs(index - near))):
+                if missing <= 0:
+                    break
+                group.append(index)
+                used.add(index)
+                missing -= length[index]
+            if missing > 0:
+                return None
+        return placed
+
+    order = list(chosen)
+    while order:
+        placed = fill({number: chosen[number] for number in order})
+        if placed is not None:
+            return [dict(phrase, shot_ids=[pool[index]['segment_id'] for index in group])
+                    for phrase, group in zip(phrases, placed)]
+        order.pop()
+    return phrases
 
 
 def lead_with_hook(phrases, pool, opening_avoid=()):
@@ -632,13 +746,13 @@ def material_paragraph_counts(footage, paragraphs):
 
 
 def follow_script_candidate(domain, batch, narration, title, direction, *, avoid=(), history=(), headroom=1.0, offset=0.0, phrase_texts=None,
-                            opening_avoid=()):
+                            opening_avoid=(), used_elsewhere=()):
     """A renderable candidate in the same state as one that passed review, marked follow_script."""
     phrases = follow_script_phrases(domain, batch, narration, avoid=avoid, history=history, headroom=headroom, offset=offset, phrase_texts=phrase_texts,
-                                    opening_avoid=opening_avoid)
+                                    opening_avoid=opening_avoid, used_elsewhere=used_elsewhere)
     prepared = domain._normalize_candidate({'title': title, 'phrases': phrases,
                                             'shot_ids': [ref for phrase in phrases for ref in phrase['shot_ids']],
-                                            **direction}, batch, list(history))
+                                            '_follow_script': True, **direction}, batch, [])
     prepared.update(status='planned', review_version=2, review_mode='follow_script',
                     review_reason=FOLLOW_SCRIPT_REASON)
     return prepared
@@ -670,7 +784,8 @@ def arrange_follow_script(domain, batch, candidate):
         headroom=1.2 if candidate.get('_voice_capacity_retry') else 1.0,
         offset=stagger_offset(batch, index), phrase_texts=previous_texts if reuse_phrases else None,
         # Every work of the batch opens on its own shot, confirmed copies included.
-        opening_avoid=[shots[0] for shots in others if shots])
+        opening_avoid=[shots[0] for shots in others if shots],
+        used_elsewhere={shot.get('segment_id') for shots in others for shot in shots})
     updated.update({key: copy.deepcopy(candidate[key]) for key in
                     ('candidate_id', 'revision', 'narration', '_confirmed_script', 'source_script_id',
                      'production_index', '_brief_review_hash', '_user_supplied') if key in candidate})
@@ -692,6 +807,34 @@ ENTRY_POINTS = (
     '先讲数字：第一句用原文已有的具体数字开头；原文没有数字就改为先给结论',
 )
 VARIATION_SIMILARITY_LIMIT = .8
+REWRITE_ERRORS = {'narrated_variation_invalid', 'narrated_planning_budget_exhausted', 'narrated_copy_too_long',
+                  'narrated_candidate_invalid', 'narrated_insufficient_unique_footage'}
+
+
+def rewrite_or_reuse(domain, batch, selected):
+    """A rewrite the AI could not deliver costs the customer nothing: the confirmed copy is voiced
+    again over other footage, so five asked for are five made (field: 混剪5条只出4条)."""
+    try:
+        return rewrite_variation(domain, batch, selected)
+    except ContentEngineError as error:
+        if ('unknown' in error.code or batch.get('_planning_inflight') or domain.d._should_stop(batch['task_id'])
+                or not (error.code.startswith('cloud_') or error.code in REWRITE_ERRORS)):
+            raise
+        failure_journal.record(error, where='narrated_variation_reused', task_id=batch['task_id'],
+                               context={'batch_id': str(batch.get('batch_id') or '')})
+    avoid = [c['shots'] for c in batch['candidates'] if c.get('shots')]
+    index = (batch.get('_active_production_job') or {}).get('production_index') or len(batch['candidates']) + 1
+    candidate = follow_script_candidate(
+        domain, batch, selected['narration'], selected['title'],
+        {key: (selected.get('direction') or {}).get(key, '')
+         for key in ('audience', 'pain_point', 'angle', 'framework', 'summary')},
+        avoid=avoid, history=domain._history(batch['batch_id']), offset=stagger_offset(batch, index),
+        opening_avoid=[shots[0] for shots in avoid if shots],
+        used_elsewhere={shot.get('segment_id') for shots in avoid for shot in shots})
+    candidate['narration'] = selected['narration']
+    batch['candidates'].append(candidate)
+    bind_planned_candidate(batch, candidate)
+    domain._store(batch)
 
 
 def rewrite_variation(domain, batch, selected):
@@ -989,7 +1132,7 @@ def install_preserved_mapping(candidate, prepared):
 
 def review_confirmed_candidate(domain, batch, candidate):
     """Repair scene selection only; the user's confirmed words remain immutable."""
-    if candidate.get('_user_supplied'):
+    if candidate.get('_user_supplied') and not follows_script(batch, candidate):
         minimum_seconds = int((batch.get('settings') or {}).get('minimum_duration_seconds') or 0)
         if minimum_seconds:
             estimated_ms = domain._estimated_speech_duration_ms(batch, [candidate.get('narration', '')])
@@ -1199,7 +1342,7 @@ def run_production(domain, task_id, batch):
                     if strict_visual_review(batch):
                         domain._plan(task_id, batch, len(batch['candidates']) + 1)
                     else:
-                        rewrite_variation(domain, batch, selected)
+                        rewrite_or_reuse(domain, batch, selected)
                     candidate = next((c for c in batch['candidates'] if c['candidate_id'] == job.get('candidate_id')), None)
                     require(candidate is not None, 'narrated_no_usable_candidate', '当前素材没有得到符合这个方向的新作品，已跳过本条。')
                 if domain.d._should_stop(task_id):
@@ -1244,12 +1387,25 @@ def run_production(domain, task_id, batch):
                     continue
                 # Configuration/provider failures affect the whole batch, unlike bad source/copy for one item.
                 if (error.code == 'narrated_planning_budget_exhausted' or
-                        error.code.startswith(('cloud_', 'auto_mix_voice_', 'auto_mix_music_')) and error.code != 'cloud_response_invalid'):
+                        error.code.startswith(('cloud_', 'auto_mix_voice_', 'auto_mix_music_')) and error.code not in (
+                            {'cloud_response_invalid'} if strict_visual_review(batch) else
+                            {'cloud_response_invalid', 'auto_mix_voice_verification_failed'})):
                     job.update(status='queued', error_code=error.code, error=error.message)
                     batch.update(status='needs_attention', reasons=[error.message])
                     domain._store(batch)
                     return {'batch_id': batch['batch_id']}
-                if error.code in {'narrated_copy_too_long', 'narrated_duration_too_short', 'narrated_cta_timing_missing',
+                if (follows_script(batch) and error.code == 'narrated_copy_too_long' and (candidate or {}).get('_run_id')
+                        and job.get('voice_refits', 0) < 1):
+                    # The voice came out longer than estimated: lay out more footage under the same
+                    # paid voice once, instead of asking the customer to shorten the copy.
+                    job['voice_refits'] = job.get('voice_refits', 0) + 1
+                    candidate.pop('_run_id')
+                    candidate.update(status='needs_review', _voice_capacity_retry=True)
+                    domain.db.execute("UPDATE content_tasks SET status='analyzing',error_code=NULL,error_message=NULL "
+                                      "WHERE id=? AND status IN ('failed','paused') AND error_code=?", (task_id, error.code))
+                    domain._store(batch)
+                    continue
+                if strict_visual_review(batch) and error.code in {'narrated_copy_too_long', 'narrated_duration_too_short', 'narrated_cta_timing_missing',
                                   'narrated_no_usable_candidate', 'narrated_insufficient_unique_footage'}:
                     job.update(status='queued', error_code=error.code, error=error.message)
                     batch.update(status='needs_attention', reasons=[f"第{job['production_index']}条：{error.message}"])

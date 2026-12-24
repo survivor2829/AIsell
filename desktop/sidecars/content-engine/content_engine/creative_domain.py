@@ -312,6 +312,8 @@ PRODUCT_SKIPPABLE_ANALYSIS_ERRORS = SKIPPABLE_ANALYSIS_ERRORS | {
 }
 MAX_MIX_OUTPUTS = 300
 AUTO_MIX_MAX_TTS_PHRASES = 40
+# Below this the recording is probably cut off or not the copy at all; a video of it helps nobody.
+UNVERIFIED_VOICE_FLOOR = .5
 GUIDED_AUTO_MIX_MIN_DURATION_MS = 8_000
 GUIDED_AUTO_MIX_MAX_TARGET_DURATION_MS = 60_000
 GUIDED_AUTO_MIX_SOURCE_HEADROOM_RATIO = 0.92
@@ -5142,7 +5144,8 @@ class CreativeDomain:
             "provider_voice_id": persona["provider_voice_id"],
             "instruction": persona["instruction"],
         }
-        verification, recognized = {}, ""
+        verification, recognized, best = {}, "", None
+        always_output = self._json_object(dict(run).get("private_state_json")).get("narrated_always_output") is True
         for attempt in range(1):
             cache_key = auto_mix_canonical_hash(
                 {
@@ -5245,6 +5248,15 @@ class CreativeDomain:
             if not verify:
                 return {"relative_path": str(relative), "audio_digest": audio_digest,
                         "duration_ms": duration_ms}
+
+            def unchecked(reason, heard=None, *, relative=relative, audio_digest=audio_digest,
+                          duration_ms=duration_ms, attempt=attempt):
+                """The voice exists and is paid for: a doubtful or missing check does not hold the video back."""
+                return {"phrase_id": phrase["phraseId"], "relative_path": str(relative), "audio_digest": audio_digest,
+                        "duration_ms": duration_ms, "attempts": attempt + 1,
+                        "verification": {"alignment": align_narration(phrase["text"], [], duration_ms),
+                                         **(heard or {}), "matched": True, "unverified": reason}}
+
             alignment_input = {
                 "stage": "voice_alignment",
                 "tts": cache_key,
@@ -5271,6 +5283,8 @@ class CreativeDomain:
             if self._has_unresolved_auto_mix_artifact(
                 "voice_alignment", alignment_key
             ):
+                if always_output:
+                    return unchecked("unavailable")
                 raise ContentEngineError(
                     "auto_mix_voice_outcome_unknown",
                     "该短语已有结果不明的回听请求；为避免重复提交，已停止自动重试。",
@@ -5300,6 +5314,8 @@ class CreativeDomain:
                     "failed" if known_failure else "outcome_unknown",
                     revision=attempt + 1,
                 )
+                if always_output and not self._should_stop(task_id):
+                    return unchecked("unavailable")
                 if not known_failure:
                     raise ContentEngineError(
                         "auto_mix_voice_outcome_unknown",
@@ -5347,6 +5363,10 @@ class CreativeDomain:
                     "verification": verification,
                     "attempts": attempt + 1,
                 }
+            if best is None or verification["similarity"] > best["verification"]["similarity"]:
+                best = unchecked("mismatch", verification)
+        if always_output and best["verification"]["similarity"] >= UNVERIFIED_VOICE_FLOOR:
+            return best
         missing = list(verification.get("missingCriticalTokens") or [])
         heard_as = verification.get("heardAs") or {}
         if missing:
