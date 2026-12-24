@@ -444,6 +444,14 @@
     "classification": "blocker"
   },
   {
+    "id": "wx1-r050",
+    "file": "desktop/rpa/active_touch/wechat_window_driver.cjs",
+    "reason": "exact_search_result_not_found",
+    "condition": "chat_history_window_landing",
+    "line": 2714,
+    "classification": "recoverable"
+  },
+  {
     "id": "wx2-r001",
     "file": "desktop/rpa/active_touch/wechat_window_driver.dev.cjs",
     "reason": "real_send_session_changed",
@@ -1298,6 +1306,20 @@
     "reason": "moments_entry_not_invokable",
     "line": 1085,
     "classification": "recoverable"
+  },
+  {
+    "id": "wx3-r089",
+    "file": "desktop/rpa/active_touch/moments_navigation.dev.cjs",
+    "reason": "wechat_window_changed",
+    "line": 1349,
+    "classification": "blocker"
+  },
+  {
+    "id": "wx3-r090",
+    "file": "desktop/rpa/active_touch/moments_navigation.dev.cjs",
+    "reason": "wechat_chat_surface_unverified",
+    "line": 1342,
+    "classification": "blocker"
   },
   {
     "id": "wx4-r001",

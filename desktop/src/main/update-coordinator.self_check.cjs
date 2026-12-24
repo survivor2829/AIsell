@@ -20,6 +20,27 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert.equal(installs, 0); assert.equal(held, false);
   await coordinator.request(); await sleep(15);
   assert.equal(installs, 1); assert.equal(quits, 1);
+  await coordinator.cancel(); assert.equal(state.requested, true, "committed: it can no longer be withdrawn");
+  {
+    const asked = [];
+    const by = createUpdateCoordinator({ controller: { status: () => ({}), prepareInstall: async () => true, setUpdateRequest() {}, beginInstall: async options => { asked.push(options.automatic); return true; } },
+      setHold() {}, prepare: async () => asked.wait ? "saving" : "", release: async () => {}, quit() {}, intervalMs: 5 });
+    asked.wait = true; await by.request({ automatic: true }); await sleep(10); await by.request(); asked.wait = false; await sleep(20);
+    assert.deepEqual([...asked], [false], "a click takes over an automatic request");
+  }
+  // The attempt while opening ran out of time but its helper is still winding down; 立即更新 clicked then is not lost.
+  {
+    let finish, begins = 0, closed = 0;
+    const slow = createUpdateCoordinator({
+      controller: { status: () => ({}), prepareInstall: async () => true, setUpdateRequest() {}, setInstallBlocked() {},
+        beginInstall: async () => { begins++; return begins === 1 ? new Promise(resolve => { finish = () => resolve(false); }) : true; } },
+      setHold() {}, prepare: async () => "", release: async () => {}, quit: () => { closed++; }, intervalMs: 5
+    });
+    const launch = new AbortController();
+    await slow.request({ signal: launch.signal }); await sleep(15); launch.abort();
+    const click = slow.request(); await sleep(15); assert.equal(begins, 1);
+    finish(); await click; await sleep(30); assert.equal(begins, 2); assert.equal(closed, 1);
+  }
   let finishPrepare, paused = false;
   const late = createUpdateCoordinator({
     controller: { status: () => ({}), prepareInstall: async () => true, setUpdateRequest() {} },

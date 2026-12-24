@@ -1223,6 +1223,10 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       logger,
       coordinator,
       createSpacePauseHotkey: require("./space-pause-hotkey.cjs").createSpacePauseHotkey,
+      idleSeconds: () => powerMonitor.getSystemIdleTime(),
+      screenBusy: () => require("./screen-busy.cjs").screenBusy(),
+      updatePending: () => Boolean(global.__xiaoxiUpdateHold || cloudMaintenance?.status().updateRequested),
+      screenLocked: () => powerMonitor.getSystemIdleState(60) === "locked",
       appVersion: components.businessVersion(app),
       buildId: build.buildId || process.env.XIAOXI_BUILD_ID || "",
       buildCommit: build.buildCommit || process.env.XIAOXI_BUILD_COMMIT || "",
@@ -1328,18 +1332,23 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       });
       // 打开即更新：新版下载校验好后，在不打断任何任务、用户没在操作时自动安装重启。
       const autoUpdate = require("./update-auto.cjs").createAutoUpdate({
-        controller: cloudMaintenance, request: updater.request, cancel: updater.cancel,
+        controller: cloudMaintenance, request: () => updater.request({ automatic: true }), cancel: updater.cancel,
+        allowed: () => cloudMaintenance.autoInstallAllowed(),
+        // Cannot tell: wait until nobody has been there for an hour, longer than most films and meetings.
+        presenting: () => require("./screen-busy.cjs").presenting().catch(() => powerMonitor.getSystemIdleTime() < 3600),
+        reading: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()),
         idleSeconds: () => powerMonitor.getSystemIdleTime(),
         busy: async () => {
           const workflow = workflowController?.status();
-          if (workflow?.enabled || workflow?.phase === "pausing" || workflow?.contactSync?.running || coordinator.status().lock) return true;
+          if (workflow?.enabled || workflow?.phase === "pausing" || workflow?.contactSync?.running || coordinator.status().lock
+            || workflowController?.pausedRunWaiting?.()) return true;
           if (productVideoRegistration?.service?.isBusy?.() || digitalHumanRegistration?.service?.isBusy?.()) return true;
           // 地图、关键词等浏览器任务在跑，或者有登录/悬浮窗口正显示着，都算在用。
           if (businessWorkbenchRegistration?.controllers?.get("map-acquisition")?.snapshot().busy) return true;
           if (keywordAcquisitionRegistration?.snapshot?.().runs?.some(run => run.status === "running")) return true;
           if (socialPublishRegistration?.isBusy() || socialAcquisitionRegistration?.isBusy() || geoWorkbenchRegistration?.isBusy() || socialNurtureRegistration?.isBusy()) return true;
           if (phoneMatrixRegistration?.batch.status()?.running) return true;
-          if (BrowserWindow.getAllWindows().some(window => window !== mainWindow && !window.isDestroyed() && window.isVisible())) return true;
+          if (BrowserWindow.getAllWindows().some(window => window !== mainWindow && !window.isDestroyed() && window.isVisible() && !workflowController?.isIdleSprite?.(window))) return true;
           const content = contentEngineController?.updateStatus();
           if (content?.pending || (content?.alive && content.state !== "ready")) return true;
           return content?.state === "ready" && (await contentEngineController.productionSummary()).active > 0;

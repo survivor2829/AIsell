@@ -107,7 +107,7 @@ const ACTIONS = new Set([
   "touch-task:retry-skipped", "touch-task:start", "wechat-workflow:add-recipients", "wechat-workflow:add-task",
   "wechat-workflow:choose-touch-images", "wechat-workflow:delete-tasks", "wechat-workflow:remove-recipient", "wechat-workflow:remove-unreachable", "wechat-workflow:restore-unreachable", "wechat-workflow:stop-unreachable-delete",
   "wechat-workflow:resolve-touch-unknown", "wechat-workflow:retry-all-and-start", "wechat-workflow:retry-skipped",
-  "wechat-workflow:retry-task", "wechat-workflow:set-reply-enabled", "wechat-workflow:start", "wechat-workflow:touch-report-analyze", "wechat-workflow:update-task"
+  "wechat-workflow:retry-task", "wechat-workflow:set-reply-enabled", "wechat-workflow:start", "wechat-workflow:resume", "wechat-workflow:touch-report-analyze", "wechat-workflow:update-task"
 ]);
 // The workbench actions that only look or stop: GEO "status"/"stop", map "status"/"pause-task".
 // Every other workbench action is refused with the card.

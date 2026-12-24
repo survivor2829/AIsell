@@ -10,7 +10,10 @@
 // - While a WeChat step is being carried out and WeChat is in front, the space is swallowed so it can
 //   never land in a draft being sent. Between steps (auto-reply listening, waiting for the next task)
 //   the customer may chat by hand, so nothing is swallowed then; every other program always keeps it.
-// The hook only exists while a run can be paused and records no key other than the space bar.
+// The hook only exists while a run can be paused or continued and records no key other than the space bar.
+// While a touch runs (setWatch) it also notices the customer using the computer (user 2026-12-23): a
+// physical mouse click, wheel or real movement, or any other key. Only that it happened leaves the hook,
+// never where the pointer is. The automation's own input is marked injected and never counts.
 const { spawn } = require("node:child_process");
 
 const DOUBLE_TAP_MS = 450;
@@ -50,6 +53,14 @@ public static class XiaoxiSpacePause {
   private static int hasHookSpace, lastHookSpaceTick;
   private static volatile bool swallow, wechatInFront;
   private static uint hookThread;
+  private static readonly HookCallback mouseCallback = OnMouse;
+  private static IntPtr mouseHook = IntPtr.Zero;
+  private static volatile bool watchMouse;
+  private static int movedX, movedY, earlierX, earlierY;
+  private static uint moveStarted, lastMousePost;
+  [StructLayout(LayoutKind.Sequential)] private struct Point { public int x, y; }
+  [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+  [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
   private static int hookError;
 
   private static void Post(string line) { try { events.TryAdd(line); } catch (InvalidOperationException) { } }
@@ -97,6 +108,36 @@ public static class XiaoxiSpacePause {
     }
     return CallNextHookEx(IntPtr.Zero, code, message, data);
   }
+  // Movement is measured from where the pointer is now, so the automation moving it in between adds
+  // nothing. Only the net distance over this second and the one before counts: a jittery
+  // sensor goes nowhere, and a move across the boundary still counts whole.
+  private static IntPtr OnMouse(int code, IntPtr message, IntPtr data) {
+    if (code >= 0 && watchMouse && (Marshal.ReadInt32(data, 12) & 3) == 0) {
+      uint time = unchecked((uint)Marshal.ReadInt32(data, 16));
+      bool used = message.ToInt32() != 0x200;
+      Point now;
+      if (!used && GetCursorPos(out now)) {
+        uint age = unchecked(time - moveStarted);
+        if (age > 1000u) {
+          earlierX = age > 2000u ? 0 : movedX; earlierY = age > 2000u ? 0 : movedY;
+          movedX = 0; movedY = 0; moveStarted = time;
+        }
+        movedX += Marshal.ReadInt32(data, 0) - now.x;
+        movedY += Marshal.ReadInt32(data, 4) - now.y;
+        used = Math.Abs(movedX) + Math.Abs(movedY) >= 60
+          || Math.Abs(earlierX + movedX) + Math.Abs(earlierY + movedY) >= 60;
+      }
+      if (used && unchecked(time - lastMousePost) >= 300u) { movedX = 0; movedY = 0; earlierX = 0; earlierY = 0; lastMousePost = time; Post("m " + time); }
+    }
+    return CallNextHookEx(IntPtr.Zero, code, message, data);
+  }
+  private static void SyncMouseHook() {
+    if (watchMouse && mouseHook == IntPtr.Zero) {
+      movedX = 0; movedY = 0; earlierX = 0; earlierY = 0;
+      mouseHook = SetWindowsHookEx(14, mouseCallback, GetModuleHandle(null), 0);
+      if (mouseHook == IntPtr.Zero) Post("nomouse " + Marshal.GetLastWin32Error());
+    } else if (!watchMouse && mouseHook != IntPtr.Zero) { UnhookWindowsHookEx(mouseHook); mouseHook = IntPtr.Zero; }
+  }
   private static void MonitorLoop() {
     bool pollSpaceDown = false;
     bool pollPending = false;
@@ -141,14 +182,16 @@ public static class XiaoxiSpacePause {
   }
   private static void HookLoop() {
     hookThread = GetCurrentThreadId();
+    // Hook points and GetCursorPos must use the same pixels on a scaled screen.
+    try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
     Message message;
     PeekMessage(out message, IntPtr.Zero, 0, 0, 0);
     hook = SetWindowsHookEx(13, callback, GetModuleHandle(null), 0);
     if (hook == IntPtr.Zero) hookError = Marshal.GetLastWin32Error();
     ready.Set();
     if (hook == IntPtr.Zero) return;
-    try { while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0) { } }
-    finally { UnhookWindowsHookEx(hook); }
+    try { while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0) { if (message.message == 0x8001u) SyncMouseHook(); } }
+    finally { UnhookWindowsHookEx(hook); if (mouseHook != IntPtr.Zero) UnhookWindowsHookEx(mouseHook); }
   }
   public static void Run() {
     RefreshWechatInFront();
@@ -162,10 +205,10 @@ public static class XiaoxiSpacePause {
     var output = Console.Out;
     if (hook == IntPtr.Zero) { stopping.Set(); output.WriteLine("failed " + hookError); output.Flush(); return; }
     output.WriteLine("ready"); output.Flush();
-    // "s1"/"s0" from the desktop app turn swallowing on and off; it closes this pipe when the run stops
+    // "s1"/"s0" from the desktop app turn swallowing on and off, "w1"/"w0" watching the mouse; it closes this pipe when the run stops
     // or the app exits, and the hook ends with it.
     var parent = new Thread(delegate () {
-      try { string command; while ((command = Console.In.ReadLine()) != null) { if (command == "s1") swallow = true; else if (command == "s0") swallow = false; } } catch { }
+      try { string command; while ((command = Console.In.ReadLine()) != null) { if (command == "s1") swallow = true; else if (command == "s0") swallow = false; else if (command == "w1" || command == "w0") { watchMouse = command == "w1"; PostThreadMessage(hookThread, 0x8001u, UIntPtr.Zero, IntPtr.Zero); } } } catch { }
       stopping.Set();
       events.CompleteAdding();
     });
@@ -203,12 +246,15 @@ function createDoubleTapDetector({ windowMs = DOUBLE_TAP_MS } = {}) {
   };
 }
 
-function createSpacePauseHotkey({ onDoubleTap = () => {}, onEvent = () => {}, spawnProcess = spawn, platform = process.platform, now = () => Date.now() } = {}) {
+function createSpacePauseHotkey({ onDoubleTap = () => {}, onActivity = () => {}, onEvent = () => {}, spawnProcess = spawn, platform = process.platform, now = () => Date.now() } = {}) {
   let child = null;
   let failedAt = 0;
   let ready = false;
   let swallowing = false;
+  let watching = false;
   const send = () => { try { child?.stdin.write(swallowing ? "s1\n" : "s0\n"); } catch { /* closing */ } };
+
+  const sendWatch = () => { try { child?.stdin.write(watching ? "w1\n" : "w0\n"); } catch { /* closing */ } };
 
   function failed(process_, kind, details = {}) {
     if (child === process_) { child = null; ready = false; }
@@ -238,9 +284,14 @@ function createSpacePauseHotkey({ onDoubleTap = () => {}, onEvent = () => {}, sp
       while ((end = buffered.indexOf("\n")) >= 0) {
         const line = buffered.slice(0, end).trim();
         buffered = buffered.slice(end + 1);
-        if (line === "ready") { if (child === process_) { ready = true; send(); } onEvent("ready", {}); }
+        if (line === "ready") { if (child === process_) { ready = true; send(); if (watching) sendWatch(); } onEvent("ready", {}); }
         else if (line.startsWith("failed")) failed(process_, "hook_failed", { win_error: Number(line.split(" ")[1]) || 0 });
-        else if (child === process_ && detect(line)) onDoubleTap();
+        else if (line.startsWith("nomouse")) onEvent("mouse_unavailable", { win_error: Number(line.split(" ")[1]) || 0 });
+        else if (child === process_) {
+          if (line.startsWith("m ")) onActivity("mouse");
+          else if (line.startsWith("o ")) onActivity("key");
+          if (detect(line)) onDoubleTap();
+        }
       }
     });
     process_.on("error", () => failed(process_, "spawn_error"));
@@ -268,7 +319,14 @@ function createSpacePauseHotkey({ onDoubleTap = () => {}, onEvent = () => {}, sp
     if (ready) send();
   }
 
-  return { start, stop, setSwallow, running: () => Boolean(child), ready: () => Boolean(child) && ready };
+  // Watch the mouse only while a touch runs.
+  function setWatch(on) {
+    if (watching === Boolean(on)) return;
+    watching = Boolean(on);
+    if (ready) sendWatch();
+  }
+
+  return { start, stop, setSwallow, setWatch, running: () => Boolean(child), ready: () => Boolean(child) && ready };
 }
 
 module.exports = { createSpacePauseHotkey, createDoubleTapDetector, DOUBLE_TAP_MS, HOOK_CSHARP };

@@ -160,7 +160,6 @@ async function main() {
       formatLocation: (rootDir, folderName) => formatFriendlyLocation({ rootDir, folderName, picturesDir: picsDirFake, desktopDir: desktopDirFake }),
       shouldAutoOpenFolder: () => readDownloadSettings(settingsFile).autoOpenFolder,
       onCompletedFolder: (dir) => openedDirs.push(dir),
-      autoOpenDebounceMs: 3000,
       now: () => new Date(currentClock)
     });
 
@@ -182,11 +181,13 @@ async function main() {
     assert.equal(openedDirs[0], path.join(path.resolve(customRoot), "洗地机X1"));
     assert.equal(dlReg2.savedFolder(""), path.join(path.resolve(customRoot), "洗地机X1"));
 
-    // Debounce suppresses second immediate auto-open for the same folder within 3s
+    // Feedback 62450865: fourteen pictures of one download, seconds apart, open the folder once.
+    for (let picture = 1; picture <= 14; picture += 1) { currentClock += 8000; emitDl(`洗地机X1_详情图_${picture}.png`).emit("done", {}, "completed"); }
+    assert.equal(openedDirs.length, 1);
     const second = emitDl("洗地机X1_主图1.png");
     second.emit("done", {}, "completed");
     assert.equal(openedDirs.length, 1);
-    currentClock += 3500;
+    currentClock += 61_000; // A later download opens it again.
     const third = emitDl("洗地机X1_主图2.png");
     third.emit("done", {}, "completed");
     assert.equal(openedDirs.length, 2);

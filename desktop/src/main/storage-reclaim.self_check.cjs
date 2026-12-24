@@ -88,10 +88,14 @@ const old = file => { const t = new Date(Date.now() - 2 * 3600_000); fs.utimesSy
     put(path.join(root, "busy-profile-update-backups", "old-set", "data.bin"));
     fs.mkdirSync(busyRoot, { recursive: true });
     const release = await require("./update-process-lock.cjs").acquireProcessLock(path.join(busyRoot, "maintenance.lock"), { timeoutMs: 0 });
-    setTimeout(release, 2000);
-    const waited = await require("./update-startup-maintenance.cjs").maintainAfterStartup(busyRoot, { profile: busyProfile, version: "1.3.86" });
+    // Loaded before the clock starts, and judged by order: a slow CI machine spent 1.3 s of the 2 s before the wait began.
+    const { maintainAfterStartup } = require("./update-startup-maintenance.cjs");
+    let backupsAtRelease = null;
+    setTimeout(() => { backupsAtRelease = fs.existsSync(path.join(root, "busy-profile-update-backups", "old-set", "data.bin")); release(); }, 2000);
+    const waited = await maintainAfterStartup(busyRoot, { profile: busyProfile, version: "1.3.86" });
     assert.equal(waited.outcome, "done", JSON.stringify(waited));
-    assert.ok(waited.lock_wait_ms >= 1500, "it really waited: " + waited.lock_wait_ms);
+    assert.equal(backupsAtRelease, true, "nothing was cleaned before the lock was released");
+    assert.ok(waited.lock_wait_ms > 0, "it really waited: " + waited.lock_wait_ms);
     assert.ok(!fs.existsSync(path.join(root, "busy-profile-update-backups", "old-set")), "old backup removed after the wait");
     // An update the customer starts during the wait goes first; the cleanup leaves the rest for next time.
     put(path.join(root, "busy-profile-update-backups", "second-set", "data.bin"));

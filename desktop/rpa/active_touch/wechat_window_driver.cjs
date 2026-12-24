@@ -18,7 +18,7 @@ const { readWechatWindowDiagnostics, readMomentsDiagnostics } = require("../../s
 const { sanitizeImageProgress } = require("../../src/shared/failure-diagnostics.cjs");
 const { WECHAT_MAIN_WINDOW_VISUAL_SCRIPT } = require("./wechat_window_visual.cjs");
 const { decodePng, sameRegion } = require("./png_pixels.cjs");
-const { NETWORK_SEARCH_LABELS, firstLocalRowFallback, resolveWechatSearchResultObservation, searchObservationEvidence } = require("./wechat_search_result_resolver.cjs");
+const { NAME_SEGMENT_REASON, NETWORK_SEARCH_LABELS, firstLocalRowFallback, resolveWechatSearchResultObservation, searchObservationEvidence } = require("./wechat_search_result_resolver.cjs");
 const { FOREGROUND_CS, FOREGROUND_PS, SEARCH_SURFACE_PS, SEARCH_EDIT_PS } = require("./wechat_search_surface.cjs");
 const { WECHAT_SEARCH_INPUT_GUARD_CSHARP } = require("./wechat_search_input.cjs");
 const { PREPARATION_PERMIT_POWERSHELL } = require("./wechat_click_permit.cjs");
@@ -1096,7 +1096,17 @@ function Select-WechatMainCandidates([object[]]$candidates) {
     $titled = @($candidates | Where-Object { Test-WechatTitledMain $_ })
     if ($titled.Count -eq 1) { $titled[0].titledMain = $true }
   }
-  return @($candidates | Where-Object { Test-WechatMainCandidate $_ })
+  $found = @($candidates | Where-Object { Test-WechatMainCandidate $_ })
+  # Field 2026-12-22 (feedback 93774dde, 1.4.34): a chat pulled out into its own window, titled with the contact's name,
+  # counted as a second main window; cleanup and touch stopped with wechat_window_ambiguous. In one WeChat process the
+  # only window titled 微信 is the main one. Two processes (two accounts), two such titles or an untitled window stay ambiguous.
+  if ($found.Count -gt 1 -and @($found | ForEach-Object { [int]$_.pid } | Sort-Object -Unique).Count -eq 1) {
+    $mainTitles = @("微信", "Weixin", "WeChat")
+    $named = @($found | Where-Object { $mainTitles -ccontains [string]$_.title })
+    $untitled = @($found | Where-Object { [string]::IsNullOrWhiteSpace([string]$_.title) })
+    if ($named.Count -eq 1 -and $untitled.Count -eq 0) { return $named }
+  }
+  return $found
 }
 
 # Every recognition pass (accessibility tree, sidebar picture) is slow on a weak PC; repeated in the
@@ -2449,16 +2459,18 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
         # pixels again from the label to the right edge, and keep that reading when it is one.
         # Not when anything readable stands before 微 (网络查找微信号 cut short), and not when
         # Windows already read exactly the query.
-        $captionMatch = [Text.RegularExpressions.Regex]::Match($compactText, '^(.{0,3})微.?信.{0,2}号[:：]?(.*)$')
-        if (-not $reading.boundaryOnly -and $captionMatch.Success -and $captionMatch.Groups[1].Value -notmatch '[\\p{L}\\p{N}]' -and
-          -not ($compactQuery -and $captionMatch.Groups[2].Value -ceq $compactQuery)) {
-          $labelWord = @($words | Where-Object { ([string]$_.Text).Contains('微') }) | Select-Object -First 1
+        # Windows also reads 微 as 徵 or drops it (field 2026-12-22).
+        $captionMatch = [Text.RegularExpressions.Regex]::Match($compactText, '^[^\\p{L}\\p{N}]{0,3}(?:[微徵徽].?)?信.{0,2}号[:：]?(.*)$')
+        if (-not $reading.boundaryOnly -and $captionMatch.Success -and
+          -not ($compactQuery -and $captionMatch.Groups[1].Value -ceq $compactQuery)) {
+          $labelWord = @($words | Where-Object { [string]$_.Text -match '[微徵徽]' }) | Select-Object -First 1
           $labelX = $(if ($labelWord) { [double]$labelWord.BoundingRect.X } else { $box.left })
-          $bandLeft = [Math]::Max(0, [int][Math]::Floor($labelX / $ocrScale) - 4)
+          # Without 微 the label starts about one character further left than what was read.
+          $bandLeft = [Math]::Max(0, [int][Math]::Floor($labelX / $ocrScale) - $(if ($labelWord) { 4 } else { 4 + [int](($box.bottom - $box.top) / $ocrScale) }))
           $bandTop = [Math]::Max(0, [int][Math]::Floor($box.top / $ocrScale) - 5)
           $bandRight = [Math]::Min([int]$cropWidth, [int][Math]::Ceiling($box.right / $ocrScale) + 80)
           $bandBottom = [Math]::Min([int]$cropHeight, [int][Math]::Ceiling($box.bottom / $ocrScale) + 5)
-          $lineReading = Read-SearchLineOcr $bitmap $bandLeft $bandTop ($bandRight - $bandLeft) ($bandBottom - $bandTop)
+          $lineReading = Read-SearchLineOcrScaled $bitmap $bandLeft $bandTop ($bandRight - $bandLeft) ($bandBottom - $bandTop)
           if ($lineReading) {
             $script:lineOcrIdRows++
             $lineText = ([string]$lineReading.text).Normalize([Text.NormalizationForm]::FormKC).Trim()
@@ -2496,6 +2508,19 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
         } else { [void]$localVisual.Add($candidate) }
       }
       $visualCandidates = $localVisual
+      if ($captureSource -eq "popup" -and $popupBounds -and
+        @($visualCandidates | Where-Object { Test-LocalContactSection $_.text }).Count -eq 0) {
+        $firstCaption = Read-XiaoxiFirstSearchCaption $bitmap $cropBounds $popupBounds $popupDpi
+        if ($firstCaption) {
+          # What Windows read of the caption itself (specks) gives way to the caption.
+          $kept = New-Object System.Collections.Generic.List[object]
+          foreach ($candidate in $visualCandidates) {
+            if ($candidate.top -ge $firstCaption.bottom -or $candidate.bottom -le $firstCaption.top) { [void]$kept.Add($candidate) }
+          }
+          [void]$kept.Add($firstCaption)
+          $visualCandidates = $kept
+        }
+      }
       if ($captureSource -eq "popup" -and $popupBounds -and $env:XIAOXI_SEARCH_REREAD_CONTACT_NAME -eq "1") {
         $allSearchRows = @($visualCandidates.ToArray() + $webSearchCandidates.ToArray())
         $recoveredNameRow = Find-XiaoxiContactNameInSearchCrop $bitmap $cropBounds $popupDpi $allSearchRows $query $networkSearchPattern $engine
@@ -2551,6 +2576,12 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class Win32WechatSearchResultClick {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int maxCount);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+  public static string Title(IntPtr hWnd) { var text = new System.Text.StringBuilder(128); GetWindowText(hWnd, text, text.Capacity); return text.ToString(); }
+  public static bool Shown(IntPtr hWnd) { return IsWindowVisible(hWnd); }
+  public static void Close(IntPtr hWnd) { PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero); }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
@@ -2732,6 +2763,21 @@ function Invoke-SearchResultPress([bool]$onlyOverSameDropdown = $false) {
   [Win32WechatSearchResultClick]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero)
   return $true
 }
+function Resolve-ChatHistoryLanding([IntPtr]$landing) {
+  if ($landing.ToInt64() -eq $expectedHWnd -or [Win32WechatSearchResultClick]::Title($landing) -cne "搜索聊天记录") { return }
+  $ruleId = Write-XiaoxiFailure "wx1-r050" "exact_search_result_not_found"
+  $closed = $false
+  if ([uint64][Win32WechatSearchResultClick]::GetLastInputTick() -eq $ownedInputTick) {
+    [Win32WechatSearchResultClick]::Close($landing)
+    for ($historyWait = 0; $historyWait -lt 20 -and -not $closed; $historyWait++) {
+      Start-Sleep -Milliseconds 50
+      $closed = -not [Win32WechatSearchResultClick]::Shown($landing) -and [Win32WechatSearchResultClick]::GetForegroundWindow().ToInt64() -eq $expectedHWnd
+    }
+  }
+  # Back in the chat window the person is searched once more by a part of the name (state_machine.cjs); otherwise skipped.
+  return @{ ok=$false; reason=$(if ($closed) { "exact_search_result_not_found" } else { "search_result_not_opened" }); rule_id=$ruleId
+    error="搜索只找到聊天记录，没有打开这位联系人"; send_attempted=$false; landing_recovered=$closed; actionAttempted=$true; clickObservation=$clickEvidence }
+}
 # The dropdown is its own WeChat window; while that same window still covers the clicked point the click
 # did not open a chat (opening one closes it). Anything else there now (a profile card from a network
 # lookup row, another dialog) is never pressed again.
@@ -2802,6 +2848,11 @@ $landingHWnd = [Win32WechatSearchResultClick]::GetForegroundWindow()
 [uint32]$landingPid = 0; [void][Win32WechatSearchResultClick]::GetWindowThreadProcessId($landingHWnd, [ref]$landingPid)
 $script:searchInputPhase = "search_landing"
 if ([int]$landingPid -ne $expectedPid) { Stop-XiaoxiSearchSurface "wechat_window_not_foreground" $landingHWnd }
+# Field 2026-12-23 (1.4.35, WeChat 4.2.1.11): the only row for a name was the person's chat history. Pressing it opened the
+# separate 搜索聊天记录 window; it then counted as a second main window and the run paused on this contact, again after every
+# resume. Nothing was typed or sent. Only that window is closed, and only while nobody used the mouse or keyboard.
+$historyResult = Resolve-ChatHistoryLanding $landingHWnd
+if ($historyResult) { $historyResult | ConvertTo-Json -Compress -Depth 6; exit }
 $landingInspection = @{ inspected=$false; matched=$false }
 try { $landingInspection = Get-NetworkLookupLanding ([System.Windows.Automation.AutomationElement]::FromHandle($landingHWnd)) } catch {}
 if (-not $landingInspection.inspected) {
@@ -3362,7 +3413,8 @@ function openWechatSearchResultSlow(query, context = {}) {
       XIAOXI_WECHAT_MIN_IDLE_MS: String(context.minIdleMs ?? 0)
     }, { ensure: false });
     if (!observed?.ok) return observed || { ok: false, reason: "wechat_operation_failed" };
-    const identity = { query, expectedName: context.searchIdentity.expectedName, queryType: context.searchQueryType };
+    const identity = { query, expectedName: context.searchIdentity.expectedName, queryType: context.searchQueryType,
+        ...(context.searchFallbackReason === NAME_SEGMENT_REASON ? { fallbackReason: NAME_SEGMENT_REASON } : {}) };
       const strict = resolveWechatSearchResultObservation(observed.searchResultObservation, identity);
       const ruled = firstLocalRowFallback(observed.searchResultObservation, identity, strict, String(context.searchFallbackReason || "")) || strict;
       const resolution = ruled.status === "selected" ? ruled : visionResolution(observed, context.visionPoint) || ruled;
@@ -3409,7 +3461,8 @@ function openWechatSearchResultAsync(query, context = {}) {
         XIAOXI_WECHAT_MIN_IDLE_MS: String(context.minIdleMs ?? 0)
       }, { ensure: false });
       if (!observed?.ok) return observed || { ok: false, reason: "wechat_operation_failed" };
-      const identity = { query, expectedName: context.searchIdentity.expectedName, queryType: context.searchQueryType };
+      const identity = { query, expectedName: context.searchIdentity.expectedName, queryType: context.searchQueryType,
+        ...(context.searchFallbackReason === NAME_SEGMENT_REASON ? { fallbackReason: NAME_SEGMENT_REASON } : {}) };
       const strict = resolveWechatSearchResultObservation(observed.searchResultObservation, identity);
       const ruled = firstLocalRowFallback(observed.searchResultObservation, identity, strict, String(context.searchFallbackReason || "")) || strict;
       const resolution = ruled.status === "selected" ? ruled : visionResolution(observed, context.visionPoint) || ruled;

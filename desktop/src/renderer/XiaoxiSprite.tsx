@@ -12,7 +12,7 @@ import "./XiaoxiSprite.css";
 // step is the broad step now; the card keeps the last three steps of the current owner and starts over
 // when it changes. owner defaults to the feature (kind), so a changing title or detail updates in place.
 // ticking: the detail changes every second (touch countdown), so it stays out of the spoken status.
-export type SpriteActivity = { kind: string; title: string; step?: string; owner?: string; detail?: string; ticking?: boolean; done?: number; total?: number; attention?: boolean; pausable?: boolean; spacePause?: boolean };
+export type SpriteActivity = { kind: string; title: string; step?: string; owner?: string; detail?: string; ticking?: boolean; done?: number; total?: number; attention?: boolean; pausable?: boolean; spacePause?: boolean; paused?: boolean; resumable?: boolean; resumeNote?: string; stayable?: boolean };
 type Line = { text: string; sub?: string; mood?: "done" | "error" | "" };
 
 const GREETINGS: [RegExp, string][] = [
@@ -43,7 +43,7 @@ const pick = <T,>(list: T[]) => list[Math.floor(Math.random() * list.length)];
 const greetingFor = (title: string) => (GREETINGS.find(([pattern]) => pattern.test(title)) || GREETINGS[GREETINGS.length - 1])[1];
 const workFor = (activity: SpriteActivity | null, alert: string): PetWork => {
   if (alert) return "error";
-  if (!activity) return null;
+  if (!activity || activity.paused) return null;
   if (activity.kind === "productDetail") return "drawing";
   return activity.kind === "wechat" || /消息|触达|回复|接待|朋友圈|联系人/.test(activity.title) ? "typing" : "work";
 };
@@ -57,7 +57,7 @@ function IngDots() {
   return <>{[0, 1, 2].map((index) => <i key={index} className={index === step ? "is-up" : undefined} />)}</>;
 }
 
-export function XiaoxiSprite({ workflow, activity, alert }: { workflow: WorkflowController; activity: SpriteActivity | null; alert: string }) {
+export function XiaoxiSprite({ workflow, activity, alert, unfinished = false }: { workflow: WorkflowController; activity: SpriteActivity | null; alert: string; unfinished?: boolean }) {
   const api = window.xiaoxiWorkflow;
   const [line, setLine] = useState<Line | null>(null);
   const [greeting, setGreeting] = useState("");
@@ -108,11 +108,13 @@ export function XiaoxiSprite({ workflow, activity, alert }: { workflow: Workflow
   // Something started, changed, or ended.
   useEffect(() => {
     const kind = activity?.kind || "";
-    if (kind && (kind !== lastKind.current || activity!.title !== lastTitle.current) && !lastKind.current) {
+    if (kind && !activity!.paused && (kind !== lastKind.current || activity!.title !== lastTitle.current) && !lastKind.current) {
       setGreeting(greetingFor(activity!.title));
       window.setTimeout(() => setGreeting(""), 4200);
     }
-    if (!kind && lastKind.current && !alert) {
+    // A paused run is not a finished one: no 「都办好啦」.
+    // unfinished is about the WeChat run; other features finish on their own.
+    if (!kind && lastKind.current && !alert && !(unfinished && lastKind.current === "wechat")) {
       const done = FINISHED.find(([pattern]) => pattern.test(lastKind.current));
       if (done) show(done[1]);
     }
@@ -215,7 +217,7 @@ export function XiaoxiSprite({ workflow, activity, alert }: { workflow: Workflow
           <strong>{typed}{typed.length < message.text.length && <i className="xiaoxi-caret" />}</strong>
           {message.sub && <span className="xiaoxi-sub">{message.sub}</span>}
         </> : activity && <>
-          <span className="xiaoxi-card-head"><strong>{activity.title}</strong><span className="xiaoxi-ing"><IngDots /></span>
+          <span className="xiaoxi-card-head"><strong>{activity.title}</strong>{!activity.paused && <span className="xiaoxi-ing"><IngDots /></span>}
             {percent !== null && <b>{activity.total === 100 ? `${percent}%` : `${activity.done}/${activity.total}`}</b>}</span>
           {steps.length > 0 && <ol className="xiaoxi-log">{steps.map((item, index) => {
             const now = index === steps.length - 1;
@@ -230,6 +232,12 @@ export function XiaoxiSprite({ workflow, activity, alert }: { workflow: Workflow
         {activity?.pausable && <div className="xiaoxi-pause-bar">
           {activity.spacePause && <span className="xiaoxi-space-hint"><b>双击空格</b>暂停</span>}
           <button type="button" className="xiaoxi-link" onClick={() => void (activity.kind === "contactCleanup" ? api?.stopUnreachableDelete?.() : workflow.run(() => api!.pause()))}>先暂停</button>
+        </div>}
+        {activity?.resumable && <div className="xiaoxi-pause-bar">
+          {activity.resumeNote && <span className="xiaoxi-sub">{activity.resumeNote}</span>}
+          {!activity.resumeNote && activity.spacePause && <span className="xiaoxi-space-hint"><b>双击空格</b>或</span>}
+          <button type="button" className="xiaoxi-resume" data-xiaoxi-workflow-start disabled={workflow.busy} onClick={() => void workflow.run(() => api!.resume())}>继续</button>
+          {activity.stayable && <button type="button" className="xiaoxi-link" onClick={() => void workflow.run(() => api!.pause())}>先不继续</button>}
         </div>}
       </section>}
       <button type="button" className="xiaoxi-buddy" aria-label="吉祥物：双击回到软件，按住可以拖动，右键可以藏到边上或先隐藏"

@@ -11,6 +11,24 @@ function Get-WechatHeaderBounds($rect, [uint32]$dpi) {
   if ($right - $left -lt 120 -or $bottom - $top -lt 32) { return $null }
   return @{ Left = $left; Top = $top; Right = $right; Bottom = $bottom }
 }
+# The chat list can be dragged wider than the fixed share above (field 2026-12-23, 200%): its "+" button was then in the band
+# and every title was read with one character too many, so opened chats were skipped. The list and the chat meet in a
+# straight edge over the whole height of the band, which no title has: the band starts right of it.
+function Get-WechatTitleLeft($bitmap) {
+  $limit = [int]($bitmap.Width * 0.6); $height = $bitmap.Height
+  if ($height -lt 16) { return 0 }
+  $edge = { param([int]$x, [int]$y)
+    $a = $bitmap.GetPixel($x, $y); $b = $bitmap.GetPixel($x + 2, $y)
+    return [Math]::Max([Math]::Abs([int]$a.R - $b.R), [Math]::Max([Math]::Abs([int]$a.G - $b.G), [Math]::Abs([int]$a.B - $b.B))) -ge 5 }
+  for ($x = $limit; $x -ge 0; $x--) {
+    # The first and the last row first: a title never reaches them.
+    if (-not (& $edge $x 1) -or -not (& $edge $x ($height - 2))) { continue }
+    $straight = $true
+    for ($y = 2; $y -lt $height - 2; $y += 2) { if (-not (& $edge $x $y)) { $straight = $false; break } }
+    if ($straight) { return $x + 3 }
+  }
+  return 0
+}
 `;
 const HEADER_EXPECTATION = String.raw`    $expected=[Text.RegularExpressions.Regex]::Replace($expectedTitle.Normalize([Text.NormalizationForm]::FormKC),'\s+','')
     if ($expected.Length -eq 0) { return $false }
@@ -60,13 +78,28 @@ const HEADER_EXPECTATION = String.raw`    $expected=[Text.RegularExpressions.Reg
         if ($distance -le 1) { return $false }
       }
       return $true }
+    # Two misreadings seen with the right chat open (field 2026-12): "A-I临" for "A-临", a thin stroke after a dash;
+    # and the wave ornament of some nicknames (U+1BC0-1BFF, a letter to Unicode), which the reader never returns.
+    # Same conditions as above, and never when another contact really has the name that was read.
+    $knownMisread={ param([string]$text, [string]$reading)
+      if ($null -eq $nearCjkNames -or -not $allowCutTitle -or $reading.Length -lt 4 -or $expectedFolded.Length -lt 4) { return $false }
+      # Compared without the ornament and without any i, l or 1: any look-alike contact refuses.
+      $alike={ param([string]$value) [Text.RegularExpressions.Regex]::Replace($value,'[\u1BC0-\u1BFFil1]','') }
+      $readAlike=& $alike $reading
+      foreach ($near in $nearCjkNames) { if ((& $alike $near) -ceq $readAlike) { return $false } }
+      $plain=[Text.RegularExpressions.Regex]::Replace($expectedFolded,'[\u1BC0-\u1BFF]','')
+      if ($plain -cne $expectedFolded -and $reading -ceq $plain) { return $true }
+      if (-not $expectedHasDash) { return $false }
+      $strokeFree=[Text.RegularExpressions.Regex]::Replace($text,'(?<=[-‐‑‒–—―－])[Il](?=\p{IsCJKUnifiedIdeographs})','')
+      return ($strokeFree -cne $text -and (& $fold $strokeFree) -ceq $expectedFolded) }
     $script:headerTitleEvidence=@{ lines=0; expected_length=$expectedFolded.Length }
 `;
 const HEADER_LINE_COMPARISON = String.raw`          $readFolded=& $fold ([string]$reading.text)
           $lineMatch=($readFolded -ceq $expectedFolded) -or ($hasFlagVariant -and $readFolded -ceq $expectedFlagFolded)
           $script:headerTitleEvidence.line_ocr=@{ read=$true; observed_length=$readFolded.Length; score=[double]$reading.score; match=$lineMatch }
           if ($lineMatch) { return $true }
-          if (& $nearCjkMatch $readFolded) { $script:headerTitleEvidence.line_ocr.near_cjk=$true; return $true }`;
+          if (& $nearCjkMatch $readFolded) { $script:headerTitleEvidence.line_ocr.near_cjk=$true; return $true }
+          if (& $knownMisread ([string]$reading.text) $readFolded) { $script:headerTitleEvidence.line_ocr.known_misread=$true; return $true }`;
 const HEADER_WINDOWS_COMPARISON = String.raw`    # Customer names carry emoji, punctuation and spaces that OCR drops or misreads,
     # and a long name is cut with "…": an exact match skipped about half of the
     # opened chats (customer 1.2.71, 2026-11-07). Letters and digits must be
@@ -217,6 +250,8 @@ ${WECHAT_SCREEN_PIXELS_POWERSHELL}
     $bounds = Get-WechatHeaderBounds $windowRect $dpi
     if (-not $bounds) { return $false }
     $left=$bounds.Left; $top=$bounds.Top; $right=$bounds.Right; $bottom=$bounds.Bottom
+    $paneBand=[System.Drawing.Bitmap]::new($right-$left,$bottom-$top)
+    try { if ([XiaoxiScreenPixels]::Copy($paneBand, $left, $top)) { $left+=[int](Get-WechatTitleLeft $paneBand) } } finally { $paneBand.Dispose() }
 ${HEADER_EXPECTATION}    # The chat-title reader first (PP-OCRv4 recognition, served by the desktop app). Windows' own
     # OCR read 26 of 64 field titles exactly, this reader 58 (2026-11-17); most skipped contacts had
     # the right chat open with an unreadable title. Its reading must equal the name exactly (only
@@ -309,17 +344,21 @@ function titleNearNames(contacts, customer) {
   const expected = foldTitleForExpected(rawExpected, rawExpected);
   if (expected.length < 4) return [];
   const near = new Set();
+  // Names the $knownMisread rule must not mistake for this one; first, so the limit never drops them.
+  const misread = new Set();
+  const alike = (folded) => folded.replace(/[\u1BC0-\u1BFFil1]/gu, "");
   for (const row of Array.isArray(contacts) ? contacts : []) {
     if (!row || String(row.id ?? "") === String(customer?.id ?? "")) continue;
     for (const value of [row.name, row.remark, row.nickname]) {
       const folded = foldTitleForExpected(value, rawExpected);
+      if (alike(folded) === alike(expected)) misread.add(folded);
       if (folded.length !== expected.length) continue;
       let diff = 0;
       for (let index = 0; index < folded.length && diff <= 2; index++) if (folded[index] !== expected[index]) diff++;
       if (diff <= 2) near.add(folded);
     }
   }
-  return [...near].slice(0, 200);
+  return [...new Set([...misread, ...near])].slice(0, 200);
 }
 
 function titleNearNamesEnvironment(names) {

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import queue
 import threading
+import time
 from typing import Any, Iterable
 import uuid
 
@@ -102,6 +103,47 @@ def has_unsafe_component(path: Path) -> bool:
         if current.parent == current:
             return False
         current = current.parent
+
+
+LOCATION_CHECK_WAIT_S = 1.5
+LOCATION_CHECK_THREADS = 8
+LOCATION_RECHECK_S = 60  # A slow drive is not searched again right away.
+
+
+class _LocationCheck:
+    """One pass over the material files. Daemon threads: a drive that never answers must not keep the engine open."""
+
+    def __init__(self, rows: list[dict[str, Any]], matches: Any) -> None:
+        self.done = threading.Event()
+        self.stored = False
+        self.stored_at = 0.0
+        self.slow = False
+        self._safe_folders: set[Path] = set()
+        self.results: list[tuple[dict[str, Any], bool]] = []
+        self._matches = matches
+        self._waiting = list(rows)
+        self._lock = threading.Lock()
+        self._left = len(rows)
+        if not rows:
+            self.done.set()
+        for _ in range(min(LOCATION_CHECK_THREADS, len(rows))):
+            threading.Thread(target=self._run, name="material-check", daemon=True).start()
+
+    def _run(self) -> None:
+        while True:
+            with self._lock:
+                if not self._waiting:
+                    return
+                row = self._waiting.pop()
+            try:
+                present = bool(self._matches(row, self._safe_folders))
+            except Exception:  # Nothing learned about this file: its last known state stays.
+                present = bool(row["is_available"])
+            with self._lock:
+                self.results.append((row, present))
+                self._left -= 1
+                if not self._left:
+                    self.done.set()
 
 
 def _public_asset_row(row) -> dict[str, Any]:
@@ -794,11 +836,38 @@ class ContentEngineService:
                 }
         return None
 
+    def _made_thumbnail(self, asset_id: str) -> dict[str, Any] | None:
+        """The thumbnail already made on this computer for the file as last seen; the source drive is not touched.
+
+        Looking at a file on a company NAS takes about 2 s, and a page of thumbnails held up every other request.
+        """
+        from .auto_mix_v2 import canonical_hash
+        _validate_id(asset_id, "asset_id")
+        row = self.connection.execute(
+            """
+            SELECT size_bytes, modified_ns FROM asset_locations
+            WHERE asset_id = ? AND is_available = 1
+            ORDER BY last_seen_at DESC LIMIT 1
+            """,
+            (asset_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        digest = canonical_hash([asset_id, row["size_bytes"], row["modified_ns"], "thumbnail"])
+        made = self.database.data_dir / "asset-previews" / (digest + ".jpg")
+        if not made.is_file() or has_unsafe_component(made):
+            return None
+        return {"asset_id": asset_id, "variant": "thumbnail", "absolute_path": str(made.resolve()), "mime_type": "image/jpeg"}
+
     def resolve_asset_preview(self, asset_id, variant="thumbnail"):
         import subprocess
         from .auto_mix_v2 import canonical_hash
         if variant not in {"thumbnail", "preview"}:
             raise ContentEngineError("invalid_asset_preview", "素材预览类型无效。")
+        if variant == "thumbnail":
+            made = self._made_thumbnail(asset_id)
+            if made is not None:
+                return made
         try:
             source = Path(self.resolve_asset_path(asset_id)["absolute_path"])
         except ContentEngineError as error:
@@ -1839,22 +1908,27 @@ class ContentEngineService:
 
         rows = load_rows()
         asset_ids = [row["id"] for row in rows]
-        changed = self._refresh_latest_asset_locations(asset_ids)
-        changed += self._recover_available_asset_locations(asset_ids)
-        if changed:
+        if self._check_asset_locations(asset_ids):
             rows = load_rows()
         return {"items": [_public_asset_row(row) for row in rows]}
 
     @staticmethod
-    def _location_matches_file(location: Any) -> bool:
+    def _location_matches_file(location: Any, safe_folders: set[Path] | None = None) -> bool:
         path = Path(location["absolute_path"])
         try:
             if (
                 not path.is_absolute()
                 or not path.is_file()
-                or has_unsafe_component(path)
             ):
                 return False
+            # Materials of one shoot share their folders: each folder is looked at once per pass, not once per file.
+            if safe_folders is not None and path.parent in safe_folders:
+                if is_unsafe_link(path):
+                    return False
+            elif has_unsafe_component(path):
+                return False
+            elif safe_folders is not None:
+                safe_folders.add(path.parent)
             file_stat = path.stat()
             return (
                 file_stat.st_size == location["size_bytes"]
@@ -1863,78 +1937,71 @@ class ContentEngineService:
         except (OSError, RuntimeError):
             return False
 
-    def _refresh_latest_asset_locations(self, asset_ids: list[str]) -> int:
-        if not asset_ids:
+    def _check_asset_locations(self, asset_ids: list[str]) -> int:
+        """Notice files that went away or came back, without holding the engine up for a slow shared drive.
+
+        Requests are answered one at a time. Checking 158 files on a company NAS one by one took minutes, so every
+        request behind the material list ran into the app's 30 s limit (user 2026-12-23). The files are checked in the
+        background; a list that has to wait longer than LOCATION_CHECK_WAIT_S shows the last known state, and the
+        result is stored by a later list.
+        """
+        check = getattr(self, "_location_check", None)
+        changed = 0
+        if check is not None and check.stored and check.slow and time.monotonic() - check.stored_at < LOCATION_RECHECK_S:
             return 0
-        placeholders = ",".join("?" for _ in asset_ids)
-        locations = self.connection.execute(
+        if check is None or check.stored:
+            check = self._start_location_check(asset_ids)
+        if not check.done.wait(LOCATION_CHECK_WAIT_S):
+            check.slow = True
+        if check.done.is_set() and not check.stored:
+            changed = self._store_location_check(check)
+        return changed
+
+    def _start_location_check(self, asset_ids: list[str]) -> "_LocationCheck":
+        placeholders = ",".join("?" for _ in asset_ids) or "NULL"
+        # The latest known place of each asset: an available one first, else the latest one that was lost.
+        rows = self.connection.execute(
             f"""
             WITH ranked_locations AS (
-                SELECT id, asset_id, absolute_path, size_bytes, modified_ns,
+                SELECT id, absolute_path, size_bytes, modified_ns, is_available,
                        ROW_NUMBER() OVER (
-                           PARTITION BY asset_id ORDER BY last_seen_at DESC, id
+                           PARTITION BY asset_id ORDER BY is_available DESC, last_seen_at DESC, id
                        ) AS location_rank
                 FROM asset_locations
-                WHERE is_available = 1 AND asset_id IN ({placeholders})
+                WHERE asset_id IN ({placeholders})
             )
-            SELECT id, absolute_path, size_bytes, modified_ns
+            SELECT id, absolute_path, size_bytes, modified_ns, is_available
             FROM ranked_locations
             WHERE location_rank = 1
             """,
             tuple(asset_ids),
         ).fetchall()
-        unavailable_ids = [
-            location["id"]
-            for location in locations
-            if not self._location_matches_file(location)
-        ]
-        if unavailable_ids:
-            with self.database.transaction() as connection:
-                connection.executemany(
-                    "UPDATE asset_locations SET is_available = 0 WHERE id = ?",
-                    ((location_id,) for location_id in unavailable_ids),
-                )
-        return len(unavailable_ids)
+        self._location_check = _LocationCheck([dict(row) for row in rows], self._location_matches_file)
+        return self._location_check
 
-    def _recover_available_asset_locations(self, asset_ids: list[str]) -> int:
-        """Auto-heal locations marked unavailable when a network/removable path becomes reachable again."""
-        if not asset_ids:
-            return 0
-        placeholders = ",".join("?" for _ in asset_ids)
-        locations = self.connection.execute(
-            f"""
-            WITH ranked_unavailable AS (
-                SELECT id, asset_id, absolute_path, size_bytes, modified_ns,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY asset_id ORDER BY last_seen_at DESC, id
-                       ) AS location_rank
-                FROM asset_locations
-                WHERE is_available = 0
-                  AND asset_id IN ({placeholders})
-                  AND NOT EXISTS (
-                      SELECT 1 FROM asset_locations avail
-                      WHERE avail.asset_id = asset_locations.asset_id AND avail.is_available = 1
-                  )
-            )
-            SELECT id, absolute_path, size_bytes, modified_ns
-            FROM ranked_unavailable
-            WHERE location_rank = 1
-            """,
-            tuple(asset_ids),
-        ).fetchall()
-        recovered_ids = [
-            location["id"]
-            for location in locations
-            if self._location_matches_file(location)
-        ]
-        if recovered_ids:
-            now = utc_now()
+    def _store_location_check(self, check: "_LocationCheck") -> int:
+        check.stored = True
+        check.stored_at = time.monotonic()
+        now = utc_now()
+        # A file imported again since the check started has a new size or time: its row is left alone.
+        same_file = "id = ? AND size_bytes = ? AND modified_ns = ?"
+        changed = 0
+        found = [(row, present) for row, present in check.results if present != bool(row["is_available"])]
+        if found:
             with self.database.transaction() as connection:
-                connection.executemany(
-                    "UPDATE asset_locations SET is_available = 1, last_seen_at = ? WHERE id = ?",
-                    ((now, location_id) for location_id in recovered_ids),
-                )
-        return len(recovered_ids)
+                for row, present in found:
+                    key = (row["id"], row["size_bytes"], row["modified_ns"])
+                    if present:
+                        cursor = connection.execute(
+                            f"UPDATE asset_locations SET is_available = 1, last_seen_at = ? WHERE is_available = 0 AND {same_file}",
+                            (now, *key),
+                        )
+                    else:
+                        cursor = connection.execute(
+                            f"UPDATE asset_locations SET is_available = 0 WHERE is_available = 1 AND {same_file}", key
+                        )
+                    changed += cursor.rowcount
+        return changed
 
     def update_asset_rights(
         self, asset_id: str, rights_status: str
