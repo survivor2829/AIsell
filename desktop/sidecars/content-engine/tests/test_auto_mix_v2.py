@@ -1391,6 +1391,8 @@ class AutoMixV2ContractTests(unittest.TestCase):
         self.assertTrue(verify_spoken_phrase("S9 14000平米每小时", "S914000平米每小时")["matched"])
         self.assertFalse(verify_spoken_phrase("S9 14000平米每小时", "S915000平米每小时")["matched"])
         self.assertFalse(verify_spoken_phrase("S9 14000平米每小时", "S9140000平米每小时")["matched"])
+        # Two plain figures are never one number.
+        self.assertFalse(verify_spoken_phrase("每天能洗5、6台车", "每天能洗56台车")["matched"])
 
     def test_voice_verification_rejects_numeric_values_containing_expected_substrings(self):
         cases = (

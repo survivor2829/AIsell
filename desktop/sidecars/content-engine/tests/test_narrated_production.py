@@ -14,7 +14,7 @@ from content_engine.errors import ContentEngineError
 from content_engine.creative_domain import rebalance_narrated_phrase_refs
 from content_engine.narrated_batch import NarratedBatchDomain
 from content_engine.narrated_sources import related_shots
-from content_engine import narrated_production, narrated_script_drafts
+from content_engine import narrated_batch, narrated_production, narrated_script_drafts
 from content_engine.narrated_production import bind_planned_candidate, export_completed, output_folder, review_confirmed_candidate, cohere_mapping_sources, complete_mapping_capacity, confirmed_narration_units, remap_units_with_source_capacity, normalize_preserved_mapping, confirm_selections, retryable_planning_jobs, retry_failed_planning
 from content_engine.narrated_production import follow_script_footage, follow_script_phrases, follow_script_candidate, strict_visual_review
 
@@ -1793,6 +1793,94 @@ class NarratedProductionTests(unittest.TestCase):
                          (variation['review_mode'], variation['source_script_id'], variation['production_index']))
         self.assertNotEqual(confirmed['shots'][0]['segment_id'], variation['shots'][0]['segment_id'], 'staggered start')
         self.assertNotIn('_planning_inflight', self.domain._load(self.batch['batch_id']))
+
+    def rewrites(self, responses, count, minimum=0):
+        state = self.domain._load(self.batch['batch_id'])
+        state['settings']['minimum_duration_seconds'] = minimum
+        self.draft_options(state)
+        def render(domain, task_id, batch, candidate, index, total):
+            candidate.update(status='completed', generated_video_id=f'fake-{index}')
+        with self.paid_calls(allow=('_cloud', 'provider')), patch.object(NarratedBatchDomain, '_render_candidate', render), \
+             patch.object(self.domain.d.analyzer.cloud_client, '_structured_completion',
+                          side_effect=self.variation_completion(iter(responses), [])):
+            return self.run_selection({'batch_id': self.batch['batch_id'], 'selections': [
+                {'script_id': self.options[0]['candidate_id'], 'revision': self.options[0]['revision'], 'count': count}]})
+
+    def test_a_short_copy_with_a_minimum_duration_still_gets_real_rewrites(self):
+        result = self.rewrites([{'title': '换个开头', 'narration': '第1个问题我很想弄懂！'}], 2, minimum=30)
+        self.assertEqual(['completed'] * 2, [job['status'] for job in result['production_jobs']])
+        self.assertEqual('第1个问题我很想弄懂！', result['candidates'][1]['narration'])
+
+    def test_a_rewrite_service_that_cannot_be_reached_costs_no_video(self):
+        for code in ('provider_unreachable', 'provider_gateway_unavailable', 'narrated_plan_empty'):
+            with self.subTest(code=code):
+                result = self.rewrites([ContentEngineError(code, '连不上')] * 2, 3)
+                self.assertEqual(['completed'] * 3, [job['status'] for job in result['production_jobs']])
+                self.tearDown()
+                self.setUp()
+
+    def test_rewrites_prefer_footage_the_other_works_left(self):
+        original, seen = narrated_production.follow_script_candidate, []
+        def spy(*args, **kwargs):
+            seen.append(kwargs.get('used_elsewhere'))
+            return original(*args, **kwargs)
+        with patch.object(narrated_production, 'follow_script_candidate', spy):
+            result = self.rewrites([{'title': '换个开头', 'narration': '第1个问题我很想弄懂！'}], 2)
+        confirmed = {shot['segment_id'] for shot in result['candidates'][0]['shots']}
+        # The first arrangement is the confirmed work's own; every later one belongs to the rewrite.
+        self.assertGreater(len(seen), 1)
+        self.assertTrue(confirmed and all(confirmed <= (used or set()) for used in seen[1:]))
+
+    def test_a_failed_voice_check_can_be_tried_again(self):
+        batch = {'settings': {}, 'candidates': [{'candidate_id': 'c', '_run_id': 'r', 'status': 'failed',
+                                                 'error_code': 'auto_mix_voice_verification_failed'}],
+                 'production_jobs': [{'status': 'skipped', 'candidate_id': 'c', 'error_code': 'auto_mix_voice_verification_failed'}]}
+        retry_failed_planning(batch)
+        self.assertEqual(('queued', 'planned', 'r'), (batch['production_jobs'][0]['status'],
+                         batch['candidates'][0]['status'], batch['candidates'][0]['_run_id']), 'the paid voice is kept')
+
+    def test_the_customer_is_told_which_video_to_listen_to(self):
+        doubts = narrated_batch.voice_doubts([
+            {'verification': {'matched': True}},
+            {'verification': {'matched': True, 'unverified': 'mismatch', 'missingCriticalTokens': ['3000']}}])
+        self.assertEqual(['「3000」'], doubts)
+        works = [{'status': 'completed'}, {'status': 'completed', '_voice_doubts': doubts},
+                 {'status': 'completed', '_voice_doubts': narrated_batch.voice_doubts([{'verification': {'unverified': 'unavailable'}}])}]
+        self.assertEqual('第2条（留意「3000」）、第3条的配音没能核对准确，发布前请先听一遍。', narrated_batch.voice_notice(works))
+        self.assertEqual('', narrated_batch.voice_notice(works[:1]))
+
+    def test_a_run_left_by_an_earlier_version_gets_the_new_rules(self):
+        self.renderer.stop()
+        real = NarratedBatchDomain._render_candidate
+        self.renderer.start()
+        for strict in (False, True):
+            with self.subTest(strict=strict):
+                state = self.domain._load(self.batch['batch_id'])
+                self.draft_options(state)
+                kept, open_checks = [], []
+                def render(domain, task_id, batch, made, index, total):
+                    run_id = domain._create_run(task_id, batch, made)
+                    private = domain.d._json_object(domain.d._auto_mix_run_row(run_id=run_id)['private_state_json'])
+                    private.pop('narrated_always_output')
+                    private['narrated_minimum_duration_ms'] = 30000
+                    domain.db.execute('UPDATE auto_mix_runs_v2 SET private_state_json=? WHERE id=?', (json.dumps(private), run_id))
+                    made['error_code'] = 'auto_mix_voice_verification_invalid'
+                    domain.d._record_auto_mix_artifact(run_id, 'voice_alignment', 'left-open', 'submitted')
+                    def stop(_task, request):
+                        open_checks.append(domain.d._has_unresolved_auto_mix_artifact('voice_alignment', 'left-open'))
+                        kept.append(json.loads(domain.d._auto_mix_run_row(run_id=request['run_id'])['private_state_json']))
+                        raise ContentEngineError('fixture_stop', '到此为止')
+                    with patch.object(domain.d, '_run_auto_mix_v2', side_effect=stop), \
+                         patch.object(narrated_production, 'follows_script', return_value=not strict):
+                        real(domain, task_id, batch, made, index, total)
+                with self.paid_calls(), patch.object(NarratedBatchDomain, '_render_candidate', render):
+                    self.run_selection({'batch_id': self.batch['batch_id'], 'selections': [
+                        {'script_id': self.options[0]['candidate_id'], 'revision': self.options[0]['revision'], 'count': 1}]})
+                self.assertEqual([strict], open_checks, 'a check that heard nothing is asked again')
+                self.assertEqual((None, 30000) if strict else (True, 0),
+                                 (kept[0].get('narrated_always_output'), kept[0]['narrated_minimum_duration_ms']))
+                self.tearDown()
+                self.setUp()
 
     def test_one_failed_work_never_stops_the_others(self):
         for code in ('narrated_copy_too_long', 'narrated_duration_too_short', 'auto_mix_voice_verification_failed'):

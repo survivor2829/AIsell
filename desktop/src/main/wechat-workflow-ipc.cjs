@@ -58,6 +58,7 @@ function registerWechatWorkflowIpc(options) {
       progressInTaskbar: spriteSuppressed,
       resumeReady: resumeReady(state),
       idleResume: !idleResumeWaiting(state) ? "" : idleResumeAt ? "soon" : "waiting",
+      idleResumeMinutes: Math.round(idleWaitSeconds(state) / 60),
       spacePauseReady: Boolean(spaceHotkey.ready?.()),
       // A moments job the workflow is running already shows as the workflow's own task.
       external: [...external.values()].filter((item) => !(state.currentTaskId && item.kind === { publish: "moments-publish", interact: "moments-campaign" }[current?.type]))
@@ -100,7 +101,7 @@ function registerWechatWorkflowIpc(options) {
   const WATCH_AFTER_MS = 5000, RESUME_AFTER_TYPING_MS = 15_000, RESUME_AFTER_MOUSE_MS = 3000;
   // 继续 appears a moment after the pause, so a click meant for 先暂停 cannot land on it.
   const RESUME_READY_MS = { user: 2500, window: 2500, space: 1000, manual: 1000 };
-  let watchSince = 0, lastKeyAt = 0, lastMouseAt = 0, noticeSeen = { at: null, since: 0 };
+  let watchSince = 0, watchGrace = WATCH_AFTER_MS, lastKeyAt = 0, lastMouseAt = 0, noticeSeen = { at: null, since: 0 };
   // Trouble the customer has to fix in WeChat's window themselves.
   const CUSTOMER_FIXES = new Set(["personal_wechat_main_window_not_found", "wechat_window_not_found", "wechat_window_ambiguous", "wechat_window_not_ready",
     "wechat_pid_missing", "personal_wechat_process_missing", "wechat_window_unresponsive"]);
@@ -129,8 +130,9 @@ function registerWechatWorkflowIpc(options) {
     return Date.now() - noticeSeen.since >= (RESUME_READY_MS[notice.kind] ?? 1000);
   }
   function pauseForUser(kind) {
-    if (disposed || pausePending || !watchSince || Date.now() - watchSince < WATCH_AFTER_MS || !touchToWatch(controller.status())) return;
+    if (disposed || pausePending || !watchSince || Date.now() - watchSince < watchGrace || !touchToWatch(controller.status())) return;
     watchSince = 0;
+    idleInterrupted = idleResumedAt && Date.now() - idleResumedAt < STILL_THERE_MS ? idleInterrupted + 1 : 0;
     options.logger?.event?.("wechat_workflow", "user_activity.paused", { input: kind }, { level: "info", code: "user_activity_paused" });
     pauseRun("user_active").catch((failure) => {
       options.logger?.event?.("wechat_workflow", "user_activity.pause_failed", { error: failure }, { level: "error", code: "user_activity_pause_failed" });
@@ -144,20 +146,29 @@ function registerWechatWorkflowIpc(options) {
     if (notice.taskId) await controller.retryTask(notice.taskId, true);
     return start(revision, trigger === "idle");
   }
-  // The customer walked away and forgot 继续 (user 2026-12-23): once nobody has touched the computer for ten
-  // minutes, a run that was paused for them goes on, after a countdown any key or mouse move cancels. It stays
-  // paused when they asked for a pause (also while the automatic one was under way), changed the plan since, or
-  // three tries got no further. idleOff holds until the next start.
-  const IDLE_RESUME_SECONDS = 600, IDLE_COUNTDOWN_MS = 30_000, IDLE_RESUME_TRIES = 3, IDLE_CHECK_MS = 2000;
-  let idleOff = false, idleTries = { key: "", count: 0 }, idlePlan = { at: null, key: "" };
+  // A run paused for the customer goes on by itself (user 2026-12-24: a brushed mouse must not end the day's
+  // work): one minute after the last key or mouse move, after a countdown any input cancels. Touched again
+  // within two minutes of that, someone is still there: it waits longer, but never gives up on them. A covered
+  // WeChat is tried again less and less often, for about an hour, and from the start once somebody has been at
+  // the computer. It stays paused when they asked for a pause (also while the automatic one was under way) or
+  // changed the plan since. idleOff holds until the next start.
+  const USER_WAITS = [60, 180, 300], WINDOW_WAITS = [60, 180, 600], STILL_THERE_MS = 120_000;
+  const IDLE_COUNTDOWN_MS = 10_000, IDLE_RESUME_TRIES = 8, IDLE_CHECK_MS = 2000;
+  let idleInterrupted = 0, idleResumedAt = 0;
+  let idleOff = false, idleTries = { key: "", count: 0, at: 0 }, idlePlan = { at: null, key: "" };
   let idleResumeAt = 0, idleCheckedAt = Date.now(), awakeSince = 0, idleRetryAt = 0, idleAsking = false, idleDock = null, idleTuck = null;
   const progressKey = (state) => (state.tasks || []).map((task) => `${task.id}:${task.progress?.done || 0}`).join();
+  const triesSoFar = (state) => idleTries.key === progressKey(state) && Math.max(lastKeyAt, lastMouseAt) <= idleTries.at ? idleTries.count : 0;
+  function idleWaitSeconds(state = controller.status()) {
+    const [waits, step] = state.pauseNotice?.kind === "window" ? [WINDOW_WAITS, triesSoFar(state)] : [USER_WAITS, idleInterrupted];
+    return waits[Math.min(step, waits.length - 1)];
+  }
   function idleResumeWaiting(state = controller.status()) {
     const notice = state.pauseNotice;
     if (disposed || idleOff || typeof options.idleSeconds !== "function" || !["user", "window"].includes(notice?.kind)) return false;
     const plan = (state.tasks || []).map((task) => `${task.id}:${task.status}`).join();
     if (idlePlan.at !== notice.at) idlePlan = { at: notice.at, key: plan };
-    return idlePlan.key === plan && !(idleTries.count >= IDLE_RESUME_TRIES && idleTries.key === progressKey(state));
+    return idlePlan.key === plan && triesSoFar(state) < IDLE_RESUME_TRIES;
   }
   // 小玺 came out of the edge of the screen for the countdown and goes back when it is called off.
   function endCountdown() {
@@ -178,8 +189,7 @@ function registerWechatWorkflowIpc(options) {
     idleTuck.unref?.();
   }
   function countTry(state) {
-    const key = progressKey(state);
-    idleTries = { key, count: idleTries.key === key ? idleTries.count + 1 : 1 };
+    idleTries = { key: progressKey(state), count: triesSoFar(state) + 1, at: Date.now() };
   }
   function stayPaused() { idleOff = true; endCountdown(); }
   async function checkIdleResume() {
@@ -190,10 +200,11 @@ function registerWechatWorkflowIpc(options) {
     if (idleAsking) return;
     let counted = false;
     const ready = () => {
-      if (disposed || options.idleSeconds() < IDLE_RESUME_SECONDS || Date.now() - awakeSince < IDLE_RESUME_SECONDS * 1000
-        || options.screenLocked?.() === true || options.updatePending?.() === true) return null;
+      if (disposed || options.screenLocked?.() === true || options.updatePending?.() === true) return null;
       const state = controller.status();
-      return idleResumeWaiting(state) && Date.now() - state.pauseNotice.at >= IDLE_RESUME_SECONDS * 1000
+      if (!idleResumeWaiting(state)) return null;
+      const wait = idleWaitSeconds(state);
+      return options.idleSeconds() >= wait && Date.now() - Math.max(awakeSince, state.pauseNotice.at) >= wait * 1000
         && !pausePending && !cleanupRunning && !contactSync?.running ? state : null;
     };
     try {
@@ -215,7 +226,8 @@ function registerWechatWorkflowIpc(options) {
         return;
       }
       endCountdown();
-      countTry(state); counted = true;
+      // Paused by their hand, a try that is interrupted again is no failure.
+      if (state.pauseNotice.kind === "window") { countTry(state); counted = true; }
       await resumeRun("idle");
     } catch (failure) {
       endCountdown();
@@ -227,14 +239,19 @@ function registerWechatWorkflowIpc(options) {
   }
   // An update installed meanwhile restarts the app and the paused run is forgotten, so it waits: not
   // behind the lock screen, and at most until nobody has been there for an hour (a film, a meeting).
-  const idleResumePending = () => idleResumeWaiting() && options.screenLocked?.() !== true && (options.idleSeconds() < 3600 || Date.now() - awakeSince < (IDLE_RESUME_SECONDS + 120) * 1000);
+  const idleResumePending = () => idleResumeWaiting() && options.screenLocked?.() !== true && (options.idleSeconds() < 3600 || Date.now() - awakeSince < (idleWaitSeconds() + 120) * 1000);
   const idleTimer = typeof options.idleSeconds === "function" ? setInterval(() => void checkIdleResume(), IDLE_CHECK_MS) : null;
   idleTimer?.unref?.();
   // Deleting invalid friends in WeChat (清理无效好友) stops the same way as a run (user 2026-11-25: "无法暂停").
   let cleanupRunning = false;
   function syncSpaceHotkey(state) {
     const watch = !disposed && touchToWatch(state);
-    if (!watch) watchSince = 0; else watchSince ||= Date.now();
+    if (!watch) watchSince = 0;
+    else if (!watchSince) {
+      watchSince = Date.now();
+      // Just gone on by itself, nobody has clicked anything: any input is somebody using the computer.
+      watchGrace = idleResumedAt && watchSince - idleResumedAt < 30_000 ? 0 : WATCH_AFTER_MS;
+    }
     // Still watched while paused: a double space must not take the computer from someone using it.
     spaceHotkey.setWatch?.(watch || (!disposed && Boolean(state?.pauseNotice) && state.pauseNotice.kind !== "manual"));
     if (!disposed && cleanupRunning) {
@@ -441,8 +458,9 @@ function registerWechatWorkflowIpc(options) {
     // Do not hide the only place that can display a start-preflight error.
     // The floating window is still visible before any WeChat action begins.
     const preflight = controller.preflightStart();
-    if (!byItself) idleTries = { key: "", count: 0 };
+    if (!byItself) idleTries = { key: "", count: 0, at: 0 };
     idleOff = false;
+    idleResumedAt = byItself ? Date.now() : 0;
     try {
       await showFloating({ startRevision: revision });
       if (revision !== pauseRevision) return superseded();

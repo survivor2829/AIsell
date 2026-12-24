@@ -78,9 +78,9 @@ def retryable_planning_jobs(batch):
                 return False
             if job.get('error_code') in VISUAL_REVIEW_ERRORS:
                 return not candidate.get('_run_id')
-        return (job.get('error_code') in MAPPING_ERRORS | {'cloud_response_invalid', 'narrated_brief_invalid', 'volcengine_request_rejected', 'narrated_no_usable_candidate', 'narrated_cta_timing_missing', 'narrated_variation_invalid'}
+        return (job.get('error_code') in MAPPING_ERRORS | {'cloud_response_invalid', 'narrated_brief_invalid', 'volcengine_request_rejected', 'narrated_no_usable_candidate', 'narrated_cta_timing_missing', 'narrated_variation_invalid', 'auto_mix_voice_verification_failed'}
                 and (not candidate.get('_run_id')
-                     or job.get('error_code') in {'narrated_copy_too_long', 'narrated_cta_timing_missing'}))
+                     or job.get('error_code') in {'narrated_copy_too_long', 'narrated_cta_timing_missing', 'auto_mix_voice_verification_failed'}))
     return [job for job in batch.get('production_jobs', [])
             if job.get('status') == 'skipped' and retryable(job)]
 
@@ -808,7 +808,9 @@ ENTRY_POINTS = (
 )
 VARIATION_SIMILARITY_LIMIT = .8
 REWRITE_ERRORS = {'narrated_variation_invalid', 'narrated_planning_budget_exhausted', 'narrated_copy_too_long',
-                  'narrated_candidate_invalid', 'narrated_insufficient_unique_footage'}
+                  'narrated_candidate_invalid', 'narrated_insufficient_unique_footage', 'narrated_plan_empty',
+                  # Refused or never delivered, so nothing is left open.
+                  'provider_unreachable', 'provider_gateway_unavailable', 'volcengine_request_rejected'}
 
 
 def rewrite_or_reuse(domain, batch, selected):
@@ -842,6 +844,8 @@ def rewrite_variation(domain, batch, selected):
     source = selected['narration']
     length = domain._spoken_char_count(source)
     floor = domain._minimum_spoken_chars(batch)  # The customer's minimum duration.
+    if floor > length:
+        floor = 0  # The confirmed copy is shorter than that already; its rewrites need not outgrow it.
     minimum = max(math.ceil(length * .85), floor)
     maximum = max(minimum, math.floor(length * 1.15))
     # The model aims at 85-115%. A somewhat shorter rewrite still fits the footage and
@@ -855,6 +859,7 @@ def rewrite_variation(domain, batch, selected):
     previous = [source] + [c['narration'] for c in earlier]
     entry_point = ENTRY_POINTS[len(earlier) % len(ENTRY_POINTS)]
     avoid = [c['shots'] for c in batch['candidates'] if c.get('shots')]
+    used_elsewhere = {shot.get('segment_id') for shots in avoid for shot in shots}
     history = domain._history(batch['batch_id'])
     direction = {key: (selected.get('direction') or {}).get(key, '')
                  for key in ('audience', 'pain_point', 'angle', 'framework', 'summary')}
@@ -887,7 +892,8 @@ def rewrite_variation(domain, batch, selected):
             return f'与原文或已有改写过于相似；请按entry_point（{entry_point[:4]}）重排开头和段落顺序，并换一种说法。'
         try:
             follow_script_candidate(domain, batch, narration.strip(), title.strip(), direction,
-                                    avoid=avoid, history=history, offset=offset, opening_avoid=[shots[0] for shots in avoid if shots])
+                                    avoid=avoid, history=history, offset=offset, opening_avoid=[shots[0] for shots in avoid if shots],
+                                    used_elsewhere=used_elsewhere)
         except (ContentEngineError, KeyError, TypeError, ValueError) as invalid:
             return str(getattr(invalid, 'message', invalid))
         return None
@@ -907,7 +913,8 @@ def rewrite_variation(domain, batch, selected):
     problem = issue(result)
     require(problem is None, 'narrated_variation_invalid', f'AI 改写未通过格式检查，已跳过本条：{problem}')
     candidate = follow_script_candidate(domain, batch, result['narration'].strip(), result['title'].strip(),
-                                        direction, avoid=avoid, history=history, offset=offset, opening_avoid=[shots[0] for shots in avoid if shots])
+                                        direction, avoid=avoid, history=history, offset=offset, opening_avoid=[shots[0] for shots in avoid if shots],
+                                        used_elsewhere=used_elsewhere)
     candidate['narration'] = result['narration'].strip()
     batch['candidates'].append(candidate)
     bind_planned_candidate(batch, candidate)

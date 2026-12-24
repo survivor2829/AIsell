@@ -51,7 +51,8 @@ class VolcengineMediaClient(DashScopeMediaClient):
         meter.observe(headers=response.headers, http_status=getattr(response, "status", 200))
         status = response.headers.get("X-Api-Status-Code")
         if stage == "语音识别" and status not in {"20000000", "20000003"}:
-            raise ContentEngineError("volcengine_request_rejected", f"火山语音识别未成功，服务状态 {status or '缺失'}；请检查录音文件极速版服务权限。")
+            raise ContentEngineError("volcengine_request_rejected", f"火山语音识别未成功，服务状态 {status or '缺失'}；请检查录音文件极速版服务权限。",
+                                     details={"asr_status": str(status or "")})
         raw = response.read(16 * 1024 * 1024 + 1)
         if len(raw) > 16 * 1024 * 1024:
             raise ContentEngineError("cloud_response_too_large", "火山返回结果过大，已停止。")
@@ -204,7 +205,8 @@ class VolcengineMediaClient(DashScopeMediaClient):
                                 message = f"火山{stage}请求被限流（HTTP 429，{origin}），请稍后再试。"
                             else:
                                 message = f"火山{stage}请求被拒绝（HTTP {error.code}），请检查对应 API Key、模型及服务权限。"
-                            raise ContentEngineError("volcengine_request_rejected", message) from None
+                            raise ContentEngineError("volcengine_request_rejected", message, details={
+                                "asr_status": str(meter.record.get("provider_code") or "")} if stage == "语音识别" else None) from None
                         except (TimeoutError, socket.timeout, URLError, OSError) as error:
                             meter.observe_transport_error(error)
                             if not connection_refused(error):

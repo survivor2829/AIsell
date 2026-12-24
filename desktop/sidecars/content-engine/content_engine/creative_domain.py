@@ -64,7 +64,7 @@ from .auto_mix_resources import (
 )
 from .narration_alignment import align_narration, attach_narration_alignment, sentence_shot_budgets, aligned_binding_spans
 from .database import Database
-from .creative_analysis import COURSE_RANKING_BATCH_SIZE, COURSE_RANKING_CANDIDATE_LIMIT
+from .creative_analysis import COURSE_RANKING_BATCH_SIZE, COURSE_RANKING_CANDIDATE_LIMIT, UNREADABLE_SPEECH
 from .errors import ContentEngineError
 from . import failure_journal
 from .provider_usage import usage_scope, provider_usage_summary
@@ -5297,9 +5297,14 @@ class CreativeDomain:
                 revision=attempt + 1,
             )
             try:
-                recognized_segments = transcribe(
-                    output, lambda: self._should_stop(task_id)
-                )
+                try:
+                    recognized_segments = transcribe(
+                        output, lambda: self._should_stop(task_id)
+                    )
+                except ContentEngineError as error:
+                    if error.details.get("asr_status") not in UNREADABLE_SPEECH:
+                        raise
+                    recognized_segments = []  # The service answered: there is no speech in this recording.
             except ContentEngineError as error:
                 known_failure = error.code in {
                     "cloud_upload_failed",
@@ -5330,12 +5335,17 @@ class CreativeDomain:
                 for item in recognized_segments or []
                 if isinstance(item, dict)
             )
-            verification = verify_spoken_phrase(
-                phrase["text"],
-                recognized,
-                title=run["title"],
-                critical_terms=critical_terms,
-            )
+            if re.search(r"\w", recognized):
+                verification = verify_spoken_phrase(
+                    phrase["text"],
+                    recognized,
+                    title=run["title"],
+                    critical_terms=critical_terms,
+                )
+            else:
+                # Nothing was heard: a silent recording is a failed check of this one work, never an open request.
+                verification = {"matched": False, "similarity": 0.0, "missingCriticalTokens": [], "heardAs": {},
+                                "sameSoundAdopted": False, "criticalTokenCount": 0}
             verification["alignment"] = align_narration(phrase["text"], recognized_segments, duration_ms)
             self._record_auto_mix_artifact(
                 run["id"],
@@ -5367,6 +5377,11 @@ class CreativeDomain:
                 best = unchecked("mismatch", verification)
         if always_output and best["verification"]["similarity"] >= UNVERIFIED_VOICE_FLOOR:
             return best
+        if always_output:
+            # A silent or garbled recording stays that way: trying again has to speak it anew.
+            self.connection.execute(
+                "UPDATE auto_mix_stage_artifacts_v2 SET status='failed', updated_at=? "
+                "WHERE stage='tts' AND cache_key=? AND status='completed'", (self._now(), cache_key))
         missing = list(verification.get("missingCriticalTokens") or [])
         heard_as = verification.get("heardAs") or {}
         if missing:

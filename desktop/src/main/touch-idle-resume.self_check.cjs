@@ -1,4 +1,4 @@
-// A touch paused for the customer goes on by itself once nobody has used the computer for ten minutes.
+// A touch paused for the customer goes on by itself a minute after the last key or mouse move.
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
 const { randomUUID } = require("node:crypto");
@@ -46,20 +46,48 @@ async function main() {
 
     await pauseByMouse();
     assert.equal(control.idleResumePending(), true, "an update must not restart the app and lose the paused run");
-    await pass(1200, 300); assert.equal(running(), false, "someone used the computer five minutes ago");
-    await pass(300, 600); await pass(4, 604); assert.equal((await invoke("status")).state.idleResume, "soon");
+    await pass(1200, 50); assert.equal(running(), false, "someone used the computer less than a minute ago");
+    assert.equal((await invoke("status")).state.idleResumeMinutes, 1);
+    await pass(10, 60); assert.equal((await invoke("status")).state.idleResume, "soon");
     assert.equal(running(), false, "a countdown comes first");
-    await pass(10, 3); assert.equal((await invoke("status")).state.idleResume, "waiting", "any input cancels the countdown");
+    await pass(4, 3); assert.equal((await invoke("status")).state.idleResume, "waiting", "any input cancels the countdown");
     await pass(40, 43); assert.equal(running(), false);
     locked = true; await pass(600, 643); await pass(40, 683); assert.equal(running(), false, "WeChat cannot be worked behind the lock screen");
     assert.equal(control.idleResumePending(), false, "behind the lock screen updates may install");
     locked = false; updating = true; await pass(60, 743); assert.equal(running(), false, "an update asked for comes first");
     updating = false; busy = true; await pass(60, 803); assert.equal(running(), false, "someone may be watching a film");
-    busy = false; await pass(20, 823); assert.equal((await invoke("status")).state.idleResume, "soon");
+    busy = false; await pass(10, 813); assert.equal((await invoke("status")).state.idleResume, "soon");
     ahead += 3_600_000; idle = 4473; await control.checkIdleResume(); await settle();
     assert.equal(running(), false, "just woken from sleep");
-    await pass(560, 5033); assert.equal(running(), false); await pass(90, 5123);
+    await pass(50, 4523); assert.equal(running(), false); await pass(30, 4553);
     assert.equal(running(), true, "goes on by itself");
+
+    // Brushing the mouse again and again never ends the run (customers, 1.4.37). Straight after it went on
+    // someone is still there, so it waits longer, five minutes at most.
+    for (const [minutes, before] of [[3, 170], [5, 290], [5, 290], [5, 290], [5, 290]]) {
+      await pauseByMouse(); assert.equal((await invoke("status")).state.idleResumeMinutes, minutes);
+      await pass(before, before); assert.equal(running(), false, "not from under their hands");
+      await pass(30, before + 30); assert.equal(running(), true, `goes on after ${minutes} minutes`);
+    }
+    // Nobody clicked 继续, so there is no hand to forgive: touched at once, it stops at once.
+    await pauseByMouse(); await pass(290, 290); assert.equal(running(), false); idle = 300;
+    for (let step = 0; step < 15 && !running(); step += 1) { ahead += 2000; idle += 2; await control.checkIdleResume(); await settle(); }
+    assert.equal(running(), true); idle = 0; key.activity("key"); await settle();
+    assert.equal(control.status().pauseNotice?.kind, "user", "typing a second after it went on");
+    await pass(320, 320); assert.equal(running(), true);
+    // Later in the same run it waits for a login: the hand that just did that is forgiven for five seconds.
+    ahead += 60_000;
+    result = { status: "pending", progress: { done: 1, total: 3 }, retryAfterMs: 1000, waitingReason: "wechat_login_wait" };
+    await control.tick(); await settle(); ahead += 5000;
+    result = { status: "pending", progress: { done: 1, total: 3 } };
+    await control.tick(); await settle(); key.activity("mouse"); await settle();
+    assert.equal(running(), true, "the hand that just logged in");
+    ahead += 6000; key.activity("mouse"); await settle();
+    assert.equal(control.status().pauseNotice?.kind, "user");
+    await pass(320, 320); assert.equal(running(), true);
+    // Left alone for a while, the next brush costs one minute again.
+    await pass(300, 300); await pauseByMouse(); assert.equal((await invoke("status")).state.idleResumeMinutes, 1);
+    await pass(80, 80); assert.equal(running(), true);
 
     // A pause the customer asked for stays, however long they are away.
     for (const trigger of ["user", "space_bar"]) {
@@ -83,9 +111,9 @@ async function main() {
     // A change that was refused changes nothing.
     await pauseByMouse(); assert.equal((await invoke("cancel-task", { id: "missing" })).ok, false);
     assert.equal((await invoke("status")).state.idleResume, "waiting");
-    // Windows cannot say whether a film is playing: asked now and then, three times at most.
-    busy = "unknown"; await pass(3000, 3000);
-    assert.equal(running(), false); assert.equal(asked, 3);
+    // Windows cannot say whether a film is playing: asked now and then, eight times at most.
+    busy = "unknown"; await pass(6000, 6000);
+    assert.equal(running(), false); assert.equal(asked, 8);
     busy = false; await resume();
     // 小玺 standing there holds an update back only while there is something to continue.
     await pauseByMouse(); assert.equal(control.pausedRunWaiting(), true);
@@ -98,21 +126,25 @@ async function main() {
     idle = 3700; assert.equal(control.idleResumePending(), false);
     busy = false; await resume();
 
-    // Still covered each time: three tries, then it waits for the customer.
-    result = { status: "pending", progress: { done: 1, total: 3 }, reasonCode: "wechat_foreground_obstructed", error: "x", result: { foreground_external: true, foreground_process: "explorer" } };
+    // WeChat stays covered: tried again less and less often, then updates may install.
+    const covered = { status: "pending", progress: { done: 1, total: 3 }, reasonCode: "wechat_foreground_obstructed", error: "x", result: { foreground_external: true, foreground_process: "explorer" } };
+    result = covered;
     await control.tick(); await settle();
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const blocked = async (seconds, label) => {
       assert.equal(control.status().pauseNotice?.kind, "window");
-      await pass(680, 680); assert.equal(running(), true, `try ${attempt}`);
+      await pass(seconds - 10, seconds - 10); assert.equal(running(), false, `${label}: too early`);
+      await pass(30, seconds + 20); assert.equal(running(), true, label);
       await control.tick(); await settle();
-    }
-    await pass(680, 680);
+    };
+    for (const [index, seconds] of [60, 180, 600, 600, 600, 600, 600, 600].entries()) await blocked(seconds, `try ${index + 1}`);
+    await pass(1300, 1300);
     assert.equal(running(), false);
     assert.equal(control.idleResumePending(), false, "updates may install again");
-    // They came back and pressed 继续: the tries count from the start again.
-    result = { status: "pending", progress: { done: 1, total: 3 } };
-    await resume(); await pauseByMouse(); await pass(680, 680);
-    assert.equal(running(), true);
+    // Somebody came back and moved the window, without pressing 继续: it goes on a minute after they leave.
+    idle = 0; key.activity("mouse"); assert.equal(control.idleResumePending(), true);
+    result = { status: "pending", progress: { done: 2, total: 3 } };
+    await pass(80, 80); assert.equal(running(), true);
+    await control.tick(); await settle(); assert.equal(control.status().tasks.find((task) => task.progress?.done === 2) !== undefined, true, "from the contact it stopped at");
   } finally {
     Date.now = realNow;
     await control?.dispose?.();
