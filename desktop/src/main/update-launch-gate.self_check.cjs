@@ -19,7 +19,7 @@ function fakeController(outcomes, initial = {}) {
     get checks() { return checks; },
     get listenerCount() { return listeners.size; },
     status: () => ({ ...view }),
-    claims: 0, claimLaunchInstall() { this.claims += 1; return this.claims === 1; },
+    claims: 0, released: 0, claimAutoInstall() { this.claims += 1; return this.claims === 1; }, releaseAutoInstall() { this.released += 1; },
     onUpdate(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     notify,
     check() {
@@ -85,6 +85,18 @@ function harness(controller, { request, retryAfterRollback, ...timing } = {}) {
     void run.gate.start();
     await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(requested, 1); assert.equal(run.gate.status().phase, "installing"); assert.deepEqual(run.opened, []);
+    assert.equal(controller.released, 0, "the restart uses the one try");
+  }
+  // 有任务停不下来或电脑太慢：到点撤回并进入软件，这次不算用掉机会。
+  {
+    const controller = fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }]);
+    const run = harness(controller, { routineInstallMs: 40, request: async ({ signal }) => {
+      controller.notify({ updateRequested: true, stage: "waiting" });
+      signal.addEventListener("abort", () => controller.notify({ updateRequested: false, stage: "ready" }));
+      return controller.status();
+    } });
+    await run.gate.start();
+    assert.deepEqual(run.opened, ["background_update"]); assert.equal(controller.released, 1); assert.equal(controller.status().updateRequested, false);
   }
   // 装失败：只试一次就进入当前版本。同一版本下次打开也不再自动装，避免反复重启。
   {

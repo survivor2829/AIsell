@@ -150,7 +150,7 @@ function registerWechatWorkflowIpc(options) {
   // three tries got no further. idleOff holds until the next start.
   const IDLE_RESUME_SECONDS = 600, IDLE_COUNTDOWN_MS = 30_000, IDLE_RESUME_TRIES = 3, IDLE_CHECK_MS = 2000;
   let idleOff = false, idleTries = { key: "", count: 0 }, idlePlan = { at: null, key: "" };
-  let idleResumeAt = 0, idleCheckedAt = Date.now(), awakeSince = 0, idleRetryAt = 0, idleAsking = false, idleDock = null;
+  let idleResumeAt = 0, idleCheckedAt = Date.now(), awakeSince = 0, idleRetryAt = 0, idleAsking = false, idleDock = null, idleTuck = null;
   const progressKey = (state) => (state.tasks || []).map((task) => `${task.id}:${task.progress?.done || 0}`).join();
   function idleResumeWaiting(state = controller.status()) {
     const notice = state.pauseNotice;
@@ -163,7 +163,19 @@ function registerWechatWorkflowIpc(options) {
   function endCountdown() {
     idleResumeAt = 0;
     const side = idleDock; idleDock = null;
-    if (side && !disposed && !spriteDock && !active()) dockSprite(side);
+    if (side) tuckBack(side, 5000);
+  }
+  // Not while they are reaching for its buttons, holding it, or it is standing aside for a run.
+  function tuckBack(side, wait = 1000) {
+    clearTimeout(idleTuck);
+    idleTuck = setTimeout(() => {
+      if (disposed || spriteDock || spriteDrag || !floatingWindow || floatingWindow.isDestroyed()) return;
+      const [x, y] = floatingWindow.getPosition(), [width, height] = floatingWindow.getSize(), point = screen.getCursorScreenPoint?.();
+      const over = point && point.x >= x && point.x < x + width && point.y >= y && point.y < y + height;
+      if (over || active() || spriteParked) return tuckBack(side);
+      dockSprite(side);
+    }, wait);
+    idleTuck.unref?.();
   }
   function countTry(state) {
     const key = progressKey(state);
@@ -202,7 +214,7 @@ function registerWechatWorkflowIpc(options) {
         broadcast(controller.status());
         return;
       }
-      idleResumeAt = 0; idleDock = null;
+      endCountdown();
       countTry(state); counted = true;
       await resumeRun("idle");
     } catch (failure) {
@@ -1180,7 +1192,9 @@ function registerWechatWorkflowIpc(options) {
     isIdleSprite(window) {
       if (!window || window !== floatingWindow) return false;
       const state = controller.status();
-      return !active(state) && !state.pauseNotice && !state.currentTaskId && external.size === 0;
+      // A run they can still continue: until nobody has been there for an hour.
+      if (state.pauseNotice && (idleResumePending() || (options.idleSeconds?.() ?? 0) < 3600)) return false;
+      return !active(state) && !state.currentTaskId && external.size === 0;
     },
     start: () => start(), pause: pauseRun, showFloating, runContactSync, setExternalActivity, say, showSprite,
     dispose: async () => {

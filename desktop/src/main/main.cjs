@@ -1331,8 +1331,11 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         }, quit: () => app.quit()
       });
       // 打开即更新：新版下载校验好后，在不打断任何任务、用户没在操作时自动安装重启。
+      let presentingUntil = 0;
       const autoUpdate = require("./update-auto.cjs").createAutoUpdate({
         controller: cloudMaintenance, request: updater.request, cancel: updater.cancel,
+        claim: () => cloudMaintenance.claimAutoInstall(), release: () => cloudMaintenance.releaseAutoInstall(),
+        reading: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()),
         idleSeconds: () => powerMonitor.getSystemIdleTime(),
         busy: async () => {
           const workflow = workflowController?.status();
@@ -1347,7 +1350,12 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
           if (BrowserWindow.getAllWindows().some(window => window !== mainWindow && !window.isDestroyed() && window.isVisible() && !workflowController?.isIdleSprite?.(window))) return true;
           const content = contentEngineController?.updateStatus();
           if (content?.pending || (content?.alive && content.state !== "ready")) return true;
-          return content?.state === "ready" && (await contentEngineController.productionSummary()).active > 0;
+          if (content?.state === "ready" && (await contentEngineController.productionSummary()).active > 0) return true;
+          // Last, because it is slow: the update window must not come up over a film or a presentation.
+          if (Date.now() < presentingUntil) return true;
+          const presenting = await require("./screen-busy.cjs").presenting().catch(() => false);
+          if (presenting) presentingUntil = Date.now() + 5 * 60_000;
+          return presenting;
         }
       });
       registerCloudMaintenanceIpc({ ipcMain, controller: cloudMaintenance, getMainWindow: () => mainWindow,

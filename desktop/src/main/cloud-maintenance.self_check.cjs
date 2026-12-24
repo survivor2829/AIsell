@@ -457,11 +457,14 @@ async function checkFullDownloadRetention(rootDir, config, manifest, sign) {
     assert(fs.existsSync(h) && fs.existsSync(historical));
     // Opened again with the update already on disk: installed at once, but only one try per version even across restarts.
     controller.stop(); controller = create(); await controller.check();
-    assert.equal(controller.status().nextPrepared, true); assert.equal(controller.claimLaunchInstall(), true);
+    assert.equal(controller.status().nextPrepared, true); assert.equal(controller.claimAutoInstall({ limit: 3 }), true);
     controller.stop(); controller = create(); await controller.check();
-    assert.equal(controller.status().nextPrepared, true); assert.equal(controller.claimLaunchInstall(), false);
+    assert.equal(controller.status().nextPrepared, true); assert.equal(controller.claimAutoInstall(), false, "it restarted and did not take hold");
+    // An attempt that ended without a restart may be tried again.
+    for (let attempt = 2; attempt <= 3; attempt += 1) { controller.releaseAutoInstall(); assert.equal(controller.claimAutoInstall({ limit: 3 }), true); }
+    controller.releaseAutoInstall(); assert.equal(controller.claimAutoInstall({ limit: 3 }), false); assert.equal(controller.claimAutoInstall(), true);
     select(9); await controller.check(); assert.equal(controller.status().nextPrepared, false);
-    assert.equal(controller.claimLaunchInstall(), true, "a newer version gets its own try");
+    assert.equal(controller.claimAutoInstall(), true, "a newer version gets its own try");
   } finally { fs.renameSync = originalRename; controller.stop(); }
 }
 

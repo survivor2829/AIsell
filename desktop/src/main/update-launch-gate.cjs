@@ -11,7 +11,7 @@ const downloadFailure = state => state === "stalled" || (state?.stage === "error
   (!state.errorCode || [DOWNLOAD_FAILURE, CONNECTION_FAILURE, TLS_FAILURE].some(pattern => pattern.test(state.errorCode))));
 
 function createLaunchGate({ controller, request, setHold, retryAfterRollback = () => false, onOpen = () => {}, publish = () => {}, now = Date.now,
-  checkTimeoutMs = 5_000, preparedWaitMs = 30_000, maxWaitMs = 3 * 60_000, retryBaseMs = 2_000, retryMaxMs = 60_000, downloadFailureLimit = MAX_FAILURES, stallMs = 3 * 60_000, stallPollMs = 15_000,
+  checkTimeoutMs = 5_000, preparedWaitMs = 30_000, routineInstallMs = 45_000, maxWaitMs = 3 * 60_000, retryBaseMs = 2_000, retryMaxMs = 60_000, downloadFailureLimit = MAX_FAILURES, stallMs = 3 * 60_000, stallPollMs = 15_000,
   backgroundRetryMs = 2 * 60_000, backgroundRetryMaxMs = 10 * 60_000,
   sleep = ms => new Promise(resolve => { const timer = setTimeout(resolve, ms); timer.unref?.(); }) }) {
   let gate = { phase: "checking", reason: "", attempt: 0, retryAt: 0 };
@@ -94,9 +94,25 @@ function createLaunchGate({ controller, request, setHold, retryAfterRollback = (
         }
         if (state.stage === "ready" && afterRollback && !retryAfterRollback()) return open("rolled_back");
         const routine = isRoutineUpdate(state);
-        if (routine && (state.stage !== "ready" || !state.nextPrepared || !controller.claimLaunchInstall())) return open("background_update");
+        if (routine && (state.stage !== "ready" || !state.nextPrepared || !controller.claimAutoInstall({ limit: 3 }))) return open("background_update");
         if (state.stage === "ready") {
           emit({ phase: "installing", retryAt: 0 });
+          if (routine) {
+            // Not worth keeping them waiting: a task that will not stop or a slow helper ends it, and they get in.
+            let limit;
+            const handedOver = await Promise.race([
+              request({ signal: launch.signal }).then(next => next?.updateRequested ? waitForState() : null).then(() => true, () => true),
+              new Promise(resolve => { limit = setTimeout(() => resolve(false), routineInstallMs); })
+            ]);
+            clearTimeout(limit);
+            if (!handedOver) launch.abort();
+            // Still requested after that: it is committed and the software is closing, so the try counts.
+            if (!controller.status().updateRequested) controller.releaseAutoInstall();
+            if (!handedOver) return open("background_update");
+            const after = controller.status();
+            if (after.stage === "error" && /disk_space_insufficient/u.test(after.error || "")) return open("disk_full");
+            return open(after.stage === "current" || after.stage === "blocked" ? after.stage : "update_failing");
+          }
           const next = await withinBudget(request({ signal: launch.signal }));
           // A successful handoff quits the app. Returning to ready after a failed handoff is another failed attempt.
           if (next?.updateRequested) await waitForState();
@@ -104,7 +120,6 @@ function createLaunchGate({ controller, request, setHold, retryAfterRollback = (
           if (after.stage === "current") return open("current");
           if (after.stage === "error" && /disk_space_insufficient/u.test(after.error || "")) return open("disk_full");
           if (after.stage === "blocked") return open("blocked");
-          if (routine) return open("update_failing");
         } else if (state.stage !== "error" && state !== "stalled") {
           return open("unsupported");
         }
