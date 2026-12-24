@@ -202,7 +202,7 @@ function registerProductDetailDownloads({
   shouldAutoOpenFolder,
   onCompletedFolder,
   onCompletedImages,
-  autoOpenDebounceMs = 3000,
+  autoOpenDebounceMs = 60_000,
   mkdirSync = fs.mkdirSync,
   extractZip = extractImageZip,
   existsSync = fs.existsSync,
@@ -317,9 +317,11 @@ function registerProductDetailDownloads({
         if (typeof shouldAutoOpenFolder === "function" && shouldAutoOpenFolder() === true && typeof onCompletedFolder === "function") {
           const openKey = directory.toLowerCase();
           const currentMs = now().getTime();
-          const lastOpened = autoOpenedAt.get(openKey) || 0;
-          if (!lastOpened || currentMs - lastOpened >= autoOpenDebounceMs) {
-            autoOpenedAt.set(openKey, currentMs);
+          // The pictures of one download arrive one after another, seconds apart (feedback 62450865: the same
+          // folder opened five times). Counted from the last picture, not from when the folder was opened.
+          const lastSaved = autoOpenedAt.get(openKey) || 0;
+          autoOpenedAt.set(openKey, currentMs);
+          if (!lastSaved || currentMs - lastSaved >= autoOpenDebounceMs) {
             try { onCompletedFolder(directory); } catch {}
           }
         }

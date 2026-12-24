@@ -1,6 +1,6 @@
 // A request belongs to this process only. Cancellation never schedules a later boot.
 function createUpdateCoordinator({ controller, setHold, prepare, release, quit, intervalMs = 1500 }) {
-  let requested = false, running = false, installing = false, preparing = false, timer, epoch = 0;
+  let requested = false, running = false, installing = false, preparing = false, closing = false, unasked = false, timer, epoch = 0;
   async function tick(ticket, signal) {
     if (!requested || running || ticket !== epoch) return;
     running = true;
@@ -14,9 +14,9 @@ function createUpdateCoordinator({ controller, setHold, prepare, release, quit, 
       if (!requested || ticket !== epoch) return;
       if (waiting) { controller.setUpdateRequest(true, waiting); return; }
       installing = true;
-      const committed = await controller.beginInstall({ signal });
+      const committed = await controller.beginInstall({ signal, automatic: unasked });
       if (ticket !== epoch) { installing = false; return; }
-      if (committed) { requested = false; clearInterval(timer); quit(); }
+      if (committed) { closing = true; requested = false; clearInterval(timer); quit(); }
       else { installing = false; await cancel(); }
     } catch {
       installing = false;
@@ -32,10 +32,20 @@ function createUpdateCoordinator({ controller, setHold, prepare, release, quit, 
     return controller.status();
   }
   async function cancel() {
-    if (installing) return controller.status();
+    if (closing || (installing && requested)) return controller.status();
     return withdraw();
   }
-  async function request({ signal } = {}) {
+  async function request({ signal, automatic = Boolean(signal) } = {}) {
+    if (!automatic) unasked = false; // A click takes over an automatic request.
+    else if (!requested && !preparing) unasked = true;
+    // The start-up attempt was called off but its helper is still winding down: a click waits for that.
+    if (installing && !closing && !requested && !preparing && !signal) {
+      const asked = epoch;
+      controller.setUpdateRequest(true, "正在准备更新，请稍候。");
+      while (installing && asked === epoch) await new Promise(resolve => setTimeout(resolve, 100));
+      if (asked !== epoch) return controller.status();
+      controller.setUpdateRequest(false);
+    }
     if (requested || installing || preparing || signal?.aborted) return controller.status();
     preparing = true;
     try { if (!await controller.prepareInstall() || signal?.aborted) return controller.status(); }
