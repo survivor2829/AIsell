@@ -1,5 +1,6 @@
 // Is something full screen or being presented (a film, a meeting, slides)? Someone may be watching without
-// touching the mouse, so nothing may take the screen then. When Windows cannot say, the answer is yes.
+// touching the mouse, so nothing may take the screen then. A running screen saver counts too: WeChat cannot be
+// seen behind it. Rejects when Windows cannot say.
 const { execFile } = require("node:child_process");
 const SCRIPT = `Add-Type -Namespace X -Name S -MemberDefinition '[DllImport("shell32.dll")] public static extern int SHQueryUserNotificationState(out int state);'
 $s = 0; if ([X.S]::SHQueryUserNotificationState([ref]$s) -ne 0) { exit 1 }; [Console]::Out.Write($s)`;
@@ -7,9 +8,13 @@ $s = 0; if ([X.S]::SHQueryUserNotificationState([ref]$s) -ne 0) { exit 1 }; [Con
 const FREE = new Set(["5", "6", "7"]);
 function screenBusy({ run = execFile, platform = process.platform } = {}) {
   if (platform !== "win32") return Promise.resolve(false);
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(SCRIPT, "utf16le").toString("base64")],
-      { windowsHide: true, timeout: 10_000 }, (error, stdout) => resolve(Boolean(error) || !FREE.has(String(stdout).trim())));
+      { windowsHide: true, timeout: 30_000 }, (error, stdout) => {
+        const state = String(stdout || "").trim();
+        if (error || !/^[1-9]$/u.test(state)) reject(Object.assign(new Error("screen_state_unavailable"), { code: "screen_state_unavailable", cause: error }));
+        else resolve(!FREE.has(state));
+      });
   });
 }
 module.exports = { screenBusy };

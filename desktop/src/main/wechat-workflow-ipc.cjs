@@ -150,7 +150,7 @@ function registerWechatWorkflowIpc(options) {
   // three tries got no further. idleOff holds until the next start.
   const IDLE_RESUME_SECONDS = 600, IDLE_COUNTDOWN_MS = 30_000, IDLE_RESUME_TRIES = 3, IDLE_CHECK_MS = 2000;
   let idleOff = false, idleTries = { key: "", count: 0 }, idlePlan = { at: null, key: "" };
-  let idleResumeAt = 0, idleCheckedAt = Date.now(), awakeSince = 0, idleRetryAt = 0, idleAsking = false;
+  let idleResumeAt = 0, idleCheckedAt = Date.now(), awakeSince = 0, idleRetryAt = 0, idleAsking = false, idleDock = null;
   const progressKey = (state) => (state.tasks || []).map((task) => `${task.id}:${task.progress?.done || 0}`).join();
   function idleResumeWaiting(state = controller.status()) {
     const notice = state.pauseNotice;
@@ -159,16 +159,24 @@ function registerWechatWorkflowIpc(options) {
     if (idlePlan.at !== notice.at) idlePlan = { at: notice.at, key: plan };
     return idlePlan.key === plan && !(idleTries.count >= IDLE_RESUME_TRIES && idleTries.key === progressKey(state));
   }
-  function stayPaused() {
-    idleOff = true;
-    if (idleResumeAt) idleResumeAt = 0;
+  // 小玺 came out of the edge of the screen for the countdown and goes back when it is called off.
+  function endCountdown() {
+    idleResumeAt = 0;
+    const side = idleDock; idleDock = null;
+    if (side && !disposed && !spriteDock && !active()) dockSprite(side);
   }
+  function countTry(state) {
+    const key = progressKey(state);
+    idleTries = { key, count: idleTries.key === key ? idleTries.count + 1 : 1 };
+  }
+  function stayPaused() { idleOff = true; endCountdown(); }
   async function checkIdleResume() {
     const time = Date.now();
     // Asleep in between: whoever woke the computer is sitting at it, whatever the idle time says.
-    if (time - idleCheckedAt > 15_000) { awakeSince = time; idleResumeAt = 0; }
+    if (time - idleCheckedAt > 15_000) { awakeSince = time; endCountdown(); }
     idleCheckedAt = time;
     if (idleAsking) return;
+    let counted = false;
     const ready = () => {
       if (disposed || options.idleSeconds() < IDLE_RESUME_SECONDS || Date.now() - awakeSince < IDLE_RESUME_SECONDS * 1000
         || options.screenLocked?.() === true || options.updatePending?.() === true) return null;
@@ -178,7 +186,7 @@ function registerWechatWorkflowIpc(options) {
     };
     try {
       if (!ready()) {
-        if (idleResumeAt) { idleResumeAt = 0; if (!disposed) broadcast(controller.status()); }
+        if (idleResumeAt) { endCountdown(); if (!disposed) broadcast(controller.status()); }
         return;
       }
       if (time < idleRetryAt || (idleResumeAt && time < idleResumeAt)) return;
@@ -186,26 +194,28 @@ function registerWechatWorkflowIpc(options) {
       idleAsking = true;
       const busy = await options.screenBusy?.();
       const state = ready();
-      if (busy || !state) { idleResumeAt = 0; if (busy) idleRetryAt = Date.now() + 60_000; if (!disposed) broadcast(controller.status()); return; }
+      if (busy || !state) { endCountdown(); if (busy) idleRetryAt = Date.now() + 60_000; if (!disposed) broadcast(controller.status()); return; }
       if (!idleResumeAt) {
+        await showFloating({ keepMain: true }); // Also when 小玺 was hidden or tucked away: the countdown must be seen.
+        if (spriteDock && !spriteSuppressed) { idleDock = spriteDock; dockSprite(null); }
         idleResumeAt = Date.now() + IDLE_COUNTDOWN_MS;
-        await showFloating({ keepMain: true }); // Also when 小玺 was hidden: the countdown must be seen.
         broadcast(controller.status());
         return;
       }
-      idleResumeAt = 0;
-      const key = progressKey(state);
-      idleTries = { key, count: idleTries.key === key ? idleTries.count + 1 : 1 };
+      idleResumeAt = 0; idleDock = null;
+      countTry(state); counted = true;
       await resumeRun("idle");
     } catch (failure) {
-      idleResumeAt = 0;
+      endCountdown();
+      idleRetryAt = Date.now() + 5 * 60_000;
+      try { if (!counted) countTry(controller.status()); } catch { /* Tried again in five minutes. */ }
       options.logger?.event?.("wechat_workflow", "idle_resume.failed", { error: failure }, { level: "warn", code: "idle_resume_failed" });
       say({ text: "这次没能自动继续", sub: "回来后点一下「继续」", mood: "error" });
     } finally { idleAsking = false; }
   }
-  // An update installed meanwhile restarts the app and the paused run is forgotten, so it waits, but only as
-  // long as the run is about to go on: not behind the lock screen, and not once the time for it has passed.
-  const idleResumePending = () => idleResumeWaiting() && options.screenLocked?.() !== true && options.idleSeconds() < IDLE_RESUME_SECONDS + 120;
+  // An update installed meanwhile restarts the app and the paused run is forgotten, so it waits: not
+  // behind the lock screen, and at most until nobody has been there for an hour (a film, a meeting).
+  const idleResumePending = () => idleResumeWaiting() && options.screenLocked?.() !== true && (options.idleSeconds() < 3600 || Date.now() - awakeSince < (IDLE_RESUME_SECONDS + 120) * 1000);
   const idleTimer = typeof options.idleSeconds === "function" ? setInterval(() => void checkIdleResume(), IDLE_CHECK_MS) : null;
   idleTimer?.unref?.();
   // Deleting invalid friends in WeChat (清理无效好友) stops the same way as a run (user 2026-11-25: "无法暂停").
@@ -475,8 +485,8 @@ function registerWechatWorkflowIpc(options) {
         stage = "click_validation";
         if (click) assertClick(event, payload?.clickToken);
         stage = "action_execute";
-        if (PLAN_CHANGES.has(name) && !controller.status().enabled) stayPaused();
         const result = await action(payload);
+        if (PLAN_CHANGES.has(name) && result?.ok !== false && !controller.status().enabled) stayPaused();
         return result?.state ? { ...result, state: viewState(result.state) } : result;
       } catch (failure) {
         const reason = stage === "sender_validation" ? "invalid_sender" : stage === "click_validation" ? "invalid_click" : workflowFailureReason(failure, "workflow_action_failed");

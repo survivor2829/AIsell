@@ -8,7 +8,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 async function main() {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-idle-resume-")), realNow = Date.now;
-  let ahead = 0, idle = 0, locked = false, busy = false, updating = false, result = { status: "pending", progress: { done: 1, total: 3 } }, control;
+  let ahead = 0, idle = 0, locked = false, busy = false, asked = 0, updating = false, result = { status: "pending", progress: { done: 1, total: 3 } }, control;
   Date.now = () => realNow() + ahead;
   const handlers = new Map(), key = {};
   class Window extends EventEmitter {
@@ -23,7 +23,7 @@ async function main() {
     control = registerWechatWorkflowIpc({
       logger: { event() {}, begin: () => ({ end() {}, fail() {} }) },
       createSpacePauseHotkey: ({ onDoubleTap, onActivity }) => { Object.assign(key, { press: onDoubleTap, activity: onActivity }); return { start() {}, stop() {}, setSwallow() {}, setWatch() {}, ready: () => true }; },
-      idleSeconds: () => idle, screenLocked: () => locked, screenBusy: async () => busy, updatePending: () => updating,
+      idleSeconds: () => idle, screenLocked: () => locked, screenBusy: async () => { if (busy === "unknown") { asked += 1; throw new Error("screen_state_unavailable"); } return busy; }, updatePending: () => updating,
       rootDir, autoReplyDir: path.join(rootDir, "reply"), activeTouchDir: path.join(rootDir, "touch"), momentsDir: path.join(rootDir, "moments"),
       now: () => new Date(Date.now()), autoSchedule: false, getAccount: () => "wx", getMainWindow: () => mainWindow, rendererPath: __filename, preloadPath: __filename,
       executors: { touch: { prepareWorkflowTask: () => ({ contacts: [1, 2, 3].map((id) => ({ id: `c${id}`, name: `c${id}`, wechatAccountId: "wx" })), script: "s" }),
@@ -78,6 +78,18 @@ async function main() {
     await pass(900, 900); assert.equal(running(), false); await resume();
     await pauseByMouse(); await invoke("cancel-task", { id: control.status().tasks.at(-1).id });
     await pass(900, 900); assert.equal(running(), false); await resume();
+
+    // A change that was refused changes nothing.
+    await pauseByMouse(); assert.equal((await invoke("cancel-task", { id: "missing" })).ok, false);
+    assert.equal((await invoke("status")).state.idleResume, "waiting");
+    // Windows cannot say whether a film is playing: asked now and then, three times at most.
+    busy = "unknown"; await pass(3000, 3000);
+    assert.equal(running(), false); assert.equal(asked, 3);
+    busy = false; await resume();
+    // A long film: the update waits for the run, but not for ever.
+    await pauseByMouse(); busy = true; await pass(900, 900); assert.equal(control.idleResumePending(), true);
+    idle = 3700; assert.equal(control.idleResumePending(), false);
+    busy = false; await resume();
 
     // Still covered each time: three tries, then it waits for the customer.
     result = { status: "pending", progress: { done: 1, total: 3 }, reasonCode: "wechat_foreground_obstructed", error: "x", result: { foreground_external: true, foreground_process: "explorer" } };
