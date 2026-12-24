@@ -81,6 +81,7 @@ for (const field of "brief_version script_source script_action target_audience e
 PUBLIC_FIELDS.add("archived");
 PUBLIC_FIELDS.add("has_more");
 PUBLIC_FIELDS.add("music_notice");
+PUBLIC_FIELDS.add("voice_check_notice");
 PUBLIC_FIELDS.add("video_template");
 // The strict visual review switch, and the mark on works made without it.
 for (const field of ["strict_visual_review", "review_mode"]) PUBLIC_FIELDS.add(field);

@@ -4,6 +4,7 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { publicError, registerContentEngineIpc } = require("./content-engine-ipc.cjs");
 const { CHANNELS, publicBatch } = require("./narrated-batch-ipc.cjs");
+assert.deepEqual(publicBatch({ voice_check_notice: "第2条的配音没能核对准确" }), { voice_check_notice: "第2条的配音没能核对准确" });
 assert.deepEqual(publicBatch({ music_notice: "已保留完整配音继续制作。", private_path: "hidden" }), { music_notice: "已保留完整配音继续制作。" });
 
 // Static guard: every code the engine can raise while saving or starting a batch

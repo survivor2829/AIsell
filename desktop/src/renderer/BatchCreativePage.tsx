@@ -536,6 +536,7 @@ export function BatchCreativePage({ initial, onInitialConsumed, onOpenHistory, o
     </div>
     </details>
     {notice && <p className="batch-notice" role="alert">{notice}</p>}
+    {batch?.voice_check_notice && <p role="status" className="batch-notice">{batch.voice_check_notice}</p>}
     {batch?.music_notice && <p role="status" className="batch-notice">{batch.music_notice}</p>}
     {batch?.archived && <p className="batch-notice" role="status">这是已归档的批次，可查看记录、预览与导出已有成片。</p>}
     {submitting && !batch && <section className="batch-progress" role="status">正在提交素材并启动任务…</section>}

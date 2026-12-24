@@ -1,5 +1,6 @@
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib import request
 from urllib.error import HTTPError
@@ -225,6 +226,12 @@ class VolcengineMediaTests(unittest.TestCase):
             )
         self.assertEqual(result["choices"][0]["message"]["content"], "ok")
         sleep.assert_called_once_with(1)
+
+    def test_an_unreadable_recording_is_told_apart_from_a_refused_service(self):
+        response = SimpleNamespace(headers={"X-Api-Status-Code": "45000151"}, status=200)
+        with self.assertRaises(ContentEngineError) as raised:
+            VolcengineMediaClient._read_response(response, SimpleNamespace(observe=lambda *a, **k: None), "语音识别")
+        self.assertEqual("45000151", raised.exception.details["asr_status"])
 
     def test_asr_grant_rejection_explains_server_credential_requirement(self):
         with patch.dict(os.environ, {"XIAOXI_VOLCENGINE_ASR_API_KEY": "test-key"}):

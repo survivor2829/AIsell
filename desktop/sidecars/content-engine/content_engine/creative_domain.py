@@ -5330,12 +5330,17 @@ class CreativeDomain:
                 for item in recognized_segments or []
                 if isinstance(item, dict)
             )
-            verification = verify_spoken_phrase(
-                phrase["text"],
-                recognized,
-                title=run["title"],
-                critical_terms=critical_terms,
-            )
+            if re.search(r"\w", recognized):
+                verification = verify_spoken_phrase(
+                    phrase["text"],
+                    recognized,
+                    title=run["title"],
+                    critical_terms=critical_terms,
+                )
+            else:
+                # Nothing was heard: a silent recording is a failed check of this one work, never an open request.
+                verification = {"matched": False, "similarity": 0.0, "missingCriticalTokens": [], "heardAs": {},
+                                "sameSoundAdopted": False, "criticalTokenCount": 0}
             verification["alignment"] = align_narration(phrase["text"], recognized_segments, duration_ms)
             self._record_auto_mix_artifact(
                 run["id"],

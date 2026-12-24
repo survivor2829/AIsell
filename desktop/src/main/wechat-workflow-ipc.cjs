@@ -130,7 +130,9 @@ function registerWechatWorkflowIpc(options) {
     return Date.now() - noticeSeen.since >= (RESUME_READY_MS[notice.kind] ?? 1000);
   }
   function pauseForUser(kind) {
-    if (disposed || pausePending || !watchSince || Date.now() - watchSince < WATCH_AFTER_MS || !touchToWatch(controller.status())) return;
+    if (disposed || pausePending || !watchSince
+      // Gone on by itself, nobody has just clicked anything: any input is somebody using the computer.
+      || (!idleResumedAt && Date.now() - watchSince < WATCH_AFTER_MS) || !touchToWatch(controller.status())) return;
     watchSince = 0;
     idleInterrupted = idleResumedAt && Date.now() - idleResumedAt < STILL_THERE_MS ? idleInterrupted + 1 : 0;
     options.logger?.event?.("wechat_workflow", "user_activity.paused", { input: kind }, { level: "info", code: "user_activity_paused" });
@@ -144,7 +146,6 @@ function registerWechatWorkflowIpc(options) {
     const revision = pauseRevision;
     options.logger?.event?.("wechat_workflow", "resume.requested", { trigger, kind: notice.kind, paused_ms: Math.max(0, Date.now() - notice.at) }, { level: "info" });
     if (notice.taskId) await controller.retryTask(notice.taskId, true);
-    idleResumedAt = trigger === "idle" ? Date.now() : 0;
     return start(revision, trigger === "idle");
   }
   // A run paused for the customer goes on by itself (user 2026-12-24: a brushed mouse must not end the day's
@@ -456,6 +457,7 @@ function registerWechatWorkflowIpc(options) {
     const preflight = controller.preflightStart();
     if (!byItself) idleTries = { key: "", count: 0, at: 0 };
     idleOff = false;
+    idleResumedAt = byItself ? Date.now() : 0;
     try {
       await showFloating({ startRevision: revision });
       if (revision !== pauseRevision) return superseded();

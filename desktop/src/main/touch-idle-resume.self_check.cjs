@@ -69,6 +69,12 @@ async function main() {
       await pass(before, before); assert.equal(running(), false, "not from under their hands");
       await pass(30, before + 30); assert.equal(running(), true, `goes on after ${minutes} minutes`);
     }
+    // Nobody clicked 继续, so there is no hand to forgive: touched at once, it stops at once.
+    await pauseByMouse(); await pass(290, 290); assert.equal(running(), false); idle = 300;
+    for (let step = 0; step < 15 && !running(); step += 1) { ahead += 2000; idle += 2; await control.checkIdleResume(); await settle(); }
+    assert.equal(running(), true); idle = 0; key.activity("key"); await settle();
+    assert.equal(control.status().pauseNotice?.kind, "user", "typing a second after it went on");
+    await pass(320, 320); assert.equal(running(), true);
     // Left alone for a while, the next brush costs one minute again.
     await pass(300, 300); await pauseByMouse(); assert.equal((await invoke("status")).state.idleResumeMinutes, 1);
     await pass(80, 80); assert.equal(running(), true);

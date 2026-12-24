@@ -359,6 +359,28 @@ def normalize_confirmed_user_visual_findings(candidate, result):
 
 
 
+
+def voice_doubts(phrase_audio):
+    """What the customer should listen for in a work whose voice check was in doubt or not possible."""
+    doubts = []
+    for item in phrase_audio or []:
+        verification = (item.get("verification") if isinstance(item, dict) else None) or {}
+        if verification.get("unverified"):
+            doubts.extend(f"「{str(term)[:24]}」" for term in verification.get("missingCriticalTokens") or [])
+            if not verification.get("missingCriticalTokens"):
+                doubts.append("")
+    return list(dict.fromkeys(doubts))
+
+
+def voice_notice(candidates):
+    lines = []
+    for index, candidate in enumerate(candidates):
+        if candidate.get("status") == "completed" and candidate.get("_voice_doubts"):
+            terms = "、".join(term for term in candidate["_voice_doubts"] if term)
+            lines.append(f"第{candidate.get('production_index') or index + 1}条" + (f"（留意{terms}）" if terms else ""))
+    return f"{'、'.join(lines)}的配音没能核对准确，发布前请先听一遍。" if lines else ""
+
+
 class NarratedBatchDomain:
     def __init__(self, domain):
         self.d = domain
@@ -868,6 +890,7 @@ class NarratedBatchDomain:
         checkpoint = self._visual_fact_checkpoint_summary(b)
         if checkpoint:
             public["planning_checkpoint"] = checkpoint
+        public["voice_check_notice"] = voice_notice(b["candidates"])
         public["production_retry_available"] = bool(narrated_production.retryable_planning_jobs(b))
         public["candidates"] = [{k: v for k, v in c.items() if not k.startswith("_")
                                  and not (k == "error" and c["status"] == "completed")}
@@ -4830,6 +4853,12 @@ class NarratedBatchDomain:
         run_id = c.get("_run_id") or self._create_run(task_id, b, c)
         self.db.execute("UPDATE auto_mix_runs_v2 SET task_id=? WHERE id=?", (task_id, run_id))
         existing_run = self.d._auto_mix_run_row(run_id=run_id)
+        if narrated_production.follows_script(b):
+            # A run left by an earlier version still carries the checks that stopped it.
+            private = self.d._json_object(existing_run["private_state_json"])
+            if private.get("narrated_always_output") is not True:
+                private.update(narrated_always_output=True, narrated_minimum_duration_ms=0)
+                self.db.execute("UPDATE auto_mix_runs_v2 SET private_state_json=? WHERE id=?", (self.d._json(private), run_id))
         if existing_run["status"] == "outcome_unknown":
             public = self.d._json_object(existing_run["public_plan_json"])
             code = (public.get("attention") or {}).get("code")
@@ -4852,6 +4881,11 @@ class NarratedBatchDomain:
                 generated = self.d._generated_row(run["generated_video_id"])
                 c["duration_ms"] = generated["duration_ms"]
                 private = self.d._json_object(run["private_state_json"])
+                doubts = voice_doubts(private.get("phrase_audio"))
+                if doubts:
+                    c["_voice_doubts"] = doubts
+                else:
+                    c.pop("_voice_doubts", None)
                 c["actual_shots"] = whole_shots((private.get("material_timeline") or {}).get("selected_segments") or c["shots"])
                 public = self.d._json_object(run["public_plan_json"])
                 selection = public.get("music") or public.get("musicSelection") or private.get("music_selection") or {}

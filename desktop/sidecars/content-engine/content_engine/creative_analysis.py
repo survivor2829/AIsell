@@ -1791,6 +1791,10 @@ class DashScopeMediaClient:
         return plans
 
 
+# Speech service states about the recording itself: empty audio, unsupported audio.
+UNREADABLE_SPEECH = {"45000002", "45000151"}
+
+
 class FFmpegCreativeAnalyzer:
     def __init__(
         self,
@@ -2297,9 +2301,13 @@ class FFmpegCreativeAnalyzer:
                             "cloud_request_failed",
                             "provider_unreachable",
                         }
-                        # The same for the other speech provider. An unclear outcome is not sent
-                        # again; the material goes on without its words (2026-12-22: 先出片).
-                        or error.code.startswith("volcengine_")
+                        # The same for the other speech provider: an unclear outcome is not sent again and
+                        # a recording it cannot read stays unread; the material goes on without its words
+                        # (2026-12-22: 先出片). A refusal of the service itself (no permission, too many
+                        # requests, not set up) is reported instead: the analysis is kept for good, and
+                        # every later video would miss the words.
+                        or error.code in {"volcengine_outcome_unknown", "volcengine_response_invalid"}
+                        or error.details.get("asr_status") in UNREADABLE_SPEECH
                     ):
                         audio_info["speech_status"] = "failed"
                         audio_info["asr_error_code"] = error.code

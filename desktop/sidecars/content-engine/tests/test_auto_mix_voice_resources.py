@@ -1685,6 +1685,14 @@ class AutoMixVoiceCacheIntegrityTests(unittest.TestCase):
             with self.assertRaises(ContentEngineError, msg="a recording that is not the copy is no video"):
                 self.service.creative_domain._synthesize_and_verify_auto_mix_phrase(
                     "unused-task", relaxed, persona, {**phrase, "text": phrase["text"] + "杂音"})
+        # A silent recording fails its own work each time; it is never waved through as "check unavailable".
+        for heard in ([], [{"text": "", "start_ms": 0, "end_ms": 90}]):
+            for _ in range(2):
+                with mock.patch.object(analyzer.cloud_client, "transcribe", side_effect=[heard] * 4):
+                    with self.assertRaises(ContentEngineError) as silent:
+                        self.service.creative_domain._synthesize_and_verify_auto_mix_phrase(
+                            "unused-task", relaxed, persona, {**phrase, "text": phrase["text"] + "静音"})
+                self.assertEqual("auto_mix_voice_verification_failed", silent.exception.code)
 
 
 class AutoMixVoiceMigrationTests(unittest.TestCase):
