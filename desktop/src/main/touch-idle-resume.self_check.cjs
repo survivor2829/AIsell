@@ -88,8 +88,10 @@ async function main() {
     assert.equal(running(), false); assert.equal(asked, 3);
     busy = false; await resume();
     // 小玺 standing there holds an update back only while there is something to continue.
-    await pauseByMouse(); await control.showFloating?.(); assert.equal(windows.some((window) => control.isIdleSprite(window)), false);
-    idle = 3700; assert.equal(windows.some((window) => control.isIdleSprite(window)), true, "nobody there for an hour"); idle = 0;
+    await pauseByMouse(); assert.equal(control.pausedRunWaiting(), true);
+    await invoke("pause"); await settle(); assert.equal(control.idleResumePending(), false); assert.equal(control.pausedRunWaiting(), true, "theirs to continue");
+    idle = 3700; assert.equal(control.pausedRunWaiting(), false, "nobody there for an hour"); idle = 0;
+    assert.equal(windows.some((window) => control.isIdleSprite(window)), windows.length > 0);
     await resume();
     // A long film: the update waits for the run, but not for ever.
     await pauseByMouse(); busy = true; await pass(900, 900); assert.equal(control.idleResumePending(), true);

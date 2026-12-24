@@ -92,9 +92,12 @@ function createLaunchGate({ controller, request, setHold, retryAfterRollback = (
           if (/disk_space_insufficient/u.test(state.error || "")) return open("disk_full");
           if (!state.nextVersion) return open("offline");
         }
-        if (state.stage === "ready" && afterRollback && !retryAfterRollback()) return open("rolled_back");
         const routine = isRoutineUpdate(state);
-        if (routine && (state.stage !== "ready" || !state.nextPrepared || !controller.claimAutoInstall({ limit: 3 }))) return open("background_update");
+        if (routine && (state.stage !== "ready" || !state.nextPrepared)) return open(state.stage === "ready" && afterRollback && !controller.autoInstallAllowed() ? "rolled_back" : "background_update");
+        // The one retry after a rollback is for the version that was rolled back, not for a newer one.
+        const tried = !routine || !controller.autoInstallAllowed();
+        if (state.stage === "ready" && afterRollback && tried && !retryAfterRollback()) return open("rolled_back");
+        if (routine && ((tried && !afterRollback) || !controller.countLaunchTry())) return open("background_update");
         if (state.stage === "ready") {
           emit({ phase: "installing", retryAt: 0 });
           if (routine) {
@@ -106,8 +109,8 @@ function createLaunchGate({ controller, request, setHold, retryAfterRollback = (
             ]);
             clearTimeout(limit);
             if (!handedOver) launch.abort();
-            // Still requested after that: it is committed and the software is closing, so the try counts.
-            if (!controller.status().updateRequested) controller.releaseAutoInstall();
+            // Still requested after that: committed, the software is closing. Nothing may start again meanwhile.
+            if (!handedOver && controller.status().updateRequested) await withinBudget(new Promise(() => {}));
             if (!handedOver) return open("background_update");
             const after = controller.status();
             if (after.stage === "error" && /disk_space_insufficient/u.test(after.error || "")) return open("disk_full");

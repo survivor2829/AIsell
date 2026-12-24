@@ -1331,16 +1331,17 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
         }, quit: () => app.quit()
       });
       // 打开即更新：新版下载校验好后，在不打断任何任务、用户没在操作时自动安装重启。
-      let presentingUntil = 0;
       const autoUpdate = require("./update-auto.cjs").createAutoUpdate({
         controller: cloudMaintenance, request: updater.request, cancel: updater.cancel,
-        claim: () => cloudMaintenance.claimAutoInstall(), release: () => cloudMaintenance.releaseAutoInstall(),
+        allowed: () => cloudMaintenance.autoInstallAllowed(),
+        // Cannot tell: wait until nobody has been there for an hour, longer than most films and meetings.
+        presenting: () => require("./screen-busy.cjs").presenting().catch(() => powerMonitor.getSystemIdleTime() < 3600),
         reading: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()),
         idleSeconds: () => powerMonitor.getSystemIdleTime(),
         busy: async () => {
           const workflow = workflowController?.status();
           if (workflow?.enabled || workflow?.phase === "pausing" || workflow?.contactSync?.running || coordinator.status().lock
-            || workflowController?.idleResumePending?.()) return true;
+            || workflowController?.pausedRunWaiting?.()) return true;
           if (productVideoRegistration?.service?.isBusy?.() || digitalHumanRegistration?.service?.isBusy?.()) return true;
           // 地图、关键词等浏览器任务在跑，或者有登录/悬浮窗口正显示着，都算在用。
           if (businessWorkbenchRegistration?.controllers?.get("map-acquisition")?.snapshot().busy) return true;
@@ -1350,12 +1351,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
           if (BrowserWindow.getAllWindows().some(window => window !== mainWindow && !window.isDestroyed() && window.isVisible() && !workflowController?.isIdleSprite?.(window))) return true;
           const content = contentEngineController?.updateStatus();
           if (content?.pending || (content?.alive && content.state !== "ready")) return true;
-          if (content?.state === "ready" && (await contentEngineController.productionSummary()).active > 0) return true;
-          // Last, because it is slow: the update window must not come up over a film or a presentation.
-          if (Date.now() < presentingUntil) return true;
-          const presenting = await require("./screen-busy.cjs").presenting().catch(() => false);
-          if (presenting) presentingUntil = Date.now() + 5 * 60_000;
-          return presenting;
+          return content?.state === "ready" && (await contentEngineController.productionSummary()).active > 0;
         }
       });
       registerCloudMaintenanceIpc({ ipcMain, controller: cloudMaintenance, getMainWindow: () => mainWindow,

@@ -19,7 +19,7 @@ function fakeController(outcomes, initial = {}) {
     get checks() { return checks; },
     get listenerCount() { return listeners.size; },
     status: () => ({ ...view }),
-    claims: 0, released: 0, claimAutoInstall() { this.claims += 1; return this.claims === 1; }, releaseAutoInstall() { this.released += 1; },
+    tried: Boolean(initial.updateFailure), launches: 0, autoInstallAllowed() { return !this.tried; }, countLaunchTry() { this.launches += 1; return this.launches <= 3; },
     onUpdate(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     notify,
     check() {
@@ -85,7 +85,6 @@ function harness(controller, { request, retryAfterRollback, ...timing } = {}) {
     void run.gate.start();
     await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(requested, 1); assert.equal(run.gate.status().phase, "installing"); assert.deepEqual(run.opened, []);
-    assert.equal(controller.released, 0, "the restart uses the one try");
   }
   // 有任务停不下来或电脑太慢：到点撤回并进入软件，这次不算用掉机会。
   {
@@ -96,7 +95,7 @@ function harness(controller, { request, retryAfterRollback, ...timing } = {}) {
       return controller.status();
     } });
     await run.gate.start();
-    assert.deepEqual(run.opened, ["background_update"]); assert.equal(controller.released, 1); assert.equal(controller.status().updateRequested, false);
+    assert.deepEqual(run.opened, ["background_update"]); assert.equal(controller.status().updateRequested, false);
   }
   // 装失败：只试一次就进入当前版本。同一版本下次打开也不再自动装，避免反复重启。
   {
@@ -105,7 +104,7 @@ function harness(controller, { request, retryAfterRollback, ...timing } = {}) {
     const run = harness(controller, { request: async () => { requested += 1; controller.notify({ stage: "error", error: "x" }); return controller.status(); } });
     await run.gate.start();
     assert.deepEqual(run.opened, ["update_failing"]); assert.equal(requested, 1); assert.deepEqual(run.holds, [true, false]);
-    const reopened = harness(Object.assign(fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }]), { claims: 1 }), { request: async () => { requested += 1; } });
+    const reopened = harness(Object.assign(fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }]), { tried: true }), { request: async () => { requested += 1; } });
     await reopened.gate.start();
     assert.deepEqual(reopened.opened, ["background_update"]); assert.equal(requested, 1);
   }
@@ -118,6 +117,19 @@ function harness(controller, { request, retryAfterRollback, ...timing } = {}) {
     await pending; assert.deepEqual(run.opened, ["background_update"]);
     const back = harness(fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }], { updateFailure: "x" }));
     await back.gate.start(); assert.deepEqual(back.opened, ["rolled_back"]);
+    // The one retry after a rollback goes through; a newer version does not need it.
+    for (const [tried, granted] of [[true, true], [false, false]]) {
+      let requested = 0;
+      const next = harness(Object.assign(fakeController([{ stage: "ready", nextVersion: "1.4.39", nextPrepared: true }], { updateFailure: "x" }), { tried }), { retryAfterRollback: () => granted, request: async () => { requested += 1; } });
+      await next.gate.start(); assert.equal(requested, 1);
+    }
+    // Three openings that got nowhere are enough.
+    const slow = harness(Object.assign(fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }]), { launches: 3 }));
+    await slow.gate.start(); assert.deepEqual(slow.opened, ["background_update"]);
+    // Committed just before the limit: closing, so nothing is let in or resumed.
+    const closing = fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }]);
+    const late = harness(closing, { routineInstallMs: 20, request: async () => { closing.notify({ updateRequested: true, stage: "waiting" }); return closing.status(); } });
+    void late.gate.start(); await new Promise(resolve => setTimeout(resolve, 80)); assert.deepEqual(late.opened, []);
   }
 
   // 2. 关键热修（critical）：准备好就立即安装，不放行（安装后程序会重启）

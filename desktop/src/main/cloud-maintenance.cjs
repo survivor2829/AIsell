@@ -56,7 +56,8 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
     consent: saved.consentChosen === true ? saved.consent === true : true, consentChosen: saved.consentChosen === true,
     consentNoticeSeen: saved.consentNoticeSeen === true, sequence: Number.isSafeInteger(saved.sequence) && saved.sequence >= 0 ? saved.sequence : 0,
     lastUpload: typeof saved.lastUpload === "string" ? saved.lastUpload : "", pending: saved.pending || null,
-    autoInstall: typeof saved.autoInstall?.version === "string" ? { version: saved.autoInstall.version, tries: Number(saved.autoInstall.tries) || 0, open: saved.autoInstall.open === true } : null,
+    installTried: typeof saved.installTried === "string" ? saved.installTried : "",
+    launchTries: typeof saved.launchTries?.version === "string" ? { version: saved.launchTries.version, count: Number(saved.launchTries.count) || 0 } : null,
     announcements: [],
     readAnnouncementVersions: Array.isArray(saved.readAnnouncementVersions) ? saved.readAnnouncementVersions.filter(value => typeof value === "string").slice(-100) : [],
     lastAnnouncementsCheck: typeof saved.lastAnnouncementsCheck === "string" ? saved.lastAnnouncementsCheck : "",
@@ -445,16 +446,14 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
     if (!pending || (pending.envelope || pending).payload !== payload) return false;
     return pending.kind !== "components" || fs.existsSync(path.join(pending.generationRoot || "", "component-complete.json"));
   }
-  // An automatic install restarts the software once per version. Remembered on disk before the restart, so one
-  // that never takes hold cannot restart it again and again; 立即更新 still works. An attempt that ended without
-  // a restart is given back, and may be tried again (limit: how often, where the customer has to wait for it).
-  function claimAutoInstall({ limit = Infinity } = {}) {
-    const last = state.autoInstall?.version === view.nextVersion ? state.autoInstall : null;
-    if (!view.nextVersion || last?.open || (last?.tries || 0) >= limit) return false;
-    try { commit({ autoInstall: { version: view.nextVersion, tries: (last?.tries || 0) + 1, open: true } }); return true; } catch { return false; }
-  }
-  function releaseAutoInstall() {
-    if (state.autoInstall?.open) try { commit({ autoInstall: { ...state.autoInstall, open: false } }); } catch { /* 立即更新 still works. */ }
+  // Recorded at the moment an install is committed (beginInstall), just before the restart. Still running the old
+  // version afterwards means it did not take hold: never again by itself, or it could restart the software for ever.
+  function autoInstallAllowed() { return Boolean(view.nextVersion) && state.installTried !== view.nextVersion; }
+  // Installing while the software opens makes the customer wait: at most three openings per version.
+  function countLaunchTry() {
+    const count = state.launchTries?.version === view.nextVersion ? state.launchTries.count : 0;
+    if (count >= 3) return false;
+    try { commit({ launchTries: { version: view.nextVersion, count: count + 1 } }); return true; } catch { return false; }
   }
   async function prepareInstall() {
     if (stopped || checking || !state.pending || !canInstall()) return null;
@@ -482,7 +481,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
     if (updateLaunching || !userData || signal?.aborted) return false;
     updateLaunching = true;
     let phase = "prepare";
-    let launchedJobFile;
+    let launchedJobFile, triedBefore;
     try {
       const prepared = await prepareInstall();
       if (!prepared || signal?.aborted) return false;
@@ -516,10 +515,14 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
       }
       if (exited || !fs.existsSync(ready)) fail("update_helper_not_ready");
       signal?.throwIfAborted();
+      triedBefore = state.installTried;
+      commit({ installTried: prepared.version });
       notify({ stage: "waiting", error: "" });
       require("./update-helper.cjs").authorizeUpdateJob(file, job, child);
       return true;
     } catch (error) {
+      // Not authorized after all: no restart, so it does not count.
+      if (triedBefore !== undefined) try { commit({ installTried: triedBefore }); } catch { /* 立即更新 still works. */ }
       if (launchedJobFile) {
         try { require("./update-helper.cjs").revokeUpdateJob(launchedJobFile); } catch { /* Without a commit, a late helper cannot install. */ }
       }
@@ -586,7 +589,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
     uploadTimer = setInterval(() => void flush(), 15_000); uploadTimer.unref?.();
   }
   function stop() { stopped = true; clearInterval(checkTimer); clearInterval(uploadTimer); clearInterval(announcementTimer); unsubscribe?.(); network?.close(); retryArtifacts(dir, fullRetentionOptions()); }
-  return { status, check, claimAutoInstall, releaseAutoInstall, refreshAnnouncements, markAnnouncementRead, markAnnouncementsRead, releaseHistory: history, flush, enqueue, setConsent, acknowledgeConsentNotice, identity, consentEnabled: () => Boolean(network) && state.consent && !stopped, installId: state.installId, start, stop, prepareInstall, installOnExit, beginInstall, setUpdateRequest, setInstallBlocked, setLaunchGate, acknowledgeUpdate, refreshLocalState: () => notify(),
+  return { status, check, autoInstallAllowed, countLaunchTry, refreshAnnouncements, markAnnouncementRead, markAnnouncementsRead, releaseHistory: history, flush, enqueue, setConsent, acknowledgeConsentNotice, identity, consentEnabled: () => Boolean(network) && state.consent && !stopped, installId: state.installId, start, stop, prepareInstall, installOnExit, beginInstall, setUpdateRequest, setInstallBlocked, setLaunchGate, acknowledgeUpdate, refreshLocalState: () => notify(),
     whenCheckFinished: () => checking,
     onUpdate(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
 }
