@@ -108,6 +108,7 @@ export type WorkflowState = {
   pauseNotice?: { kind: "user" | "window" | "space" | "manual"; app: string; at: number; taskId?: string } | null;
   resumeReady?: boolean;
   idleResume?: "" | "waiting" | "soon";
+  idleResumeMinutes?: number;
   momentsProgress?: { stage: string; scanned: number; scrolled: number; liked: number; commented: number; skipped?: number; alreadyLiked?: number; skipReason?: string } | null;
   // Automation running outside the app in Chrome (养号, 一键分发), shown by 小玺 as well.
   external?: Array<{ kind: string; title: string; step?: string; detail?: string; done?: number; total?: number; attention?: boolean; pausable?: boolean; spacePause?: boolean }>;
@@ -1224,11 +1225,11 @@ export function FloatingWorkflowWindow() {
   const activity: SpriteActivity | null = cleanupRun ? { ...cleanupRun } : notice && outside ? {
     // Another feature is working: its progress stays, with 继续 for the paused WeChat run below it.
     ...outside, resumable: state.resumeReady === true, stayable: Boolean(state.idleResume),
-    resumeNote: state.idleResume === "soon" ? "微信任务 30 秒内自动继续" : notice.kind === "window" ? "微信被挡住，已停下" : "微信任务已停下"
+    resumeNote: state.idleResume === "soon" ? "微信任务马上自动继续" : notice.kind === "window" ? "微信被挡住，已停下" : "微信任务已停下"
   } : notice ? {
     kind: "wechat", owner: "paused", paused: true,
     title: notice.kind === "user" ? "你在用电脑，我先停下" : notice.kind === "window" ? "微信被挡住，我先停下" : "已经暂停啦",
-    detail: state.idleResume === "soon" ? "没人用电脑，30 秒内自动继续" : notice.kind === "window" ? notice.app ? `挡住的是${notice.app}，移开就能继续` : "移开挡住微信的窗口，就能继续" : notice.kind === "user" ? state.idleResume ? "没人用满 10 分钟，我会自动继续" : "用完了就能继续，不会重发" : "随时可以继续，不会重发",
+    detail: state.idleResume === "soon" ? "马上自动继续，动一下鼠标就先不动" : notice.kind === "window" ? notice.app ? `挡住的是${notice.app}，移开${state.idleResume ? "后我会自动继续" : "就能继续"}` : `移开挡住微信的窗口，${state.idleResume ? "我会自动继续" : "就能继续"}` : notice.kind === "user" ? state.idleResume ? `你停手 ${state.idleResumeMinutes || 1} 分钟，我就自动继续` : "用完了就能继续，不会重发" : "随时可以继续，不会重发",
     ...(pausedTask && pausedTask.progress?.total > 0 ? { done: pausedTask.progress.done, total: pausedTask.progress.total } : {}),
     resumable: state.resumeReady === true, stayable: Boolean(state.idleResume),
     spacePause: notice.kind !== "manual" && state.spacePauseReady === true
