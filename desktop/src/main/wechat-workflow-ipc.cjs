@@ -101,7 +101,7 @@ function registerWechatWorkflowIpc(options) {
   const WATCH_AFTER_MS = 5000, RESUME_AFTER_TYPING_MS = 15_000, RESUME_AFTER_MOUSE_MS = 3000;
   // 继续 appears a moment after the pause, so a click meant for 先暂停 cannot land on it.
   const RESUME_READY_MS = { user: 2500, window: 2500, space: 1000, manual: 1000 };
-  let watchSince = 0, lastKeyAt = 0, lastMouseAt = 0, noticeSeen = { at: null, since: 0 };
+  let watchSince = 0, watchGrace = WATCH_AFTER_MS, lastKeyAt = 0, lastMouseAt = 0, noticeSeen = { at: null, since: 0 };
   // Trouble the customer has to fix in WeChat's window themselves.
   const CUSTOMER_FIXES = new Set(["personal_wechat_main_window_not_found", "wechat_window_not_found", "wechat_window_ambiguous", "wechat_window_not_ready",
     "wechat_pid_missing", "personal_wechat_process_missing", "wechat_window_unresponsive"]);
@@ -130,9 +130,7 @@ function registerWechatWorkflowIpc(options) {
     return Date.now() - noticeSeen.since >= (RESUME_READY_MS[notice.kind] ?? 1000);
   }
   function pauseForUser(kind) {
-    if (disposed || pausePending || !watchSince
-      // Gone on by itself, nobody has just clicked anything: any input is somebody using the computer.
-      || (!idleResumedAt && Date.now() - watchSince < WATCH_AFTER_MS) || !touchToWatch(controller.status())) return;
+    if (disposed || pausePending || !watchSince || Date.now() - watchSince < watchGrace || !touchToWatch(controller.status())) return;
     watchSince = 0;
     idleInterrupted = idleResumedAt && Date.now() - idleResumedAt < STILL_THERE_MS ? idleInterrupted + 1 : 0;
     options.logger?.event?.("wechat_workflow", "user_activity.paused", { input: kind }, { level: "info", code: "user_activity_paused" });
@@ -248,7 +246,12 @@ function registerWechatWorkflowIpc(options) {
   let cleanupRunning = false;
   function syncSpaceHotkey(state) {
     const watch = !disposed && touchToWatch(state);
-    if (!watch) watchSince = 0; else watchSince ||= Date.now();
+    if (!watch) watchSince = 0;
+    else if (!watchSince) {
+      watchSince = Date.now();
+      // Just gone on by itself, nobody has clicked anything: any input is somebody using the computer.
+      watchGrace = idleResumedAt && watchSince - idleResumedAt < 30_000 ? 0 : WATCH_AFTER_MS;
+    }
     // Still watched while paused: a double space must not take the computer from someone using it.
     spaceHotkey.setWatch?.(watch || (!disposed && Boolean(state?.pauseNotice) && state.pauseNotice.kind !== "manual"));
     if (!disposed && cleanupRunning) {

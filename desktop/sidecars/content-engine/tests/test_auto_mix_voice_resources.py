@@ -1686,13 +1686,16 @@ class AutoMixVoiceCacheIntegrityTests(unittest.TestCase):
                 self.service.creative_domain._synthesize_and_verify_auto_mix_phrase(
                     "unused-task", relaxed, persona, {**phrase, "text": phrase["text"] + "杂音"})
         # A silent recording fails its own work each time; it is never waved through as "check unavailable".
-        for heard in ([], [{"text": "", "start_ms": 0, "end_ms": 90}]):
+        empty = ContentEngineError("volcengine_request_rejected", "空音频", details={"asr_status": "45000002"})
+        for heard in ([], [{"text": "", "start_ms": 0, "end_ms": 90}], empty):
             for _ in range(2):
+                spoken = analyzer.calls
                 with mock.patch.object(analyzer.cloud_client, "transcribe", side_effect=[heard] * 4):
                     with self.assertRaises(ContentEngineError) as silent:
                         self.service.creative_domain._synthesize_and_verify_auto_mix_phrase(
                             "unused-task", relaxed, persona, {**phrase, "text": phrase["text"] + "静音"})
                 self.assertEqual("auto_mix_voice_verification_failed", silent.exception.code)
+                self.assertEqual(spoken + 1, analyzer.calls, "trying again speaks it anew instead of reusing the silence")
 
 
 class AutoMixVoiceMigrationTests(unittest.TestCase):

@@ -75,6 +75,16 @@ async function main() {
     assert.equal(running(), true); idle = 0; key.activity("key"); await settle();
     assert.equal(control.status().pauseNotice?.kind, "user", "typing a second after it went on");
     await pass(320, 320); assert.equal(running(), true);
+    // Later in the same run it waits for a login: the hand that just did that is forgiven for five seconds.
+    ahead += 60_000;
+    result = { status: "pending", progress: { done: 1, total: 3 }, retryAfterMs: 1000, waitingReason: "wechat_login_wait" };
+    await control.tick(); await settle(); ahead += 5000;
+    result = { status: "pending", progress: { done: 1, total: 3 } };
+    await control.tick(); await settle(); key.activity("mouse"); await settle();
+    assert.equal(running(), true, "the hand that just logged in");
+    ahead += 6000; key.activity("mouse"); await settle();
+    assert.equal(control.status().pauseNotice?.kind, "user");
+    await pass(320, 320); assert.equal(running(), true);
     // Left alone for a while, the next brush costs one minute again.
     await pass(300, 300); await pauseByMouse(); assert.equal((await invoke("status")).state.idleResumeMinutes, 1);
     await pass(80, 80); assert.equal(running(), true);

@@ -232,6 +232,16 @@ class VolcengineMediaTests(unittest.TestCase):
         with self.assertRaises(ContentEngineError) as raised:
             VolcengineMediaClient._read_response(response, SimpleNamespace(observe=lambda *a, **k: None), "语音识别")
         self.assertEqual("45000151", raised.exception.details["asr_status"])
+        # The same answer with an HTTP error status.
+        with patch.dict(os.environ, {"XIAOXI_VOLCENGINE_ASR_API_KEY": "test-key"}):
+            client = VolcengineMediaClient()
+        error = HTTPError("https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash", 400, "Bad Request",
+                          {"X-Api-Status-Code": "45000002"}, None)
+        with patch("content_engine.volcengine_media.request.build_opener") as opener:
+            opener.return_value.open.side_effect = error
+            with self.assertRaises(ContentEngineError) as raised:
+                client._post(error.url, {}, {}, 1, "语音识别")
+        self.assertEqual("45000002", raised.exception.details["asr_status"])
 
     def test_asr_grant_rejection_explains_server_credential_requirement(self):
         with patch.dict(os.environ, {"XIAOXI_VOLCENGINE_ASR_API_KEY": "test-key"}):

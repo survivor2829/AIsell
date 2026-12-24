@@ -1857,14 +1857,17 @@ class NarratedProductionTests(unittest.TestCase):
             with self.subTest(strict=strict):
                 state = self.domain._load(self.batch['batch_id'])
                 self.draft_options(state)
-                candidate, kept = {}, []
+                kept, open_checks = [], []
                 def render(domain, task_id, batch, made, index, total):
                     run_id = domain._create_run(task_id, batch, made)
                     private = domain.d._json_object(domain.d._auto_mix_run_row(run_id=run_id)['private_state_json'])
                     private.pop('narrated_always_output')
                     private['narrated_minimum_duration_ms'] = 30000
                     domain.db.execute('UPDATE auto_mix_runs_v2 SET private_state_json=? WHERE id=?', (json.dumps(private), run_id))
+                    made['error_code'] = 'auto_mix_voice_verification_invalid'
+                    domain.d._record_auto_mix_artifact(run_id, 'voice_alignment', 'left-open', 'submitted')
                     def stop(_task, request):
+                        open_checks.append(domain.d._has_unresolved_auto_mix_artifact('voice_alignment', 'left-open'))
                         kept.append(json.loads(domain.d._auto_mix_run_row(run_id=request['run_id'])['private_state_json']))
                         raise ContentEngineError('fixture_stop', '到此为止')
                     with patch.object(domain.d, '_run_auto_mix_v2', side_effect=stop), \
@@ -1873,6 +1876,7 @@ class NarratedProductionTests(unittest.TestCase):
                 with self.paid_calls(), patch.object(NarratedBatchDomain, '_render_candidate', render):
                     self.run_selection({'batch_id': self.batch['batch_id'], 'selections': [
                         {'script_id': self.options[0]['candidate_id'], 'revision': self.options[0]['revision'], 'count': 1}]})
+                self.assertEqual([strict], open_checks, 'a check that heard nothing is asked again')
                 self.assertEqual((None, 30000) if strict else (True, 0),
                                  (kept[0].get('narrated_always_output'), kept[0]['narrated_minimum_duration_ms']))
                 self.tearDown()

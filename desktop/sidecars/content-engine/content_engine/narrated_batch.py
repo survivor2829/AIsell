@@ -4859,6 +4859,11 @@ class NarratedBatchDomain:
             if private.get("narrated_always_output") is not True:
                 private.update(narrated_always_output=True, narrated_minimum_duration_ms=0)
                 self.db.execute("UPDATE auto_mix_runs_v2 SET private_state_json=? WHERE id=?", (self.d._json(private), run_id))
+                stopped = (self.d._json_object(existing_run["public_plan_json"]).get("attention") or {}).get("code")
+                if "auto_mix_voice_verification_invalid" in (stopped, c.get("error_code")):
+                    # That version heard nothing and left the check open; it was answered, so it is asked again.
+                    self.db.execute("UPDATE auto_mix_stage_artifacts_v2 SET status='failed' WHERE run_id=? "
+                                    "AND stage='voice_alignment' AND status='submitted'", (run_id,))
         if existing_run["status"] == "outcome_unknown":
             public = self.d._json_object(existing_run["public_plan_json"])
             code = (public.get("attention") or {}).get("code")
