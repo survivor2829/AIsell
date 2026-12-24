@@ -1,6 +1,6 @@
 // A request belongs to this process only. Cancellation never schedules a later boot.
 function createUpdateCoordinator({ controller, setHold, prepare, release, quit, intervalMs = 1500 }) {
-  let requested = false, running = false, installing = false, preparing = false, closing = false, timer, epoch = 0;
+  let requested = false, running = false, installing = false, preparing = false, closing = false, unasked = false, timer, epoch = 0;
   async function tick(ticket, signal) {
     if (!requested || running || ticket !== epoch) return;
     running = true;
@@ -14,7 +14,7 @@ function createUpdateCoordinator({ controller, setHold, prepare, release, quit, 
       if (!requested || ticket !== epoch) return;
       if (waiting) { controller.setUpdateRequest(true, waiting); return; }
       installing = true;
-      const committed = await controller.beginInstall({ signal });
+      const committed = await controller.beginInstall({ signal, automatic: unasked });
       if (ticket !== epoch) { installing = false; return; }
       if (committed) { closing = true; requested = false; clearInterval(timer); quit(); }
       else { installing = false; await cancel(); }
@@ -35,7 +35,9 @@ function createUpdateCoordinator({ controller, setHold, prepare, release, quit, 
     if (closing || (installing && requested)) return controller.status();
     return withdraw();
   }
-  async function request({ signal } = {}) {
+  async function request({ signal, automatic = Boolean(signal) } = {}) {
+    if (!automatic) unasked = false; // A click takes over an automatic request.
+    else if (!requested && !preparing) unasked = true;
     // The start-up attempt was called off but its helper is still winding down: a click waits for that.
     if (installing && !closing && !requested && !preparing && !signal) {
       const asked = epoch;

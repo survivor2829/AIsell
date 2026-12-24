@@ -97,7 +97,7 @@ function createLaunchGate({ controller, request, setHold, retryAfterRollback = (
         // The one retry after a rollback is for the version that was rolled back, not for a newer one.
         const tried = !routine || !controller.autoInstallAllowed();
         if (state.stage === "ready" && afterRollback && tried && !retryAfterRollback()) return open("rolled_back");
-        if (routine && ((tried && !afterRollback) || !controller.countLaunchTry())) return open("background_update");
+        if (routine && (tried ? !afterRollback : !controller.countLaunchTry())) return open("background_update");
         if (state.stage === "ready") {
           emit({ phase: "installing", retryAt: 0 });
           if (routine) {

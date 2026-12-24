@@ -56,8 +56,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
     consent: saved.consentChosen === true ? saved.consent === true : true, consentChosen: saved.consentChosen === true,
     consentNoticeSeen: saved.consentNoticeSeen === true, sequence: Number.isSafeInteger(saved.sequence) && saved.sequence >= 0 ? saved.sequence : 0,
     lastUpload: typeof saved.lastUpload === "string" ? saved.lastUpload : "", pending: saved.pending || null,
-    installTried: typeof saved.installTried === "string" ? saved.installTried : "",
-    launchTries: typeof saved.launchTries?.version === "string" ? { version: saved.launchTries.version, count: Number(saved.launchTries.count) || 0 } : null,
+    ...Object.fromEntries(["installTries", "launchTries"].map(key => [key, typeof saved[key]?.version === "string" ? { version: saved[key].version, count: Number(saved[key].count) || 0 } : null])),
     announcements: [],
     readAnnouncementVersions: Array.isArray(saved.readAnnouncementVersions) ? saved.readAnnouncementVersions.filter(value => typeof value === "string").slice(-100) : [],
     lastAnnouncementsCheck: typeof saved.lastAnnouncementsCheck === "string" ? saved.lastAnnouncementsCheck : "",
@@ -447,11 +446,13 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
     return pending.kind !== "components" || fs.existsSync(path.join(pending.generationRoot || "", "component-complete.json"));
   }
   // Recorded at the moment an install is committed (beginInstall), just before the restart. Still running the old
-  // version afterwards means it did not take hold: never again by itself, or it could restart the software for ever.
-  function autoInstallAllowed() { return Boolean(view.nextVersion) && state.installTried !== view.nextVersion; }
+  // version afterwards means it did not take hold. Once may be a locked file or a shutdown; after the second time it is
+  // never tried again by itself, or it could restart the software for ever.
+  const triesOf = (tries, forVersion) => tries?.version === forVersion ? tries.count : 0;
+  function autoInstallAllowed() { return Boolean(view.nextVersion) && triesOf(state.installTries, view.nextVersion) < 2; }
   // Installing while the software opens makes the customer wait: at most three openings per version.
   function countLaunchTry() {
-    const count = state.launchTries?.version === view.nextVersion ? state.launchTries.count : 0;
+    const count = triesOf(state.launchTries, view.nextVersion);
     if (count >= 3) return false;
     try { commit({ launchTries: { version: view.nextVersion, count: count + 1 } }); return true; } catch { return false; }
   }
@@ -477,7 +478,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
       ...(finalTarget && require("../shared/component-contract.cjs").supportsComponentBridge(m, finalTarget)
         ? { finalTargetVersion: finalTarget.version } : {}) };
   }
-  async function beginInstall({ signal } = {}) {
+  async function beginInstall({ signal, automatic = false } = {}) {
     if (updateLaunching || !userData || signal?.aborted) return false;
     updateLaunching = true;
     let phase = "prepare";
@@ -515,14 +516,16 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
       }
       if (exited || !fs.existsSync(ready)) fail("update_helper_not_ready");
       signal?.throwIfAborted();
-      triedBefore = state.installTried;
-      commit({ installTried: prepared.version });
+      triedBefore = state.installTries;
+      // Without the record only an automatic install must stop: nothing else would keep it from repeating.
+      try { commit({ installTries: { version: prepared.version, count: triesOf(triedBefore, prepared.version) + 1 } }); }
+      catch (error) { if (automatic) throw error; }
       notify({ stage: "waiting", error: "" });
       require("./update-helper.cjs").authorizeUpdateJob(file, job, child);
       return true;
     } catch (error) {
       // Not authorized after all: no restart, so it does not count.
-      if (triedBefore !== undefined) try { commit({ installTried: triedBefore }); } catch { /* 立即更新 still works. */ }
+      if (triedBefore !== undefined) try { commit({ installTries: triedBefore }); } catch { /* 立即更新 still works. */ }
       if (launchedJobFile) {
         try { require("./update-helper.cjs").revokeUpdateJob(launchedJobFile); } catch { /* Without a commit, a late helper cannot install. */ }
       }

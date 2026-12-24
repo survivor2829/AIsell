@@ -118,9 +118,9 @@ function harness(controller, { request, retryAfterRollback, ...timing } = {}) {
     const back = harness(fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }], { updateFailure: "x" }));
     await back.gate.start(); assert.deepEqual(back.opened, ["rolled_back"]);
     // The one retry after a rollback goes through; a newer version does not need it.
-    for (const [tried, granted] of [[true, true], [false, false]]) {
+    for (const [tried, granted, launches] of [[true, true, 3], [false, false, 0]]) {
       let requested = 0;
-      const next = harness(Object.assign(fakeController([{ stage: "ready", nextVersion: "1.4.39", nextPrepared: true }], { updateFailure: "x" }), { tried }), { retryAfterRollback: () => granted, request: async () => { requested += 1; } });
+      const next = harness(Object.assign(fakeController([{ stage: "ready", nextVersion: "1.4.39", nextPrepared: true }], { updateFailure: "x" }), { tried, launches }), { retryAfterRollback: () => granted, request: async () => { requested += 1; } });
       await next.gate.start(); assert.equal(requested, 1);
     }
     // Three openings that got nowhere are enough.

@@ -1332,7 +1332,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       });
       // 打开即更新：新版下载校验好后，在不打断任何任务、用户没在操作时自动安装重启。
       const autoUpdate = require("./update-auto.cjs").createAutoUpdate({
-        controller: cloudMaintenance, request: updater.request, cancel: updater.cancel,
+        controller: cloudMaintenance, request: () => updater.request({ automatic: true }), cancel: updater.cancel,
         allowed: () => cloudMaintenance.autoInstallAllowed(),
         // Cannot tell: wait until nobody has been there for an hour, longer than most films and meetings.
         presenting: () => require("./screen-busy.cjs").presenting().catch(() => powerMonitor.getSystemIdleTime() < 3600),
