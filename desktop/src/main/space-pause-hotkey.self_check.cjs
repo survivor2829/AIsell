@@ -2,7 +2,7 @@
 // lifecycle (one at a time, stopped with the run, no restart storm when it cannot start).
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { createDoubleTapDetector, createSpacePauseHotkey, HOOK_CSHARP } = require("./space-pause-hotkey.cjs");
+const { createDoubleTapDetector, createSpacePauseHotkey, HOOK_CSHARP, ENCODED_SCRIPT } = require("./space-pause-hotkey.cjs");
 
 // Two bare presses within 450 ms.
 let detect = createDoubleTapDetector();
@@ -33,6 +33,7 @@ assert.equal(detect("d x"), false);
 
 // The hook ignores injected keys (the automation's own), only reads the space bar and swallows it
 // only while WeChat is in front.
+assert.ok(ENCODED_SCRIPT.length < 32_000, "fits on a Windows command line, or the hook never starts");
 assert.match(HOOK_CSHARP, /\(flags & 0x10u\) == 0/u);
 assert.match(HOOK_CSHARP, /if \(swallow && WechatInFront\(\)\) return new IntPtr\(1\);/u);
 assert.doesNotMatch(HOOK_CSHARP, /Post\([^)]*vk/u, "no key code ever leaves the hook");
