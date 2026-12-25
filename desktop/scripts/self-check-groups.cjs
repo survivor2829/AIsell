@@ -8,6 +8,7 @@ const checks = [
   "scripts/minify-app-source.self_check.cjs",
   "scripts/media-tools-capabilities.self_check.cjs",
   "scripts/artifact-retention.self_check.cjs",
+  "scripts/space-usage.self_check.cjs",
   "scripts/build-renderer.self_check.cjs",
   "scripts/dev-electron.self_check.cjs",
   "src/main/window-layout.self_check.cjs",
