@@ -1,8 +1,6 @@
-// 常规更新后台下载；上次已经下好的，打开软件时先装好再进入（每个版本只自动装一次）。关键更新只在启动预算内优先安装，失败或超时始终回到当前版本。
+// 打开即更新：启动时发现新版，先显示全屏更新页下载、校验并安装后再进入；连不上服务器、无法自动安装、同一版本已自动重启两次未生效、程序文件损坏、磁盘不足或超预算时放行进入当前版本。
 const SETTLED = new Set(["current", "ready", "error", "blocked", "idle", "disabled"]);
 const MAX_FAILURES = 3;
-const isRoutineUpdate = state => Boolean(state?.nextVersion && state.nextUrgency !== "critical");
-const downloadsInBackground = state => isRoutineUpdate(state) && !state.nextPrepared;
 // Classification only controls background transfer retries. It must never decide whether the customer gets in.
 const DOWNLOAD_FAILURE = /^(?:cloud_(?:http_\d+|timeout|slow|stopped|download_\w+|response_\w+|range_invalid)|download_\w+|stalled)$/iu;
 const CONNECTION_FAILURE = /^(?:E(?:CONN\w+|TIMEDOUT|AI_\w+|NOTFOUND|HOST(?:UNREACH|DOWN)|NET(?:UNREACH|DOWN|RESET)|PIPE|PROTO)|ERR_(?:CONNECTION|SOCKET|NETWORK|HTTP2)_\w+|ERR_STREAM_PREMATURE_CLOSE)$/iu;
@@ -11,7 +9,7 @@ const downloadFailure = state => state === "stalled" || (state?.stage === "error
   (!state.errorCode || [DOWNLOAD_FAILURE, CONNECTION_FAILURE, TLS_FAILURE].some(pattern => pattern.test(state.errorCode))));
 
 function createLaunchGate({ controller, request, setHold, retryAfterRollback = () => false, onOpen = () => {}, publish = () => {}, now = Date.now,
-  checkTimeoutMs = 5_000, preparedWaitMs = 30_000, routineInstallMs = 45_000, maxWaitMs = 3 * 60_000, retryBaseMs = 2_000, retryMaxMs = 60_000, downloadFailureLimit = MAX_FAILURES, stallMs = 3 * 60_000, stallPollMs = 15_000,
+  checkTimeoutMs = 5_000, maxWaitMs = 3 * 60_000, retryBaseMs = 2_000, retryMaxMs = 60_000, downloadFailureLimit = MAX_FAILURES, stallMs = 3 * 60_000, stallPollMs = 15_000,
   backgroundRetryMs = 2 * 60_000, backgroundRetryMaxMs = 10 * 60_000,
   sleep = ms => new Promise(resolve => { const timer = setTimeout(resolve, ms); timer.unref?.(); }) }) {
   let gate = { phase: "checking", reason: "", attempt: 0, retryAt: 0 };
@@ -38,11 +36,11 @@ function createLaunchGate({ controller, request, setHold, retryAfterRollback = (
     return result;
   }
   async function waitForState({ check = false, background = false } = {}) {
-    let unsubscribe, firstAnswer, watch, preparedLimit;
+    let unsubscribe, firstAnswer, watch;
     try {
       const result = new Promise((resolve, reject) => {
         if (check) {
-          // check sets "checking" synchronously. A routine update can release us before the download finishes.
+          // check sets "checking" synchronously.
           Promise.resolve(controller.check()).catch(reject);
           if (!background && !gate.attempt && checkTimeoutMs) {
             firstAnswer = setTimeout(() => { if (!controller.status().nextVersion) resolve(null); }, checkTimeoutMs);
@@ -56,15 +54,13 @@ function createLaunchGate({ controller, request, setHold, retryAfterRollback = (
           watch.unref?.();
         }
         const inspect = state => {
-          if (!state.updateRequested && (!check || SETTLED.has(state.stage) || (!background && downloadsInBackground(state)))) resolve(state);
-          // Already downloaded, but the check before installing takes too long on this computer: let them in.
-          else if (check && !background && !preparedLimit && isRoutineUpdate(state)) preparedLimit = setTimeout(() => resolve(controller.status()), preparedWaitMs);
+          if (!state.updateRequested && (!check || SETTLED.has(state.stage))) resolve(state);
         };
         unsubscribe = controller.onUpdate(inspect);
         inspect(controller.status());
       });
       return await (background ? result : withinBudget(result));
-    } finally { clearInterval(watch); clearTimeout(firstAnswer); clearTimeout(preparedLimit); unsubscribe?.(); }
+    } finally { clearInterval(watch); clearTimeout(firstAnswer); unsubscribe?.(); }
   }
   async function keepDownloading() {
     let delay = backgroundRetryMs;
@@ -92,30 +88,12 @@ function createLaunchGate({ controller, request, setHold, retryAfterRollback = (
           if (/disk_space_insufficient/u.test(state.error || "")) return open("disk_full");
           if (!state.nextVersion) return open("offline");
         }
-        const routine = isRoutineUpdate(state);
-        if (routine && (state.stage !== "ready" || !state.nextPrepared)) return open(state.stage === "ready" && afterRollback && !controller.autoInstallAllowed() ? "rolled_back" : "background_update");
-        // The one retry after a rollback is for the version that was rolled back, not for a newer one.
-        const tried = !routine || !controller.autoInstallAllowed();
-        if (state.stage === "ready" && afterRollback && tried && !retryAfterRollback()) return open("rolled_back");
-        if (routine && (tried ? !afterRollback : !controller.countLaunchTry())) return open("background_update");
         if (state.stage === "ready") {
+          const allowed = controller.autoInstallAllowed ? controller.autoInstallAllowed() : true;
+          const triedOnce = controller.installTried ? controller.installTried() : !allowed || afterRollback;
+          if (afterRollback && triedOnce && (!allowed || !retryAfterRollback())) return open("rolled_back");
+          if (!allowed) return open("update_failing");
           emit({ phase: "installing", retryAt: 0 });
-          if (routine) {
-            // Not worth keeping them waiting: a task that will not stop or a slow helper ends it, and they get in.
-            let limit;
-            const handedOver = await Promise.race([
-              request({ signal: launch.signal }).then(next => next?.updateRequested ? waitForState() : null).then(() => true, () => true),
-              new Promise(resolve => { limit = setTimeout(() => resolve(false), routineInstallMs); })
-            ]);
-            clearTimeout(limit);
-            if (!handedOver) launch.abort();
-            // Still requested after that: committed, the software is closing. Nothing may start again meanwhile.
-            if (!handedOver && controller.status().updateRequested) await withinBudget(new Promise(() => {}));
-            if (!handedOver) return open("background_update");
-            const after = controller.status();
-            if (after.stage === "error" && /disk_space_insufficient/u.test(after.error || "")) return open("disk_full");
-            return open(after.stage === "current" || after.stage === "blocked" ? after.stage : "update_failing");
-          }
           const next = await withinBudget(request({ signal: launch.signal }));
           // A successful handoff quits the app. Returning to ready after a failed handoff is another failed attempt.
           if (next?.updateRequested) await waitForState();

@@ -19,7 +19,7 @@ function fakeController(outcomes, initial = {}) {
     get checks() { return checks; },
     get listenerCount() { return listeners.size; },
     status: () => ({ ...view }),
-    tried: Boolean(initial.updateFailure), launches: 0, autoInstallAllowed() { return !this.tried; }, countLaunchTry() { this.launches += 1; return this.launches <= 3; },
+    tries: initial.updateFailure ? 1 : 0, autoInstallAllowed() { return this.tries < 2; }, installTried() { return this.tries > 0; },
     onUpdate(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     notify,
     check() {
@@ -61,75 +61,44 @@ function harness(controller, { request, retryAfterRollback, ...timing } = {}) {
     assert.deepEqual(run.holds, [true, false], "business work is held until the gate opens");
   }
 
-  // 1b. 常规更新（normal 或未标 urgency）：查到新版后立即放行进入软件，后台静默下载，不打断客户打开软件。
+  // 1b. 常规更新（normal 或未标 urgency）与 critical 一样：打开软件时等待下载完成并自动安装，不提前放行。
   for (const patch of [
-    { stage: "preparing", nextVersion: "1.4.16", nextUrgency: "normal" },
-    { stage: "downloading", nextVersion: "1.4.16" },
-    { stage: "ready", nextVersion: "1.4.16", nextUrgency: "normal" }
+    { stage: "downloading", nextVersion: "1.4.42", nextUrgency: "normal" },
+    { stage: "preparing", nextVersion: "1.4.42" },
+    { stage: "ready", nextVersion: "1.4.42", nextUrgency: "normal" }
   ]) {
     const controller = fakeController([patch]);
     let requested = 0;
-    const run = harness(controller, { request: async () => { requested += 1; return controller.status(); } });
-    const result = await run.gate.start();
-    assert.equal(result.phase, "open");
-    assert.deepEqual(run.opened, ["background_update"]);
-    assert.deepEqual(run.holds, [true, false], "routine updates release the business hold immediately");
-    assert.equal(requested, 0, "routine updates never block-install on launch");
-  }
-
-  // 1c. 上次已经下好的常规更新：打开软件时先装好再进入。
-  {
-    const controller = fakeController([{ stage: "ready", nextVersion: "1.4.38", nextUrgency: "normal", nextPrepared: true }]);
-    let requested = 0;
     const run = harness(controller, { request: async () => { requested += 1; controller.notify({ updateRequested: true, stage: "waiting" }); return controller.status(); } });
     void run.gate.start();
-    await new Promise(resolve => setTimeout(resolve, 50));
-    assert.equal(requested, 1); assert.equal(run.gate.status().phase, "installing"); assert.deepEqual(run.opened, []);
-  }
-  // 有任务停不下来或电脑太慢：到点撤回并进入软件，这次不算用掉机会。
-  {
-    const controller = fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }]);
-    const run = harness(controller, { routineInstallMs: 40, request: async ({ signal }) => {
-      controller.notify({ updateRequested: true, stage: "waiting" });
-      signal.addEventListener("abort", () => controller.notify({ updateRequested: false, stage: "ready" }));
-      return controller.status();
-    } });
-    await run.gate.start();
-    assert.deepEqual(run.opened, ["background_update"]); assert.equal(controller.status().updateRequested, false);
-  }
-  // 装失败：只试一次就进入当前版本。同一版本下次打开也不再自动装，避免反复重启。
-  {
-    const controller = fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }]);
-    let requested = 0;
-    const run = harness(controller, { request: async () => { requested += 1; controller.notify({ stage: "error", error: "x" }); return controller.status(); } });
-    await run.gate.start();
-    assert.deepEqual(run.opened, ["update_failing"]); assert.equal(requested, 1); assert.deepEqual(run.holds, [true, false]);
-    const reopened = harness(Object.assign(fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }]), { tried: true }), { request: async () => { requested += 1; } });
-    await reopened.gate.start();
-    assert.deepEqual(reopened.opened, ["background_update"]); assert.equal(requested, 1);
-  }
-  // 装前检查太慢：不让客户干等。退回过旧版的，仍按原规则不再自动装。
-  {
-    const controller = fakeController([{ hang: true }]);
-    const run = harness(controller, { preparedWaitMs: 40, checkTimeoutMs: 1000 });
-    const pending = run.gate.start();
-    controller.notify({ stage: "preparing", nextVersion: "1.4.38", nextPrepared: true });
-    await pending; assert.deepEqual(run.opened, ["background_update"]);
-    const back = harness(fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }], { updateFailure: "x" }));
-    await back.gate.start(); assert.deepEqual(back.opened, ["rolled_back"]);
-    // The one retry after a rollback goes through; a newer version does not need it.
-    for (const [tried, granted, launches] of [[true, true, 3], [false, false, 0]]) {
-      let requested = 0;
-      const next = harness(Object.assign(fakeController([{ stage: "ready", nextVersion: "1.4.39", nextPrepared: true }], { updateFailure: "x" }), { tried, launches }), { retryAfterRollback: () => granted, request: async () => { requested += 1; } });
-      await next.gate.start(); assert.equal(requested, 1);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.deepEqual(run.opened, [], "routine updates wait on launch gate instead of opening early");
+    assert.deepEqual(run.holds, [true], "business work stays held until update installs");
+    if (patch.stage !== "ready") {
+      controller.notify({ stage: "ready" });
+      await new Promise(resolve => setTimeout(resolve, 40));
     }
-    // Three openings that got nowhere are enough.
-    const slow = harness(Object.assign(fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }]), { launches: 3 }));
-    await slow.gate.start(); assert.deepEqual(slow.opened, ["background_update"]);
-    // Committed just before the limit: closing, so nothing is let in or resumed.
-    const closing = fakeController([{ stage: "ready", nextVersion: "1.4.38", nextPrepared: true }]);
-    const late = harness(closing, { routineInstallMs: 20, request: async () => { closing.notify({ updateRequested: true, stage: "waiting" }); return closing.status(); } });
-    void late.gate.start(); await new Promise(resolve => setTimeout(resolve, 80)); assert.deepEqual(late.opened, []);
+    assert.equal(requested, 1, "routine updates automatically install on launch once ready");
+    assert.equal(run.gate.status().phase, "installing");
+  }
+
+  // 1c. 防无限重启：无回滚但同一版本已自动重启两次未生效时放行；回滚状态下新发的热修版本不受旧回滚限制。
+  {
+    let requested = 0;
+    const stuck = Object.assign(fakeController([{ stage: "ready", nextVersion: "1.4.42", nextUrgency: "normal" }]), { tries: 2 });
+    const run = harness(stuck, { request: async () => { requested += 1; return stuck.status(); } });
+    await run.gate.start();
+    assert.deepEqual(run.opened, ["update_failing"]);
+    assert.equal(requested, 0);
+    assert.deepEqual(run.holds, [true, false]);
+  }
+  {
+    let requested = 0;
+    const hotfix = Object.assign(fakeController([{ stage: "ready", nextVersion: "1.4.43", nextUrgency: "normal" }], { updateFailure: "x" }), { tries: 0 });
+    const run = harness(hotfix, { retryAfterRollback: () => false, request: async () => { requested += 1; hotfix.notify({ stage: "current" }); return hotfix.status(); } });
+    await run.gate.start();
+    assert.equal(requested, 1, "a newer version with tries=0 installs even after a prior rollback");
+    assert.deepEqual(run.opened, ["current"]);
   }
 
   // 2. 关键热修（critical）：准备好就立即安装，不放行（安装后程序会重启）

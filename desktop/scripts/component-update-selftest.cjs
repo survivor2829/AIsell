@@ -625,11 +625,10 @@ test("EPERM after structure verification releases the gate without installing or
     t.after(() => controller.stop());
     const gate = require("../src/main/update-launch-gate.cjs").createLaunchGate({ controller, setHold: held => holds.push(held), sleep: async () => {} });
     const result = await gate.start();
-    assert.equal(result.reason, urgency === "normal" ? "background_update" : "update_failing");
+    assert.equal(result.reason, "update_failing");
     assert.deepEqual(holds, [true, false]);
-    if (urgency === "normal") assert.equal(failures, 0, "routine updates enter before file work finishes");
     await controller.whenCheckFinished();
-    assert.equal(failures, urgency === "normal" ? 1 : 3);
+    assert.equal(failures, 3);
     assert.equal(await controller.prepareInstall(), null);
     assert.match(controller.status().error, /（故障编号：EPERM）/u);
     assert.deepEqual(events.at(-1), ["update", "update.failed", { stage: "verifying", action: "rename" }, { level: "error", code: "EPERM", phase: "check" }]);
