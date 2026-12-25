@@ -852,6 +852,12 @@ fs.copyFileSync(input, output);
 
   // Batch 2 regressions: restartWechat keeps running process path & weixin_dll_timeout falls back to memory reader.
   {
+    const batch2DumpTool = path.join(root, "batch2-fake-dump.cjs");
+    fs.writeFileSync(
+      batch2DumpTool,
+      'const fs = require("node:fs"); fs.copyFileSync(process.argv[process.argv.indexOf("-f") + 1], process.argv[process.argv.indexOf("-o") + 1]);',
+      "utf8"
+    );
     const customExe = path.join(root, "CustomDriveWeixin", "Weixin.exe");
     fs.mkdirSync(path.dirname(customExe), { recursive: true });
     fs.writeFileSync(customExe, "", "utf8");
@@ -865,14 +871,17 @@ fs.copyFileSync(input, output);
       commonWechatExeCandidates: [],
       installedExecutableProvider: () => [],
       processProvider: () => [{ id: 555, path: customExe, commandLine: "--scene=desktop", moduleReady: true }],
-      dumpToolPath,
-      pythonPath: builtIn.pythonPath,
+      dumpToolPath: batch2DumpTool,
+      keyToolPath: path.join(root, "missing-key-tool.exe"),
+      contactHelperPath: path.join(root, "missing-helper.exe"),
+      pythonPath: "",
       timeoutMs: CAPTURE_SUCCESS_TIMEOUT_MS,
       pollIntervalMs: 10,
       loginFlowDriver: (opts) => {
         receivedExe = opts.wechatExePath || "";
         return { ok: true, restarted: true, wechatExePath: receivedExe, wechatVersion: "4.2.1.53", hadRunningProcess: true, stopVerified: true, launchDeferred: true };
       },
+      keyInfoReader: () => ({ observed: false, keyHex: "" }),
       wxKeyReader: () => ({ keyHex: "", stage: "weixin_dll_timeout", error: "dll wait timeout", status: 1 }),
       memoryKeyReader: () => wxKeyHex,
       decryptedContactReader: () => [{ username: "wxid_fb", nick_name: "回退同步测试" }]
@@ -888,8 +897,10 @@ fs.copyFileSync(input, output);
       commonWechatExeCandidates: [],
       installedExecutableProvider: () => [],
       processProvider: () => [{ id: 556, path: customExe, commandLine: "--scene=desktop", moduleReady: true }],
-      dumpToolPath,
-      pythonPath: builtIn.pythonPath,
+      dumpToolPath: batch2DumpTool,
+      keyToolPath: path.join(root, "missing-key-tool.exe"),
+      contactHelperPath: path.join(root, "missing-helper.exe"),
+      pythonPath: "",
       timeoutMs: 80,
       pollIntervalMs: 10,
       loginFlowDriver: () => ({ ok: true, restarted: true, wechatExePath: customExe, wechatVersion: "4.2.1.53", hadRunningProcess: true, stopVerified: true, launchDeferred: true }),
