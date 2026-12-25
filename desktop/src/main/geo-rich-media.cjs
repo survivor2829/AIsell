@@ -1958,11 +1958,6 @@ async function probeVideoMeta(ffmpegPath, fullPath, run = execFile) {
   });
 }
 
-async function probeVideoDurationSec(ffmpegPath, fullPath, run = execFile) {
-  const meta = await probeVideoMeta(ffmpegPath, fullPath, run);
-  return meta.durationSec;
-}
-
 function detectImageMime(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 16) return "";
   if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return "image/png";

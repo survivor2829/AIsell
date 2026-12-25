@@ -315,10 +315,6 @@ const accountsNavItem: NavItem = { key: "accounts", label: "平台账号", icon:
 const accountAdminNavItem: NavItem = { key: "account-admin", label: "账号管理", icon: UsersRound };
 const navItems = [...navGroups.flatMap((group) => [group, ...group.children]), ...supportNavItems, guideNavItem, finishedNavItem, accountsNavItem, ...agentSecondary, diagnosticsNavItem, accountAdminNavItem];
 
-function nowTime() {
-  return new Date().toLocaleTimeString("zh-CN", { hour12: false });
-}
-
 function contactName(contact: ContactRow | null) {
   if (!contact) return "";
   return contact.remark?.trim() || contact.nickname?.trim() || contact.name || contact.wechatId || "";
