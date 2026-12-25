@@ -653,7 +653,10 @@ function report(groups, feedback, { now = new Date(), latest = "", health = null
   const unlinked = pending.filter(item => !(item.context?.capsules || []).length);
   if (unlinked.length) {
     lines.push("## 未关联现场包的反馈", "");
-    for (const item of unlinked.slice(0, 30)) lines.push(`- ${new Date(item.receivedAt * 1000).toISOString().slice(0, 16)} ${item.nickname ? item.nickname + " " : ""}${item.client?.version || ""} ${item.context?.module || ""}：${line(item.text, 120)}`);
+    for (const item of unlinked.slice(0, 30)) {
+      const received = Number.isFinite(item.receivedAt) ? new Date(item.receivedAt * 1000).toISOString().slice(0, 16) : "时间未知";
+      lines.push(`- ${received} ${item.nickname ? item.nickname + " " : ""}${item.client?.version || ""} ${item.context?.module || ""}：${line(item.text, 120)}`);
+    }
     lines.push("");
   }
   return lines.join("\n");
