@@ -204,6 +204,36 @@ exec(compile(payload["source"], "collector", "exec"))
     const cut = collectorReader();
     cut.push(lines.subarray(0, Math.floor(lines.length / 2)));
     assert.throws(() => cut.result(), /incomplete/, "an answer cut short is never taken as complete");
+
+    // Streaming pull writes each capsule/image directly to disk and keeps result() free of base64 blobs.
+    const streamOut = fs.mkdtempSync(path.join(os.tmpdir(), "issues-pull-stream-"));
+    try {
+      const streamedResult = await pull({
+        out: streamOut,
+        collect: async ({ onCapsule, onFeedback }) => {
+          const r = collectorReader({ onCapsule, onFeedback });
+          r.push(lines);
+          const got = r.result();
+          assert.equal(got.capsules[0].images, undefined, "streamed capsule must not retain images in memory");
+          assert.equal(got.capsules[0].files, undefined, "streamed capsule must not retain files in memory");
+          return got;
+        }
+      });
+      assert.equal(streamedResult.capsules, 1);
+      assert.equal(fs.readFileSync(path.join(streamOut, "capsules", A, `${evidenceId}.png`), "utf8"), "picture");
+      assert.equal(fs.readFileSync(path.join(streamOut, "capsules", A, "attachments", "f1.jpg"), "utf8"), "frame");
+      const savedBefore = fs.readFileSync(path.join(streamOut, "state.json"), "utf8");
+      await assert.rejects(() => pull({
+        out: streamOut,
+        collect: async ({ onCapsule }) => {
+          onCapsule(detail(C, { updatedAt: 999 }));
+          throw new Error("stream cut short");
+        }
+      }), /stream cut short/);
+      assert.equal(fs.readFileSync(path.join(streamOut, "state.json"), "utf8"), savedBefore, "aborted stream must not commit state.json");
+    } finally {
+      fs.rmSync(streamOut, { recursive: true, force: true });
+    }
   }
   catch (error) { if (error.code !== "ENOENT" && !/not found|Microsoft Store/i.test(String(error.stderr || ""))) throw error; }
   console.log("issues pull: clustering across computers, feedback join, incremental pull, screenshots, report, capsule view and decision replay passed");

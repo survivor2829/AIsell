@@ -3271,6 +3271,62 @@ async function checkTransientOcclusionSelfRecoveryAndDraftStreak() {
       assert.equal(loadTaskState(taskDir).results[2].status, "sent_verified");
     }
 
+    // Unattempted image_click_point_obscured (e.g. Win11 ShellExperienceHost overlay) enters the same
+    // 90s auto-recovery wait instead of skipping the contact immediately.
+    {
+      const { describeInterferingProcess } = require("./touch-workflow-evidence.cjs");
+      assert.equal(describeInterferingProcess("ShellExperienceHost"), "Windows任务栏/通知浮层");
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-img-overlay-"));
+      let clock = Date.parse("2026-12-24T12:00:00.000Z");
+      const imgPlan = ["obscured", "sent"];
+      const contacts = [{ id: "img-1", name: "测试一", wechatId: "wx_img_1", wechatAccountId: "acct-1" }];
+      const workflow = createTouchWorkflow({
+        dataDir: root,
+        now: () => new Date(clock),
+        random: () => 0,
+        readContacts: () => contacts,
+        coordinator: { acquire: () => ({ ok: true, lock: { owner: "test" } }), release() {} },
+        inspectSendPoint: async () => true,
+        execute: async (input) => {
+          const action = imgPlan.shift() || "sent";
+          if (action === "obscured") return { ok: false, send_attempted: false, blocked_reason: "image_click_point_obscured", rule_id: "image-r011" };
+          input.onTransition?.("sent_verified", { real_send_status: "sent_verified" });
+          return { ok: true, state: { real_send_status: "sent_verified" } };
+        }
+      });
+      const payload = workflow.prepareWorkflowTask({ script: "您好。", contactIds: ["img-1"] });
+      const record = { id: "img-overlay", payload };
+      const w1 = await workflow.runWorkflowStep(record, { isEnabled: () => true });
+      assert.equal(w1.status, "pending");
+      assert.equal(w1.waitingReason, "wechat_send_point_obscured_wait");
+      clock += 5_000;
+      const done = await workflow.runWorkflowStep(record, { isEnabled: () => true });
+      assert.equal(done.status, "completed");
+      fs.rmSync(root, { recursive: true, force: true });
+
+      // Persistent image_click_point_obscured must preserve its start timer and auto-pause after 90s.
+      const pRoot = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-img-overlay-90s-"));
+      let pClock = Date.parse("2026-12-24T12:00:00.000Z");
+      const pWorkflow = createTouchWorkflow({
+        dataDir: pRoot,
+        now: () => new Date(pClock),
+        random: () => 0,
+        readContacts: () => contacts,
+        coordinator: { acquire: () => ({ ok: true, lock: { owner: "test" } }), release() {} },
+        inspectSendPoint: async () => true,
+        execute: async () => ({ ok: false, send_attempted: false, blocked_reason: "image_click_point_obscured", rule_id: "image-r011" })
+      });
+      const pRec = { id: "img-overlay-90s", payload: pWorkflow.prepareWorkflowTask({ script: "您好。", contactIds: ["img-1"] }) };
+      assert.equal((await pWorkflow.runWorkflowStep(pRec, { isEnabled: () => true })).waitingReason, "wechat_send_point_obscured_wait");
+      pClock += 5_000;
+      assert.equal((await pWorkflow.runWorkflowStep(pRec, { isEnabled: () => true })).waitingReason, "wechat_send_point_obscured_wait");
+      pClock += 85_000;
+      const paused = await pWorkflow.runWorkflowStep(pRec, { isEnabled: () => true });
+      assert.equal(paused.status, "needs_attention");
+      assert.equal(paused.reasonCode, "wechat_send_point_obscured");
+      fs.rmSync(pRoot, { recursive: true, force: true });
+    }
+
     // Part 2: Consecutive atomic_draft_changed skips pause after 3 contacts EVEN IF an earlier contact already succeeded.
     {
       let clock = Date.parse("2026-12-08T05:00:00.000Z");

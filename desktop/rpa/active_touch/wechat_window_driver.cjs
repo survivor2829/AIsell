@@ -4044,20 +4044,38 @@ for ($attempt = 1; $attempt -le $inputPoints.Count; $attempt++) {
     if ($exactWindowBinding) { break }
     continue
   }
+  Assert-DraftChat
+  Assert-ExactDraftLease
   try {
     Set-DraftInputPhase "typing"
-    Assert-DraftChat
-    Assert-ExactDraftLease
-    [System.Windows.Forms.SendKeys]::SendWait("^a")
+    if (-not [Win32WechatMessageDraft]::SendControlChord(0x41)) { [System.Windows.Forms.SendKeys]::SendWait("^a") }
     Rebase-ExactDraftInputLease
     Start-Sleep -Milliseconds 100
     Assert-ExactDraftLease
-    Set-Clipboard -Value $message
+    $clipboardWritten = $false
+    for ($clipAttempt = 1; $clipAttempt -le 5; $clipAttempt++) {
+      try {
+        Set-Clipboard -Value $message -ErrorAction Stop
+        $clipboardWritten = $true
+        break
+      } catch {
+        try {
+          [System.Windows.Forms.Clipboard]::SetText([string]$message, [System.Windows.Forms.TextDataFormat]::UnicodeText)
+          $clipboardWritten = $true
+          break
+        } catch {
+          if ($clipAttempt -eq 5) { throw }
+          Start-Sleep -Milliseconds (60 * $clipAttempt)
+          Assert-ExactDraftLease
+        }
+      }
+    }
+    if (-not $clipboardWritten) { throw "clipboard_write_failed" }
     $ownedClipboardValue = [string]$message
     $script:draftOwnedClipboardValue = $ownedClipboardValue
     Start-Sleep -Milliseconds 100
     Assert-ExactDraftLease
-    [System.Windows.Forms.SendKeys]::SendWait("^v")
+    if (-not [Win32WechatMessageDraft]::SendControlChord(0x56)) { [System.Windows.Forms.SendKeys]::SendWait("^v") }
     Rebase-ExactDraftInputLease
     Set-DraftInputPhase "after_paste"
   } catch {
@@ -4075,7 +4093,16 @@ for ($attempt = 1; $attempt -le $inputPoints.Count; $attempt++) {
   }
   try {
     Set-DraftInputPhase "clipboard_check"
-    $pastedSource = [string](Get-Clipboard -Raw -ErrorAction Stop)
+    $pastedSource = $null
+    for ($readAttempt = 1; $readAttempt -le 3; $readAttempt++) {
+      try {
+        $pastedSource = [string](Get-Clipboard -Raw -ErrorAction Stop)
+        break
+      } catch {
+        if ($readAttempt -eq 3) { throw }
+        Start-Sleep -Milliseconds (40 * $readAttempt)
+      }
+    }
     if ((Normalize-WechatDraftText $pastedSource) -ceq $normalizedMessage) {
       $draftVerified = $true
       $draftCheck = "pasted_owned_clipboard"

@@ -246,14 +246,27 @@ function runStaticGuardrails() {
 async function main() {
   runStaticGuardrails();
 
-  // Verify watchdog lifecycle briefly.
+  // Verify watchdog lifecycle, listener cleanup, and sleep/maxLagMs filtering.
+  const { EventEmitter } = require("node:events");
   const watchdogEvents = [];
+  const fakePower = new EventEmitter();
   const watchdog = startEventLoopWatchdog({
     logger: { event: (...args) => watchdogEvents.push(args) },
-    intervalMs: 120,
-    warnLagMs: 5000
+    powerMonitor: fakePower,
+    intervalMs: 100,
+    warnLagMs: 100,
+    errorLagMs: 200,
+    maxLagMs: 1500
   });
+  assert.equal(fakePower.listenerCount("suspend"), 1);
+  assert.equal(fakePower.listenerCount("resume"), 1);
+  fakePower.emit("resume");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 260);
+  await new Promise((resolve) => setTimeout(resolve, 140));
+  assert.equal(watchdogEvents.length, 0, "watchdog must ignore lag immediately after resume");
   watchdog.stop();
+  assert.equal(fakePower.listenerCount("suspend"), 0);
+  assert.equal(fakePower.listenerCount("resume"), 0);
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "xiaoxi-db-perf-"));
   try {

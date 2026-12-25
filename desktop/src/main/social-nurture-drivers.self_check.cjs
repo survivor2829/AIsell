@@ -215,6 +215,20 @@ const offScreen = element("333", { width: 600, height: 760, top: -900, left: 340
     const commentClicks = clickedNodes.filter((n) => n.selectorVal === "feed-comment-icon");
     assert.equal(commentClicks.length, 2, "comment icon clicked to open and close");
     assert.ok(commentClicks.every((n) => n.videoTag === "on"), "comment() clicked ONLY the on-screen video comment icon");
+
+    // Delayed like confirmation (>1.5 s on slow jingxuan/search responses) still reports "done".
+    onScreenLiked = false;
+    let polls = 0;
+    const slowLikePage = {
+      ...vPage,
+      click: async () => true,
+      findInJs: async (expression) => {
+        if (expression.includes("video-player-digged") && ++polls >= 5) onScreenLiked = true;
+        return vPage.findInJs(expression);
+      }
+    };
+    assert.equal(await douyin.like(slowLikePage, { pause: async () => {} }), "done", "like() polls up to 5 s before reporting unconfirmed");
+    assert.ok(polls >= 5);
   }
 
   const source = fs.readFileSync(path.join(__dirname, "social-nurture-drivers.cjs"), "utf8");

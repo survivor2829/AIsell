@@ -237,7 +237,17 @@ function createSocialNurture({ dataDir, accounts, launch = launchBrowser, execut
         // A live room or an ad in the feed is not a playing video: move on to the next one
         // instead of ending the run (field capsule 68fd8773, 2026-10-30: a live room stopped it).
         let video = await driver.current(page);
+        if (!video && !stopped()) { await pause(Math.min(2000, wait.settle)); video = await driver.current(page); }
         for (let skip = 0; !video && skip < 3 && !stopped(); skip++) { await driver.next(page); await pause(wait.settle); video = await driver.current(page); }
+        if (!video && fromSearch && !stopped() && driver.openFeed) {
+          fromSearch = false;
+          await page.navigate(driver.home);
+          await pause(wait.settle);
+          if (await driver.openFeed(page)) {
+            await driver.dismissPrompts?.(page);
+            video = await driver.current(page);
+          }
+        }
         if (stopped()) break;
         if (!video) { control.step = "player"; await report("NURTURE_ELEMENT_MISSING", "player"); end("page_changed", "抖音页面上没找到正在播放的视频，页面可能变了，已自动上报。"); break; }
         const fresh = !plan.seen.includes(video.id);
@@ -261,7 +271,7 @@ function createSocialNurture({ dataDir, accounts, launch = launchBrowser, execut
             else if (result === "already") {
               alreadyAuthors.add(video.author || video.id);
               if (alreadyAuthors.size >= 5) { disabled.add(kind); await report("NURTURE_ELEMENT_MISSING", kind); }
-              last = ""; control.step = "watch"; await pause(dwell / 2); if (!stopped() && now() < segmentEnd) await driver.next(page); continue;
+              last = ""; control.step = "watch"; await pause(dwell / 2); if (!stopped() && now() < segmentEnd) { await driver.next(page); await pause(Math.min(1500, wait.settle)); } continue;
             }
             // Douyin asked to check the account before the comment went out: nothing counted.
             // Stopped where it was met, with the step that met it: not left to the next turn, which the
@@ -282,7 +292,7 @@ function createSocialNurture({ dataDir, accounts, launch = launchBrowser, execut
           control.step = "watch";
         } else last = "";
         await pause(dwell / 2);
-        if (!stopped() && now() < segmentEnd) await driver.next(page);
+        if (!stopped() && now() < segmentEnd) { await driver.next(page); await pause(Math.min(1500, wait.settle)); }
       }
       // A run that ended on a verification or a changed page is not complete, even when its time is up.
       segmentDone = outcome === "error" && !stopped() && now() >= segmentEnd;

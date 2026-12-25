@@ -1276,7 +1276,9 @@ function createTouchWorkflow(options = {}) {
       }
       // The login wait and occlusion wait end with any other outcome; a later event starts afresh.
       if (String(result?.blocked_reason || "") !== "wechat_login_required") delete current.login_wait_started_at;
-      if (String(result?.blocked_reason || "") !== SEND_POINT_OBSCURED) {
+      const isObscuredPreSend = (reason, res) => reason === SEND_POINT_OBSCURED
+        || (reason === "image_click_point_obscured" && res?.send_attempted !== true);
+      if (!isObscuredPreSend(String(result?.blocked_reason || ""), result)) {
         delete current.send_point_obscured_started_at;
         delete current.send_point_wait_evidence;
       }
@@ -1505,7 +1507,7 @@ function createTouchWorkflow(options = {}) {
             result: { deliveryStatus: "not_attempted", classification: failurePolicy.classification }
           });
         }
-        if (failurePolicy.reasonCode === SEND_POINT_OBSCURED) {
+        if (isObscuredPreSend(failurePolicy.reasonCode, result)) {
           delete current.environment_recovery_started_at;
           let obscuredStartedAt = Date.parse(current.send_point_obscured_started_at);
           if (!Number.isFinite(obscuredStartedAt)) {

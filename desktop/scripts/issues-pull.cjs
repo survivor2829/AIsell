@@ -168,7 +168,9 @@ put("end", True)
 `;
 
 // Puts the collector's lines together again; result() refuses an answer that was cut short.
-function collectorReader() {
+// When onCapsule / onFeedback are provided, each record is flushed to disk right away so
+// multi-week pulls with hundreds of screenshots do not pile up base64 strings in memory.
+function collectorReader({ onCapsule, onFeedback } = {}) {
   const result = { capsules: [], groups: [], feedback: [], issues: [], versions: [], health: [] };
   let pending = [], images = {}, files = {}, ended = false;
   const line = (text) => {
@@ -177,9 +179,11 @@ function collectorReader() {
     if (k === "image") images[v[0]] = v[1];
     else if (k === "file") files[v[0]] = v[1];
     else if (k === "capsule") {
-      result.capsules.push(v.unchanged ? v : { ...v, images, files });
+      const full = v.unchanged ? v : { ...v, images, files };
       images = {}; files = {};
-    } else if (k === "feedback") result.feedback.push(v);
+      const kept = onCapsule ? onCapsule(full) : full;
+      if (kept) result.capsules.push(kept);
+    } else if (k === "feedback") result.feedback.push(onFeedback ? onFeedback(v) : v);
     else if (k === "groups") result.groups = v;
     else if (k === "rest") Object.assign(result, v);
     else if (k === "end") ended = true;
@@ -200,7 +204,7 @@ function collectorReader() {
   };
 }
 
-function remoteCollect({ host = "115.159.88.100", known = {}, ticketsOnly = false, since = 0, spawnProcess = spawn } = {}) {
+function remoteCollect({ host = "115.159.88.100", known = {}, ticketsOnly = false, since = 0, spawnProcess = spawn, onCapsule, onFeedback } = {}) {
   const key = path.join(os.homedir(), ".ssh", "ai-release-server_ed25519");
   const ssh = path.join(process.env.WINDIR || "C:/Windows", "System32", "OpenSSH", "ssh.exe");
   const encoded = Buffer.from(COLLECTOR).toString("base64");
@@ -208,7 +212,7 @@ function remoteCollect({ host = "115.159.88.100", known = {}, ticketsOnly = fals
   return new Promise((resolve, reject) => {
     const child = spawnProcess(ssh, ["-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
       "-o", "ConnectTimeout=15", `ubuntu@${host}`, command], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
-    const chunks = [], errors = [], reader = collectorReader();
+    const chunks = [], errors = [], reader = collectorReader({ onCapsule, onFeedback });
     let broken = null;
     child.stdout.on("data", chunk => {
       if (ticketsOnly) return chunks.push(chunk);
@@ -244,51 +248,61 @@ function originFrame(traceback = "") {
   return frame ? { ...frame, file: frame.file.replace(/\\/g, "/").replace(/^.*?((?:content_engine|src\/main|src\/shared|rpa)\/)/, "$1") } : null;
 }
 
-function save(out, pulled) {
+function writeCapsuleItem(capsuleDir, state, freshSet, item) {
+  if (!item) return null;
+  if (item.unchanged) return { id: item.id, unchanged: true, updatedAt: item.updatedAt };
+  if (!UUID.test(item.capsule?.id || "")) return null;
+  const id = item.capsule.id;
+  const folder = path.join(capsuleDir, id);
+  fs.mkdirSync(folder, { recursive: true });
+  for (const [evidence, data] of Object.entries(item.images || {})) {
+    if (EVIDENCE.test(evidence)) fs.writeFileSync(path.join(folder, `${evidence}.png`), Buffer.from(data, "base64"));
+  }
+  const attachmentDir = path.join(folder, "attachments");
+  for (const [name, data] of Object.entries(item.files || {})) {
+    if (!/^[a-z0-9][a-z0-9_.-]{0,140}\.(png|jpg|json)$/.test(name)) continue;
+    fs.mkdirSync(attachmentDir, { recursive: true });
+    fs.writeFileSync(path.join(attachmentDir, name), Buffer.from(data, "base64"));
+  }
+  const record = { ...item };
+  delete record.images;
+  delete record.files;
+  if (!state.known[id]) freshSet.add(id);
+  fs.writeFileSync(path.join(folder, "capsule.json"), JSON.stringify(record, null, 2));
+  state.known[id] = item.updatedAt;
+  state.known[`${id}:evidence`] = item.evidence;
+  state.known[`${id}:attachments`] = item.attachments || [];
+  return { id, unchanged: false, updatedAt: item.updatedAt };
+}
+
+function writeFeedbackImages(out, state, item) {
+  if (!item?.imageData || !UUID.test(item.id || "")) return item;
+  const folder = path.join(out, "feedback-images", item.id);
+  fs.mkdirSync(folder, { recursive: true });
+  for (const [index, data] of Object.entries(item.imageData)) if (/^[0-9]$/.test(index)) fs.writeFileSync(path.join(folder, index + ".jpg"), Buffer.from(data, "base64"));
+  state.known[item.id + ":images"] = [...new Set([...(Array.isArray(state.known[item.id + ":images"]) ? state.known[item.id + ":images"] : []),
+    ...Object.keys(item.imageData).map(Number)])];
+  delete item.imageData;
+  return item;
+}
+
+function save(out, pulled, streamed = null) {
   const capsuleDir = path.join(out, "capsules");
   fs.mkdirSync(capsuleDir, { recursive: true });
-  const state = readJson(path.join(out, "state.json"), { known: {} });
-  const fresh = [];
+  const state = streamed ? streamed.state : readJson(path.join(out, "state.json"), { known: {} });
+  const fresh = streamed ? streamed.freshSet : new Set();
   for (const item of pulled.capsules) {
-    if (item.unchanged || !UUID.test(item.capsule?.id || "")) continue;
-    const id = item.capsule.id;
-    const folder = path.join(capsuleDir, id);
-    fs.mkdirSync(folder, { recursive: true });
-    for (const [evidence, data] of Object.entries(item.images || {})) {
-      if (EVIDENCE.test(evidence)) fs.writeFileSync(path.join(folder, `${evidence}.png`), Buffer.from(data, "base64"));
-    }
-    const attachmentDir = path.join(folder, "attachments");
-    for (const [name, data] of Object.entries(item.files || {})) {
-      if (!/^[a-z0-9][a-z0-9_.-]{0,140}\.(png|jpg|json)$/.test(name)) continue;
-      fs.mkdirSync(attachmentDir, { recursive: true });
-      fs.writeFileSync(path.join(attachmentDir, name), Buffer.from(data, "base64"));
-    }
-    const record = { ...item };
-    delete record.images;
-    delete record.files;
-    if (!state.known[id]) fresh.push(id);
-    fs.writeFileSync(path.join(folder, "capsule.json"), JSON.stringify(record, null, 2));
-    state.known[id] = item.updatedAt;
-    state.known[`${id}:evidence`] = item.evidence;
-    state.known[`${id}:attachments`] = item.attachments || [];
+    if (item?.capsule) writeCapsuleItem(capsuleDir, state, fresh, item);
   }
-  const present = new Set(pulled.capsules.map(item => item.id || item.capsule?.id));
-  for (const item of pulled.feedback) {
-    if (!item.imageData || !UUID.test(item.id || "")) continue;
-    const folder = path.join(out, "feedback-images", item.id);
-    fs.mkdirSync(folder, { recursive: true });
-    for (const [index, data] of Object.entries(item.imageData)) if (/^[0-9]$/.test(index)) fs.writeFileSync(path.join(folder, index + ".jpg"), Buffer.from(data, "base64"));
-    state.known[item.id + ":images"] = [...new Set([...(Array.isArray(state.known[item.id + ":images"]) ? state.known[item.id + ":images"] : []),
-      ...Object.keys(item.imageData).map(Number)])];
-    delete item.imageData;
-  }
+  const present = new Set(pulled.capsules.map(item => item?.id || item?.capsule?.id).filter(Boolean));
+  for (const item of pulled.feedback) writeFeedbackImages(out, state, item);
   fs.writeFileSync(path.join(out, "feedback.json"), JSON.stringify(pulled.feedback, null, 2));
   fs.writeFileSync(path.join(out, "nicknames.json"), JSON.stringify(pulled.nicknames || [], null, 2));
   fs.writeFileSync(path.join(out, "issues.json"), JSON.stringify({ issues: pulled.issues, versions: pulled.versions }, null, 2));
   fs.writeFileSync(path.join(out, "state.json"), JSON.stringify(state, null, 2));
   const capsules = fs.readdirSync(capsuleDir).filter(name => UUID.test(name) && present.has(name))
     .map(name => readJson(path.join(capsuleDir, name, "capsule.json"), null)).filter(Boolean);
-  return { capsules, fresh: new Set(fresh) };
+  return { capsules, fresh };
 }
 
 // Which workflow task kinds show that a failure of this module is gone.
@@ -647,9 +661,17 @@ function report(groups, feedback, { now = new Date(), latest = "", health = null
 
 async function pull({ out = DEFAULT_OUT, collect = remoteCollect, now = new Date(), days = 7 } = {}) {
   fs.mkdirSync(out, { recursive: true });
+  const capsuleDir = path.join(out, "capsules");
+  fs.mkdirSync(capsuleDir, { recursive: true });
   const state = readJson(path.join(out, "state.json"), { known: {} });
-  const pulled = await collect({ known: state.known });
-  const { capsules, fresh } = save(out, pulled);
+  const pendingState = { ...state, known: { ...state.known } };
+  const freshSet = new Set();
+  const pulled = await collect({
+    known: state.known,
+    onCapsule: (item) => writeCapsuleItem(capsuleDir, pendingState, freshSet, item),
+    onFeedback: (item) => writeFeedbackImages(out, pendingState, item)
+  });
+  const { capsules, fresh } = save(out, pulled, { state: pendingState, freshSet });
   const groups = cluster(capsules, pulled.feedback, fresh, pulled.health || [], pulled.nicknames || []);
   const latest = capsules.map(item => item.client?.version).filter(Boolean).sort(compareVersions).at(-1) || "";
   const health = versionHealth(capsules, pulled.health || []);
