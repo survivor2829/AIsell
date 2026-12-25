@@ -867,7 +867,7 @@ fs.copyFileSync(input, output);
       processProvider: () => [{ id: 555, path: customExe, commandLine: "--scene=desktop", moduleReady: true }],
       dumpToolPath,
       pythonPath: builtIn.pythonPath,
-      timeoutMs: 250,
+      timeoutMs: CAPTURE_SUCCESS_TIMEOUT_MS,
       pollIntervalMs: 10,
       loginFlowDriver: (opts) => {
         receivedExe = opts.wechatExePath || "";
