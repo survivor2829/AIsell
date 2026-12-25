@@ -1195,7 +1195,7 @@ if (!productDetailReleaseSmokeDataDirIsValid) {
       try { return String(JSON.parse(fs.readFileSync(path.join(runtime.contactSyncDir, "state.json"), "utf8")).account_name || ""); }
       catch { return ""; }
     };
-    eventLoopWatchdog = require("./event-loop-watchdog.cjs").startEventLoopWatchdog({ logger });
+    eventLoopWatchdog = require("./event-loop-watchdog.cjs").startEventLoopWatchdog({ logger, powerMonitor });
     wechatDbWorker = require("./wechat-db-worker-client.cjs").createWechatDbWorkerClient({ rootDir: runtime.rootDir, logger });
     const touchReportService = require("./touch-report.cjs").createTouchReportService({
       activeTouchDir: runtime.activeTouchDir,

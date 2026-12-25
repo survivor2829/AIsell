@@ -242,6 +242,7 @@ function describeInterferingProcess(coverCode) {
   if (/^(qqpctray|qqpc|qmcommon)/u.test(code)) return "腾讯电脑管家";
   if (/^(wps|ksolaunch|wpscloudsvr)/u.test(code)) return "WPS弹窗";
   if (/^(dingtalk|feishu|lark|wework|wxwork)/u.test(code)) return "其他办公软件弹窗";
+  if (/^(shellexperiencehost|startmenuexperiencehost|searchhost|explorer)/u.test(code)) return "Windows任务栏/通知浮层";
   return `外部程序（${code}）`;
 }
 

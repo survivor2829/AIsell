@@ -169,13 +169,17 @@ const DRIVERS = {
         const id = active.getAttribute("data-e2e-vid") || (location.href.match(/(?:modal_id=|video\\/)(\\d+)/) || [])[1] || "";
         return { id: id || (author + "|" + desc).slice(0, 120), desc: desc.slice(0, 300), author: author.slice(0, 60) }; })()`) || null;
     },
-    async like(page) {
+    async like(page, { pause = sleep } = {}) {
       const button = await findInActiveOnScreen(page, '[data-e2e-state="video-player-no-digged"]', (node, view) => attr(node, "data-e2e-state") === "video-player-no-digged" && inActive(view, node));
       if (!button) return "missing";
-      await page.click(button); await sleep(1500);
-      // Read back the way the button was found: a liked button on screen, in the video on screen.
-      const liked = await findInActiveOnScreen(page, '[data-e2e-state="video-player-digged"]', (node, view) => attr(node, "data-e2e-state") === "video-player-digged" && inActive(view, node));
-      return liked ? "done" : "unconfirmed";
+      await page.click(button);
+      // Poll up to 5 s (matching follow's 6 s poll): slow connections on jingxuan/search can reflect the like after 1.5 s.
+      for (let wait = 0; wait < 10; wait++) {
+        await pause(500);
+        const liked = await findInActiveOnScreen(page, '[data-e2e-state="video-player-digged"]', (node, view) => attr(node, "data-e2e-state") === "video-player-digged" && inActive(view, node));
+        if (liked) return "done";
+      }
+      return "unconfirmed";
     },
     // The "+" over the author's avatar. No "+" beside an avatar: already followed, nothing to do.
     async follow(page) {

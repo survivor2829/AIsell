@@ -260,5 +260,24 @@ const plan = { accountId: "a1", keywords: "洗地机", comments: "讲得很清�
     assert.equal(state.lastSegment.outcome, "page_changed"); assert.equal(v.log.reports.filter((report) => report.step === "player").length, 1);
     await m.dispose();
   }
+  {
+    // 搜索结果刷完（jingxuan/search 列表见底）时退回推荐页继续刷，不直接报 player 缺失。
+    let onFeed = false;
+    const w = world(), customDriver = {
+      name: "抖音", host: "douyin.com", home: "https://www.douyin.com/?recommend=1",
+      signedIn: async () => true, dismissPrompts: async () => {},
+      openFeed: async () => { onFeed = true; return true; },
+      blocked: async () => false, search: async () => true, openFirstResult: async () => true,
+      current: async () => onFeed ? { id: "feed-1", desc: "洗地机推荐", author: "作者" } : null,
+      like: async () => "done", follow: async () => "done", comment: async () => "done", next: async () => {}
+    };
+    const n = w.make({ driverFor: () => customDriver, timing: { settle: 1 } });
+    n.savePlan(plan);
+    await sleep(10); while (n.isBusy()) await sleep(5);
+    assert.equal(onFeed, true, "falls back to home feed when search results end");
+    assert.equal(n.snapshot().plans[0].lastSegment.outcome, "completed");
+    assert.equal(w.log.reports.filter((report) => report.step === "player").length, 0);
+    await n.dispose();
+  }
   console.log("social nurture self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

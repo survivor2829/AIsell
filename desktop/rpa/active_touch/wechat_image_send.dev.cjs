@@ -197,6 +197,18 @@ function Click-ImagePoint([int]$x, [int]$y, [IntPtr]$window, [ref]$send) {
   $pointWindow = [Win32WechatSendMessage]::WindowFromPoint($point)
   [uint32]$pointPid = 0
   [void][Win32WechatSendMessage]::GetWindowThreadProcessId($pointWindow, [ref]$pointPid)
+  # Non-activating overlays (e.g. Win11 ShellExperienceHost toast/taskbar flyout) can briefly sit
+  # over the bottom edge on 200% DPI laptops while WeChat stays in front. Wait up to 3 s first.
+  for ($overlayWait = 0; $overlayWait -lt 6 -and ([string]$pointPid -ne $expectedPid -or [Win32WechatSendMessage]::GetAncestor($pointWindow, 2) -ne $window); $overlayWait++) {
+    if ([Win32WechatSendMessage]::GetForegroundWindow() -ne $window) { break }
+    Start-Sleep -Milliseconds 500
+    Assert-ImageWindow $window
+    Assert-ImageStageBudget
+    if (-not [Win32WechatSendMessage]::GetCursorPos([ref]$point) -or [Math]::Abs($point.X-$x) -gt 1 -or [Math]::Abs($point.Y-$y) -gt 1) { throw "image_click_point_changed" }
+    $pointWindow = [Win32WechatSendMessage]::WindowFromPoint($point)
+    $pointPid = 0
+    [void][Win32WechatSendMessage]::GetWindowThreadProcessId($pointWindow, [ref]$pointPid)
+  }
   if ([string]$pointPid -ne $expectedPid -or [Win32WechatSendMessage]::GetAncestor($pointWindow, 2) -ne $window) {
     $script:imageHit = $pointWindow
     throw "image_click_point_obscured"
