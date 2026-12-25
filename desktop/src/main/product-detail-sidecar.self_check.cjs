@@ -101,10 +101,55 @@ async function main() {
       assert.equal(fs.realpathSync(launch.environment.XIAOXI_PRODUCT_DETAIL_BROWSER_PATH), fs.realpathSync(chrome));
       assert.equal(prepareRuntimeLaunch(executable, dataDir, {}).runtimePath, launch.runtimePath, "same generation reuses its verified link");
       const link = path.dirname(path.dirname(launch.runtimePath));
+      // A stale junction pointing at a missing/moved target heals itself automatically.
+      fs.rmdirSync(link);
+      const staleTarget = path.join(root, "gone-target");
+      fs.mkdirSync(staleTarget, { recursive: true });
+      fs.symlinkSync(staleTarget, link, "junction");
+      fs.rmSync(staleTarget, { recursive: true, force: true });
+      const healed = prepareRuntimeLaunch(executable, dataDir, { XIAOXI_PRODUCT_DETAIL_BROWSER_PATH: chrome });
+      assert.equal(fs.realpathSync(healed.runtimePath), fs.realpathSync(executable), "broken junction must heal to current resources");
       fs.rmdirSync(link);
       fs.mkdirSync(link);
       assert.throws(() => prepareRuntimeLaunch(executable, dataDir, {}), /target mismatch/, "an unknown ordinary directory is never overwritten");
       assert.equal(fs.statSync(link).isDirectory(), true);
+      // Security errors (ordinary directory target mismatch) must fail closed even for a short path.
+      // Only link-creation OS errors (e.g. EPERM) on short runtimePath (< 180 chars) fall back cleanly.
+      {
+        const blockedRoot = path.join(root, "short-fallback");
+        const blockedResources = path.join(blockedRoot, "generation", "resources");
+        const blockedExe = path.join(blockedResources, "product-detail", "product-detail-server.exe");
+        const blockedData = path.join(blockedRoot, "data");
+        fs.mkdirSync(path.dirname(blockedExe), { recursive: true });
+        fs.writeFileSync(blockedExe, "");
+        fs.mkdirSync(blockedData, { recursive: true });
+        const secController = createProductDetailSidecar({
+          runtimePath: blockedExe,
+          dataDir: blockedData,
+          prepareRuntimeLaunch: () => { throw Object.assign(new Error("runtime link target mismatch"), { code: "RUNTIME_LINK_TARGET_MISMATCH" }); },
+          spawnProcess: () => assert.fail("security link mismatch must fail closed")
+        });
+        assert.equal((await secController.start()).code, "PRODUCT_DETAIL_RUNTIME_LINK_FAILED");
+        await secController.dispose();
+
+        let spawnedPath = "";
+        let fbChild;
+        const fbController = createProductDetailSidecar({
+          runtimePath: blockedExe,
+          dataDir: blockedData,
+          prepareRuntimeLaunch: () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); },
+          spawnProcess: (cmd) => { spawnedPath = cmd; return (fbChild = new FakeChild()); }
+        });
+        const fbStart = fbController.start();
+        await waitFor(() => Boolean(fbChild));
+        ready(fbChild);
+        const fbResult = await fbStart;
+        assert.equal(fbResult.state, "ready", "short runtimePath falls back cleanly on OS link EPERM");
+        assert.equal(spawnedPath, blockedExe);
+        assert.equal(fbResult.diagnostics.runtimeLinkFallback, true);
+        assert.equal(fbResult.diagnostics.runtimeLinkErrorCode, "EPERM");
+        await fbController.dispose();
+      }
       // The content engine starts through the same kind of link (field 2026-11-12: a 260-character asset path
       // on a user named Administrator); its flags are not paths and pass through unchanged.
       const engine = path.join(resources, "content-engine", "content-engine-worker.exe");

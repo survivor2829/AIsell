@@ -480,18 +480,29 @@ function directWechatExecutableCandidates(options = {}) {
     path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Tencent", "Weixin", "Weixin.exe"),
     process.env["ProgramFiles(x86)"] ? path.join(process.env["ProgramFiles(x86)"], "Tencent", "Weixin", "Weixin.exe") : "",
     path.join(process.env.LOCALAPPDATA ?? "", "Tencent", "Weixin", "Weixin.exe"),
-    path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Tencent", "Weixin", "Weixin.exe")
+    path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Tencent", "Weixin", "Weixin.exe"),
+    "D:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+    "D:\\Program Files (x86)\\Tencent\\Weixin\\Weixin.exe",
+    "D:\\Tencent\\Weixin\\Weixin.exe",
+    "E:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+    "E:\\Tencent\\Weixin\\Weixin.exe"
   ];
   return { explicit, processes, running, commonCandidates };
 }
 
 function findWechatExecutableDetails(options = {}) {
   const { explicit, processes, running, commonCandidates } = directWechatExecutableCandidates(options);
-  const directSources = [
-    ["configured", [explicit]],
-    ["running_process", running],
-    ["common", commonCandidates]
-  ];
+  const directSources = options.preferRunning
+    ? [
+        ["running_process", running],
+        ["configured", [explicit]],
+        ["common", commonCandidates]
+      ]
+    : [
+        ["configured", [explicit]],
+        ["running_process", running],
+        ["common", commonCandidates]
+      ];
   const existence = new Map();
   const exists = (candidate) => {
     if (!candidate) return false;
@@ -555,11 +566,27 @@ $OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $running = @(Get-CimInstance Win32_Process -Filter "Name='Weixin.exe'" -ErrorAction SilentlyContinue)
 $main = $running | Where-Object { $_.CommandLine -notmatch "--type=" } | Select-Object -First 1
 $paths = New-Object System.Collections.Generic.List[string]
+$runningPathFound = [bool]($main -and $main.ExecutablePath)
 if ($main -and $main.ExecutablePath) { [void]$paths.Add($main.ExecutablePath) }
+if ($paths.Count -eq 0) {
+  Get-Process Weixin -ErrorAction SilentlyContinue | ForEach-Object {
+    try {
+      if ($_.Path -and -not $paths.Contains($_.Path)) {
+        [void]$paths.Add($_.Path)
+        $runningPathFound = $true
+      }
+    } catch {}
+  }
+}
 foreach ($path in @(
   "$env:XIAOXI_WECHAT_EXE",
   "$env:LOCALAPPDATA\\Tencent\\Weixin\\Weixin.exe",
-  "$env:ProgramFiles\\Tencent\\Weixin\\Weixin.exe"
+  "$env:ProgramFiles\\Tencent\\Weixin\\Weixin.exe",
+  "D:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+  "D:\\Program Files (x86)\\Tencent\\Weixin\\Weixin.exe",
+  "D:\\Tencent\\Weixin\\Weixin.exe",
+  "E:\\Program Files\\Tencent\\Weixin\\Weixin.exe",
+  "E:\\Tencent\\Weixin\\Weixin.exe"
 )) {
   if ($path -and (Test-Path $path) -and -not $paths.Contains($path)) { [void]$paths.Add($path) }
 }
@@ -568,7 +595,7 @@ if ($command -and -not $paths.Contains($command.Source)) { [void]$paths.Add($com
 $exe = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1
 $discovery = @{
   discoveryProcessCount = [int]$running.Count
-  discoveryProcessPathAvailable = [bool]($main -and $main.ExecutablePath)
+  discoveryProcessPathAvailable = [bool]$runningPathFound
   discoveryInputExists = [bool]($env:XIAOXI_WECHAT_EXE -and (Test-Path $env:XIAOXI_WECHAT_EXE))
   discoveryCandidateAvailable = [bool]$exe
 }
@@ -1179,6 +1206,7 @@ function capture(baseDir = __dirname, options = {}) {
   let memoryScanAttempted = false;
   let wxHookAttempts = 0;
   let lastWxHookStage = "";
+  let dllTimedOut = false;
   let wxHookKeyCaptured = false;
   let wxKeyCapturedAt = 0;
   let driveScanAttempted = false;
@@ -1327,7 +1355,7 @@ function capture(baseDir = __dirname, options = {}) {
 
   if (options.restartWechat) {
     saveState(baseDir, { ...loadState(baseDir), status: "capturing", last_stage: "restarting_wechat", last_error: "" });
-    const launchExecutable = findWechatExecutableDetails({ ...options, weixinProcesses: [] });
+    const launchExecutable = findWechatExecutableDetails({ ...options, preferRunning: true, weixinProcesses: runningWeixinProcesses(options) });
     const executableState = executableDiscoveryState(launchExecutable);
     const loginFlow = prepareWechatLogin({
       ...options,
@@ -1432,6 +1460,7 @@ function capture(baseDir = __dirname, options = {}) {
 
     const captureFromWxHook = () => {
       if (
+        dllTimedOut ||
         (!hookProcesses.length && !restartWechatExe) ||
         !hasWxKeyReader ||
         pendingWxKeyHex ||
@@ -1478,10 +1507,17 @@ function capture(baseDir = __dirname, options = {}) {
           weixin_dll_timeout: "微信已启动，但核心模块未及时就绪。请确认微信能正常打开，并检查其完整版本号"
         };
         if (startupErrors[lastWxHookStage]) {
-          return block(baseDir, lastWxHookStage, startupErrors[lastWxHookStage], {
-            helperConfigured: helper.helperConfigured,
-            activeTouchDir: options.activeTouchDir
-          });
+          const canFallbackAfterDllTimeout = lastWxHookStage === "weixin_dll_timeout"
+            && (hasMemoryKeyReader || hasKeyInfoReader)
+            && Date.now() < deadline;
+          if (canFallbackAfterDllTimeout) {
+            dllTimedOut = true;
+          } else {
+            return block(baseDir, lastWxHookStage, startupErrors[lastWxHookStage], {
+              helperConfigured: helper.helperConfigured,
+              activeTouchDir: options.activeTouchDir
+            });
+          }
         }
       }
       if (wxKeyHex) {
@@ -1512,6 +1548,7 @@ function capture(baseDir = __dirname, options = {}) {
         const result = attempt();
         if (result) return result;
       }
+      if (dllTimedOut && !processes.length) break;
     }
 
     if (account.contactDb && processes.length && tools.keyToolPath) {
@@ -1589,6 +1626,14 @@ function capture(baseDir = __dirname, options = {}) {
     timeoutMessage = keyInfoObserved
       ? "已观察 key_info.db 并扫描微信进程内存，但未匹配到可用密钥"
       : "已扫描微信进程内存，但未匹配到可用密钥";
+  }
+
+  if (lastWxHookStage === "weixin_dll_timeout" && !wxHookKeyCaptured) {
+    return block(baseDir, "weixin_dll_timeout", "微信已启动，但核心模块未及时就绪。请确认微信能正常打开，并检查其完整版本号", {
+      helperConfigured: helper.helperConfigured,
+      activeTouchDir: options.activeTouchDir,
+      state: { last_stage: timeoutStage, ...discoveryState }
+    });
   }
 
   return block(baseDir, "capture_timeout", timeoutMessage, {

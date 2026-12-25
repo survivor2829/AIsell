@@ -226,6 +226,96 @@ assert.notEqual(legacy.mode, "sectioned_wechat_id_visual", "the 4.2 path is used
   assert.notEqual(resolveWechatSearchResultObservation(prefixObserve([contactRow, echoRow]), { ...byLongName, queryType: "wechat_id" }).mode, "name_prefix_visual");
 }
 
+// Sanitized field-layout regressions (Batch 2, Release Train 1.4.41):
+// 1. 200% DPI contact card with 2-line name + exact WeChat ID above 群聊 and misread 八搜索网络结果 (was search-r019).
+{
+  const popup = { left: 206, top: 138, right: 942, bottom: 1522 };
+  const s = (n) => Math.round(n * 2);
+  const w = (text, left) => ({ text, left });
+  const lines = [
+    line("联系人", popup.left + s(36), 178, popup.left + s(80), 204),
+    line("示例", popup.left + s(87), 254, popup.left + s(130), 270),
+    line("公司客户", popup.left + s(87), 270, popup.left + s(180), 286),
+    line("微信号：Abc123456789012", popup.left + s(87), 310, popup.left + s(320), 340),
+    line("群聊", popup.left + s(36), 390, popup.left + s(70), 417),
+    line("示例群聊一", popup.left + s(96), 466, popup.left + s(280), 498),
+    line("包含：微信号Abc123456789012", popup.left + s(51), 521, popup.left + s(350), 552),
+    { ...line("八搜索网络结果", popup.left + s(39), 742, popup.left + s(180), 769), words: [w("八", popup.left + s(39)), w("搜", popup.left + s(62)), w("索", popup.left + s(76)), w("网", popup.left + s(91)), w("络", popup.left + s(104)), w("结", popup.left + s(118)), w("果", popup.left + s(132))] }
+  ];
+  const res = resolveWechatSearchResultObservation({ uiaCandidates: [], cellCandidates: [], ocrOk: true, captureSource: "popup", popupBounds: popup, popupDpi: 192, cropBounds: popup, visualCandidates: lines, webSearchCandidates: [] },
+    { query: "Abc123456789012", expectedName: "示例客户", queryType: "wechat_id" });
+  assert.equal(res.status, "selected", JSON.stringify(res));
+  assert.equal(res.mode, "exact_wechat_id_visual", JSON.stringify(res));
+  assert.ok(res.candidate.y >= 310 && res.candidate.y <= 340);
+}
+// 2. 125% DPI popup with 最常使用 -> col=68 contact row -> 更多 -> 网络查找微信号 -> 〕搜索网络结果 (wechat_id must not trip search-r024).
+{
+  const popup = { left: 69, top: 80, right: 529, bottom: 443 };
+  const s = (n) => Math.round(n * 120 / 96);
+  const w = (text, col) => ({ text, left: popup.left + s(col) });
+  const lines = [
+    line("最常使用", popup.left + s(36), 104, popup.left + s(84), 118),
+    line("示例客户甲", popup.left + s(68), 162, popup.left + s(156), 181),
+    line("更多", popup.left + s(36), 224, popup.left + s(60), 238),
+    line("网络查找微信号：wx_sample", popup.left + s(80.8), 280, popup.left + s(270), 301)
+  ];
+  const web = [{ ...line("〕搜索网络结果", popup.left + s(36), 344, popup.left + s(140), 358), words: [w("〕", 36), w("搜", 61.6), w("索", 74.4), w("网", 87.2), w("络", 98.4), w("结", 109.6), w("果", 122.4)] }];
+  const res = resolveWechatSearchResultObservation({ uiaCandidates: [], cellCandidates: [], ocrOk: true, captureSource: "popup", popupBounds: popup, popupDpi: 120, cropBounds: popup, visualCandidates: lines, webSearchCandidates: web },
+    { query: "wx_sample", expectedName: "示例客户甲", queryType: "wechat_id" });
+  assert.notEqual(res.rule_id, "search-r024", JSON.stringify(res));
+}
+// 3. Sectioned popup (web=[]) with 联系人 -> 2-line local contact -> 更多 -> 网络查找微信号 (name_fallback must not trip search-r024).
+{
+  const popup = { left: 56, top: 64, right: 424, bottom: 724 };
+  const lines = [
+    line("联系人", popup.left + 36, 82, popup.left + 80, 96),
+    line("王经理", popup.left + 72, 119, popup.left + 162, 134),
+    line("微信号：wx_wang01", popup.left + 73, 144, popup.left + 190, 156),
+    line("更多", popup.left + 32, 248, popup.left + 56, 259),
+    line("网络查找微信号：", popup.left + 78, 290, popup.left + 180, 306),
+    line("王经理", popup.left + 189, 290, popup.left + 210, 302)
+  ];
+  const res = resolveWechatSearchResultObservation({ uiaCandidates: [], cellCandidates: [], ocrOk: true, captureSource: "popup", popupBounds: popup, popupDpi: 96, cropBounds: popup, visualCandidates: lines, webSearchCandidates: [] },
+    { query: "王经理", expectedName: "王经理", queryType: "name_fallback" });
+  assert.equal(res.status, "selected", JSON.stringify(res));
+  assert.equal(res.mode, "sectioned_name_visual", JSON.stringify(res));
+  assert.notEqual(res.rule_id, "search-r024");
+}
+// 4. Two 1-char-apart contacts (王经理 vs 李经理) and two exact namesakes both remain conservatively search-r021 (never risk wrong customer).
+{
+  const popup = { left: 56, top: 64, right: 424, bottom: 400 };
+  const baseLines = [
+    line("联系人", popup.left + 36, 82, popup.left + 80, 96),
+    line("王经理", popup.left + 80, 120, popup.left + 140, 136)
+  ];
+  const withNeighbor = resolveWechatSearchResultObservation({ uiaCandidates: [], cellCandidates: [], ocrOk: true, captureSource: "popup", popupBounds: popup, popupDpi: 96, cropBounds: popup,
+    visualCandidates: [...baseLines, line("李经理", popup.left + 80, 165, popup.left + 140, 181)], webSearchCandidates: [] },
+    { query: "王经理", expectedName: "王经理", queryType: "name_fallback" });
+  assert.equal(withNeighbor.rule_id, "search-r021", JSON.stringify(withNeighbor));
+  const withExactTwin = resolveWechatSearchResultObservation({ uiaCandidates: [], cellCandidates: [], ocrOk: true, captureSource: "popup", popupBounds: popup, popupDpi: 96, cropBounds: popup,
+    visualCandidates: [...baseLines, line("王经理", popup.left + 80, 165, popup.left + 140, 181)], webSearchCandidates: [] },
+    { query: "王经理", expectedName: "王经理", queryType: "name_fallback" });
+  assert.equal(withExactTwin.rule_id, "search-r021", JSON.stringify(withExactTwin));
+}
+// 5. Empty WeChat-ID query or folded-only ID mismatch must never return verified exact_wechat_id_visual.
+{
+  const popup = { left: 206, top: 138, right: 942, bottom: 1522 };
+  const s = (n) => Math.round(n * 2);
+  const w = (text, left) => ({ text, left });
+  const lines = [
+    line("联系人", popup.left + s(36), 178, popup.left + s(80), 204),
+    line("示例", popup.left + s(87), 254, popup.left + s(130), 270),
+    line("公司客户", popup.left + s(87), 270, popup.left + s(180), 286),
+    line("微信号：Abc1234567890l2", popup.left + s(87), 310, popup.left + s(320), 340),
+    line("群聊", popup.left + s(36), 390, popup.left + s(70), 417),
+    { ...line("八搜索网络结果", popup.left + s(39), 742, popup.left + s(180), 769), words: [w("八", popup.left + s(39)), w("搜", popup.left + s(62)), w("索", popup.left + s(76)), w("网", popup.left + s(91)), w("络", popup.left + s(104)), w("结", popup.left + s(118)), w("果", popup.left + s(132))] }
+  ];
+  const folded = resolveWechatSearchResultObservation({ uiaCandidates: [], cellCandidates: [], ocrOk: true, captureSource: "popup", popupBounds: popup, popupDpi: 192, cropBounds: popup, visualCandidates: lines, webSearchCandidates: [] },
+    { query: "Abc123456789012", expectedName: "示例客户", queryType: "wechat_id" });
+  assert.notEqual(folded.mode, "exact_wechat_id_visual", "folded l/1 match must require chat title check");
+  assert.equal(isVerifiedWechatSearchResultMode(folded.mode), false);
+}
+
 console.log("WeChat 4.2 search popup self-check passed");
 
 // Field 2026-11-19 (9 computers): a name whose row could not be read (emoji, symbols, a green

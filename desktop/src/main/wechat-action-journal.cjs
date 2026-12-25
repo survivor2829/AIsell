@@ -6,6 +6,35 @@ const { cleanObservation } = require("../shared/wechat-action-proof.cjs");
 const { blockingWindow } = require("../shared/wechat-foreground.cjs");
 
 const { file, run, timeoutMs, pauseMs, heartbeatMs } = workerData;
+const ACTION_STAGE_TIMEOUT_MS = Object.freeze({
+  "click-search-result-dry-run": 35_000,
+  "vision_search": 35_000,
+  "vision_title": 35_000,
+  "image_send": 35_000,
+  "visual_send": 35_000,
+  "prepare_window": 25_000,
+  "restore_chat": 20_000
+});
+const PAUSE_STAGE_TIMEOUT_MS = Object.freeze({
+  "wait_step": 10_000,
+  "close_permit": 5_000
+});
+function stageBudgetMs(row) {
+  const currentStage = row.stack.at(-1) || row.operation;
+  if (row.operation === "pause") {
+    return pauseMs >= 3000 && PAUSE_STAGE_TIMEOUT_MS[currentStage]
+      ? Math.max(pauseMs, PAUSE_STAGE_TIMEOUT_MS[currentStage])
+      : pauseMs;
+  }
+  return timeoutMs >= 15000 && ACTION_STAGE_TIMEOUT_MS[currentStage]
+    ? Math.max(timeoutMs, ACTION_STAGE_TIMEOUT_MS[currentStage])
+    : timeoutMs;
+}
+function isTimedOut(row, at) {
+  if (at - row.since >= stageBudgetMs(row)) return true;
+  if (row.operation !== "pause" && timeoutMs >= 15000 && at - row.started >= Math.max(timeoutMs * 4, 60_000)) return true;
+  return false;
+}
 const time = () => Math.round(performance.timeOrigin + performance.now());
 const active = new Map(), counts = new Map();
 let bytes = 0, lastBeat = 0, pingAt = 0, day = "";
@@ -88,7 +117,7 @@ function receive(msg) {
   }
   const row = active.get(id);
   if (!row) return;
-  if (at - row.since >= (row.operation === "pause" ? pauseMs : timeoutMs)) timeout(row, at);
+  if (isTimedOut(row, at)) timeout(row, at);
   if (event === "window") { row.wechat_status = msg.status; return; }
   if (event === "stop_requested") {
     row.paused ||= at;
@@ -156,7 +185,7 @@ const tick = setInterval(() => {
   const now = time();
   if (!pingAt) { pingAt = now; parentPort.postMessage({ ping: true }); }
   for (const row of active.values()) {
-    if (now - row.since >= (row.operation === "pause" ? pauseMs : timeoutMs)) timeout(row, now);
+    if (isTimedOut(row, now)) timeout(row, now);
     if (row.timeout && now - row.since > 600000) active.delete(row.id);
   }
 }, heartbeatMs);

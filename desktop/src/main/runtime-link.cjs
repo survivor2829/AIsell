@@ -22,15 +22,27 @@ function prepareRuntimeLaunch(runtimePath, dataDir, trustedEnvironment, { folder
   const linkRoot = path.join(dataDir, ".runtime-links");
   const link = path.join(linkRoot, id);
   fs.mkdirSync(linkRoot, { recursive: true });
-  if (fs.lstatSync(linkRoot).isSymbolicLink()) throw new Error("runtime link directory must be local");
+  if (fs.lstatSync(linkRoot).isSymbolicLink()) {
+    throw Object.assign(new Error("runtime link directory must be local"), { code: "RUNTIME_LINK_NOT_LOCAL" });
+  }
   let stat;
   try { stat = fs.lstatSync(link); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  if (stat && stat.isSymbolicLink()) {
+    let valid = false;
+    try { valid = fs.realpathSync(link).toLowerCase() === realResources.toLowerCase(); } catch {}
+    if (!valid) {
+      try { fs.unlinkSync(link); } catch (error) {
+        if (error.code !== "ENOENT") { try { fs.rmdirSync(link); } catch (rmError) { if (rmError.code !== "ENOENT") throw rmError; } }
+      }
+      stat = null;
+    }
+  }
   if (!stat) {
     try { fs.symlinkSync(realResources, link, "junction"); } catch (error) { if (error.code !== "EEXIST") throw error; }
     stat = fs.lstatSync(link);
   }
   if (!stat.isSymbolicLink() || fs.realpathSync(link).toLowerCase() !== realResources.toLowerCase()) {
-    throw Object.assign(new Error("runtime link target mismatch"), { code: "RUNTIME_LINK_FAILED" });
+    throw Object.assign(new Error("runtime link target mismatch"), { code: "RUNTIME_LINK_TARGET_MISMATCH" });
   }
   const environment = { ...trustedEnvironment };
   for (const [key, value] of Object.entries(environment)) {

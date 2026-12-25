@@ -200,6 +200,16 @@ function executeContactSync(args, options = {}) {
       if (execTimer) clearTimeout(execTimer);
       const nextAccount = String(result?.state?.account_name || "").trim();
       const accountChanged = Boolean(previousAccount && nextAccount && previousAccount !== nextAccount);
+      const discoveredExePath = String(result?.state?.wechat_exe_path || "").trim();
+      if (settings.wechatExePath && discoveredExePath
+        && path.isAbsolute(discoveredExePath)
+        && path.basename(discoveredExePath).toLowerCase() === "weixin.exe") {
+        try {
+          if (!fs.existsSync(settings.wechatExePath) && fs.existsSync(discoveredExePath)) {
+            writePathSettings({ ...settings, wechatExePath: discoveredExePath });
+          }
+        } catch {}
+      }
       const finalResult = withWechatIdentity(accountChanged
         ? { ...result, state: { ...result.state, account_changed: true } }
         : result, settings);
