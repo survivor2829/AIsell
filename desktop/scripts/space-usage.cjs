@@ -38,10 +38,9 @@ function snapshot(roots) {
   return { at: new Date().toISOString(), directories, volumes, bytes: directories.reduce((sum, row) => sum + row.bytes, 0) };
 }
 
-function startSpaceRun(operation, roots = [path.join(desktop, '.build'), path.resolve(desktop, '../release')]) {
+function startSpaceRun(operation, roots = [path.join(desktop, '.build'), path.resolve(desktop, '../release')], { reportDir = path.join(desktop, '.build', 'space-usage') } = {}) {
   const started = performance.now();
   let previousElapsedMs = 0;
-  const reportDir = path.join(desktop, '.build', 'space-usage');
   const id = `${Date.now()}-${process.pid}-${operation}`;
   const reportFile = path.join(reportDir, `${id}.json`);
   const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: desktop, encoding: 'utf8', windowsHide: true });

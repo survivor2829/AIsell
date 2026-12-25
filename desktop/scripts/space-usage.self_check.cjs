@@ -17,7 +17,7 @@ try {
   assert.equal(snapshot([root]).bytes - before.bytes, 25);
   assert.equal(measureTree(path.join(root, 'missing')).bytes, 0);
   const roots = [data];
-  const run = startSpaceRun('timing-check', roots);
+  const run = startSpaceRun('timing-check', roots, { reportDir: path.join(root, 'reports') });
   fs.writeFileSync(path.join(data, 'measured-growth'), Buffer.alloc(7));
   run.observe('verification-complete');
   roots.push(null); // A measurement failure must not stop work or claim complete evidence.
@@ -36,7 +36,7 @@ try {
     assert.ok(Math.abs(sample.stageElapsedMs - (sample.elapsedMs - elapsed)) < 0.001);
     elapsed = sample.elapsedMs;
   }
-  console.log('SPACE_USAGE_CHECK_OK: hard links, junctions, overlapping roots, actual growth');
+  console.log('SPACE_USAGE_CHECK_OK: space-usage self-check passed (hard links, junctions, overlapping roots, actual growth)');
 } finally {
   // Only this invocation's fixture; unlink its junction before removing the tree.
   const link = path.join(root, 'linked-data');
