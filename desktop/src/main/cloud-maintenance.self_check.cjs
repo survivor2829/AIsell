@@ -457,18 +457,20 @@ async function checkFullDownloadRetention(rootDir, config, manifest, sign) {
     assert(fs.existsSync(g), "Using a historical complete file cannot silently claim deletion ownership");
     assert(!fs.existsSync(g + ".verified.json"), "A newly created proof may retire independently of its historical installer");
     assert(fs.existsSync(h) && fs.existsSync(historical));
-    // Opened again with the update already on disk: installed at once, but only one try per version even across restarts.
+    // Per-version install tries guard against infinite automatic restart loops.
     controller.stop(); controller = create(); await controller.check();
-    assert.equal(controller.status().nextPrepared, true); assert.equal(controller.autoInstallAllowed(), true);
-    for (let opening = 1; opening <= 4; opening += 1) {
-      controller.stop(); controller = create(); await controller.check(); assert.equal(controller.countLaunchTry(), opening <= 3);
-    }
+    assert.equal(controller.installTried(), false); assert.equal(controller.autoInstallAllowed(), true);
     controller.stop(); const stateFile = path.join(directory, "cloud-maintenance", "state.json");
+    fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stateFile, "utf8")), installTries: { version: "1.0.8", count: 1 } }));
+    controller = create(); await controller.check();
+    assert.equal(controller.installTried(), true); assert.equal(controller.autoInstallAllowed(), true, "one uncommitted restart still allows one retry");
+    controller.stop();
     fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stateFile, "utf8")), installTries: { version: "1.0.8", count: 2 } }));
     controller = create(); await controller.check();
-    assert.equal(controller.autoInstallAllowed(), false, "it restarted and did not take hold");
-    select(9); await controller.check(); assert.equal(controller.status().nextPrepared, false);
-    assert.equal(controller.autoInstallAllowed() && controller.countLaunchTry(), true, "a newer version gets its own try");
+    assert.equal(controller.autoInstallAllowed(), false, "it restarted twice and did not take hold");
+    select(9); await controller.check();
+    assert.equal(controller.installTried(), false);
+    assert.equal(controller.autoInstallAllowed(), true, "a newer version gets its own tries");
   } finally { fs.renameSync = originalRename; controller.stop(); }
 }
 

@@ -17,7 +17,7 @@ export function downloadDetail(downloaded: number, total: number, speed: number 
   return `${done}，每秒 ${rate}，大约还要 ${seconds < 60 ? `${Math.max(1, seconds)} 秒` : `${Math.ceil(seconds / 60)} 分钟`}`;
 }
 
-// 仅在启动检查和关键更新的有限等待期间暂停业务页面。
+// 在启动检查与打开即更新的有限等待期间暂停业务页面。
 export function LaunchUpdateGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<CloudStatus | null>(null);
   const [unavailable, setUnavailable] = useState(false);
