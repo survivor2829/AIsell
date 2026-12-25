@@ -171,17 +171,6 @@ async function countEditorImages(page, editor) {
   return typeof count === "number" ? count : undefined;
 }
 
-async function hasPendingEditorImages(page, editor) {
-  if (typeof page.call !== "function" || !editor) return false;
-  return Boolean(await page.call(editor, `function () {
-    if (this.querySelector("img[src^='blob:'], img[src^='data:']")) return true;
-    return [...this.querySelectorAll("[class*='uploading' i], [class*='loading' i], [class*='progress' i], [data-status='uploading'], [status='uploading']")].some((el) => {
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
-    });
-  }`).catch(() => false));
-}
-
 async function editorImageSnapshot(page, editor) {
   if (typeof page.call === "function" && editor) {
     try {
