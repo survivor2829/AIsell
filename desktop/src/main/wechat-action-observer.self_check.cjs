@@ -156,6 +156,12 @@ async function run() {
     capsules.stop();
     fs.rmSync(rootDir, { recursive: true, force: true });
   }
+
+  // Production-budget stage alignment: vision_search gets 35s, pause close_permit stays tight at 5s, and deadlocks hit total cap.
+  const journalSource = fs.readFileSync(path.join(__dirname, "wechat-action-journal.cjs"), "utf8");
+  assert.match(journalSource, /ACTION_STAGE_TIMEOUT_MS[\s\S]*"vision_search":\s*35_000/);
+  assert.match(journalSource, /PAUSE_STAGE_TIMEOUT_MS[\s\S]*"close_permit":\s*5_000/);
+  assert.match(journalSource, /function isTimedOut\(row, at\)/);
 }
 
 run().then(() => console.log("WeChat independent action observer self-check passed")).catch(e => { console.error(e); process.exitCode = 1; });

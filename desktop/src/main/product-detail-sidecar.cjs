@@ -181,6 +181,7 @@ function createProductDetailSidecar(options = {}) {
   const getTrustedRuntimeEnvironment = typeof options.getTrustedRuntimeEnvironment === "function"
     ? options.getTrustedRuntimeEnvironment
     : () => ({});
+  const prepareLaunch = typeof options.prepareRuntimeLaunch === "function" ? options.prepareRuntimeLaunch : prepareRuntimeLaunch;
   // 90 s for the same reason as the content engine (content-engine-sidecar.cjs startupTimeoutMs).
   const startupTimeoutMs = Math.max(1, Number(options.startupTimeoutMs) || 90_000);
   // The first Chromium launch on a slow computer, or while antivirus scans
@@ -400,11 +401,19 @@ function createProductDetailSidecar(options = {}) {
     let launch;
     try {
       setStage("prepare_runtime");
-      launch = prepareRuntimeLaunch(runtimePath, dataDir, trustedRuntimeEnvironment);
-    } catch {
-      const result = setTerminalState("failed", "PRODUCT_DETAIL_RUNTIME_LINK_FAILED");
-      record("failed");
-      return result;
+      launch = prepareLaunch(runtimePath, dataDir, trustedRuntimeEnvironment);
+    } catch (error) {
+      const errorCode = String(error?.code || "").toUpperCase();
+      const securityError = errorCode === "RUNTIME_LINK_NOT_LOCAL" || errorCode === "RUNTIME_LINK_TARGET_MISMATCH";
+      const linkOsError = /^(?:EPERM|EACCES|ENOSYS|EROFS|EXDEV|ENOTSUP|EINVAL)$/u.test(errorCode);
+      if (!securityError && linkOsError && String(runtimePath).length < 180) {
+        startupDiagnostics = { ...startupDiagnostics, runtimeLinkFallback: true, runtimeLinkErrorCode: errorCode };
+        launch = { runtimePath, environment: trustedRuntimeEnvironment };
+      } else {
+        const result = setTerminalState("failed", "PRODUCT_DETAIL_RUNTIME_LINK_FAILED");
+        record("failed");
+        return result;
+      }
     }
 
     return new Promise((resolve) => {

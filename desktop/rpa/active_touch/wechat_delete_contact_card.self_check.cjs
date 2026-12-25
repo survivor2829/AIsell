@@ -519,4 +519,10 @@ assert.match(VISUAL_DELETE_SCRIPT, /if \(-not \$nameShown -and \$idCheck\.id_che
   assert.equal(fs.existsSync(capture), false, "no temporary capture is retained outside the internal profile");
   fs.rmSync(root, { recursive: true, force: true });
 }
+assert.match(VISUAL_DELETE_SCRIPT, /if \(-not \(Test-DeleteReadbackWindow\) -or -not \$headCopyOk\)\s*\{\s*return @\{ kind = "readback_interrupted" \}\s*\}/u,
+  "failed screen capture must never count as chat_cleared");
+assert.match(VISUAL_DELETE_SCRIPT, /if \(-not \$script:lastDotsCopyOk\)\s*\{\s*return @\{ kind = "readback_interrupted" \}\s*\}/u,
+  "failed dots capture must never count as chat_cleared");
+assert.match(VISUAL_DELETE_SCRIPT, /\$vk -eq "title_unreadable" -or \$vk -eq "short_title_unverifiable"\)\s*-and\s*\$head\.Count -eq 0/u,
+  "short/symbol names allow chat_cleared verification only when the chat header and dots are completely gone");
 console.log("wechat delete card self-check passed: wrapped names and 微信号, the person icon, 1/l shape beside the name, symbol names at the confirm");

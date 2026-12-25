@@ -581,7 +581,10 @@ fs.copyFileSync(input, output);
       timeoutMs: 3_000,
       pollIntervalMs: 5,
       restartWechat: true,
-      loginFlowDriver: () => ({ ok: true, restarted: true, wechatExePath: "D:\\微信\\Weixin\\Weixin.exe" }),
+      loginFlowDriver: () => {
+        processChecks = 0; // measure post-restart polling checks before invoking wxKeyReader
+        return { ok: true, restarted: true, wechatExePath: "D:\\微信\\Weixin\\Weixin.exe" };
+      },
       processProvider: () => {
         processChecks += 1;
         return [{ id: 123, path: "D:\\微信\\Weixin\\Weixin.exe", commandLine: "--scene=desktop", moduleReady: false }];
@@ -845,6 +848,56 @@ fs.copyFileSync(input, output);
     assert.equal(fastFailResult.state.wx_hook_stage, "captured");
     assert.ok(fastFailResult.state.post_key_wait_ms >= 100, "post_key_wait_ms must record post-key wait");
     assert.ok(elapsedMs < 3000, `capture must fail fast after key capture when root is missing (took ${elapsedMs}ms vs 10000ms timeout)`);
+  }
+
+  // Batch 2 regressions: restartWechat keeps running process path & weixin_dll_timeout falls back to memory reader.
+  {
+    const customExe = path.join(root, "CustomDriveWeixin", "Weixin.exe");
+    fs.mkdirSync(path.dirname(customExe), { recursive: true });
+    fs.writeFileSync(customExe, "", "utf8");
+    const customRestartDir = path.join(root, "restart-custom-exe");
+    let receivedExe = "";
+    const dllTimeoutFallback = capture(customRestartDir, {
+      wechatRoot,
+      activeTouchDir,
+      restartWechat: true,
+      wechatExePath: path.join(root, "stale-old-path", "Weixin.exe"),
+      commonWechatExeCandidates: [],
+      installedExecutableProvider: () => [],
+      processProvider: () => [{ id: 555, path: customExe, commandLine: "--scene=desktop", moduleReady: true }],
+      dumpToolPath,
+      pythonPath: builtIn.pythonPath,
+      timeoutMs: 250,
+      pollIntervalMs: 10,
+      loginFlowDriver: (opts) => {
+        receivedExe = opts.wechatExePath || "";
+        return { ok: true, restarted: true, wechatExePath: receivedExe, wechatVersion: "4.2.1.53", hadRunningProcess: true, stopVerified: true, launchDeferred: true };
+      },
+      wxKeyReader: () => ({ keyHex: "", stage: "weixin_dll_timeout", error: "dll wait timeout", status: 1 }),
+      memoryKeyReader: () => wxKeyHex,
+      decryptedContactReader: () => [{ username: "wxid_fb", nick_name: "回退同步测试" }]
+    });
+    assert.equal(receivedExe, customExe, "restartWechat must preserve running Weixin process path before closing WeChat");
+    assert.equal(dllTimeoutFallback.ok, true, "weixin_dll_timeout must fall back to memory/key_info scan instead of failing immediately");
+
+    const dllTimeoutFinal = capture(path.join(root, "restart-dll-timeout-final"), {
+      wechatRoot,
+      activeTouchDir,
+      restartWechat: true,
+      wechatExePath: customExe,
+      commonWechatExeCandidates: [],
+      installedExecutableProvider: () => [],
+      processProvider: () => [{ id: 556, path: customExe, commandLine: "--scene=desktop", moduleReady: true }],
+      dumpToolPath,
+      pythonPath: builtIn.pythonPath,
+      timeoutMs: 80,
+      pollIntervalMs: 10,
+      loginFlowDriver: () => ({ ok: true, restarted: true, wechatExePath: customExe, wechatVersion: "4.2.1.53", hadRunningProcess: true, stopVerified: true, launchDeferred: true }),
+      wxKeyReader: () => ({ keyHex: "", stage: "weixin_dll_timeout", error: "dll wait timeout", status: 1 }),
+      memoryKeyReader: () => "",
+      keyInfoReader: () => ({ observed: false, keyHex: "" })
+    });
+    assert.equal(dllTimeoutFinal.blocked_reason, "weixin_dll_timeout", "when fallback also finds no key, preserve weixin_dll_timeout");
   }
 
   console.log("contact-sync self-check passed");

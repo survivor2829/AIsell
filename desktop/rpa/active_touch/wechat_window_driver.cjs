@@ -2348,6 +2348,7 @@ if ($observeLocalResults) {
     $cellCandidates.Clear(); $cellHeaders.Clear()
     if ($root -ne $null) {
       $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+      if ($attempt -eq 0 -and ($all -eq $null -or $all.Count -le 3)) { break }
       for ($i = 0; $i -lt $all.Count; $i++) {
         $item = $all.Item($i)
         $automationId = [string]$item.Current.AutomationId
@@ -3347,6 +3348,12 @@ function cleanupStaleSearchCaptures(now = Date.now()) {
 // the mouse; the screenshot reading took about 7 s and left most skips in the field. Only a clean open is taken: two
 // same-named rows, no tree, nothing found, or anything else goes on to the screenshot reading as before.
 const UIA_OPEN_MODE = "uia_exact_name_unique";
+const UIA_UNAVAILABLE_TTL_MS = 300_000;
+const UIA_MISS_THRESHOLD = 2;
+const uiaUnavailableByWindow = new Map();
+function uiaWindowCacheKey(context) {
+  return context?.pid && context?.hWnd ? `${Number(context.pid)}:${String(context.hWnd)}` : "";
+}
 function openWechatSearchResultByUia(query, context = {}) {
   const name = String(context.searchIdentity?.expectedName || "").trim();
   if (!name || process.env.XIAOXI_TOUCH_UIA_OPEN === "0") return null;
@@ -3357,8 +3364,15 @@ function openWechatSearchResultByUia(query, context = {}) {
   // that opens with a member count is a group: the person is skipped then, the screenshot reading could open it again.
   const byName = context.searchQueryType !== "wechat_id";
   // Self-checks inject their own runner for the screenshot path; the fast path runs only with a real one or its own.
+  const isRealRunner = typeof context.uiaRunner !== "function" && typeof context.runner !== "function";
   const runner = typeof context.uiaRunner === "function" ? context.uiaRunner : typeof context.runner === "function" ? null : runPowerShell;
   if (!runner) return null;
+  const cacheKey = isRealRunner ? uiaWindowCacheKey(context) : "";
+  if (cacheKey) {
+    const entry = uiaUnavailableByWindow.get(cacheKey);
+    if (entry?.until > Date.now()) return { fellBack: "search_box_not_found_cached", ms: 0, boxSeen: false };
+    if (entry?.until) uiaUnavailableByWindow.delete(cacheKey);
+  }
   const { DELETE_SCRIPT } = require("./wechat_delete_contact.cjs");
   const started = Date.now();
   const opened = runner(DELETE_SCRIPT, { XIAOXI_DELETE_PHASE: "open", XIAOXI_DELETE_QUERY: String(query), XIAOXI_DELETE_NAME: name, XIAOXI_OPEN_REQUIRE_UNIQUE: "1",
@@ -3366,6 +3380,16 @@ function openWechatSearchResultByUia(query, context = {}) {
     XIAOXI_WECHAT_MIN_IDLE_MS: String(context.minIdleMs ?? 0),
     XIAOXI_EXPECTED_PID: String(context.pid ?? ""), XIAOXI_EXPECTED_HWND: String(context.hWnd ?? "") }, { ensure: false, timeout: 25000 });
   const ms = Date.now() - started;
+  if (cacheKey) {
+    if (opened?.reason === "search_box_not_found" && opened?.search_box_seen !== true) {
+      const prev = uiaUnavailableByWindow.get(cacheKey);
+      const strikes = (prev?.strikes || 0) + 1;
+      if (!prev && uiaUnavailableByWindow.size >= 32) uiaUnavailableByWindow.delete(uiaUnavailableByWindow.keys().next().value);
+      uiaUnavailableByWindow.set(cacheKey, { strikes, until: strikes >= UIA_MISS_THRESHOLD ? Date.now() + UIA_UNAVAILABLE_TTL_MS : 0 });
+    } else if (opened?.search_box_seen === true || opened?.ok === true) {
+      uiaUnavailableByWindow.delete(cacheKey);
+    }
+  }
   if (["wechat_window_not_foreground", "wechat_target_changed", "wechat_search_input_failed"].includes(opened?.reason)) return opened;
   if (opened?.ok !== true || opened.opened !== true) return { fellBack: String(opened?.reason || "uia_open_failed"), ms, boxSeen: opened?.search_box_seen === true };
   // Done in the window that was asked for, as WeChat itself reports it; another window is not taken.

@@ -342,11 +342,13 @@ function Get-IdShape([string]$text) { (((Fold $text).ToLowerInvariant() -replace
 function Rect([int64]$h) { $r = New-Object XiaoxiVisualDelete+RECT; [void][XiaoxiVisualDelete]::GetWindowRect([IntPtr]$h, [ref]$r); $r }
 # OCR lines of a screen rectangle, in screen coordinates: @{ text; left; top; right; bottom; x; y }.
 function Read-Lines([int]$left, [int]$top, [int]$width, [int]$height, [int]$scale = 3) {
+  $script:lastReadCopyOk = $false
   if ($width -lt 8 -or $height -lt 8) { return @() }
   $bitmap = New-Object System.Drawing.Bitmap $width, $height
   $big = $null
   try {
     if (-not [XiaoxiScreenPixels]::Copy($bitmap, $left, $top)) { return @() }
+    $script:lastReadCopyOk = $true
     $big = New-Object System.Drawing.Bitmap ($width * $scale), ($height * $scale)
     $g = [System.Drawing.Graphics]::FromImage($big); $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
     $g.DrawImage($bitmap, 0, 0, $width * $scale, $height * $scale); $g.Dispose()
@@ -366,9 +368,11 @@ function Read-Lines([int]$left, [int]$top, [int]$width, [int]$height, [int]$scal
   } finally { $bitmap.Dispose(); if ($big) { $big.Dispose() } }
 }
 function Find-Dots([int]$left, [int]$top, [int]$width, [int]$height) {
+  $script:lastDotsCopyOk = $false
   $bitmap = New-Object System.Drawing.Bitmap ([Math]::Max(1, $width)), ([Math]::Max(1, $height))
   try {
     if (-not [XiaoxiScreenPixels]::Copy($bitmap, $left, $top)) { return @() }
+    $script:lastDotsCopyOk = $true
     # Only dots on WeChat itself: a card's window includes a see-through shadow, and dots behind it belong to
     # another program (dev machine 2026-11-26: a terminal's "…" behind the card's shadow).
     @([XiaoxiVisualDelete]::Dots($bitmap, 0, 0, $width, $height) | ForEach-Object { @{ x = $_[0] + $left; y = $_[1] + $top } } |
@@ -867,12 +871,14 @@ if ($phase -eq "commit") {
       # Leave room for glyphs extending below the title band; candidate centres must still lie within it.
       $band.Bottom = [Math]::Min($currentMain.Bottom, $band.Bottom + [Math]::Ceiling(12 * $dpi / 96.0))
       $head = @(Read-Lines $band.Left $band.Top ($band.Right - $band.Left) ($band.Bottom - $band.Top))
+      $headCopyOk = [bool]$script:lastReadCopyOk
       $script:confirmLineBudgetStarted = $false
       $script:lineOcrIdErrors = 0
       $vk = Get-DeleteReadbackKind $head $coreName $band
-      if (-not (Test-DeleteReadbackWindow)) { return @{ kind = "readback_interrupted" } }
-      if ($vk -eq "title_unreadable" -and $head.Count -eq 0) {
+      if (-not (Test-DeleteReadbackWindow) -or -not $headCopyOk) { return @{ kind = "readback_interrupted" } }
+      if (($vk -eq "title_unreadable" -or $vk -eq "short_title_unverifiable") -and $head.Count -eq 0) {
         $headerDots = @(Find-Dots ($currentMain.Left + [int]($cmw * 0.6)) $currentMain.Top ([int]($cmw * 0.4)) ([Math]::Max(40, [int]($cmh * 0.1))))
+        if (-not $script:lastDotsCopyOk) { return @{ kind = "readback_interrupted" } }
         if ($headerDots.Count -eq 0) { return @{ kind = "chat_cleared_candidate" } }
       }
       return @{ kind = $vk }

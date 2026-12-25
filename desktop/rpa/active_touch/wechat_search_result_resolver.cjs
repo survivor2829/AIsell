@@ -543,6 +543,22 @@ function resolveBaselineObservation(observation = {}, identity = {}) {
     if (sectionCandidates.filter((candidate) => labelledWechatId(candidate)).length > 1) return reject("search-r007");
     const localSurface = uniqueWechatIdLocalSurface(sectionCandidates, webCandidate, query);
     if (localSurface) return { status: "selected", mode: "unique_local_wechat_id_visual", candidate: localSurface };
+    const sectionIdRows = sectionCandidates.filter((candidate) => wechatIdLabelValue(candidate) !== null);
+    if (sectionIdRows.length > 1) return reject("search-r007");
+    const foldedQuery = foldedWechatId(query);
+    if (sectionIdRows.length === 1 && foldedQuery.length >= 6 && sectionCandidates.length <= 4
+      && !sectionCandidates.some((candidate) => isUnsafeVisualText(candidate.text))) {
+      const labelValue = wechatIdLabelValue(sectionIdRows[0]);
+      if (labelValue && !hasNameConflict(sectionIdRows[0], sectionCandidates, expectedName, query)) {
+        if (normalized(labelValue) === normalized(query)) {
+          return { status: "selected", mode: "exact_wechat_id_visual", candidate: sectionIdRows[0] };
+        }
+        if (foldedWechatId(labelValue) === foldedQuery) {
+          return { status: "selected", mode: "sectioned_wechat_id_near", candidate: sectionIdRows[0],
+            diagnostics: { rule_id: "search-id-folded", id_query_folded_match: true } };
+        }
+      }
+    }
     if (!localVisualCandidates.length) return reject("search-r015", "exact_search_result_not_found");
     return reject(webSearchCandidates.length ? "search-r019" : "search-r008");
   }
@@ -648,22 +664,30 @@ function stripAvatarFromLine(line, column, onUnsegmented) {
 // lookup row between 更多 and the network header may end the local section.
 // Read the raw lines: avatar stripping also removes the left-aligned 更多.
 function lookupSectionTop(lines, header, end, popup, column, query) {
-  const captions = lines.filter(line => normalized(line.text) === "更多" && hasValidBounds(line) && isInside(line, popup)
-    && column(line.left) >= 30 && column(line.left) <= 56 && line.top >= header.bottom && line.bottom < end);
+  if (!header || !popup || !query) return Infinity;
+  const captions = lines.filter(line => ["更多", "功能"].includes(normalized(line.text)) && hasValidBounds(line) && isInside(line, popup)
+    && column(line.left) >= 24 && column(line.left) <= 60 && line.top >= header.bottom && line.bottom < end);
   if (captions.length !== 1) return Infinity;
   const [caption] = captions;
-  // Do not infer uniqueness across another row or a 查看全部(n) truncation marker.
   const local = lines.filter(line => line.top < caption.top && line.bottom > header.bottom);
-  if (local.length !== 1 || !hasValidBounds(local[0]) || !isInside(local[0], popup)
-    || column(local[0].left) <= 72 || normalized(local[0].text) !== query) return Infinity;
-  const tail = lines.filter(line => line !== caption && line.top < end && line.bottom > caption.top)
+  if (!local.length || local.some(line => !hasValidBounds(line) || !isInside(line, popup)
+    || normalized(line.text).startsWith("查看全部") || isLocalContactSection(line.text) || isOtherSearchSection(line.text)
+    || isUnsafeVisualText(line.text) || (column(line.left) <= 60 && column(Number(line.right)) <= 110 && [...normalized(line.text)].length >= 3))) {
+    return Infinity;
+  }
+  const contentLocal = local.filter(line => column(line.left) > 60);
+  if (!contentLocal.length) return Infinity;
+  const tail = lines.filter(line => line !== caption && line.top < end && line.bottom > caption.top
+    && !([...normalized(line.text)].length <= 2 && column(line.left) > column(popup.right) - 60))
     .sort((a, b) => a.left - b.left);
   if (!tail.length || tail.length > 2 || !tail.every(line => hasValidBounds(line) && isInside(line, popup)
-    && line.top >= caption.bottom && line.bottom <= end && column(line.left) > 72)) return Infinity;
+    && line.top >= caption.bottom && line.bottom <= end && column(line.left) > 60)) return Infinity;
   const [label, echo] = tail;
-  if (echo && (echo.left < label.right || !sharesVisualRow(label, echo) || normalized(echo.text) !== query)) return Infinity;
-  const lookup = normalized(label.text).replace(/^网络查找微信号:/u, "网络查找微信号");
-  return lookup === "网络查找微信号" + (echo ? "" : query) ? Number(caption.top) : Infinity;
+  const gapTol = echo ? Math.max(4, (Number(echo.bottom) - Number(echo.top)) * 0.3) : 4;
+  if (echo && (echo.left < label.right - gapTol || !sharesVisualRow(label, echo) || normalized(echo.text) !== query)) return Infinity;
+  const lookup = normalized(label.text).replace(/^网络查找微信号[:：]?/u, "网络查找微信号");
+  if (echo) return lookup === "网络查找微信号" ? Number(caption.top) : Infinity;
+  return lookup === "网络查找微信号" + query ? Number(caption.top) : Infinity;
 }
 
 function uniqueNamePrefixRow(observation, identity) {
@@ -877,7 +901,14 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
       if (section.status === "selected") return withEvidence(section);
     }
   }
+  const firstHeader = [...headers].sort((a, b) => a.top - b.top)[0];
+  const firstOtherSectionOrWebEnd = Math.min(classified.webSearchTop ?? Infinity, ...visual.filter(line => isOtherSearchSection(line.text)
+    && Number(line.top) >= Number(firstHeader.bottom)).map(line => Number(line.top)), Number(popup.bottom));
   let lookupTop = Infinity;
+  if (observation.captureSource === "popup" && observation.ocrOk === true
+    && !observation.uiaCandidates?.length && !observation.cellCandidates?.length) {
+    lookupTop = lookupSectionTop(all, firstHeader, firstOtherSectionOrWebEnd, popup, column, normalized(identity.query));
+  }
   // Name searches often show only the remark, without a gray WeChat-ID line.
   // Prove an exact, unique row inside the actual Contacts section, rather than
   // treating the matching name as an untrusted echo from web/chat history.
@@ -886,22 +917,20 @@ function resolveWechatSearchResultObservationStrict(observation = {}, identity =
     && normalized(identity.query).length >= 2
     && normalized(identity.query) === normalized(identity.expectedName)
     && web.length === 1 && web[0].text === POPUP_NETWORK_LABEL) {
-    const firstHeader = [...headers].sort((a, b) => a.top - b.top)[0];
     const end = Math.min(Number(web[0].top), ...visual.filter(line => isOtherSearchSection(line.text)
       && Number(line.top) >= Number(firstHeader.bottom)).map(line => Number(line.top)));
-    if (observation.captureSource === "popup" && end === Number(web[0].top) && observation.ocrOk === true
-      && !observation.uiaCandidates?.length && !observation.cellCandidates?.length) {
-      lookupTop = lookupSectionTop(all, firstHeader, end, popup, column, normalized(identity.query));
-    }
-    const rows = distinctCandidates(visual.filter(line => hasValidBounds(line) && isInside(line, popup)
+    const sectionRows = visual.filter(line => hasValidBounds(line) && isInside(line, popup)
       && Number(line.top) >= Number(firstHeader.bottom) && Number(line.bottom) <= Math.min(end, lookupTop)
-      && column(line.left) > 60 && sameDisplayName(line.text, identity.expectedName)));
+      && column(line.left) > 60);
+    const rows = distinctCandidates(Number.isFinite(lookupTop)
+      ? sectionRows.filter(line => exactDisplayName(line.text, identity.expectedName))
+      : sectionRows.filter(line => sameDisplayName(line.text, identity.expectedName)));
     if (rows.length === 1) result = { status: "selected", mode: "exact_name_contact_section_visual", candidate: rows[0] };
     else return withEvidence(reject(rows.length ? "search-r021" : "search-r015",
       rows.length ? "search_result_identity_unverified" : "exact_search_result_not_found"));
   }
   if (result.status !== "selected" && ["name", "name_fallback"].includes(identity.queryType) && web.length === 1 && web[0].text === POPUP_NETWORK_LABEL) {
-    const row = partialNameContactRow(visual, headers, Number(web[0].top), popup, column, identity);
+    const row = partialNameContactRow(visual, headers, Math.min(Number(web[0].top), lookupTop), popup, column, identity);
     if (row) return withEvidence({ status: "selected", mode: "exact_name_contact_section_visual", candidate: row });
   }
   if (result.status !== "selected") return withEvidence(result);
@@ -950,6 +979,13 @@ function partialNameContactRow(visual, headers, webTop, popup, column, identity)
 // section (群聊/聊天记录/...) or the popup bottom. Exactly one row there must
 // carry the searched WeChat ID, or the expected name for a name search. The
 // opened chat title is still verified after the click.
+function exactDisplayName(text, expected) {
+  const hasDash = DASH_LIKE.test(String(expected || ""));
+  const left = foldDisplayName(text, hasDash);
+  const right = foldDisplayName(expected, hasDash);
+  return Boolean(left && right && left === right);
+}
+
 function sameDisplayName(text, expected) {
   const hasDash = DASH_LIKE.test(String(expected || ""));
   const left = foldDisplayName(text, hasDash);
@@ -1017,10 +1053,13 @@ function resolveSectionedPopup(visual, popup, identity, column, rawLines = visua
   const isQueryEcho = (text) => text === queryText || text.replace(/^(?:[^\p{L}\p{N}]{1,2}|[0o])/u, "") === queryText;
   const echoTops = rawLines.filter((line) => column(line.left) <= 70 && queryText.length >= 2
     && isQueryEcho(normalized(line.text)) && Number(line.top) >= sectionTop).map((line) => Number(line.top));
-  const sectionEnd = Math.min(Number(popup.bottom), ...echoTops,
+  const baseSectionEnd = Math.min(Number(popup.bottom), ...echoTops,
     ...visual.filter((line) => Number(line.top) >= sectionTop && (isOtherSearchSection(line.text)
       || (!header && (isUnsafeVisualText(line.text) || isNetworkLookupText(line.text)))))
       .map((line) => Number(line.top)));
+  const sectionEnd = header
+    ? Math.min(baseSectionEnd, lookupSectionTop(rawLines, header, baseSectionEnd, popup, column, queryText))
+    : baseSectionEnd;
   // "No caption" means the caption column is empty, as on the customer computer.
   // Unrecognized text there (e.g. a misread "群聊龘") could be another section's
   // caption: do not guess. One or two characters are avatar OCR fragments.
