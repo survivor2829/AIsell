@@ -1,6 +1,26 @@
 const fs = process.versions.electron ? require("original-fs") : require("node:fs");
 const crypto = require("node:crypto");
-const { writeJsonAtomic } = require("./atomic-file.cjs");
+const { RETRYABLE_REPLACE_ERRORS, writeJsonAtomic } = require("./atomic-file.cjs");
+
+async function renameWithRetry(source, destination, options = {}) {
+  const attempts = Math.max(1, Number(options.attempts || 12));
+  const retryDelayMs = Math.max(0, Number(options.retryDelayMs || 50));
+  const maxDelayMs = Math.max(retryDelayMs, Number(options.maxDelayMs || 500));
+  const rename = options.rename || fs.promises.rename.bind(fs.promises);
+  const wait = options.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      await rename(source, destination);
+      return { attempts: attempt };
+    } catch (error) {
+      const code = String(error?.code || "");
+      if (!RETRYABLE_REPLACE_ERRORS.has(code) || attempt === attempts) throw error;
+      options.onRetry?.({ attempt, code, destination });
+      const delay = Math.min(maxDelayMs, retryDelayMs * attempt);
+      if (delay > 0) await wait(delay);
+    }
+  }
+}
 
 async function downloadProof(file, expected) {
   const stat = await fs.promises.lstat(file, { bigint: true });
@@ -25,8 +45,8 @@ async function verifyDownload(file, expected, { proof } = {}) {
     if (hash.digest("hex") !== expected.sha256 || !matches(await downloadProof(file, expected))) throw Error("cloud_download_invalid");
   }
   const receipt = { ...current, verifiedAt: verified?.verifiedAt || new Date().toISOString() };
-  if (!matches(saved)) writeJsonAtomic(file + ".verified.json", receipt);
+  if (!matches(saved)) writeJsonAtomic(file + ".verified.json", receipt, { attempts: 12, retryDelayMs: 40 });
   return receipt;
 }
 
-module.exports = { downloadProof, verifyDownload };
+module.exports = { downloadProof, renameWithRetry, verifyDownload };

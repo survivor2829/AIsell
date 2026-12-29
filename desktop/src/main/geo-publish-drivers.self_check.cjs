@@ -327,6 +327,43 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     await DRIVERS.toutiao.fill(fpPage, { title: "头条专稿", body: "正文", exclusiveFirstPublish: true });
     assert.ok(!fpClicks.includes("发布得更多收益"), "exclusiveFirstPublish=true 时不得取消已勾选的「发布得更多收益」");
     assert.ok(fpClicks.includes("头条首发"), "exclusiveFirstPublish=true 时应自动勾选未开启的「头条首发」");
+
+    // 2026-12-27 现场胶囊：页面停在「手机预览 / 返回编辑 / 确认发布」遮罩时，fill 应穿透外层包装 div 点中真正的 <button>返回编辑</button>，且不误点「确认发布」或 .ProseMirror 正文。
+    let previewOpen = true, wrapperClicks = 0, buttonClicks = 0, confirmClicks = 0, proseClicks = 0;
+    const mkDomStub = () => {
+      const proseSpan = { tag: "SPAN", textContent: "返回编辑", getClientRects: () => [1], closest: (s) => s.includes(".ProseMirror") ? {} : null, click: () => { proseClicks++; } };
+      const innerSpan = { tag: "SPAN", textContent: " 返回编辑 ", getClientRects: () => [1], closest: null, click: () => {} };
+      const backBtn = { tag: "BUTTON", textContent: " 返回编辑 ", getClientRects: () => [1], closest: (s) => s.includes("button") ? backBtn : null, click: () => { buttonClicks++; previewOpen = false; } };
+      innerSpan.closest = (s) => s.includes(".ProseMirror") ? null : s.includes("button") ? backBtn : null;
+      const wrapDiv = { tag: "DIV", textContent: " 返回编辑 ", getClientRects: () => [1], closest: () => null, click: () => { wrapperClicks++; } };
+      const confirmBtn = { tag: "BUTTON", textContent: "确认发布", getClientRects: () => [1], closest: (s) => s.includes("button") ? confirmBtn : null, click: () => { confirmClicks++; } };
+      return {
+        querySelectorAll: (sel) => sel.startsWith("svg") ? [] : [proseSpan, ...(previewOpen ? [wrapDiv, backBtn, innerSpan, confirmBtn] : [])]
+      };
+    };
+    const previewPage = {
+      evaluate: async (expr) => {
+        if (expr.includes("返回编辑")) new Function("document", expr)(mkDomStub());
+      },
+      type: async () => {},
+      click: async () => true,
+      send: async () => {},
+      call: async () => {},
+      valueOf: async () => "",
+      byClass: () => (node) => node.localName === "editor",
+      find: async (predicate) => previewOpen ? null : [
+        { localName: "textarea", attributes: ["placeholder", "请输入文章标题"] },
+        { localName: "editor" },
+        labelNode("无封面", "byte-radio"),
+        labelNode("头条首发", "byte-checkbox")
+      ].find((node) => predicate(node)) || null
+    };
+    await DRIVERS.toutiao.fill(previewPage, { title: "退出预览测试", body: "正文", exclusiveFirstPublish: true });
+    assert.equal(previewOpen, false, "头条停在手机预览弹窗时应自动点击返回编辑");
+    assert.equal(buttonClicks, 1, "应精准点中内层 <button> 而非外层包装 div");
+    assert.equal(wrapperClicks, 0, "不得被外层单子节点包装 div 截胡点击");
+    assert.equal(confirmClicks, 0, "退出预览时绝不能触碰确认发布");
+    assert.equal(proseClicks, 0, "填完正文后调用 dismiss 不得误点 .ProseMirror 内的同词文本");
   }
   {
     // 页面慢：输入框第三次看才出现，也能找到；一直不出现，找够次数后才放弃；停下了就不再等。

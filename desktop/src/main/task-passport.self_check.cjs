@@ -120,7 +120,48 @@ try {
   assert.doesNotThrow(() => broken.recordEvent("moments", "task", { stage: "open" }));
   assert.equal(broken.status().writesFailed > 0, true, "passport failures must be counted without escaping");
 
-  console.log("task passport self-check passed: event-only success, failure triplet, cap, bill, retention and fail-open writes");
-} finally {
+  // Sync & async screenshot unavailability (empty/non-PNG buffer or minimized WeChat) is not a disk write failure,
+  // whereas an actual disk write error while persisting a valid PNG must still report task_passport_write_failed.
+  let writeFailureReports = 0;
+  let nextAsyncCapture = () => Promise.reject(new Error("task_passport_screenshot_failed"));
+  const capRoot = path.join(root, "capture-vs-write");
+  const capStore = createTaskPassportStore({
+    rootDir: capRoot,
+    captureScreenshot: () => nextAsyncCapture(),
+    onWriteFailure: () => { writeFailureReports += 1; }
+  });
+  const emptyBufRes = capStore.recordFailure("active_touch", "touch-empty-buf", {
+    stage: "search", reasonCode: "wechat_window_not_foreground", screenshotBytes: Buffer.alloc(0)
+  });
+  assert.equal(emptyBufRes.attachmentStatus, "screenshot_unavailable");
+  assert.equal(writeFailureReports, 0, "empty sync screenshot buffer must not report write failure");
+
+  capStore.recordFailure("active_touch", "touch-bg", { stage: "search", reasonCode: "wechat_window_not_foreground" });
+  capStore.flushPendingCaptures().then(() => {
+    assert.equal(writeFailureReports, 0, "async screenshot unavailability must not emit false task_passport_write_failed");
+    nextAsyncCapture = () => new Promise((resolve) => {
+      setImmediate(() => {
+        const taskDir = path.join(capRoot, "task-passports", "active_touch", "touch-disk-err");
+        const pendingPng = JSON.parse(fs.readFileSync(path.join(taskDir, "events.jsonl"), "utf8").trim().split(/\r?\n/u).at(-1)).attachments.find((n) => n.endsWith(".png"));
+        // Occupying target path with a non-empty directory forces fs.renameSync to fail during writeFileAtomic.
+        const blocker = path.join(taskDir, pendingPng);
+        fs.mkdirSync(blocker, { recursive: true });
+        fs.writeFileSync(path.join(blocker, "keep"), "x");
+        resolve(Buffer.from("89504e470d0a1a0a", "hex"));
+      });
+    });
+    capStore.recordFailure("active_touch", "touch-disk-err", { stage: "search", reasonCode: "wechat_window_not_foreground" });
+    return capStore.flushPendingCaptures();
+  }).then(() => {
+    assert.equal(writeFailureReports, 1, "actual disk write error during async screenshot save must report task_passport_write_failed");
+    console.log("task passport self-check passed: event-only success, failure triplet, cap, bill, retention and fail-open writes");
+  }).catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  }).finally(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+} catch (error) {
   fs.rmSync(root, { recursive: true, force: true });
+  throw error;
 }

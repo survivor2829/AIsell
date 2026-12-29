@@ -376,7 +376,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
       if (!retainFullDownload(manifest, false, created)) fail("update_cache_registration_failed");
       const nextUrgency = manifest.urgency === "critical" ? "critical" : "normal";
       notify({ stage: "downloading", nextVersion: manifest.version, nextUrgency, progress: 0, downloadedBytes: 0, totalBytes: manifest.size, downloadResumedBytes: 0, downloadSlowReconnects: 0 });
-      const { verifyDownload } = require("./download-verification.cjs");
+      const { renameWithRetry, verifyDownload } = require("./download-verification.cjs");
       let existing = false;
       try { await verifyDownload(destination, manifest); existing = true; } catch { /* Missing or changed download must be fetched. */ }
       if (!existing) {
@@ -402,7 +402,7 @@ function createCloudMaintenance({ rootDir, config, version, buildId, logger, can
         if (stopped) fail("cloud_stopped");
         if (manifest.sequence < state.sequence) fail("cloud_release_superseded");
         const proof = await verifyDownload(temporary, manifest, { proof: download?.verification });
-        fs.renameSync(temporary, destination); temporary = undefined;
+        await renameWithRetry(temporary, destination); temporary = undefined;
         await verifyDownload(destination, manifest, { proof });
         fs.rmSync(path.join(dir, `${manifest.sha256}.part.verified.json`), { force: true });
       }
