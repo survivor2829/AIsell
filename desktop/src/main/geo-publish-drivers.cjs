@@ -1205,7 +1205,7 @@ const TOUTIAO = {
               const nh = Number(img.naturalHeight) || 0;
               const ratio = nw > 0 && nh > 0 ? nw / nh : 1.6;
               const isVectorChart = (chartByIdx.length === rawImgs.length && Boolean(chartByIdx[rawIdx]))
-                || nw === 820 || nw === 760 || ratio > 2.08 || ratio < 0.65;
+                || nw === 820 || nw === 1640 || nw === 760 || nw === 1520 || ratio > 2.08 || ratio < 0.65;
               candidates.push({
                 img,
                 target: img.closest("[class*='image-item'], [class*='cover-item'], [class*='pic-item'], li") || img,

@@ -466,5 +466,109 @@ const finished = (state) => state.jobs.length && state.jobs.every((job) => !["qu
     fs.rmSync(w.root, { recursive: true, force: true });
     fs.rmSync(w2.root, { recursive: true, force: true });
   }
+  {
+    // Stage 2: 同平台多号自动错片（staggerSamePlatform 默认开启）——跨平台可共用主力片，同平台不同账号自动错片防限流。
+    const w = world();
+    const v1 = path.join(w.root, "变体1.mp4"), v2 = path.join(w.root, "变体2.mp4"), v3 = path.join(w.root, "变体3.mp4");
+    for (const f of [v1, v2, v3]) fs.writeFileSync(f, "mp4");
+    const matrixAccounts = [
+      { id: "dy-1", platform: "douyin", label: "抖音1号", status: "active" },
+      { id: "dy-2", platform: "douyin", label: "抖音2号", status: "active" },
+      { id: "dy-3", platform: "douyin", label: "抖音3号", status: "active" },
+      { id: "ch-1", platform: "channels", label: "视频号主号", status: "active" }
+    ];
+    w.accounts.snapshot = () => ({ accounts: matrixAccounts });
+    const p = w.make();
+
+    // (a) 3 条成片发到 3 个抖音号 + 1 个视频号：默认创建 4 条（而非 12 条），3 个抖音号各拿不同成片，视频号跨平台复用变体1。
+    const r1 = p.submit({
+      videos: [{ path: v1, name: "变体1" }, { path: v2, name: "变体2" }, { path: v3, name: "变体3" }],
+      accountIds: ["dy-1", "dy-2", "dy-3", "ch-1"],
+      title: "商用清洁实测"
+    });
+    assert.equal(r1.staggered, true);
+    assert.equal(r1.created, 4, "3 抖音 + 1 视频号默认一人一片共排 4 条");
+    await w.until(p, finished);
+    const snap1 = p.snapshot().jobs;
+    const dyVideos1 = snap1.filter((j) => j.platform === "douyin").map((j) => j.videoName);
+    assert.equal(new Set(dyVideos1).size, 3, `同平台 3 个抖音号必须分配 3 条不同视频: ${JSON.stringify(dyVideos1)}`);
+    assert.equal(snap1.find((j) => j.accountId === "ch-1")?.videoName, "变体1", "跨平台单账号可正常复用第 1 条主力片");
+
+    // (b) 成片少于同平台账号数（2 条新片发 3 个抖音号）：前 2 个抖音号各分 1 条新片，第 3 个自动防撞片跳过，绝不重复发同片。
+    const v4 = path.join(w.root, "新片A.mp4"), v5 = path.join(w.root, "新片B.mp4");
+    fs.writeFileSync(v4, "mp4"); fs.writeFileSync(v5, "mp4");
+    const r2 = p.submit({
+      videos: [{ path: v4, name: "新片A" }, { path: v5, name: "新片B" }],
+      accountIds: ["dy-1", "dy-2", "dy-3"],
+      title: "地库洗地机测试"
+    });
+    assert.equal(r2.created, 2, "2 条新片发 3 个同平台号只排 2 条，避免第 3 号撞片");
+    assert.equal(r2.skipped.length, 1, "多余同平台号应记入防撞片跳过提示");
+    await w.until(p, (s) => finished(s) && s.jobs.length === 6);
+
+    // (c) 历史避重：dy-1 刚发过新片A、dy-2 刚发过新片B，再选 [新片A, 新片C] 给 [dy-1, dy-3]（次日）：dy-1 自动拿新片C，dy-3 拿新片A。
+    let fakeNow = Date.now() + 2 * 86_400_000;
+    const pNextDay = w.make({ now: () => fakeNow });
+    const v6 = path.join(w.root, "新片C.mp4"); fs.writeFileSync(v6, "mp4");
+    const r3 = pNextDay.submit({
+      videos: [{ path: v4, name: "新片A" }, { path: v6, name: "新片C" }],
+      accountIds: ["dy-1", "dy-3"],
+      title: "次日新批次"
+    });
+    assert.equal(r3.created, 2);
+    await w.until(pNextDay, (s) => finished(s) && s.jobs.length === 8);
+    const nextJobs = pNextDay.snapshot().jobs.filter((j) => j.title === "次日新批次");
+    assert.equal(nextJobs.find((j) => j.accountId === "dy-1")?.videoName, "新片C", "已发过新片A的 dy-1 应自动避开并分配新片C");
+    assert.equal(nextJobs.find((j) => j.accountId === "dy-3")?.videoName, "新片A", "未发过新片A的 dy-3 分配新片A");
+
+    // (d) 显式关闭 staggerSamePlatform: false 时，恢复全量笛卡尔积（2 片 × 2 号 = 4 条）。
+    const v7 = path.join(w.root, "通发1.mp4"), v8 = path.join(w.root, "通发2.mp4");
+    fs.writeFileSync(v7, "mp4"); fs.writeFileSync(v8, "mp4");
+    const r4 = pNextDay.submit({
+      videos: [{ path: v7, name: "通发1" }, { path: v8, name: "通发2" }],
+      accountIds: ["dy-1", "dy-2"],
+      title: "显式全量排发",
+      staggerSamePlatform: false
+    });
+    assert.equal(r4.staggered, false);
+    assert.equal(r4.created, 4);
+    await w.until(pNextDay, (s) => finished(s) && s.jobs.length === 12);
+
+    // (e) 15 个矩阵账号 × 15 条变体成片（15×15=225 > 100，但一人一片实际仅 15 条 <= 100）：不得误报 SOCIAL_SUBMIT_TOO_LARGE。
+    const acc15 = Array.from({ length: 15 }, (_, i) => ({ id: `m-${i}`, platform: i < 8 ? "douyin" : "channels", label: `矩阵${i}`, status: "active" }));
+    w.accounts.snapshot = () => ({ accounts: acc15 });
+    const vid15 = Array.from({ length: 15 }, (_, i) => {
+      const fp = path.join(w.root, `mvid-${i}.mp4`);
+      fs.writeFileSync(fp, "mp4");
+      return { path: fp, name: `矩阵片${i}` };
+    });
+    const r5 = pNextDay.submit({ videos: vid15, accountIds: acc15.map((a) => a.id), title: "15机矩阵错片" });
+    assert.equal(r5.created, 15, "15 号 × 15 片在错片模式下实际仅排 15 条，应顺利通过");
+    await w.until(pNextDay, (s) => finished(s) && s.jobs.length === 27);
+
+    // (f) 盲审回归：已发满 2 条的账号跳过时不得吞掉同平台第 2 个账号可用的成片槽位，且保留 finishedVideoId 供前端同名变体对齐。
+    w.accounts.snapshot = () => ({ accounts: matrixAccounts.slice(0, 2) });
+    const vSlotA = path.join(w.root, "slotA.mp4"), vSlotB = path.join(w.root, "slotB.mp4");
+    fs.writeFileSync(vSlotA, "mp4"); fs.writeFileSync(vSlotB, "mp4");
+    const fidA = "finished_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", fidB = "finished_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    pNextDay.submit({ videos: [{ finishedVideoId: fidA, path: vSlotA, name: "同名混剪" }], accountIds: ["dy-1"], title: "槽位不误吞" });
+    await w.until(pNextDay, (s) => finished(s) && s.jobs.length === 28);
+    pNextDay.submit({ videos: [{ finishedVideoId: fidB, path: vSlotB, name: "同名混剪" }, { finishedVideoId: fidA, path: vSlotA, name: "同名混剪" }], accountIds: ["dy-1", "dy-2"], title: "槽位不误吞" });
+    await w.until(pNextDay, (s) => finished(s) && s.jobs.length === 30);
+    // 此时 dy-1 已发过 fidA + fidB，dy-2 只发过 fidA；再次提交 [fidA, fidB] 给 [dy-1, dy-2]：dy-1 跳过且不得霸占 fidB，dy-2 必须拿到 fidB！
+    const rSlot = pNextDay.submit({
+      videos: [{ finishedVideoId: fidA, path: vSlotA, name: "同名混剪" }, { finishedVideoId: fidB, path: vSlotB, name: "同名混剪" }],
+      accountIds: ["dy-1", "dy-2"],
+      title: "槽位不误吞"
+    });
+    assert.equal(rSlot.created, 1, "dy-1 重复跳过时不得误吞 dy-2 可用的 fidB 槽位");
+    await w.until(pNextDay, (s) => finished(s) && s.jobs.length === 31);
+    assert.equal(pNextDay.snapshot().jobs[0].accountId, "dy-2");
+    assert.equal(pNextDay.snapshot().jobs[0].finishedVideoId, fidB, "job 快照应保留不透明 finishedVideoId 区分同名变体");
+
+    await p.dispose();
+    await pNextDay.dispose();
+    fs.rmSync(w.root, { recursive: true, force: true });
+  }
   console.log("social publisher self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

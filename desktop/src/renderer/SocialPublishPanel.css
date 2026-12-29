@@ -203,3 +203,17 @@ html[data-beat="1"] .dist-steps li.is-wait i { opacity: .35; }
 .dist-references li { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--surface-muted, #f6f7f9); }
 .dist-references li p { flex: 1; margin: 0; font-size: var(--t-note); line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .dist-references li button { flex-shrink: 0; display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--muted, #697184); cursor: pointer; }
+
+/* 同平台多号自动错片（一人一片防撞片） */
+.dist-stagger-box { margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: #fff8f9; border: 1.5px solid #f5dce0; display: grid; gap: 8px; }
+.dist-stagger-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.dist-stagger-head strong { font-size: var(--t-small); font-weight: 800; color: var(--ink); }
+.dist-stagger-modes { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.dist-stagger-modes button { padding: 5px 10px; border-radius: 999px; border: 1.5px solid #ead3d7; background: #fff; color: var(--muted); font-size: var(--t-note); font-weight: 800; cursor: pointer; }
+.dist-stagger-modes button.is-on { border-color: var(--red); background: var(--red); color: #fff; }
+.dist-stagger-note { margin: 0; font-size: var(--t-note); color: var(--muted); line-height: 1.5; }
+.dist-stagger-warn { margin: 0; padding: 7px 10px; border-radius: 10px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: var(--t-note); font-weight: 700; line-height: 1.5; }
+.dist-stagger-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.dist-stagger-list li { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 4px 10px; border-radius: 999px; background: #fff; border: 1px solid #eed6da; font-size: var(--t-note); font-weight: 700; color: var(--ink); }
+.dist-stagger-list li em { font-style: normal; color: var(--red); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.dist-stagger-list li.is-skip { opacity: .72; border-style: dashed; color: var(--muted); }
