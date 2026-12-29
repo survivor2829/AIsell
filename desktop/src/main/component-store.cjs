@@ -10,7 +10,7 @@ const JSZip = require("jszip");
 const { fail, token } = require("../shared/cloud-contract.cjs");
 const { retainComponentArtifacts } = require("./update-retention.cjs");
 const { componentsFor, safePath, hashFile, treeHash, validateFiles, verifyComponentManifest, assertCompatible, digest } = require("../shared/component-contract.cjs");
-const { verifyDownload } = require("./download-verification.cjs");
+const { renameWithRetry, verifyDownload } = require("./download-verification.cjs");
 // The application already holds its single-instance lock; also reject two stores
 // preparing the same root concurrently within that process.
 const preparingRoots = new Set();
@@ -342,7 +342,7 @@ function createComponentStore({ rootDir, baseRoot, config, transport, onProgress
             // Leave the download stage before checking and unpacking, which report no bytes.
             progress("archive");
             const proof = await measured("archive", () => verifyDownload(partial, component, { proof: download?.verification }), component.size, 1);
-            await fsp.rename(partial, archive);
+            await renameWithRetry(partial, archive);
             await verifyDownload(archive, component, { proof });
             await fsp.rm(partial + ".verified.json", { force: true });
             await retainComponentArtifacts(rootDir, envelope, { created: [archive, archive + ".verified.json"], staging });
@@ -358,7 +358,7 @@ function createComponentStore({ rootDir, baseRoot, config, transport, onProgress
         ...(manifest.verification ? { verification: manifest.verification } : {}) };
       await fsp.writeFile(path.join(staging, "component-base.json"), JSON.stringify(full), { flag: "wx" });
       await fsp.writeFile(path.join(staging, "component-complete.json.tmp"), JSON.stringify(envelope), { flag: "wx" });
-      await fsp.rename(path.join(staging, "component-complete.json.tmp"), path.join(staging, "component-complete.json"));
+      await renameWithRetry(path.join(staging, "component-complete.json.tmp"), path.join(staging, "component-complete.json"));
       await measured("structure", () => verifyStructure(staging, targetFiles), 0, targetFiles.length);
       // Persist ownership of the destination before the rename/receipt window.
       // An unknown existing directory is never adopted as an owned candidate.
@@ -366,7 +366,7 @@ function createComponentStore({ rootDir, baseRoot, config, transport, onProgress
       catch (error) { if (error.code !== "ENOENT") throw error; }
       await retainComponentArtifacts(rootDir, envelope, { created: [finalRoot], staging });
       if (!require("../shared/artifact-retention.cjs").artifactOwnershipRegistered(rootDir, finalRoot)) fail("component_ownership_record_required");
-      require("./atomic-file.cjs").replaceWithRetry(staging, finalRoot);
+      require("./atomic-file.cjs").replaceWithRetry(staging, finalRoot, { attempts: 12, retryDelayMs: 40 });
       recordPrepared(finalRoot);
       await retainComponentArtifacts(rootDir, envelope, { ready: true });
       progress("ready");

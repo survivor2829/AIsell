@@ -872,8 +872,12 @@ const TOUTIAO = {
   editorUrl: "https://mp.toutiao.com/profile_v4/graphic/publish",
   loginRequired: (url) => /\/auth\/page\/login|sso\.toutiao\.com|\/login/.test(url),
   async fill(page, job) {
-    // A first-visit promotion or city-tag guide tooltip can cover the page. Only its X or 我知道了 closes it.
+    // A first-visit promotion, city-tag guide tooltip, or leftover 手机预览 overlay can cover the editor.
     const dismiss = () => page.evaluate(`(() => {
+      const backEdit = [...document.querySelectorAll("button, [role='button'], a, span, div")]
+        .filter((el) => !el.closest(".ProseMirror, [contenteditable='true']") && /^(?:返回编辑|退出预览)$/.test((el.textContent || "").replace(/\\s+/g, "")) && el.getClientRects().length)
+        .at(-1);
+      if (backEdit) (backEdit.closest("button, [role='button'], a") || backEdit).click();
       const closeBtn = [...document.querySelectorAll("svg.close-btn")].find((el) => el.getClientRects().length);
       if (closeBtn) closeBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       const iknow = [...document.querySelectorAll("button, a, span, div, p")].filter((el) => (el.textContent || "").trim() === "我知道了" && el.getClientRects().length).at(-1);

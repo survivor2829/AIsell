@@ -139,15 +139,19 @@ function createTaskPassportStore(options = {}) {
         writeJsonAtomic(path.join(directory, rawName), safeAttachment(failure.rawReading ?? null));
         writeJsonAtomic(path.join(directory, expectedName), safeAttachment(failure.expected ?? null));
         attachments.push(rawName, expectedName);
+        const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
+        const isValidPng = (buf) => Buffer.isBuffer(buf) && buf.subarray(0, 8).equals(pngSignature);
         const screenshot = Object.prototype.hasOwnProperty.call(failure, "screenshotBytes")
           ? failure.screenshotBytes : captureScreenshot({ moduleName, taskId, failure });
-        if (Object.prototype.hasOwnProperty.call(failure, "screenshotBytes") && !Buffer.isBuffer(screenshot)) {
+        if (Object.prototype.hasOwnProperty.call(failure, "screenshotBytes") && !isValidPng(screenshot)) {
           attachmentStatus = "screenshot_unavailable";
         } else if (screenshot && typeof screenshot.then === "function") {
           attachmentStatus = "screenshot_pending";
           attachments.push(screenshotName);
+          let writeAttempted = false;
           const capture = Promise.resolve(screenshot).then((content) => {
-            if (!Buffer.isBuffer(content) || !content.length) throw new Error("task_passport_screenshot_unavailable");
+            if (!isValidPng(content)) throw new Error("task_passport_screenshot_unavailable");
+            writeAttempted = true;
             writeFileAtomic(path.join(directory, screenshotName), content);
             recordEvent(moduleName, taskId, {
               stage: "failure_attachment_capture", direction: "out", status: "saved",
@@ -155,18 +159,17 @@ function createTaskPassportStore(options = {}) {
               traceId: failure.traceId, attachments: [screenshotName], attachmentStatus: "saved"
             });
           }).catch((error) => {
-            reportWriteFailure(error, { moduleName, taskId, stage: "failure_attachment_capture" });
+            if (writeAttempted) reportWriteFailure(error, { moduleName, taskId, stage: "failure_attachment_capture" });
             recordEvent(moduleName, taskId, {
               stage: "failure_attachment_capture", direction: "out", status: "failed",
               reasonCode: "task_passport_screenshot_failed", ruleId: failure.ruleId,
-              traceId: failure.traceId, attachmentStatus: "screenshot_failed"
+              traceId: failure.traceId, attachmentStatus: writeAttempted ? "write_failed" : "screenshot_failed"
             });
           }).finally(() => pendingCaptures.delete(capture));
           pendingCaptures.add(capture);
+        } else if (!isValidPng(screenshot)) {
+          attachmentStatus = "screenshot_unavailable";
         } else {
-          if (!Buffer.isBuffer(screenshot) || !screenshot.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) {
-            throw new Error("task_passport_screenshot_unavailable");
-          }
           writeFileAtomic(path.join(directory, screenshotName), screenshot);
           attachments.push(screenshotName);
         }

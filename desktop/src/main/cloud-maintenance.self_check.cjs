@@ -600,6 +600,18 @@ async function main() {
     await checkPinnedRequest(dir, config, manifest, sign, bytes);
     await checkFullDownloadRetention(dir, config, manifest, sign);
     await checkFullDownloadHandoff(dir, config, manifest, sign, bytes);
+    {
+      const { renameWithRetry } = require("./download-verification.cjs");
+      const src = path.join(dir, "av-scan.part"), dst = path.join(dir, "av-scan.zip");
+      fs.writeFileSync(src, "zip-bytes");
+      let tries = 0;
+      const res = await renameWithRetry(src, dst, {
+        retryDelayMs: 1, maxDelayMs: 2,
+        rename: async (s, d) => { if (++tries <= 3) throw Object.assign(new Error("av lock"), { code: "EPERM" }); return fs.promises.rename(s, d); }
+      });
+      assert.equal(res.attempts, 4, "renameWithRetry must survive transient AV EPERM locks");
+      assert.equal(fs.existsSync(dst), true);
+    }
     console.log("cloud maintenance: announcements, signatures, rollback/conflict, download race, IPC, consent, staged install failures, safe diagnostics and concurrent retry boundaries passed");
   } finally { controller.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 }

@@ -1,11 +1,17 @@
 import type { ReactNode } from "react";
-import { FileText, Link2, Loader2, MessageCircle, RefreshCw, Trophy } from "lucide-react";
+import { AlertCircle, Check, Clock, FileText, Link2, Loader2, MessageCircle, Minus, RefreshCw, Trophy } from "lucide-react";
 import type { GeoResult, GeoState, GeoTrackCell } from "./geo-types";
 
 type Run = (key: string, action: string, payload?: Record<string, unknown>, success?: string) => Promise<GeoResult | undefined>;
 const named = (cell?: GeoTrackCell) => cell?.rank === "top" || cell?.rank === "mention";
 const day = (iso: string) => { const date = new Date(iso); return Number.isNaN(date.getTime()) ? "" : `${date.getMonth() + 1} 月 ${date.getDate()} 日`; };
-const LOOK = { top: ["is-top", "排第 1"], mention: ["is-hit", "提到你"], none: ["is-no", "没提到"], unread: ["is-unread", "没读到"], "": ["is-empty", "还没查"] } as const;
+const LOOK = {
+  top: { cls: "is-top", label: "排第 1", icon: <><Trophy size={16} strokeWidth={2.4} /><span>首推</span></> },
+  mention: { cls: "is-hit", label: "提到你", icon: <><Check size={17} strokeWidth={2.8} /><span>提及</span></> },
+  none: { cls: "is-no", label: "没提到", icon: <><Minus size={16} strokeWidth={2.5} /><span>未提</span></> },
+  unread: { cls: "is-unread", label: "没读到", icon: <><AlertCircle size={16} strokeWidth={2.4} /><span>未读</span></> },
+  "": { cls: "is-empty", label: "还没查", icon: <><Clock size={15} strokeWidth={2.3} /><span>待查</span></> }
+} as const;
 
 // AI 曝光检测 on one page, for the owner (user 2026-12-22, after 大家的声音): the conclusion, four numbers, every question
 // against every assistant, and what to write next. Everything else is behind 详细数据.
@@ -35,10 +41,10 @@ export function GeoReport({ state, run, busy, ready, mark, onQuestion, onAnswer,
     : !hitRows.length ? `查过的 ${checkedRows.length} 道题，还没有 AI 提到你。`
       : `做得最好的是「${best.text}」，${best.hits} 家 AI 提到你。${checkedRows.length > hitRows.length ? `还有 ${checkedRows.length - hitRows.length} 道题没有一家提到你` : "每道题都有 AI 提到你"}${silent.length ? `，${silent.map((engine) => engine.name).join("、")} 一次都没提到` : ""}。`;
   const tiles = [
-    { icon: <MessageCircle size={20} />, tone: "brand", value: track.known ? track.mentioned : "—", of: track.known ? ` / ${track.known}` : "", label: change === null ? "次回答提到你" : `次回答提到你 · 比上周${change === 0 ? "持平" : `${change > 0 ? "多" : "少"} ${Math.abs(change)} 个百分点`}` },
-    { icon: <Trophy size={20} />, tone: "good", value: track.known ? track.top : "—", of: "", label: "次排第 1" },
-    { icon: <FileText size={20} />, tone: "info", value: track.known ? hitRows.length : "—", of: track.known ? ` / ${checkedRows.length}` : "", label: "道题有 AI 提到你" },
-    { icon: <Link2 size={20} />, tone: "warn", value: cited, of: "", label: "篇文章被 AI 引用过" }
+    { icon: <MessageCircle size={24} strokeWidth={2.3} />, tone: "brand", value: track.known ? track.mentioned : "—", of: track.known ? ` / ${track.known}` : "", label: change === null ? "次回答提到你" : `次回答提到你 · 比上周${change === 0 ? "持平" : `${change > 0 ? "多" : "少"} ${Math.abs(change)} 个百分点`}` },
+    { icon: <Trophy size={24} strokeWidth={2.3} />, tone: "good", value: track.known ? track.top : "—", of: "", label: "次排第 1" },
+    { icon: <FileText size={24} strokeWidth={2.3} />, tone: "info", value: track.known ? hitRows.length : "—", of: track.known ? ` / ${checkedRows.length}` : "", label: "道题有 AI 提到你" },
+    { icon: <Link2 size={24} strokeWidth={2.3} />, tone: "warn", value: cited, of: "", label: "篇文章被 AI 引用过" }
   ];
 
   return <div className="ga-rp">
@@ -58,12 +64,21 @@ export function GeoReport({ state, run, busy, ready, mark, onQuestion, onAnswer,
     <div className="ga-rp-tiles">{tiles.map((tile) => <div key={tile.label} className={`ga-rp-tile is-${tile.tone}`}><i aria-hidden="true">{tile.icon}</i><div><strong>{tile.value}<small>{tile.of}</small></strong><span>{tile.label}</span></div></div>)}</div>
     <div className="ga-rp-body">
       <section className="ga-rp-panel" aria-label="每道题的结果">
-        <div className="ga-rp-title"><h3>每道题，哪家 AI 提到你</h3><small className="ga-muted">点色块看 AI 原话</small></div>
-        <table className="ga-rp-grid"><thead><tr><th scope="col">客户会问的问题</th>{engines.map((engine) => <th scope="col" key={engine.id}>{engine.name}</th>)}</tr></thead>
+        <div className="ga-rp-title">
+          <h3>每道题，哪家 AI 提到你</h3>
+          <div className="ga-rp-legend" aria-label="状态图例">
+            <span className="ga-rp-leg-item"><i className="ga-rp-leg-icon is-top"><Trophy size={13} strokeWidth={2.4} /></i>首推</span>
+            <span className="ga-rp-leg-item"><i className="ga-rp-leg-icon is-hit"><Check size={14} strokeWidth={3} /></i>提及</span>
+            <span className="ga-rp-leg-item"><i className="ga-rp-leg-icon is-no"><Minus size={14} strokeWidth={2.5} /></i>未提</span>
+            <span className="ga-rp-leg-item"><i className="ga-rp-leg-icon is-empty"><Clock size={13} strokeWidth={2.3} /></i>待查</span>
+          </div>
+        </div>
+        <table className="ga-rp-grid"><thead><tr><th scope="col">客户会问的问题</th>{engines.map((engine) => <th scope="col" key={engine.id}><span className="ga-rp-th">{mark(engine.id)}<span>{engine.name}</span></span></th>)}</tr></thead>
           <tbody>{rows.map((row) => <tr key={row.id}>
             <th scope="row"><button type="button" title={row.text} onClick={() => onQuestion(row.id)}>{row.text}</button></th>
-            {engines.map((engine) => { const cell = row.cells.find((item) => item.engine === engine.id), [look, words] = LOOK[cell?.unread ? "unread" : cell?.rank || ""];
-              return <td key={engine.id}><button type="button" className={`ga-rp-cell ${look}`} disabled={!cell?.at} title={`${engine.name}：${words}${cell?.at ? `（${day(cell.at)}）` : ""}`} onClick={() => onAnswer(row.id, engine.id)}>{words}</button></td>; })}
+            {engines.map((engine) => { const cell = row.cells.find((item) => item.engine === engine.id), meta = LOOK[cell?.unread ? "unread" : cell?.rank || ""];
+              const tip = `${engine.name}：${meta.label}${cell?.at ? `（${day(cell.at)}）` : ""}`;
+              return <td key={engine.id}><button type="button" className={`ga-rp-cell ${meta.cls}`} disabled={!cell?.at} title={tip} aria-label={tip} onClick={() => onAnswer(row.id, engine.id)}>{meta.icon}</button></td>; })}
           </tr>)}</tbody></table>
       </section>
       <div className="ga-rp-side">

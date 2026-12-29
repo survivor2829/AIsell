@@ -133,6 +133,7 @@ const SCAN_REASON_LABELS: Record<string, string> = {
   powershell_failed: "微信界面读取组件运行失败",
   powershell_output_invalid: "微信界面读取结果无效",
   wechat_window_missing: "未找到已登录的微信主窗口",
+  wechat_login_required: "微信未登录，请在微信窗口完成登录确认",
   wechat_window_ambiguous: "检测到多个微信主窗口",
   wechat_window_not_ready: "微信窗口尚未准备完成",
   automation_root_missing: "无法读取微信界面，可能是权限不一致",

@@ -163,6 +163,7 @@ const TERMINAL_PENDING_OBSERVATION_REASONS = new Set([
 ]);
 
 const STRICT_SCOPE_WINDOW_RESET_REASONS = new Set([
+  "wechat_login_required",
   "wechat_process_changed",
   "wechat_window_changed",
   "wechat_window_identity_mismatch",
@@ -239,6 +240,7 @@ const KNOWN_SCAN_REASONS = new Set([
   "visual_sidebar_match_missing",
   "wechat_operation_busy",
   "wechat_focus_failed",
+  "wechat_login_required",
   "wechat_process_changed",
   "wechat_user_active",
   "wechat_window_ambiguous",
@@ -288,6 +290,7 @@ const KNOWN_SEND_DIAGNOSTIC_REASONS = new Set([
   "send_gate_not_passed",
   "send_not_attempted",
   "send_outcome_unknown",
+  "wechat_login_required",
   "visual_send_before_send_failed",
   "visual_send_button_not_owned",
   "visual_send_button_not_unique",

@@ -85,6 +85,7 @@ export type GeoMediaAsset = {
   usableForArticle?: boolean;
   humanDemeanor?: string;
   curated?: boolean;
+  detached?: boolean;
   previewDataUrl: string;
   createdAt: string;
 };
@@ -114,6 +115,7 @@ export type GeoAlignPhotoItem = {
   usableForArticle?: boolean;
   humanDemeanor?: string;
   curated?: boolean;
+  detached?: boolean;
   previewDataUrl: string;
 };
 export type GeoIdeaAlignPlan = {
@@ -131,6 +133,11 @@ export type GeoIdeaAlignPlan = {
   matchedPhotos?: GeoAlignPhotoItem[];
   missingPhotos: boolean;
   hasRemembered: boolean;
+  optimizedIdea?: string;
+  wasOptimized?: boolean;
+  optimizeNote?: string;
+  isEventRecap?: boolean;
+  eventAnchor?: string;
 };
 export type GeoMediaState = {
   folderConfigured: boolean;
