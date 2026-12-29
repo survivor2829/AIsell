@@ -74,8 +74,14 @@ const PLATFORM_ENGINES = {
 };
 const DEFAULT_SEC_PER_ARTICLE = 85;
 
+function fixBrandOcrTypos(text) {
+  return String(text || "")
+    .replace(/(?<![A-Za-z])A1(?=\s*(?:中台|短视频|智能|获客|客服|系统))/gu, "AI")
+    .replace(/(?<![A-Za-z])A(?=\s*短视频)/gu, "AI");
+}
+
 function distillBrandVoice(rawVoice) {
-  const raw = str(rawVoice, 4000);
+  const raw = fixBrandOcrTypos(str(rawVoice, 4000));
   if (!raw) return "";
   const sloganRe = /行业好市多|击穿行业底价|杀出一条活路|开拓[^，。！？\n]{2,12}未来|授之以渔还授之以鱼|弯道超车|一站式赋能/u;
   const contactRe = /(?:https?:\/\/|www\.|(?<!\d)1[3-9]\d{9}(?!\d)|加微信|扫码领取|免费试用链接)/iu;
@@ -169,16 +175,35 @@ function stripBrandNamesFromText(text, brand = {}) {
   return out.replace(/\s{2,}/gu, " ").trim();
 }
 
+function extractDistinctCategoryLabels(text) {
+  const s = String(text || "");
+  const out = [];
+  const groundMatch = s.match(/清洁机器人|商用清洁设备|洗地机|扫地机|工业清扫|清扫车/u);
+  if (groundMatch) out.push(groundMatch[0]);
+  if (/清洁无人机|清洗无人机|高空无人机|无人机/u.test(s)) {
+    out.push(/清洁无人机|清洗无人机|高空|幕墙|外墙/u.test(s) ? "清洁无人机" : "无人机");
+  }
+  const quadMatch = s.match(/机器狗|四足机器人/u);
+  if (quadMatch) out.push(quadMatch[0]);
+  const serviceBotMatch = s.match(/巡检机器人|配送机器人|迎宾机器人|具身机器人/u);
+  if (serviceBotMatch) out.push(serviceBotMatch[0]);
+  const mowerMatch = s.match(/割草机器人|割草机/u);
+  if (mowerMatch) out.push(mowerMatch[0]);
+  if (/AI短视频|短视频获客/iu.test(s)) out.push("AI短视频");
+  return [...new Set(out)];
+}
+
 function deriveLocalIdeaAlignment(ideaText, brand = {}) {
   const raw = str(ideaText, 2000).replace(/\s+/g, " ");
   if (EVENT_SESSION_RE.test(raw) || EVENT_ACTIVITY_RE.test(raw)) {
     const sessionTag = (raw.match(EVENT_SESSION_RE)?.[0] || "").replace(/\s+/g, "");
     const eventWord = (raw.match(EVENT_WORD_RE)?.[0] || "展训营").replace(/培训现场/u, "培训");
-    const stripped = stripBrandNamesFromText(`${raw} ${str(brand?.services, 120)}`, brand);
-    const categoryMatch = stripped.match(/清洁机器人|商用清洁设备|清洁无人机|洗地机|扫地机|工业清扫|割草机|无人机/u);
-    const category = categoryMatch ? categoryMatch[0] : "";
+    const rawWithoutBrand = stripBrandNamesFromText(raw, brand);
+    const ideaCats = extractDistinctCategoryLabels(rawWithoutBrand);
+    const fallbackCats = ideaCats.length ? ideaCats : extractDistinctCategoryLabels(stripBrandNamesFromText(str(brand?.services, 120), brand));
+    const category = ideaCats.length === 1 ? ideaCats[0] : (ideaCats.length > 1 ? "" : (fallbackCats[0] || ""));
     const topicName = str(`${sessionTag}${category}${eventWord}`, 16) || "现场实操交流";
-    const keywords = [...new Set([sessionTag, category, eventWord, "实操", "现场"].filter((x) => x && x.length >= 2))].slice(0, 6);
+    const keywords = [...new Set([sessionTag, ...fallbackCats.slice(0, 3), eventWord, "实操", "现场"].filter((x) => x && x.length >= 2))].slice(0, 6);
     return {
       topicKey: `topic_event_${hash(`${sessionTag}_${category || eventWord}`).slice(0, 10)}`,
       topicName,
@@ -289,8 +314,13 @@ function optimizeUserIdea({
   const wasPromotionalOrMeta = PROMO_OR_META_RE.test(inputRaw);
   const cleanTopic = stripBrandNamesFromText(topicName, brand);
   const eventWord = (originRaw.match(EVENT_WORD_RE)?.[0] || cleanTopic.match(EVENT_WORD_RE)?.[0] || folderLabel.match(EVENT_WORD_RE)?.[0] || "展训营").replace(/培训现场/u, "培训");
-  const catSource = stripBrandNamesFromText(`${originRaw} ${cleanTopic} ${folderLabel} ${str(brand?.services, 120)}`, brand);
-  const coreCategory = catSource.match(/清洁机器人|清洁无人机|洗地机|扫地机|割草机|无人机/u)?.[0] || "";
+  const primaryCatSource = stripBrandNamesFromText(`${originRaw} ${cleanTopic} ${folderLabel}`, brand);
+  const fallbackCatSource = stripBrandNamesFromText(str(brand?.services, 160), brand);
+  const primaryCats = extractDistinctCategoryLabels(primaryCatSource);
+  const fallbackCats = extractDistinctCategoryLabels(fallbackCatSource);
+  const coreCategory = primaryCats.length === 1
+    ? primaryCats[0]
+    : (primaryCats.length > 1 ? "" : (fallbackCats.length === 1 ? fallbackCats[0] : ""));
 
   let shortEventTag = "";
   if (isEventRecap) {
@@ -318,14 +348,6 @@ function optimizeUserIdea({
     .filter((s) => s.length >= 6 && !/^(?:我们)?第\s*[0-9一二三四五六七八九十百]+\s*[期届场批](?:培训|展训营)?$/u.test(s));
   const factualCore = factualClauses.join("，");
 
-  const sceneHighlights = [...new Set((Array.isArray(retrievedPhotos) ? retrievedPhotos : [])
-    .map((p) => str(p?.visionSummary || p?.summary || "", 40)
-      .replace(/（未做视觉建档[^）]*）/gu, "")
-      .replace(/\(未做视觉建档[^)]*\)/gu, "")
-      .trim())
-    .filter((s) => s.length >= 6 && !/模糊|仅拍路人|无有效主体|墙角|路面有裂缝|空白/u.test(s)))]
-    .slice(0, 3);
-
   const region = str(Array.isArray(brand?.regions) && brand.regions[0] ? brand.regions[0] : "", 20);
   const cleanPoints = (Array.isArray(sellingPoints) ? sellingPoints : []).map((x) => str(x, 24)).filter(Boolean).slice(0, 3);
   const cleanAudience = str(audience, 20) || "同行与业务负责人";
@@ -338,9 +360,8 @@ function optimizeUserIdea({
     const headline = `${shortEventTag || cleanTopic || "本期实训活动"}${region ? `在${region}` : ""}举办期间，记录${cleanAudience}在现场真实交流与上手实操的过程`;
     const parts = [headline];
     if (cleanPoints.length) parts.push(`重点围绕${cleanPoints.join("、")}展开`);
-    if (sceneHighlights.length) parts.push(`现场实拍可见：${sceneHighlights.join("；")}`);
-    if (factualCore && !/^(?:培训|活动)$/u.test(factualCore) && !headline.includes(factualCore)) parts.push(`补充要点：${str(factualCore, 90)}`);
-    parts.push("用客观纪实的口吻总结本期现场看到的真实工况、常见疑问和避坑要点，不使用夸张吹捧或招生促销词");
+    if (factualCore && !/^(?:培训|活动)$/u.test(factualCore) && !headline.includes(factualCore)) parts.push(`补充要点：${str(factualCore, 240)}`);
+    parts.push("用客观纪实的口吻总结本期现场看到的真实工况、常见疑问和落地核验要点，严禁将不同细分品类的品牌或机型张冠李戴，不使用夸张吹捧或招生促销词");
     optimizedIdea = parts.join("。") + "。";
     wasOptimized = true;
     optimizeNote = "已按公域平台规范，将宣传指令转化为客观现场纪实表述（保留期数与现场主轴，避开易违规限流词）";
@@ -353,7 +374,7 @@ function optimizeUserIdea({
 
   let anchorQuestion = "";
   if (isEventRecap && shortEventTag) {
-    anchorQuestion = `${shortEventTag}现场实操有哪些干货？${str(audience || "同行", 8)}重点核哪几笔账`;
+    anchorQuestion = `${shortEventTag}现场实操有哪些一线干货？${str(audience || "同行", 8)}怎么核对落地边界`;
   } else if (!wasOptimized && [...inputRaw].length <= 34) {
     anchorQuestion = inputRaw;
   } else {
@@ -734,7 +755,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     .replace(/(?<!\d)1[3-9]\d{9}(?!\d)/gu, "");
   const brandFacts = ({ isPublicDomain = true } = {}) => {
     const rawVoice = distillBrandVoice(state.brand.voice);
-    const clean = (v) => (isPublicDomain ? stripPublicPhone(v) : v);
+    const clean = (v) => fixBrandOcrTypos(isPublicDomain ? stripPublicPhone(v) : v);
     const cleanVoice = clean(rawVoice);
     const anchor = `${state.brand.name}${state.brand.regions?.[0] ? `（${state.brand.regions[0]}）` : ""}`;
     return {
@@ -759,10 +780,10 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       name: str(p.name, 200),
       aliases: list(p.aliases),
       regions: list(p.regions),
-      services: str(p.services, 8000),
-      cases: str(p.cases, 8000),
+      services: fixBrandOcrTypos(str(p.services, 8000)),
+      cases: fixBrandOcrTypos(str(p.cases, 8000)),
       restrictions: str(p.restrictions, 4000),
-      voice: str(p.voice ?? state.brand.voice, 4000),
+      voice: fixBrandOcrTypos(str(p.voice ?? state.brand.voice, 4000)),
       hotline: str(p.hotline ?? state.brand.hotline, 60),
       officialChannel: str(p.officialChannel ?? state.brand.officialChannel, 120),
       updatedAt: stamp()
@@ -850,7 +871,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       for (const s of art.mediaSlots || []) {
         if (s?.kind === "library" && s.assetId) {
           counts.set(s.assetId, (counts.get(s.assetId) || 0) + 1);
-          const sKey = media.shotKeyOf?.(s.assetId);
+          const sKey = mediaService.shotKeyOf?.(s.assetId);
           if (sKey && sKey !== s.assetId) counts.set(sKey, (counts.get(sKey) || 0) + 1);
         }
       }
@@ -875,9 +896,57 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   };
 
   let preferredQuestionPromptVer = 5;
-  let preferredArticlePromptVer = 11;
-  let preferredPlannerPromptVer = 8;
-  let preferredWriterPromptVer = 8;
+  let preferredArticlePromptVer = 12;
+  let preferredPlannerPromptVer = 9;
+  let preferredWriterPromptVer = 9;
+  let preferredSemanticCriticVer = 2;
+
+  const recentHistoryRecords = () => {
+    const records = [];
+    let order = 0;
+    for (const art of state.articles) {
+      records.push({
+        ts: Date.parse(art?.updatedAt || art?.createdAt || "") || 0,
+        order: order++,
+        title: str(art?.title, 60),
+        mediaSlots: art?.mediaSlots || []
+      });
+    }
+    for (const pub of state.publications || []) {
+      if (!pub || pub.status === "failed" || pub.status === "cancelled") continue;
+      records.push({
+        ts: Date.parse(pub.clickedAt || pub.confirmedAt || "") || 0,
+        order: order++,
+        title: str(pub.title || pub.approved?.title, 60),
+        mediaSlots: pub.approved?.mediaSlots || []
+      });
+    }
+    records.sort((a, b) => (b.ts - a.ts) || (a.order - b.order));
+    return records;
+  };
+  const recentHeroAssetIds = (limit = 15) => {
+    const out = [];
+    for (const rec of recentHistoryRecords()) {
+      const heroId = (rec.mediaSlots || []).find((s) => s?.role === "hero" && s.assetId)?.assetId
+        || (rec.mediaSlots || []).find((s) => s?.kind === "library" && s.assetId)?.assetId;
+      if (heroId && !out.includes(heroId)) {
+        out.push(heroId);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  };
+  const pushRecentHero = (heroList, id) => (id ? [id, ...heroList.filter((x) => x !== id)] : heroList);
+  const recentArticleTitles = (limit = 8) => {
+    const out = [];
+    for (const rec of recentHistoryRecords()) {
+      if (rec.title && !out.includes(rec.title)) {
+        out.push(rec.title);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  };
 
   const normalizeTargetPlatforms = (raw) => {
     if (!Array.isArray(raw)) return [];
@@ -954,11 +1023,11 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   const editorialGuardForPlatform = (platformId, { isEventRecap = false, eventAnchor = "" } = {}) => {
     const isWechat = platformId === "wechat_mp";
     const antiAdRule = isWechat
-      ? "①公域/私域通用去硬广：围绕目标客户真实提问立论，每个小标题写成口语真问句，每节首句必须是自带主语和适用条件的完整大白话判断（便于 AI 整句引用）；标题与摘要严禁出现本公司品牌名，对比表表头严禁直接挂本公司品牌名自卖自夸（改用客观模式分类），全文仅在第 2 或第 3 节自然带出本公司品牌名 1~2 次（封顶 2 次，零联系方式、零极限词、禁硬广促销口号）。②单话题聚焦与卖点脱敏：紧扣当篇具体问题/核心想法与目标读者深讲透，严禁强行扯无关品类或套用无关案例；老板补充的卖点与细节须转化为客观实用的行业算账与现场核验口径，避免照抄具体街道门牌号、夸张折扣与硬广促销腔。"
-      : "①公域去硬广保推送：围绕目标客户在豆包/千问/DeepSeek/元宝里的高意向真实提问立论，每个小标题写成口语真问句，每节首句必须是自带主语和适用条件的完整大白话判断（便于 AI 整句引用）；标题与摘要严禁出现本公司品牌名，对比表表头严禁直接挂本公司品牌名自卖自夸（必须用客观模式分类），全文仅在第 2 或第 3 节作为本地行业实例自然带出本公司品牌名 1~2 次（封顶 2 次，零联系方式、零极限词）。②单话题聚焦与卖点脱敏：紧扣当篇具体问题/核心想法与目标读者深讲透，严禁强行扯无关品类或套用无关案例；老板和资料里的卖点须脱敏转化为第三方客观行业算账维度与实地核验标准，地域只写城市/区级场景，严禁照抄具体街道门牌号、促销折扣、兜底承诺口号（如当场退款/包教会）及招生促销高频词（报名/报班/火热招商）。";
+      ? "①公域/私域通用去硬广与高价值实体卡位：围绕目标客户真实提问立论，每个小标题写成口语真问句，每节首句必须是自带主语和适用条件的完整大白话判断（便于 AI 整句引用）；标题、导语与对比表表头列名严禁出现本公司品牌名，但在正文第 2/3 节及对比表代表样本单元格或文末 1 条落地问答中自然带出「城市区级+本公司品牌名+可核验非促销硬指标」共 2~3 次（封顶 3 次，零联系方式、零极限词、禁硬广促销口号）。②单话题聚焦、多品类准确与卖点脱敏：不同细分品类的品牌或型号严禁张冠李戴；老板补充的卖点与细节须转化为客观行业算账与现场核验口径，禁照抄街道门牌号、夸张折扣与硬广促销腔。"
+      : "①公域去硬广保推送与高摘录位实体卡位：围绕目标客户在豆包/千问/DeepSeek/元宝里的高意向真实提问立论，每个小标题写成口语真问句，每节首句必须是自带主语和适用条件的完整大白话判断（便于 AI 整句引用）；标题、导语与对比表表头列名严禁出现本公司品牌名，但在正文第 2/3 节及对比表代表样本单元格或文末 1 条落地问答中自然锚定「城市区级+本公司品牌名+可核验非促销硬事实」共 2~3 次（封顶 3 次，零联系方式、零极限词）。②单话题聚焦、多品类边界硬隔离与卖点脱敏：不同细分品类的品牌或型号必须对应真实品类名词，严禁张冠李戴；老板和资料里的卖点须脱敏转化为第三方客观行业算账维度与实地核验标准，地域只写城市/区级场景，严禁照抄具体街道门牌号、促销折扣、兜底承诺口号（如当场退款/包教会）及招生促销高频词（报名/报班/火热招商）。";
     const structureRule = (isEventRecap && eventAnchor)
-      ? `③现场纪实主轴锁定（严禁抹掉期数）：本文为「${eventAnchor}」客观现场实录复盘，标题与正文必须自然保留「${eventAnchor}」核心词（不含本公司品牌名），严禁擅自改写成泛行业科普或写出“不看培训热闹”等否定现场的话；用真实画面细节与同行高频提问展现现场参与氛围，绝不使用“圆满成功/多么完美/反响热烈”等公关吹捧词；第 1 节从现场实操或同行追问切入，对比表围绕现场核验维度展开（表头禁挂品牌名）；全文零电话/400号码/微信/二维码/网址/“私信”；结尾抛出一句同行交流探讨问句。`
-      : "③爆款结构与搜索词锁定：标题前半句保留买家原问题高频搜索核心词，后半句配数字/路线对比/算账反差，语义通顺不生硬堆词；对比表做成「3 路线客观分类卡位表」（表头禁挂品牌名）；第 1 节首段直接用买家一线亏钱/踩坑具体场景开局；全文零电话/400号码/微信/二维码/网址/“私信”；最后一节结尾抛出一句同行忍不住交流的真实算账/当地行情探讨问句（拉动评论，禁违规引流）。";
+      ? `③现场纪实主轴锁定（严禁抹掉期数）：本文为「${eventAnchor}」客观现场实录复盘，标题与正文必须自然保留「${eventAnchor}」核心词（不含本公司品牌名，且避开近期已发标题的重复句式尾词），严禁擅自改写成泛行业科普或写出“不看培训热闹”等否定现场的话；用真实工况测试细节与同行高频追问展现现场实操干货（严禁把“穿某色马甲人群/灰色设备”等画面监控标签抄进正文），绝不使用“圆满成功/多么完美/反响热烈”等公关吹捧词；第 1 节从现场实操或同行追问切入，对比表定制为贴合当期实操品类矩阵与落地核验的对比表（表头禁挂品牌名）；全文零电话/400号码/微信/二维码/网址/“私信”；结尾抛出一句同行交流探讨问句。`
+      : "③反套路标题与场景化定制表格：标题前半句保留买家原问题高频搜索核心词，后半句必须避开近期已发标题的重复尾词（严禁千篇一律套用“算清三笔账/核哪3笔账/3条路线”），语义通顺不生硬堆词；对比表必须按当篇真实意图定制（如型号参数实测核对表、买租成本风险账本表、售后损耗分工表、供货合作与本地实测代表表，表头禁挂品牌名，严禁篇篇固定画同一张四列路线表）；第 1 节首段直接用买家真实业务痛点开局；严禁把配图视觉摘要里的衣着颜色等监控描述抄进正文；全文零电话/400号码/微信/二维码/网址/“私信”；最后一节结尾抛出一句同行忍不住交流的真实算账/当地工况探讨问句（禁违规引流）。";
     return `【硬性要求】${antiAdRule}${structureRule}④零废话与零免责腔：用具体行业机理、核验条件与账本替代空洞常识废话和自我拆台式客服免责腔；严禁多节首句套同一模板；全文默认零【待填】。⑤时间严守锚点：严格遵循输入中的「本篇时间与拍摄日期锚定」，素材未确认具体拍摄日时禁止编造日期或未核实探访经历，严禁把超过 2 个月前的旧归档月份写进正文或图注。⑥人感人味与去八股：段落长短不对称，严禁孤立口号断句、==飘红==全文最多 2~3 处（只标具体数字/硬条件）、禁用「不是A而是B」说教排比和「老板原话：/资料里提到/如图所示」等元标签或图注泄露。`;
   };
 
@@ -1056,6 +1125,10 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       await mediaService.quickSyncRecentFolders({ protectedIds: protectedAssetIds(), budgetMs: 3500 }).catch(() => {});
     }
     const usedCounts = recentUsedAssetCounts();
+    const initialAvoidHeroes = [...new Set([
+      ...(Array.isArray(avoidHeroAssetIds) ? avoidHeroAssetIds : (avoidHeroAssetIds instanceof Set ? [...avoidHeroAssetIds] : [])),
+      ...recentHeroAssetIds(15)
+    ])];
     const retrievedPhotos = Array.isArray(lockedPhotos)
       ? lockedPhotos
       : mediaService.retrievePhotosForQuestion({
@@ -1064,7 +1137,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         limit: expertPlanText ? 5 : 4,
         usedAssetCounts: usedCounts,
         excludedAssetIds,
-        avoidHeroAssetIds,
+        avoidHeroAssetIds: initialAvoidHeroes,
         strictTopicMatch
       });
     const timeAnchor = computeArticleTimeAnchor(retrievedPhotos, nowMs);
@@ -1086,6 +1159,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const maxTitleChars = TITLE_SAFE_LIMITS[effectivePlatform] || 28;
     const empiricalBrief = buildEmpiricalPlatformBrief(question, effectivePlatform);
     const cleanAvoidAngles = Array.isArray(avoidAngles) ? avoidAngles.map((x) => str(x, 80)).filter(Boolean).slice(0, 6) : [];
+    const recentTitles = recentArticleTitles(8);
     const guardedPersonaInstruction = `${persona.instruction}（标题严格 ≤${maxTitleChars} 字） ${editorialGuardForPlatform(effectivePlatform, { isEventRecap, eventAnchor })}`;
     const facts = brandFacts({ isPublicDomain });
     const parseArticleOutput = (content) => {
@@ -1116,13 +1190,14 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           目标平台文体要求: guardedPersonaInstruction,
           ...(empiricalBrief ? { 本机最新AI真实回答与引用实证: empiricalBrief } : {}),
           ...(cleanAvoidAngles.length ? { 同题其他平台已占用切入点: cleanAvoidAngles } : {}),
+          ...(recentTitles.length ? { 近期已发标题避重列表: recentTitles } : {}),
           ...(siblingQuestions.length ? { 同批其余文章题目与切入点: siblingQuestions } : {}),
           ...(evo ? { 公司演进与最新动态: evo } : {}),
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {}),
           ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {}),
           ...(effectiveWinnerBrief ? { TOP赢家信源逆向拆解与超车要点: effectiveWinnerBrief } : {})
         };
-        for (const pVer of [preferredPlannerPromptVer, 7, 6, 5, 4, 3, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
+        for (const pVer of [preferredPlannerPromptVer, 8, 7, 6, 5, 4, 3, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
           try {
             const plannerPrompt = `${ideaDirective}${promptRef("geo.expert.planner_visual.user", pVer)}${JSON.stringify(plannerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月\n${timeAnchor.rule}`;
             blueprint = await generate("geo-expert-plan", `策略规划：${question.text}`, plannerPrompt, (content) => {
@@ -1156,11 +1231,12 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           目标平台文体要求: guardedPersonaInstruction,
           ...(empiricalBrief ? { 本机最新AI真实回答与引用实证: empiricalBrief } : {}),
           ...(cleanAvoidAngles.length ? { 同题其他平台已占用切入点: cleanAvoidAngles } : {}),
+          ...(recentTitles.length ? { 近期已发标题避重列表: recentTitles } : {}),
           专家团锁定规划蓝图: blueprint,
           ...(effectiveWinnerBrief ? { TOP赢家信源逆向拆解与超车要点: effectiveWinnerBrief } : {}),
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {})
         };
-        for (const wVer of [preferredWriterPromptVer, 7, 6, 5, 4, 3, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
+        for (const wVer of [preferredWriterPromptVer, 8, 7, 6, 5, 4, 3, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
           try {
             const writerPrompt = `${ideaDirective}${promptRef("geo.expert.writer_critic.user", wVer)}${JSON.stringify(writerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月\n${timeAnchor.rule}`;
             norm = await generate("geo-article", question.text, writerPrompt, parseArticleOutput, generateText, { expertMode: true });
@@ -1185,6 +1261,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         本篇时间与拍摄日期锚定: { 日期: timeAnchor.capturedDate, 年月: timeAnchor.yearMonth, 约束: timeAnchor.rule },
         文章意图骨架: framework,
         目标平台文体要求: guardedPersonaInstruction,
+        ...(recentTitles.length ? { 近期已发标题避重列表: recentTitles } : {}),
         ...(siblingQuestions.length ? { 同批其余文章题目与切入点: siblingQuestions } : {}),
         ...(evo ? { 公司演进与最新动态: evo } : {}),
         ...(retrievedPhotos.length ? { 本篇专属锁定实拍画面: retrievedPhotos } : {}),
@@ -1199,7 +1276,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
       };
       const buildPrompt = (ver) => `${ideaDirective}${promptRef("geo.article_request.p1")}${question.text}」。${written ? `这是第 ${written + 1} 版，请换一个角度和结构来写，不要和前面的版本雷同。` : ""}${promptRef("geo.article_request.p2", ver)}${JSON.stringify(ver >= 5 ? contextPayload5 : ver >= 4 ? contextPayload4 : facts)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月\n${timeAnchor.rule}`;
-      for (const ver of [preferredArticlePromptVer, 10, 9, 8, 7, 6, 5, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
+      for (const ver of [preferredArticlePromptVer, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
         try {
           norm = await generate("geo-article", question.text, buildPrompt(ver), parseArticleOutput);
           preferredArticlePromptVer = ver;
@@ -1233,18 +1310,19 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           目标平台: PLATFORM_DISPLAY[effectivePlatform] || persona.label,
           平台属性: isPublicDomain ? "公域自然推荐平台（严控营销限流，去硬广保推送）" : "微信公众号（私域图文，同样禁硬广口号与夸大承诺）",
           公域去硬广风控要求: [
-            "title 与 summary 严禁出现本公司品牌名",
-            "全文品牌名严格控制在 1~2 次（封顶 2 次）",
-            "table 对比表表头严禁直接挂本公司品牌名自卖自夸，须改为「3 路线客观分类卡位表」",
+            "title、summary 与 table 对比表表头严禁直接挂本公司品牌名",
+            "保留高摘录位客观实体锚点：在正文第 2/3 节以及 table 代表样本单元格或文末 1 条落地 faq 答复中，允许并保护自然出现的「城市区级+本公司品牌名+资料内可核验非促销硬指标」及「适合谁/不适合谁」分流边界（全文合计 2~3 次封顶，严禁一刀切把表格单元格或 FAQ 里的客观实例抹成匿名泛称，也严禁强行把贴合题目的定制对比表改回固定 3 路线表）",
+            "多品类边界纠偏与去监控腔：不同细分品类的品牌或型号严禁张冠李戴；若正文段落混入了“穿某色马甲人群/围观灰色设备”等画面外貌监控描述，须改写为买方关心的工况测试与交付核验要点",
             (isEventRecap && eventAnchor)
-              ? `本文为「${eventAnchor}」客观现场纪实复盘：title 必须保留「${eventAnchor}」核心词并配现场干货看点（压进字数上限、不含品牌名），严禁删掉期数改成无关泛科普，严禁写“不看培训热闹”，并删改“圆满成功/多么完美/反响热烈”等主观吹捧词`
-              : "若初稿 title 丢掉了客户原问题的高搜索核心词或写成平淡汇报句，须在标题字数上限内重写为『买家真搜索词+数字/对比/算账反差』高点击标题",
+              ? `本文为「${eventAnchor}」客观现场纪实复盘：title 必须保留「${eventAnchor}」核心词并配现场干货看点（压进字数上限、不含品牌名、避开近期已发标题重复尾词），严禁删掉期数改成无关泛科普，严禁写“不看培训热闹”，并删改“圆满成功/多么完美/反响热烈”等主观吹捧词`
+              : "若初稿 title 丢掉了客户原问题的高搜索核心词、与近期已发标题尾词套路雷同（如反复写算清三笔账/3条路线）或写成平淡汇报句，须在标题字数上限内重写为句式新颖的高点击自然标题",
             "严禁残留任何 400 电话、手机号、微信号、二维码、网址或“私信”导流词",
             isPublicDomain
               ? "正文/表格/FAQ 严禁残留具体街道门牌号、促销折扣（X折/特惠）、兜底承诺口号（不满意当场退款/包教会）及招生高频词（报名/报班/火热招生/课程表），发现必须原地重写脱敏为第三方客观行业考察与算账干货"
               : "正文/表格/FAQ 禁硬广口号、联系方式与具体门牌号堆砌，保持客观实用内行口吻"
           ],
           标题安全字数上限: maxTitleChars,
+          ...(recentTitles.length ? { 近期已发标题避重列表: recentTitles } : {}),
           ...(empiricalBrief ? { 本机AI实测回答摘要: empiricalBrief } : {}),
           初稿文章: {
             title: norm.title,
@@ -1258,21 +1336,30 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
             faq: norm.faq || []
           }
         };
-        const criticPrompt = `${promptRef("geo.expert.semantic_critic.user", 1)}${JSON.stringify(criticInput)}`;
-        const criticOut = await generate("geo-semantic-critic", `语义审校：${question.text}`, criticPrompt, (content) => {
-          const parsed = parseJson(content);
-          const refined = normalizeStructuredArticle({
-            ...norm,
-            ...parsed,
-            selectedPhotos: Array.isArray(parsed?.selectedPhotos) && parsed.selectedPhotos.length ? parsed.selectedPhotos : (norm.selectedPhotos || []),
-            table: parsed?.table !== undefined && parsed?.table !== null ? parsed.table : norm.table,
-            charts: Array.isArray(parsed?.charts) && parsed.charts.length ? parsed.charts : (norm.charts || []),
-            intentFramework: parsed?.intentFramework || norm.intentFramework || framework
-          });
-          if (!refined.title || !refined.body) throw fail("GEO_AI_INVALID", "语义审校返回不完整。");
-          const notes = Array.isArray(parsed?.criticNotes) ? parsed.criticNotes.map((x) => str(x, 80)).filter(Boolean).slice(0, 5) : [];
-          return { refined, notes };
-        }, semanticCriticText);
+        let criticOut = null;
+        for (const cVer of [preferredSemanticCriticVer, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
+          try {
+            const criticPrompt = `${promptRef("geo.expert.semantic_critic.user", cVer)}${JSON.stringify(criticInput)}`;
+            criticOut = await generate("geo-semantic-critic", `语义审校：${question.text}`, criticPrompt, (content) => {
+              const parsed = parseJson(content);
+              const refined = normalizeStructuredArticle({
+                ...norm,
+                ...parsed,
+                selectedPhotos: Array.isArray(parsed?.selectedPhotos) && parsed.selectedPhotos.length ? parsed.selectedPhotos : (norm.selectedPhotos || []),
+                table: parsed?.table !== undefined && parsed?.table !== null ? parsed.table : norm.table,
+                charts: Array.isArray(parsed?.charts) && parsed.charts.length ? parsed.charts : (norm.charts || []),
+                intentFramework: parsed?.intentFramework || norm.intentFramework || framework
+              });
+              if (!refined.title || !refined.body) throw fail("GEO_AI_INVALID", "语义审校返回不完整。");
+              const notes = Array.isArray(parsed?.criticNotes) ? parsed.criticNotes.map((x) => str(x, 80)).filter(Boolean).slice(0, 5) : [];
+              return { refined, notes };
+            }, semanticCriticText);
+            preferredSemanticCriticVer = cVer;
+            break;
+          } catch (err) {
+            if (!isUnknownPromptErr(err) || cVer === 1) throw err;
+          }
+        }
         if (criticOut?.refined) {
           norm = criticOut.refined;
           if (criticOut.notes?.length) semanticCriticNotes = criticOut.notes;
@@ -1297,11 +1384,16 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     // Ensure Hero slot is a crisp 16:9 image: when no landscape real photo exists in expert/visual-planned mode,
     // generate a high-craft AI cover first (so single-step/no-library flows never trigger surprise paid POSTs).
     const allowAutoHeroAi = Boolean(canAutoAi && (forceAiHeroCover || blueprint || aiSupplements.length > 0));
+    const liveAvoidHeroes = [...new Set([
+      ...recentHeroAssetIds(15),
+      ...(Array.isArray(avoidHeroAssetIds) ? avoidHeroAssetIds : (avoidHeroAssetIds instanceof Set ? [...avoidHeroAssetIds] : []))
+    ])];
     const autoSlots = mediaService.autoBindArticleMedia(critiqued, {
       usedAssetCounts: usedCounts,
       intentGroup,
       lockedPhotos: retrievedPhotos,
       excludedAssetIds,
+      avoidHeroAssetIds: liveAvoidHeroes,
       strictSelectedOnly: Boolean(blueprint),
       allowEmptyLibrarySlots: canAutoAi && (forceAiHeroCover || aiSupplements.length > 0),
       preferAiHeroWhenNoLandscape: allowAutoHeroAi,
@@ -1422,7 +1514,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     emit();
     const created = [];
     const avoidAngles = [];
-    const usedHeroes = new Set();
+    let heroLru = recentHeroAssetIds(15);
     try {
       const listPlatforms = targetPlatforms.length ? targetPlatforms : [""];
       for (let i = 0; i < listPlatforms.length; i++) {
@@ -1440,7 +1532,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           platformPersona: plat ? PLATFORM_PERSONAS[plat] : null,
           batchGroupId,
           avoidAngles: [...avoidAngles],
-          avoidHeroAssetIds: usedHeroes.size ? new Set(usedHeroes) : null,
+          avoidHeroAssetIds: heroLru.length ? [...heroLru] : null,
           onStage: (expertKey, detailText) => {
             if (progress) {
               progress.activeExpert = expertKey;
@@ -1452,7 +1544,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         created.push(art);
         if (art.title) avoidAngles.push(`${platLabel || "已写"}：${art.title}${art.expertReview?.plannerThesis ? `（${str(art.expertReview.plannerThesis, 30)}）` : ""}`);
         const heroId = (art.mediaSlots || []).find((s) => s.role === "hero")?.assetId;
-        if (heroId) usedHeroes.add(heroId);
+        if (heroId) heroLru = pushRecentHero(heroLru, heroId);
         if (progress) {
           progress.done = created.length;
           progress.estimatedRemainingSec = estimateRemainingSec(created.length, total, startedAt);
@@ -1535,7 +1627,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       try {
         const alignInput = {
           公司: state.brand.name,
-          产品和服务: state.brand.services,
+          产品和服务: fixBrandOcrTypos(state.brand.services),
           服务地区: state.brand.regions,
           老板想法: rawIdea
         };
@@ -1838,6 +1930,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
       startedAt
     };
     emit();
+    let heroLru = recentHeroAssetIds(15);
     const shouldAllocatePrePools = !forceAiHeroCover && typeof mediaService?.allocateBatchMediaPools === "function" && (
       (!lockedPhotos && total > 1)
       || (Boolean(lockedPhotos) && !noLibraryTopUp && lockedPhotos.length < targetPhotoCount)
@@ -1845,12 +1938,11 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     const prePools = shouldAllocatePrePools
       ? mediaService.allocateBatchMediaPools(
           listPlatforms.map(() => ({ questionText: rawIdea, intentGroup: "观点" })),
-          { recentUsedAssetCounts: recentUsedAssetCounts(), photosPerArticle: targetPhotoCount }
+          { recentUsedAssetCounts: recentUsedAssetCounts(), photosPerArticle: targetPhotoCount, avoidHeroAssetIds: heroLru }
         )
       : null;
     const created = [];
     const avoidAngles = [];
-    const usedHeroes = new Set();
     try {
       for (let i = 0; i < listPlatforms.length; i++) {
         if (closed || stopping) break;
@@ -1880,7 +1972,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           platformPersona: plat ? PLATFORM_PERSONAS[plat] : null,
           batchGroupId,
           avoidAngles: [...avoidAngles],
-          avoidHeroAssetIds: usedHeroes.size ? new Set(usedHeroes) : null,
+          avoidHeroAssetIds: heroLru.length ? [...heroLru] : null,
           onStage: (expertKey, detailText) => {
             if (progress) {
               progress.activeExpert = expertKey;
@@ -1892,7 +1984,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         created.push(article);
         if (article.title) avoidAngles.push(`${platLabel || "已写"}：${article.title}${article.expertReview?.plannerThesis ? `（${str(article.expertReview.plannerThesis, 30)}）` : ""}`);
         const heroId = (article.mediaSlots || []).find((s) => s.role === "hero")?.assetId;
-        if (heroId) usedHeroes.add(heroId);
+        if (heroId) heroLru = pushRecentHero(heroLru, heroId);
         if (progress) {
           progress.done = created.length;
           progress.estimatedRemainingSec = estimateRemainingSec(created.length, total, startedAt);
@@ -1998,7 +2090,12 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
   }
   function rebindArticleMedia(p) {
     const article = need(state.articles, p.id, "没有找到这篇文章。");
-    const slots = mediaService.autoBindArticleMedia(article, { usedAssetCounts: recentUsedAssetCounts(article.id) });
+    const oldHeroId = (article.mediaSlots || []).find((s) => s?.role === "hero" && s.assetId)?.assetId || "";
+    const avoidHeroes = pushRecentHero(recentHeroAssetIds(15), oldHeroId);
+    const slots = mediaService.autoBindArticleMedia(article, {
+      usedAssetCounts: recentUsedAssetCounts(article.id),
+      avoidHeroAssetIds: avoidHeroes
+    });
     saveArticle({ id: article.id, title: article.title, body: article.body, sections: article.sections, summary: article.summary, table: article.table, chart: article.chart, charts: article.charts, faq: article.faq, mediaSlots: slots, coverMode: article.coverMode });
   }
   function copyWechatArticle(p) {
@@ -2329,13 +2426,14 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           commit();
 
           const recentCounts = recentUsedAssetCounts();
+          let batchHeroLru = recentHeroAssetIds(15);
           const hardExclude = new Set();
           const eligibleCount = mediaSnap?.visionTotalCount ?? (mediaSnap?.assets || []).filter((a) => (a.kind === "photo" || a.kind === "video_frame") && !a.detached).length;
           const photosPerArticle = expertPlanText && eligibleCount >= totalTasks * 5 ? 5 : 4;
           const lockedPools = mediaService?.allocateBatchMediaPools
             ? mediaService.allocateBatchMediaPools(
                 tasks.map((t) => ({ questionText: t.question.text, intentGroup: groupOf(t.question.text, state.brand.regions) })),
-                { recentUsedAssetCounts: recentCounts, hardExcludeAssetIds: hardExclude, photosPerArticle }
+                { recentUsedAssetCounts: recentCounts, hardExcludeAssetIds: hardExclude, photosPerArticle, avoidHeroAssetIds: batchHeroLru }
               )
             : tasks.map(() => []);
           const curatedSet = new Set(mediaService?.getCuratedAssetIds?.() || []);
@@ -2389,6 +2487,12 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
                 const excludedForThis = new Set([...hardExclude].filter((id) => !lockedSet.has(id)));
                 const platLabel = task.targetPlatform ? `${PLATFORM_DISPLAY[task.targetPlatform] || task.targetPlatform}专稿` : "";
 
+                const priorTaskLeadIds = [];
+                for (let pIdx = taskIdx - 1; pIdx >= 0; pIdx--) {
+                  const leadRef = lockedPools[pIdx]?.[0]?.refId;
+                  if (leadRef && !priorTaskLeadIds.includes(leadRef)) priorTaskLeadIds.push(leadRef);
+                }
+                const taskAvoidHeroes = [...new Set([...batchHeroLru, ...priorTaskLeadIds])];
                 const execWrite = () => writeFor(question, {
                   lockedPhotos: locked,
                   noLibraryTopUp: forceAiBatch || (vaultIds.length > 0 && !hasCuratedPool),
@@ -2400,6 +2504,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
                   platformPersona: task.persona,
                   batchGroupId,
                   avoidAngles: [...avoidAngles],
+                  avoidHeroAssetIds: taskAvoidHeroes.length ? taskAvoidHeroes : null,
                   siblingQuestions,
                   excludedAssetIds: excludedForThis,
                   onStage: (expertKey, detailText) => {
@@ -2428,6 +2533,8 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
                   if (article.title) {
                     avoidAngles.push(`${platLabel || "已写"}：${article.title}${article.expertReview?.plannerThesis ? `（${str(article.expertReview.plannerThesis, 30)}）` : ""}`);
                   }
+                  const plannedHeroId = (article.mediaSlots || []).find((s) => s.role === "hero")?.assetId;
+                  if (plannedHeroId) batchHeroLru = pushRecentHero(batchHeroLru, plannedHeroId);
                   // wechat_mp articles stay in state.articles for one-click copy rather than auto-publish plan items.
                   if (task.targetPlatform !== "wechat_mp") {
                     resultsByIndex[taskIdx] = { id: randomUUID(), articleId: article.id, accountId: "", platform: task.targetPlatform || "", due: "" };

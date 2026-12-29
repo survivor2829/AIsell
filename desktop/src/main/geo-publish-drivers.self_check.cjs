@@ -1008,6 +1008,177 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
       assert.equal(clickedId, "send", "DEEPSEEK.clickSend should pick rightmost button");
     }
 
+    // Stage 1 regressions:
+    // (1) Toutiao 3-cover "正文图片" fallback with nested <div class="image-item"><img/></div> + 820x360 wide chart
+    //     picks 3 distinct real 16:9 photos without double-matching photo 1 or degrading to 单图;
+    // (2) Cover fingerprint refresh applies deterministic edge micro-crop when Electron nativeImage.crop is available;
+    // (3) Zhihu slow pending paste (>45 polls) waits for in-flight XHR without double-pasting or popping toolbar modal.
+    {
+      const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+      const tmpS1 = fs.mkdtempSync(path.join(os.tmpdir(), "geo-s1-drv-"));
+      try {
+        const p1 = path.join(tmpS1, "p1.jpg"), p2 = path.join(tmpS1, "p2.jpg"), p3 = path.join(tmpS1, "p3.jpg");
+        for (const f of [p1, p2, p3]) fs.writeFileSync(f, Buffer.alloc(2048, 0x55));
+
+        // (1) Toutiao body-image 3-cover picker (both per-slot and batch-3 modes)
+        const chosenCoverSrcs = [];
+        const clickedRadios = [];
+        const makeBodyModalDoc = () => {
+          const items = [
+            { src: "https://p.tt/bento_820x426.png", nw: 820, nh: 426 },
+            { src: "https://p.tt/photo1.jpg", nw: 3952, nh: 2224 },
+            { src: "https://p.tt/tree_820x504.png", nw: 820, nh: 504 },
+            { src: "https://p.tt/photo2.jpg", nw: 3952, nh: 2224 },
+            { src: "https://p.tt/photo3.jpg", nw: 3952, nh: 2224 }
+          ];
+          let pendingPicked = [];
+          const confirmBtn = {
+            innerText: "确定",
+            disabled: false,
+            getClientRects: () => [{ width: 64, height: 32 }],
+            click: () => {
+              for (const s of pendingPicked) if (!chosenCoverSrcs.includes(s)) chosenCoverSrcs.push(s);
+              pendingPicked = [];
+            }
+          };
+          const wrappers = items.map((it) => {
+            const wrap = {
+              innerText: "",
+              getClientRects: () => [{ width: 140, height: 90 }],
+              click: () => { pendingPicked.push(it.src); }
+            };
+            const img = {
+              src: it.src,
+              naturalWidth: it.nw,
+              naturalHeight: it.nh,
+              parentElement: wrap,
+              getAttribute: (k) => (k === "src" ? it.src : null),
+              getClientRects: () => [{ width: 140, height: 90 }],
+              getBoundingClientRect: () => ({ width: 140, height: 90 }),
+              closest: (sel) => (sel.includes("image-item") ? wrap : null),
+              click: () => { pendingPicked.push(it.src); }
+            };
+            wrap.img = img;
+            return { wrap, img };
+          });
+          return {
+            querySelectorAll: (sel) => {
+              if (sel.includes("article-cover img")) {
+                return chosenCoverSrcs.map((s) => ({ src: s, getAttribute: () => s }));
+              }
+              if (sel === ".byte-modal img, [role='dialog'] img") {
+                return wrappers.map((w) => w.img);
+              }
+              if (sel.includes("button")) return [confirmBtn];
+              return [];
+            }
+          };
+        };
+        const modalDoc = makeBodyModalDoc();
+        const ttBodyFallbackPage = {
+          findInJs: async (expr) => (expr.includes("三图") ? { radio: "三图" } : expr.includes("单图") ? { radio: "单图" } : null),
+          click: async (node) => { if (node?.radio) clickedRadios.push(node.radio); },
+          mouse: async () => {},
+          evaluate: async (expr) => {
+            if (expr.includes("cover-add")) return { x: 8, y: 8 };
+            if (expr.includes("isWideChart")) {
+              return new Function("document", `return ${expr};`)(modalDoc);
+            }
+            if (expr.includes("article-cover img") && expr.includes(".length")) return chosenCoverSrcs.length;
+            return false;
+          }
+        };
+        const realSetTimeout = global.setTimeout;
+        global.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, Math.min(ms, 1), ...rest);
+        try {
+          await DRIVERS.toutiao.applyCover(ttBodyFallbackPage, { richPayload: { coverFiles: [p1, p2, p3] } });
+          assert.deepEqual(clickedRadios, ["三图"], "3 real body photos must stay in 三图 mode without degrading to 单图");
+          assert.deepEqual(
+            chosenCoverSrcs,
+            ["https://p.tt/photo1.jpg", "https://p.tt/photo2.jpg", "https://p.tt/photo3.jpg"],
+            "Body cover picker must select 3 distinct 16:9 photos and skip 820x360 wide chart"
+          );
+
+          // (2) Cover fingerprint micro-crop produces distinct deterministic crops per seed
+          const electronId = require.resolve("electron");
+          const prevElectron = require.cache[electronId];
+          const crops = [];
+          require.cache[electronId] = {
+            id: electronId,
+            filename: electronId,
+            loaded: true,
+            exports: {
+              nativeImage: {
+                createFromPath: () => ({
+                  isEmpty: () => false,
+                  getSize: () => ({ width: 1920, height: 1080 }),
+                  crop: function (rect) {
+                    crops.push(rect);
+                    return {
+                      isEmpty: () => false,
+                      getSize: () => ({ width: rect.width, height: rect.height }),
+                      resize: function () { return this; },
+                      toJPEG: (q) => Buffer.from(`jpg:${rect.x},${rect.y},${rect.width},${rect.height}:q=${q}`)
+                    };
+                  },
+                  resize: function () { return this; },
+                  toJPEG: () => Buffer.from("raw")
+                })
+              }
+            }
+          };
+          try {
+            const uploadedBufs = [];
+            const mkFpPage = () => ({
+              findInJs: async (expr) => (expr.includes("单图") ? { radio: "单图" } : expr.includes("input[type='file']") ? { input: true } : null),
+              click: async () => {},
+              mouse: async () => {},
+              setFile: async (_node, file) => { uploadedBufs.push(fs.readFileSync(file, "utf8")); },
+              evaluate: async (expr) => (expr.includes("cover-add") ? { x: 5, y: 5 } : expr.includes("article-cover") ? 1 : false)
+            });
+            await DRIVERS.toutiao.applyCover(mkFpPage(), { richPayload: { coverFiles: [p1], refreshCoverFingerprints: true, coverVariantSeed: "2026-12-29-toutiao" } });
+            await DRIVERS.toutiao.applyCover(mkFpPage(), { richPayload: { coverFiles: [p1], refreshCoverFingerprints: true, coverVariantSeed: "2026-12-30-baijiahao" } });
+            assert.equal(crops.length, 2, "refreshCoverFingerprints must invoke micro-crop on each cover upload");
+            assert.notEqual(uploadedBufs[0], uploadedBufs[1], "Different variantSeeds on same source photo must produce distinct cover fingerprints");
+          } finally {
+            if (prevElectron) require.cache[electronId] = prevElectron;
+            else delete require.cache[electronId];
+          }
+
+          // (3) Zhihu slow pending paste (55 polls > 45) must never double-paste or click toolbar "图片" modal button
+          const { insertInlineImage } = require("./geo-publish-drivers.cjs");
+          let zhPasteCount = 0;
+          let zhPollCount = 0;
+          let zhToolbarClicked = false;
+          const zhSlowPage = {
+            url: async () => "https://zhuanlan.zhihu.com/write",
+            call: async (_node, fnStr) => {
+              if (fnStr.includes("ClipboardEvent")) { zhPasteCount++; return true; }
+              if (fnStr.includes("emptyFigures")) {
+                zhPollCount++;
+                return zhPollCount < 56 ? { ready: 0, any: 1, pending: true } : { ready: 1, any: 1, pending: false };
+              }
+              return false;
+            },
+            evaluate: async (expr) => {
+              if (String(expr).includes('label === "图片"')) { zhToolbarClicked = true; return true; }
+              return "";
+            },
+            send: async () => {},
+            findInJs: async () => null,
+            setFile: async () => { zhToolbarClicked = true; }
+          };
+          await insertInlineImage(zhSlowPage, { editor: true }, p1);
+          assert.equal(zhPasteCount, 1, "Zhihu slow in-flight paste must NOT dispatch a second duplicate paste");
+          assert.equal(zhToolbarClicked, false, "Zhihu slow in-flight paste must NOT click toolbar 图片 modal button");
+        } finally {
+          global.setTimeout = realSetTimeout;
+        }
+      } finally {
+        fs.rmSync(tmpS1, { recursive: true, force: true });
+      }
+    }
+
   console.log("geo publish drivers self-check passed");
   process.exit(0);
 })().catch((error) => { console.error(error); process.exit(1); });

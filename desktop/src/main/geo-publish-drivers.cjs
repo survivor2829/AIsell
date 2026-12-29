@@ -211,8 +211,14 @@ async function editorImageSnapshot(page, editor) {
         const emptyFigures = [...this.querySelectorAll("figure")].filter((fig) => !fig.querySelector("img")).length;
         const any = imgs.length + emptyFigures;
         const loadingImg = imgs.some((img) => /loading/i.test(String(img.getAttribute("src") || img.src || "")));
+        const inlineUploadingLabel = [...this.querySelectorAll("figure, [data-block='true'], div, span")].some((el) => {
+          if (el === this || !isShown(el)) return false;
+          const t = (el.innerText || "").trim();
+          return t.length >= 2 && t.length <= 24 && /^(?:(?:图片)?上传中|正在上传|\d{1,2}%)(?:\s*\d{1,2}%|\.{0,3}|…)?$/.test(t);
+        });
         const pending = loadingImg || Boolean(this.querySelector("img[src^='blob:'], img[src^='data:']"))
-          || [...this.querySelectorAll("[class*='uploading' i], [class*='loading' i], [class*='progress' i], [data-status='uploading'], [status='uploading']")].some((el) => isShown(el));
+          || [...this.querySelectorAll("progress, [role='progressbar'], [class*='uploading' i], [class*='loading' i], [class*='progress' i], [data-status='uploading'], [status='uploading']")].some((el) => isShown(el))
+          || inlineUploadingLabel;
         return { ready, any, pending };
       }`);
       if (snap && typeof snap === "object" && typeof snap.ready === "number") {
@@ -389,17 +395,31 @@ async function hasEditorImageUploadError(page, editor) {
   return false;
 }
 
-function prepareUploadImageFile(file) {
+function hashSeedInt(seed) {
+  const s = String(seed || "");
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function prepareUploadImageFile(file, options = {}) {
   if (!file || !fs.existsSync(file)) return { uploadFile: file, cleanup: () => {} };
   const rawStat = fs.statSync(file);
   if (rawStat.size <= 0 || rawStat.size > 512 * 1024 * 1024) {
     throw fail("GEO_MEDIA_INVALID", "配图文件损坏或大小异常。");
   }
+  const wantFingerprintRefresh = Boolean(options && options.refreshFingerprint);
   const isJpeg = /\.(?:jpe?g)$/i.test(file);
   const isPngOrWebp = /\.(?:png|webp)$/i.test(file);
-  if (isJpeg && rawStat.size <= 4_200_000) return { uploadFile: file, cleanup: () => {} };
-  if (isPngOrWebp && rawStat.size <= 1_200_000) return { uploadFile: file, cleanup: () => {} };
-  if (!isJpeg && !isPngOrWebp && rawStat.size <= 4_200_000) return { uploadFile: file, cleanup: () => {} };
+  const withinDirectLimit = (isJpeg && rawStat.size <= 4_200_000)
+    || (isPngOrWebp && rawStat.size <= 1_200_000)
+    || (!isJpeg && !isPngOrWebp && rawStat.size <= 4_200_000);
+  if (withinDirectLimit && !wantFingerprintRefresh) {
+    return { uploadFile: file, cleanup: () => {} };
+  }
 
   let ni = null;
   try { ni = require("electron")?.nativeImage || null; } catch {}
@@ -407,15 +427,46 @@ function prepareUploadImageFile(file) {
     return { uploadFile: file, cleanup: () => {} };
   }
   let img = ni.createFromPath(file);
-  if (!img || img.isEmpty()) throw fail("GEO_MEDIA_INVALID", "配图文件无法解码。");
+  if (!img || img.isEmpty()) {
+    if (withinDirectLimit) return { uploadFile: file, cleanup: () => {} };
+    throw fail("GEO_MEDIA_INVALID", "配图文件无法解码。");
+  }
 
-  const { width = 0, height = 0 } = typeof img.getSize === "function" ? img.getSize() : {};
+  let { width = 0, height = 0 } = typeof img.getSize === "function" ? img.getSize() : {};
+  let jpegQuality = 92;
+  if (wantFingerprintRefresh) {
+    if (typeof img.crop === "function" && width >= 240 && height >= 160) {
+      const h = hashSeedInt(`${options.variantSeed || ""}:${path.basename(file)}`);
+      const trimPermilleX = 12 + (h % 11);
+      const trimPermilleY = 12 + ((h >>> 4) % 11);
+      const totalDx = Math.max(4, Math.round((width * trimPermilleX) / 1000));
+      const totalDy = Math.max(4, Math.round((height * trimPermilleY) / 1000));
+      const leftRatio = [0.35, 0.5, 0.65][(h >>> 8) % 3];
+      const topRatio = [0.35, 0.5, 0.65][(h >>> 10) % 3];
+      const cropRect = {
+        x: Math.max(1, Math.round(totalDx * leftRatio)),
+        y: Math.max(1, Math.round(totalDy * topRatio)),
+        width: Math.max(160, width - totalDx),
+        height: Math.max(120, height - totalDy)
+      };
+      const cropped = img.crop(cropRect);
+      if (cropped && (typeof cropped.isEmpty !== "function" || !cropped.isEmpty())) {
+        img = cropped;
+        width = cropRect.width;
+        height = cropRect.height;
+      }
+      jpegQuality = 90 + ((h >>> 12) % 4);
+    } else if (withinDirectLimit) {
+      return { uploadFile: file, cleanup: () => {} };
+    }
+  }
+
   const maxDim = Math.max(width, height);
   if (maxDim > 2560 && rawStat.size > 4_200_000 && typeof img.resize === "function") {
     const scale = 2560 / maxDim;
     img = img.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: "best" });
   }
-  let buf = img.toJPEG(92);
+  let buf = img.toJPEG(jpegQuality);
   if (buf.length > 4_500_000) {
     buf = img.toJPEG(84);
   }
@@ -433,9 +484,9 @@ function prepareUploadImageFile(file) {
   return { uploadFile: tempFile, cleanup: () => { try { fs.unlinkSync(tempFile); } catch {} } };
 }
 
-async function insertInlineImage(page, editor, file, shouldStop = () => false) {
+async function insertInlineImage(page, editor, file, shouldStop = () => false, uploadOptions = null) {
   if (!file || !fs.existsSync(file)) throw fail("GEO_MEDIA_MISSING", "有配图文件不存在，已停止发布。");
-  const prepared = prepareUploadImageFile(file);
+  const prepared = prepareUploadImageFile(file, uploadOptions || {});
   try {
   const uploadFile = prepared.uploadFile;
   const uploadStat = fs.statSync(uploadFile);
@@ -469,12 +520,16 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
 
   let uploaded = false;
   let sawUploadError = false;
+  const UPLOADING_TEXT_RE = /图片上传中|正在上传|上传进度|(?:^|\n)\s*上传中(?:\s*\d{1,2}%|\.{0,3}|…)?\s*(?:$|\n)/;
+  const pageUrl = typeof page.url === "function" ? String(await page.url().catch(() => "")) : "";
+  const isZhihuPage = /zhuanlan\.zhihu\.com/i.test(pageUrl);
   const waitForPasteUpload = async (pastePrevented) => {
+    const inactiveGracePolls = isZhihuPage ? 18 : 11;
     for (let poll = 0; poll < 45; poll++) {
       await sleep(500);
       if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
       const snap = await editorImageSnapshot(page, editor);
-      const uploadingText = /图片上传中|正在上传|上传进度/.test(await shownText(page));
+      const uploadingText = UPLOADING_TEXT_RE.test(await shownText(page));
       const pending = snap.pending || uploadingText || snap.any > snap.ready;
       if (snap.ready > beforeCount && !pending) {
         uploaded = true;
@@ -486,7 +541,7 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
       }
       const hasActivity = snap.ready > beforeCount || snap.any > beforeAny || snap.pending || uploadingText;
       if (!pastePrevented && !hasActivity && poll >= 3) return;
-      if (pastePrevented && !hasActivity && poll >= 11) return;
+      if (pastePrevented && !hasActivity && poll >= inactiveGracePolls) return;
     }
   };
 
@@ -494,8 +549,31 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
   await waitForPasteUpload(pastePrevented);
 
   if (!uploaded && pastePrevented) {
-    const midSnap = await editorImageSnapshot(page, editor);
-    if (midSnap.ready <= beforeCount) {
+    let midSnap = await editorImageSnapshot(page, editor);
+    let midUploadingText = UPLOADING_TEXT_RE.test(await shownText(page));
+    let midErr = sawUploadError || await hasEditorImageUploadError(page, editor);
+    // If the first paste already created an in-flight upload placeholder without error, wait for it
+    // instead of wiping the DOM node and double-pasting a duplicate image (seen on Zhihu Draft.js).
+    if (!midErr && midSnap.ready <= beforeCount && (midSnap.pending || midUploadingText || midSnap.any > beforeAny)) {
+      for (let ext = 0; ext < 35; ext++) {
+        await sleep(500);
+        if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
+        midSnap = await editorImageSnapshot(page, editor);
+        midUploadingText = UPLOADING_TEXT_RE.test(await shownText(page));
+        const pending = midSnap.pending || midUploadingText || midSnap.any > midSnap.ready;
+        if (midSnap.ready > beforeCount && !pending) {
+          uploaded = true;
+          break;
+        }
+        if (await hasEditorImageUploadError(page, editor)) {
+          sawUploadError = true;
+          midErr = true;
+          break;
+        }
+        if (!pending && midSnap.any <= beforeAny && midSnap.ready <= beforeCount) break;
+      }
+    }
+    if (!uploaded && midSnap.ready <= beforeCount && (midErr || (!midSnap.pending && !midUploadingText && midSnap.any <= beforeAny))) {
       await removePendingEditorImages(page, editor);
       await sleep(600);
       sawUploadError = false;
@@ -506,91 +584,100 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
 
   if (!uploaded) {
     const checkSnap = await editorImageSnapshot(page, editor);
-    if (checkSnap.ready > beforeCount) {
-      for (let wait = 0; wait < 10; wait++) {
+    const checkUploadingText = UPLOADING_TEXT_RE.test(await shownText(page));
+    const checkInFlight = !sawUploadError && (checkSnap.pending || checkUploadingText || checkSnap.any > beforeAny);
+    if (checkSnap.ready > beforeCount || checkInFlight) {
+      for (let wait = 0; wait < 20; wait++) {
         await sleep(500);
         if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
         const snap = await editorImageSnapshot(page, editor);
-        const uploadingText = /图片上传中|正在上传|上传进度/.test(await shownText(page));
+        const uploadingText = UPLOADING_TEXT_RE.test(await shownText(page));
         if (snap.ready > beforeCount && !snap.pending && !uploadingText && snap.any <= snap.ready) {
           uploaded = true;
           break;
         }
+        if (snap.ready <= beforeCount && await hasEditorImageUploadError(page, editor)) {
+          sawUploadError = true;
+          break;
+        }
       }
-      if (!uploaded) uploaded = true;
-    } else {
-      await removePendingEditorImages(page, editor);
-      await sleep(200);
-      await moveCaretToEnd(page, editor);
-      if (typeof page.setFile === "function") {
-        const findInlineFileInput = async () => {
-          let input = typeof page.findInJs === "function"
-            ? await page.findInJs(`(() => {
-                const blockedAnc = '#bjhNewsCover, .article-cover, [class*="cover" i], [id*="cover" i], [class*="video" i], [id*="video" i], [class*="avatar" i], [class*="attach" i]';
-                const inputs = [...document.querySelectorAll('input[type="file"]')];
-                return inputs.find((el) => {
-                  const acc = String(el.getAttribute("accept") || "").toLowerCase();
-                  if (!acc || (!/image|\\.(?:jpe?g|png|webp|gif|bmp)/.test(acc)) || (/video|audio/.test(acc) && !/image/.test(acc))) return false;
-                  return !el.closest(blockedAnc);
-                }) || null;
-              })()`).catch(() => null)
-            : null;
-          if (!input && typeof page.tree === "function") {
-            const view = await page.tree();
-            input = view.nodes.find((node) => {
-              if (node.localName !== "input" || attr(node, "type") !== "file") return false;
-              const acc = String(attr(node, "accept") || "").toLowerCase();
-              if (!acc || (!/image|\.(?:jpe?g|png|webp|gif|bmp)/.test(acc)) || (/video|audio/.test(acc) && !/image/.test(acc))) return false;
-              return !view.ancestors(node).some((anc) => /bjhNewsCover/i.test(String(attr(anc, "id") || ""))
-                || /article-cover|cover|video|avatar|attach/i.test(`${attr(anc, "id") || ""} ${attr(anc, "class") || ""}`));
-            });
+      if (!uploaded && checkSnap.ready > beforeCount) uploaded = true;
+    }
+  }
+
+  if (!uploaded) {
+    await removePendingEditorImages(page, editor);
+    await sleep(200);
+    await moveCaretToEnd(page, editor);
+    if (typeof page.setFile === "function") {
+      const findInlineFileInput = async () => {
+        let input = typeof page.findInJs === "function"
+          ? await page.findInJs(`(() => {
+              const blockedAnc = '#bjhNewsCover, .article-cover, [class*="cover" i], [id*="cover" i], [class*="video" i], [id*="video" i], [class*="avatar" i], [class*="attach" i]';
+              const inputs = [...document.querySelectorAll('input[type="file"]')];
+              return inputs.find((el) => {
+                const acc = String(el.getAttribute("accept") || "").toLowerCase();
+                if (!acc || (!/image|\\.(?:jpe?g|png|webp|gif|bmp)/.test(acc)) || (/video|audio/.test(acc) && !/image/.test(acc))) return false;
+                return !el.closest(blockedAnc);
+              }) || null;
+            })()`).catch(() => null)
+          : null;
+        if (!input && typeof page.tree === "function") {
+          const view = await page.tree();
+          input = view.nodes.find((node) => {
+            if (node.localName !== "input" || attr(node, "type") !== "file") return false;
+            const acc = String(attr(node, "accept") || "").toLowerCase();
+            if (!acc || (!/image|\.(?:jpe?g|png|webp|gif|bmp)/.test(acc)) || (/video|audio/.test(acc) && !/image/.test(acc))) return false;
+            return !view.ancestors(node).some((anc) => /bjhNewsCover/i.test(String(attr(anc, "id") || ""))
+              || /article-cover|cover|video|avatar|attach/i.test(`${attr(anc, "id") || ""} ${attr(anc, "class") || ""}`));
+          });
+        }
+        return input;
+      };
+      let fileInput = await findInlineFileInput();
+      // Never pop open Zhihu's blocking toolbar image modal when clipboard paste was already intercepted cleanly.
+      if (!fileInput && typeof page.evaluate === "function" && !(isZhihuPage && pastePrevented && !sawUploadError)) {
+        const openedPicker = await page.evaluate(`(() => {
+          const btn = [...document.querySelectorAll("button")].find((b) => {
+            const label = (b.getAttribute("aria-label") || b.innerText || "").trim();
+            return (label === "图片" || label.includes("图片")) && !b.disabled && b.getClientRects().length;
+          });
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`).catch(() => false);
+        if (openedPicker) {
+          await sleep(600);
+          fileInput = await findInlineFileInput();
+        }
+      }
+      if (fileInput) {
+        await page.setFile(fileInput, uploadFile);
+        for (let tries = 0; tries < 36; tries++) {
+          await sleep(500);
+          if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
+          if (typeof page.evaluate === "function") {
+            await page.evaluate(`(() => {
+              const btn = [...document.querySelectorAll(".Modal button, [role='dialog'] button")].find((b) => /^(插入图片|确定|确认)$/.test((b.innerText || "").trim()) && !b.disabled && b.getClientRects().length);
+              if (btn) btn.click();
+            })()`).catch(() => {});
           }
-          return input;
-        };
-        let fileInput = await findInlineFileInput();
-        if (!fileInput && typeof page.evaluate === "function") {
-          const openedPicker = await page.evaluate(`(() => {
-            const btn = [...document.querySelectorAll("button")].find((b) => {
-              const label = (b.getAttribute("aria-label") || b.innerText || "").trim();
-              return (label === "图片" || label.includes("图片")) && !b.disabled && b.getClientRects().length;
-            });
-            if (!btn) return false;
-            btn.click();
-            return true;
-          })()`).catch(() => false);
-          if (openedPicker) {
-            await sleep(600);
-            fileInput = await findInlineFileInput();
+          const snap = await editorImageSnapshot(page, editor);
+          const uploadingText = UPLOADING_TEXT_RE.test(await shownText(page));
+          const pending = snap.pending || uploadingText || snap.any > snap.ready;
+          if (snap.ready > beforeCount && !pending) {
+            uploaded = true;
+            break;
+          }
+          if (tries >= 4 && snap.ready <= beforeCount && await hasEditorImageUploadError(page, editor)) {
+            sawUploadError = true;
+            break;
           }
         }
-        if (fileInput) {
-          await page.setFile(fileInput, uploadFile);
-          for (let tries = 0; tries < 36; tries++) {
-            await sleep(500);
-            if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
-            if (typeof page.evaluate === "function") {
-              await page.evaluate(`(() => {
-                const btn = [...document.querySelectorAll(".Modal button, [role='dialog'] button")].find((b) => /^(插入图片|确定|确认)$/.test((b.innerText || "").trim()) && !b.disabled && b.getClientRects().length);
-                if (btn) btn.click();
-              })()`).catch(() => {});
-            }
-            const snap = await editorImageSnapshot(page, editor);
-            const uploadingText = /图片上传中|正在上传|上传进度/.test(await shownText(page));
-            const pending = snap.pending || uploadingText || snap.any > snap.ready;
-            if (snap.ready > beforeCount && !pending) {
-              uploaded = true;
-              break;
-            }
-            if (tries >= 4 && snap.ready <= beforeCount && await hasEditorImageUploadError(page, editor)) {
-              sawUploadError = true;
-              break;
-            }
-          }
-          if (!uploaded && typeof page.send === "function") {
-            await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
-            await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
-            await sleep(200);
-          }
+        if (!uploaded && typeof page.send === "function") {
+          await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+          await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+          await sleep(200);
         }
       }
     }
@@ -599,11 +686,13 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
   const finalSnap = await editorImageSnapshot(page, editor);
   if (finalSnap.ready <= beforeCount) {
     await removePendingEditorImages(page, editor);
-    const pageUrl = typeof page.url === "function" ? String(await page.url().catch(() => "")) : "";
     if (/zhuanlan\.zhihu\.com|mp\.sohu\.com/.test(pageUrl) || sawUploadError) {
-      throw fail("GEO_MEDIA_UPLOAD_FAILED", /mp\.sohu\.com/.test(pageUrl)
+      const errMsg = /mp\.sohu\.com/.test(pageUrl)
         ? "搜狐号有配图上传失败，已在点发布前自动停下以免报错，可直接点重发再试一次。"
-        : "知乎图片上传未成功（常见于新登录知乎号尚未完成实名/创作者认证或平台限制传图）。请点眼睛图标打开知乎后台核实认证状态后再试。");
+        : isZhihuPage
+          ? "知乎图片上传未成功（常见于新登录知乎号尚未完成实名/创作者认证或平台限制传图）。请点眼睛图标打开知乎后台核实认证状态后再试。"
+          : "平台正文配图上传失败，已在点发布前自动停下以免发出残缺图文，可直接点重发再试一次。";
+      throw fail("GEO_MEDIA_UPLOAD_FAILED", errMsg);
     }
   }
 
@@ -613,7 +702,9 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false) {
       const r = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
       if (r.width > 0 && r.height > 0 && r.width <= 36 && r.height <= 36) return false;
       const src = String(img.getAttribute("src") || img.src || "");
-      return Boolean(src) && !src.startsWith("data:") && !src.startsWith("blob:");
+      if (!src || src.startsWith("data:") || src.startsWith("blob:")) return false;
+      if (img.complete === true && typeof img.naturalWidth === "number" && img.naturalWidth === 0) return false;
+      return !/\\b(?:loading|upload[-_]?fail|upload[-_]?err|img[-_]?error|placeholder)\\b/i.test(src);
     });
     if (imgs.length > ${beforeCount + 1}) {
       for (const extra of imgs.slice(${beforeCount + 1})) {
@@ -662,11 +753,17 @@ async function writeRichBody(page, editor, job) {
     await pasteHtmlFragment(page, editor, html, lines);
   };
 
+  let inlineImageIndex = 0;
   for (const block of blocks) {
     if (job.shouldStop?.()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
     if (block.type === "image") {
       await flushHtml();
-      await insertInlineImage(page, editor, block.file, job.shouldStop);
+      const isVectorChart = Boolean(block.isChart || block.kind === "chart" || block.kind === "table_card" || /^(?:chart|table_card)_/i.test(String(block.assetId || "")));
+      const inlineIdx = inlineImageIndex++;
+      await insertInlineImage(page, editor, block.file, job.shouldStop, {
+        refreshFingerprint: Boolean(job?.richPayload?.refreshCoverFingerprints && !isVectorChart),
+        variantSeed: `${job?.richPayload?.coverVariantSeed || job?.title || ""}:inline:${inlineIdx}`
+      });
     } else if (block.type === "table" && block.html) {
       await flushHtml();
       const fb = block.fallbackText || block.text;
@@ -993,66 +1090,188 @@ const TOUTIAO = {
       }
       await sleep(300);
     };
-    const uploadCoverSlots = async (count) => {
+    const countRenderedCovers = async () => Number(await page.evaluate(`document.querySelectorAll(".article-cover img, [class*='article-cover'] img").length`).catch(() => 0)) || 0;
+    const inlineChartFlags = (job?.richPayload?.inlineImages || []).map((im) => Boolean(
+      im?.isChart || im?.kind === "chart" || im?.kind === "table_card" || /^(?:chart|table_card)_/i.test(String(im?.assetId || ""))
+    ));
+    const MODAL_OPEN_PROBE = `Boolean([...document.querySelectorAll(".byte-modal, [role='dialog']")].some((el) => el.getClientRects().length && /正文图片|封面图尺寸|选择封面|裁剪封面|本地上传|上传图片/.test(el.innerText || "")))`;
+    const uploadCoverSlots = async (count, { preferBodyPicker = false } = {}) => {
+      const pickedBodySrcs = [];
       for (let idx = 0; idx < count; idx++) {
-        const addSlot = await pointOf(page, `[...document.querySelectorAll(".article-cover-add, .byte-upload-trigger, [class*='cover-add']")].filter((el) => el.getClientRects().length)[0]`);
+        if (idx > 0) {
+          const alreadyFilled = await countRenderedCovers();
+          if (alreadyFilled >= count) return alreadyFilled;
+        }
+        const addSlot = await pointOf(page, `(() => {
+          const slots = [...document.querySelectorAll(".article-cover-add, .byte-upload-trigger, [class*='cover-add']")].filter((el) => el.getClientRects().length);
+          return slots.find((el) => !el.querySelector("img")) || slots[${idx}] || slots[0] || null;
+        })()`);
         if (addSlot) {
           await page.mouse(addSlot);
           await sleep(1000);
         }
-        const modalFileInput = typeof page.findInJs === "function"
-          ? await page.findInJs(`document.querySelector(".byte-modal input[type='file'], .article-cover input[type='file'], [class*='cover'] input[type='file']")`).catch(() => null)
-          : null;
+        const findModalInput = () => (!preferBodyPicker && typeof page.findInJs === "function"
+          ? page.findInJs(`document.querySelector(".byte-modal input[type='file'], [role='dialog'] input[type='file'], .article-cover input[type='file'], [class*='cover'] input[type='file']")`).catch(() => null)
+          : Promise.resolve(null));
+        let modalFileInput = await findModalInput();
+        if (!preferBodyPicker && !modalFileInput && typeof page.findInJs === "function" && typeof page.evaluate === "function") {
+          const switchedUploadTab = await page.evaluate(`(() => {
+            const tabs = [...document.querySelectorAll(".byte-modal [role='tab'], .byte-modal .byte-tabs-header-title, [role='dialog'] [role='tab'], .byte-modal li, .byte-modal span")];
+            const tab = tabs.find((el) => /^(?:本地上传|上传图片|本地图片)$/.test((el.textContent || "").trim()) && el.getClientRects().length);
+            if (!tab) return false;
+            tab.click();
+            return true;
+          })()`).catch(() => false);
+          if (switchedUploadTab) {
+            await sleep(450);
+            modalFileInput = await findModalInput();
+          }
+        }
         if (modalFileInput && typeof page.setFile === "function") {
-          const preparedCover = prepareUploadImageFile(coverFiles[idx]);
+          const activePrepared = [];
+          const prepOne = (file, slotNo) => {
+            const p = prepareUploadImageFile(file, {
+              refreshFingerprint: Boolean(job?.richPayload?.refreshCoverFingerprints),
+              variantSeed: `${job?.richPayload?.coverVariantSeed || job?.title || ""}:tt:${slotNo}`
+            });
+            activePrepared.push(p);
+            return p.uploadFile;
+          };
           try {
-            await page.setFile(modalFileInput, preparedCover.uploadFile);
-            await sleep(1800);
-            await page.evaluate(`(() => { const btn = [...document.querySelectorAll(".byte-modal button, [role='dialog'] button")].find((b) => /^(确定|确认|完成)$/.test((b.innerText || "").trim()) && b.getClientRects().length && !b.disabled); if (btn) btn.click(); })()`).catch(() => {});
-            await sleep(800);
-            const stillOpen = await page.evaluate(`Boolean(document.querySelector(".byte-modal .article-cover-modal, [role='dialog'] img") && [...document.querySelectorAll(".byte-modal, [role='dialog']")].some((el) => el.getClientRects().length && /正文图片|封面图尺寸/.test(el.innerText || "")))`).catch(() => false);
+            await page.setFile(modalFileInput, prepOne(coverFiles[idx], idx));
+            await sleep(1200);
+            let fedBatchExtras = false;
+            for (let poll = 0; poll < 18; poll++) {
+              await page.evaluate(`(() => {
+                const btns = [...document.querySelectorAll(".byte-modal button, [role='dialog'] button")].filter((b) => b.getClientRects().length && !b.disabled);
+                const nextBtn = btns.find((b) => /^下一步$/.test((b.innerText || "").trim()));
+                if (nextBtn) { nextBtn.click(); return "next"; }
+                const btn = btns.find((b) => /^(?:确定|确认|完成)(?:\\s*[\\(（]\\d+\\/\\d+[\\)）])?$/.test((b.innerText || "").trim()));
+                if (btn) { btn.click(); return "ok"; }
+                return "";
+              })()`).catch(() => "");
+              await sleep(450);
+              const nowCovers = await countRenderedCovers();
+              if (nowCovers >= idx + 1) break;
+              // If Toutiao opened a single batch 3-cover modal where 确定(1/3) remains disabled until 3 files are uploaded:
+              if (!fedBatchExtras && count === 3 && idx === 0 && poll >= 3 && coverFiles.length >= 3) {
+                const waitingBatch3 = await page.evaluate(`Boolean([...document.querySelectorAll(".byte-modal, [role='dialog']")].some((el) => el.getClientRects().length && (/[12]\\s*\\/\\s*3/.test(el.innerText || "") || [...el.querySelectorAll("button")].some((b) => b.disabled && /^(?:确定|确认|完成)/.test((b.innerText || "").trim())))))`).catch(() => false);
+                if (waitingBatch3) {
+                  fedBatchExtras = true;
+                  for (const extraIdx of [1, 2]) {
+                    const nextIn = (await findModalInput()) || modalFileInput;
+                    await page.setFile(nextIn, prepOne(coverFiles[extraIdx], extraIdx));
+                    await sleep(900);
+                  }
+                }
+              }
+            }
+            const stillOpen = await page.evaluate(`Boolean(document.querySelector(".byte-modal .article-cover-modal, .byte-modal input[type='file'], [role='dialog'] img") && ${MODAL_OPEN_PROBE})`).catch(() => false);
             if (stillOpen) await closeCoverModal();
           } finally {
-            preparedCover.cleanup();
+            for (const p of activePrepared) p.cleanup();
           }
         } else {
           // Pick directly from valid already-uploaded article body images inside Toutiao's cover picker modal.
-          const pickedFromBody = await page.evaluate(`(() => {
-            const raw = [...document.querySelectorAll(".byte-modal img, [role='dialog'] [class*='image-item']")].filter((el) => el.getClientRects().length);
-            const valid = raw.filter((el) => {
-              const box = el.closest("[class*='image-item'], [class*='item'], li, div") || el.parentElement;
-              const txt = String(box?.innerText || el.parentElement?.innerText || "");
-              return !/尺寸过小|不可选/.test(txt);
+          // Query only <img> nodes (never both wrapper .image-item and inner <img>), dedupe by URL, and rank
+          // natural 16:9/4:3 photos ahead of 820px/760px synthetic vector charts (process_flow, decision_tree, bento, table_card).
+          const pickResult = await page.evaluate(`(() => {
+            const chartByIdx = ${JSON.stringify(inlineChartFlags)};
+            const used = new Set(${JSON.stringify(pickedBodySrcs)});
+            for (const cImg of document.querySelectorAll(".article-cover img, [class*='article-cover'] img")) {
+              const s = String(cImg.getAttribute("src") || cImg.src || "").split("?")[0];
+              if (s) used.add(s);
+            }
+            const rawImgs = [...document.querySelectorAll(".byte-modal img, [role='dialog'] img")].filter((img) => {
+              const rects = img.getClientRects();
+              if (!rects || !rects.length) return false;
+              const r = typeof img.getBoundingClientRect === "function" ? img.getBoundingClientRect() : { width: 120, height: 80 };
+              return !(r.width > 0 && r.height > 0 && (r.width < 48 || r.height < 36));
             });
-            if (!valid[${idx}]) return false;
-            valid[${idx}].click();
-            const btn = [...document.querySelectorAll(".byte-modal button, [role='dialog'] button")].find((b) => /^(确定|确认|完成)$/.test((b.innerText || "").trim()) && b.getClientRects().length && !b.disabled);
-            if (!btn) return false;
+            const seenSrc = new Set();
+            const seenBox = new Set();
+            const candidates = [];
+            for (let rawIdx = 0; rawIdx < rawImgs.length; rawIdx++) {
+              const img = rawImgs[rawIdx];
+              const normSrc = String(img.getAttribute("src") || img.src || "").split("?")[0];
+              if (normSrc && seenSrc.has(normSrc)) continue;
+              const box = img.closest("[class*='image-item'], [class*='cover-item'], [class*='pic-item'], li") || img.parentElement || img;
+              if (seenBox.has(box)) continue;
+              const txt = String(box?.innerText || img.parentElement?.innerText || "");
+              if (/尺寸过小|不可选|像素不足/.test(txt)) continue;
+              if (normSrc) seenSrc.add(normSrc);
+              seenBox.add(box);
+              const nw = Number(img.naturalWidth) || 0;
+              const nh = Number(img.naturalHeight) || 0;
+              const ratio = nw > 0 && nh > 0 ? nw / nh : 1.6;
+              const isVectorChart = (chartByIdx.length === rawImgs.length && Boolean(chartByIdx[rawIdx]))
+                || nw === 820 || nw === 760 || ratio > 2.08 || ratio < 0.65;
+              candidates.push({
+                img,
+                target: img.closest("[class*='image-item'], [class*='cover-item'], [class*='pic-item'], li") || img,
+                src: normSrc,
+                alreadyUsed: Boolean(normSrc && used.has(normSrc)),
+                isWideChart: isVectorChart
+              });
+            }
+            candidates.sort((a, b) => (Number(a.alreadyUsed) - Number(b.alreadyUsed)) || (Number(a.isWideChart) - Number(b.isWideChart)));
+            const fresh = candidates.filter((c) => !c.alreadyUsed);
+            const pool = fresh.length ? fresh : candidates;
+            const first = pool[0] || candidates[${idx}];
+            if (!first) return { ok: false, srcs: [] };
+            const chosenSrcs = [first.src].filter(Boolean);
+            first.target.click();
+            const findConfirm = () => [...document.querySelectorAll(".byte-modal button, [role='dialog'] button")]
+              .find((b) => /^(?:确定|确认|完成|下一步)(?:\\s*[\\(（]\\d+\\/\\d+[\\)）])?$/.test((b.innerText || "").trim()) && b.getClientRects().length && !b.disabled);
+            let btn = findConfirm();
+            // When Toutiao opens a single batch 3-cover picker where 确定 unlocks only after 3 thumbnails are selected:
+            if (!btn && ${count} === 3 && ${idx} === 0 && pool.length >= 3) {
+              for (const extra of [pool[1], pool[2]]) {
+                extra.target.click();
+                if (extra.src) chosenSrcs.push(extra.src);
+              }
+              btn = findConfirm();
+            }
+            if (!btn) return { ok: false, srcs: [] };
             btn.click();
-            return true;
-          })()`).catch(() => false);
-          if (!pickedFromBody) {
+            return { ok: true, srcs: chosenSrcs };
+          })()`).catch(() => ({ ok: false, srcs: [] }));
+          const pickedOk = pickResult === true || Boolean(pickResult && pickResult.ok);
+          if (Array.isArray(pickResult?.srcs)) {
+            for (const s of pickResult.srcs) if (s && !pickedBodySrcs.includes(s)) pickedBodySrcs.push(s);
+          }
+          if (!pickedOk) {
             await closeCoverModal();
             break;
           }
           await sleep(800);
-          const stillOpen = await page.evaluate(`Boolean([...document.querySelectorAll(".byte-modal, [role='dialog']")].some((el) => el.getClientRects().length && /正文图片|封面图尺寸/.test(el.innerText || "")))`).catch(() => false);
+          await page.evaluate(`(() => {
+            const btn = [...document.querySelectorAll(".byte-modal button, [role='dialog'] button")]
+              .find((b) => /^(?:确定|确认|完成)(?:\\s*[\\(（]\\d+\\/\\d+[\\)）])?$/.test((b.innerText || "").trim()) && b.getClientRects().length && !b.disabled);
+            if (btn) btn.click();
+          })()`).catch(() => {});
+          const stillOpen = await page.evaluate(MODAL_OPEN_PROBE).catch(() => false);
           if (stillOpen) {
             await closeCoverModal();
             break;
           }
         }
       }
-      return Number(await page.evaluate(`document.querySelectorAll(".article-cover img, [class*='article-cover'] img").length`).catch(() => 0)) || 0;
+      return countRenderedCovers();
     };
 
     let shownCovers = await uploadCoverSlots(targetCount);
+    if (targetCount === 3 && shownCovers < 3) {
+      await closeCoverModal();
+      shownCovers = await uploadCoverSlots(3, { preferBodyPicker: true });
+    }
     if (targetCount === 3 && shownCovers < 3) {
       await closeCoverModal();
       const singleRadio = await findRadio(/单图/, "单图");
       if (singleRadio) {
         await page.click(singleRadio);
         await sleep(500);
+        shownCovers = await countRenderedCovers();
         if (shownCovers < 1) shownCovers = await uploadCoverSlots(1);
       }
     }
@@ -1295,7 +1514,7 @@ const BAIJIAHAO = {
     const editor = await findSoon(page, (node) => node.localName === "body" && attr(node, "contenteditable") === "true", { tries: 10, shouldStop: job.shouldStop, jsExpr: '(el) => el.localName === "body" && el.getAttribute("contenteditable") === "true"' });
     if (!editor) throw fail("GEO_FORM_CHANGED", "没有找到百家号的正文输入框，平台页面可能和预想的不同。");
     await writeRichBody(page, editor, job);
-    await this.setCover(page, job.coverFile);
+    await this.setCover(page, job.coverFile, job);
     // User preference 2026-12-18: do not attach AI-generated declaration labels unless explicitly requested.
     if (job.aiWritten) {
       const label = await findFast(page, '(el) => el.localName === "label" && /采用AI生成内容/.test(el.textContent || "")', (node) => node.localName === "label" && /采用AI生成内容/.test(textOf(node)));
@@ -1314,7 +1533,7 @@ const BAIJIAHAO = {
     return { read: async () => ({ title: await page.valueOf(title), body: await page.valueOf(editor), imageCount: await countEditorImages(page, editor) }) };
   },
   // A cover is required. A missing step stops here, before the publish button is touched.
-  async setCover(page, file) {
+  async setCover(page, file, job = null) {
     // A scripted click does not open the dialog; a real one on 选择封面 does (2026-11-02). 点击本地上传 is left alone:
     // it would open a Windows file dialog, and the dialog's own input takes the file directly.
     let opened = await pointOf(page, `[...document.querySelectorAll("#bjhNewsCover *")].filter((el) => (el.innerText || "").trim() === "选择封面" && el.getClientRects().length).at(-1)`);
@@ -1337,7 +1556,10 @@ const BAIJIAHAO = {
       input = view.nodes.find((node) => node.localName === "input" && attr(node, "type") === "file" && view.ancestors(node).some((item) => String(attr(item, "class") || "").includes("cheetah-modal")));
     }
     if (!input) throw fail("GEO_FORM_CHANGED", "没有找到百家号的封面上传入口，平台页面可能和预想的不同。");
-    const preparedCover = prepareUploadImageFile(file);
+    const preparedCover = prepareUploadImageFile(file, {
+      refreshFingerprint: Boolean(job?.richPayload?.refreshCoverFingerprints),
+      variantSeed: `${job?.richPayload?.coverVariantSeed || job?.title || ""}:bjh`
+    });
     let shown = false;
     try {
       await page.setFile(input, preparedCover.uploadFile);
