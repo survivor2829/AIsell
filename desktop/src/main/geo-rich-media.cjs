@@ -2303,8 +2303,52 @@ function createGeoMediaService({
     }
     if (kept.length !== store.assets.length) store.assets = kept;
   }
+  const activeSourceIdSet = () => new Set((store.sources || []).map((s) => s?.id).filter(Boolean));
+  const isActiveLibraryAsset = (a, activeIds = activeSourceIdSet()) => {
+    if (!a || (a.kind !== "photo" && a.kind !== "video_frame")) return false;
+    // Keep compatibility with legacy v1 entries or synthetic test fixtures without sourceIds.
+    if (!Array.isArray(a.sourceIds)) return true;
+    if (a.sourceIds.length === 0 || activeIds.size === 0) return false;
+    return a.sourceIds.some((sid) => activeIds.has(sid));
+  };
+  const isActiveAsset = (assetId) => {
+    const id = String(assetId || "").trim();
+    if (!id) return false;
+    const hit = store.assets.find((a) => a && a.id === id);
+    if (!hit || !hit.cacheFile || !fs.existsSync(hit.cacheFile)) return false;
+    if (hit.kind === "photo" || hit.kind === "video_frame") return isActiveLibraryAsset(hit);
+    return true;
+  };
+  const pruneDetachedUnprotectedAssets = (protectedIds = new Set()) => {
+    const activeIds = activeSourceIdSet();
+    const keepSet = protectedIds instanceof Set ? protectedIds : new Set(Array.isArray(protectedIds) ? protectedIds : []);
+    let changed = false;
+    if (Array.isArray(store.curatedAssetIds) && store.curatedAssetIds.length) {
+      const validCurIds = new Set(store.assets.filter((a) => isActiveLibraryAsset(a, activeIds)).map((a) => a.id));
+      const nextCur = [...new Set(store.curatedAssetIds.filter((cid) => validCurIds.has(cid)))];
+      if (nextCur.length !== store.curatedAssetIds.length) {
+        store.curatedAssetIds = nextCur;
+        changed = true;
+      }
+    }
+    const nextAssets = store.assets.filter((a) => {
+      if (!a || (a.kind !== "photo" && a.kind !== "video_frame")) return true;
+      if (isActiveLibraryAsset(a, activeIds)) return true;
+      return keepSet.has(a.id);
+    });
+    if (nextAssets.length !== store.assets.length) {
+      store.assets = nextAssets;
+      changed = true;
+    }
+    if (changed) {
+      gcOrphanedLibCache();
+      saveStore();
+    }
+    return changed;
+  };
   if (Array.isArray(store.curatedAssetIds) && store.curatedAssetIds.length) {
-    const validIds = new Set(store.assets.map((a) => a.id));
+    const initActiveIds = activeSourceIdSet();
+    const validIds = new Set(store.assets.filter((a) => isActiveLibraryAsset(a, initActiveIds)).map((a) => a.id));
     const cleanedCurated = [...new Set(store.curatedAssetIds.filter((cid) => validIds.has(cid)))];
     if (cleanedCurated.length !== store.curatedAssetIds.length) {
       store.curatedAssetIds = cleanedCurated;
@@ -2316,18 +2360,20 @@ function createGeoMediaService({
   const curatedSet = () => new Set(store.curatedAssetIds || []);
 
   function getCuratedAssetIds() {
-    const validIds = new Set(store.assets.filter((a) => a.kind === "photo" || a.kind === "video_frame").map((a) => a.id));
+    const activeIds = activeSourceIdSet();
+    const validIds = new Set(store.assets.filter((a) => isActiveLibraryAsset(a, activeIds)).map((a) => a.id));
     return [...new Set((store.curatedAssetIds || []).filter((id) => validIds.has(id)))];
   }
 
   function toggleCuratedAsset(assetId, curated) {
     const id = str(assetId, 120);
     if (!id) throw fail("GEO_ACTION_INVALID", "未指定素材编号。");
+    const activeIds = activeSourceIdSet();
     const list = getCuratedAssetIds();
     const existsInCurated = list.includes(id);
     const wantOn = typeof curated === "boolean" ? curated : !existsInCurated;
     if (wantOn) {
-      const hit = store.assets.find((a) => a.id === id && (a.kind === "photo" || a.kind === "video_frame"));
+      const hit = store.assets.find((a) => a.id === id && isActiveLibraryAsset(a, activeIds));
       if (hit && !existsInCurated) list.push(id);
     } else if (existsInCurated) {
       const idx = list.indexOf(id);
@@ -2335,14 +2381,17 @@ function createGeoMediaService({
     }
     store.curatedAssetIds = list;
     saveStore();
+    if (!wantOn) pruneDetachedUnprotectedAssets(typeof getProtectedIds === "function" ? getProtectedIds() : new Set());
     return { curatedIds: [...store.curatedAssetIds], curatedCount: store.curatedAssetIds.length };
   }
 
   function setCuratedAssets(assetIds = []) {
-    const validIds = new Set(store.assets.filter((a) => a.kind === "photo" || a.kind === "video_frame").map((a) => a.id));
+    const activeIds = activeSourceIdSet();
+    const validIds = new Set(store.assets.filter((a) => isActiveLibraryAsset(a, activeIds)).map((a) => a.id));
     const next = [...new Set((Array.isArray(assetIds) ? assetIds : []).map((x) => str(x, 120)).filter((id) => validIds.has(id)))];
     store.curatedAssetIds = next;
     saveStore();
+    pruneDetachedUnprotectedAssets(typeof getProtectedIds === "function" ? getProtectedIds() : new Set());
     return { curatedIds: [...store.curatedAssetIds], curatedCount: store.curatedAssetIds.length };
   }
 
@@ -3498,7 +3547,7 @@ function createGeoMediaService({
         src.online = false;
       }
     }
-    if (contentEngineDbPath && fs.existsSync(contentEngineDbPath)) {
+    if (contentEngineDbPath && fs.existsSync(contentEngineDbPath) && (store.sources.some((s) => s.kind === "main_library") || !folderSources.length)) {
       await syncContentEngineLibrary({ protectedIds, autoVision: false, onPrivacyBlocked }).catch(() => {});
     }
     await repairAssetDimensions().catch(() => {});
@@ -3514,16 +3563,16 @@ function createGeoMediaService({
     if (!store.sources.some((s) => s.kind === "folder")) {
       store.evolution = { historicalFoundation: [], recentFocus: [] };
     }
-    const curSet = curatedSet();
+    const activeIds = activeSourceIdSet();
     store.assets = store.assets.filter((asset) => {
       if (!Array.isArray(asset.sourceIds) || !asset.sourceIds.includes(id)) return true;
       asset.sourceIds = asset.sourceIds.filter((s) => s !== id);
-      if (asset.sourceIds.length > 0 || protectedIds.has(asset.id) || curSet.has(asset.id)) return true;
+      if (isActiveLibraryAsset(asset, activeIds) || protectedIds.has(asset.id)) return true;
       return false;
     });
-    const remainingIds = new Set(store.assets.map((a) => a.id));
+    const remainingActiveIds = new Set(store.assets.filter((a) => isActiveLibraryAsset(a, activeIds)).map((a) => a.id));
     if (Array.isArray(store.curatedAssetIds)) {
-      store.curatedAssetIds = store.curatedAssetIds.filter((cid) => remainingIds.has(cid));
+      store.curatedAssetIds = store.curatedAssetIds.filter((cid) => remainingActiveIds.has(cid));
     }
     gcOrphanedLibCache();
     saveStore();
@@ -3543,8 +3592,9 @@ function createGeoMediaService({
       return { indexed: 0, blocked: 0 };
     }
 
+    const activeIds = activeSourceIdSet();
     const neverIndexed = store.assets.filter((a) => (
-      (a.kind === "photo" || a.kind === "video_frame")
+      isActiveLibraryAsset(a, activeIds)
       && !a.visionIndexed
       && a.previewDataUrl
       && SAFE_IMAGE_DATA_URL.test(a.previewDataUrl)
@@ -3554,6 +3604,7 @@ function createGeoMediaService({
     const legacyVideoFrames = store.assets
       .filter((a) => (
         a.kind === "video_frame"
+        && isActiveLibraryAsset(a, activeIds)
         && a.visionIndexed
         && (Number(a.visionAuditVersion) || 0) < CURRENT_VISION_AUDIT_VERSION
         && a.usableForArticle !== false
@@ -3753,8 +3804,9 @@ function createGeoMediaService({
   }
 
   function eligibleLibraryAssets(excludedAssetIds = null, { role = "inline" } = {}) {
+    const activeIds = activeSourceIdSet();
     const base = store.assets.filter((a) => {
-      if (a.kind !== "photo" && a.kind !== "video_frame") return false;
+      if (!isActiveLibraryAsset(a, activeIds)) return false;
       if (!a.cacheFile || !fs.existsSync(a.cacheFile)) return false;
       if (a.usableForArticle === false || a.lowRes) return false;
       const w = Number(a.width) || 0;
@@ -3782,12 +3834,13 @@ function createGeoMediaService({
   function eligibleCuratedAssets(excludedAssetIds = null) {
     const curIds = getCuratedAssetIds();
     if (!curIds.length) return [];
+    const activeIds = activeSourceIdSet();
     const byId = new Map(store.assets.map((a) => [a.id, a]));
     const out = [];
     for (const cid of curIds) {
       if (excludedAssetIds && excludedAssetIds.has(cid)) continue;
       const a = byId.get(cid);
-      if (!a || (a.kind !== "photo" && a.kind !== "video_frame")) continue;
+      if (!isActiveLibraryAsset(a, activeIds)) continue;
       if (!a.cacheFile || !fs.existsSync(a.cacheFile)) continue;
       healPollutedDimensions(a);
       const w = Number(a.width) || 0;
@@ -3861,8 +3914,9 @@ function createGeoMediaService({
 
     // Tier 1: Explicit topic/preferred assets first (bypassing burst dedup so user/topic-locked siblings are kept).
     if (prefSet && prefSet.size > 0) {
+      const activeIds = activeSourceIdSet();
       const prefCandidates = store.assets
-        .filter((a) => prefSet.has(a.id) && !(excludedAssetIds && excludedAssetIds.has(a.id)) && (a.kind === "photo" || a.kind === "video_frame") && a.cacheFile && fs.existsSync(a.cacheFile));
+        .filter((a) => prefSet.has(a.id) && !(excludedAssetIds && excludedAssetIds.has(a.id)) && isActiveLibraryAsset(a, activeIds) && a.cacheFile && fs.existsSync(a.cacheFile));
       for (const a of prefCandidates) healPollutedDimensions(a);
       prefCandidates.sort((a, b) => {
         const sa = isSharpEnough(a, "hero") ? 2 : (a.width >= a.height ? 1 : 0);
@@ -4148,8 +4202,9 @@ function createGeoMediaService({
 
   function getEvolutionDigest() {
     const nowMs = clock();
+    const activeIds = activeSourceIdSet();
     const libAssets = store.assets
-      .filter((a) => (a.kind === "photo" || a.kind === "video_frame") && !a.isNoisyBucket)
+      .filter((a) => isActiveLibraryAsset(a, activeIds) && !a.isNoisyBucket)
       .sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
     const latestVisualHighlights = [...new Set(
       libAssets.slice(0, 12)
@@ -4361,8 +4416,9 @@ function createGeoMediaService({
     const norm = normalizeStructuredArticle(article);
     const sectionCount = Math.max(1, norm.sections.length);
     const curSet = curatedSet();
+    const activeIds = activeSourceIdSet();
     const lockedById = new Map((Array.isArray(lockedPhotos) ? lockedPhotos : []).map((p) => [p.refId, p]));
-    const explicitLockedAssets = store.assets.filter((a) => lockedById.has(a.id) && (a.kind === "photo" || a.kind === "video_frame") && a.cacheFile && fs.existsSync(a.cacheFile));
+    const explicitLockedAssets = store.assets.filter((a) => lockedById.has(a.id) && isActiveLibraryAsset(a, activeIds) && a.cacheFile && fs.existsSync(a.cacheFile));
     for (const a of explicitLockedAssets) healPollutedDimensions(a);
     const libraryById = new Map([
       ...eligibleLibraryAssets(null).map((a) => [a.id, a]),
@@ -4738,7 +4794,8 @@ function createGeoMediaService({
 
   // Zero disk or UNC path leakage to renderer.
   function publicSnapshot() {
-    const libAssets = store.assets.filter((a) => a.kind === "photo" || a.kind === "video_frame");
+    const activeIds = activeSourceIdSet();
+    const libAssets = store.assets.filter((a) => isActiveLibraryAsset(a, activeIds));
     const visionIndexedCount = libAssets.filter((a) => a.visionIndexed).length;
     const sharpEnoughCount = libAssets.filter((a) => a.usableForArticle !== false && !a.lowRes && isSharpEnough(a, "inline")).length;
     const newestMtimeMs = libAssets.reduce((mx, a) => Math.max(mx, Number(a.mtimeMs) || 0), 0);
@@ -4808,6 +4865,7 @@ function createGeoMediaService({
         usableForArticle: a.usableForArticle !== false,
         humanDemeanor: a.audit?.humanDemeanor || "",
         curated: curatedIdSet.has(a.id),
+        detached: (a.kind === "photo" || a.kind === "video_frame") && !isActiveLibraryAsset(a, activeIds),
         previewDataUrl: a.previewDataUrl || "",
         createdAt: a.createdAt || ""
       }))
@@ -4828,8 +4886,9 @@ function createGeoMediaService({
       const pick = tags.find((t) => t && !sourceNames.has(t) && !/\.(?:jpe?g|png|webp|mp4|mov|m4v)$/iu.test(t));
       return pick || tags[1] || tags[0] || "默认";
     };
+    const activeIds = activeSourceIdSet();
     const all = store.assets.filter((a) => (
-      (a.kind === "photo" || a.kind === "video_frame")
+      isActiveLibraryAsset(a, activeIds)
       && !IRRELEVANT_MEDIA_NAME.test(`${a.label || ""} ${(a.tags || []).join(" ")}`)
     ));
     const photoTotal = all.filter((a) => a.kind === "photo").length;
@@ -4884,11 +4943,15 @@ function createGeoMediaService({
   }
 
   function setProtectedIdsProvider(fn) {
-    if (typeof fn === "function") getProtectedIds = fn;
+    if (typeof fn === "function") {
+      getProtectedIds = fn;
+      pruneDetachedUnprotectedAssets(fn());
+    }
   }
 
   return {
     setProtectedIdsProvider,
+    isActiveAsset,
     scanFolder,
     importFiles,
     syncContentEngineLibrary,

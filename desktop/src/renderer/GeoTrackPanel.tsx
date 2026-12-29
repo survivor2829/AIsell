@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AlertCircle, Check, Clock, Minus, Trophy } from "lucide-react";
 import type { GeoResult, GeoState, GeoTrackCell } from "./geo-types";
 
 type Run = (key: string, action: string, payload?: Record<string, unknown>, success?: string) => Promise<GeoResult | undefined>;
@@ -6,6 +7,7 @@ const RANK = { top: "排第 1", mention: "提到你", none: "没提到" } as con
 const day = (iso: string) => { const date = new Date(iso); return Number.isNaN(date.getTime()) ? "" : `${date.getMonth() + 1} 月 ${date.getDate()} 日`; };
 const cellText = (cell: GeoTrackCell) => cell.unread ? "没读到" : cell.rank ? RANK[cell.rank] : "还没查";
 const cellClass = (cell: GeoTrackCell) => cell.unread ? "is-unknown" : cell.rank === "top" ? "is-top" : cell.rank === "mention" ? "is-public" : "is-none";
+const cellIcon = (cell: GeoTrackCell) => cell.unread ? <><AlertCircle size={15} strokeWidth={2.4} /><span>未读</span></> : cell.rank === "top" ? <><Trophy size={15} strokeWidth={2.4} /><span>首推</span></> : cell.rank === "mention" ? <><Check size={16} strokeWidth={2.8} /><span>提及</span></> : cell.rank === "none" ? <><Minus size={15} strokeWidth={2.5} /><span>未提</span></> : <><Clock size={14} strokeWidth={2.3} /><span>待查</span></>;
 
 // 固定题库: the same questions asked every week, so the numbers can be compared (demo agreed 2026-12-22).
 export function GeoTrackPanel({ state, view: tab, run, busy, channelName, onQuestion, onAnswer, onArticle }: {
@@ -38,8 +40,11 @@ export function GeoTrackPanel({ state, view: tab, run, busy, channelName, onQues
       <div className="ga-track-scroll"><table>
         <thead><tr><th>客户会问的问题</th>{state.engines.map((engine) => <th key={engine.id}>{engine.name}</th>)}<th><span className="ga-sr">操作</span></th></tr></thead>
         <tbody>{track.rows.map((row) => <tr key={row.id}><td><button type="button" className="ga-track-q" onClick={() => onQuestion(row.id)}>{row.text}</button></td>
-          {row.cells.map((cell) => <td key={cell.engine}>{cell.at ? <button type="button" className={`ga-pill ga-track-cell ${cellClass(cell)}`} title={`${day(cell.at)}查的，点开看${engineName(cell.engine)}的回答`} onClick={() => onAnswer(row.id, cell.engine)}>{cellText(cell)}</button> : <span className={`ga-pill ${cellClass(cell)}`}>{cellText(cell)}</span>}</td>)}
-          <td><button type="button" className="ga-link" disabled={busy} onClick={() => setSwap({ id: row.id, text: "" })}>换题</button></td></tr>)}</tbody>
+          {row.cells.map((cell) => {
+            const label = `${engineName(cell.engine)}：${cellText(cell)}${cell.at ? `（${day(cell.at)}）` : ""}`;
+            return <td key={cell.engine}>{cell.at ? <button type="button" className={`ga-pill ga-track-cell ${cellClass(cell)}`} title={label} aria-label={label} onClick={() => onAnswer(row.id, cell.engine)}>{cellIcon(cell)}</button> : <span className={`ga-pill ga-track-cell ${cellClass(cell)}`} title={label} aria-label={label}>{cellIcon(cell)}</span>}</td>;
+          })}
+          <td><button type="button" className="ga-btn sm is-quiet" disabled={busy} onClick={() => setSwap({ id: row.id, text: "" })}>换题</button></td></tr>)}</tbody>
       </table></div>
     </>}
 

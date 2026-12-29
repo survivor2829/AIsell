@@ -1,9 +1,14 @@
-.business-assistant-page { color: #172033; --business-border: #e3d1b4; --business-muted: #6d604f; --business-panel: #fffaf2; }
-.business-page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 8px; }
+.page.business-assistant-page { padding: 12px 18px 22px; }
+.business-assistant-page { color: #172033; --business-border: #e3d1b4; --business-muted: #5a4e3f; --business-panel: #fffaf2; }
+.business-page-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 6px; }
 .business-page-head h1 { margin: 0 0 8px; font-size: 25px; }
 .business-page-head p { margin: 0; color: var(--business-muted); font-size: var(--t-body); line-height: 1.7; }
-.business-personalize { display: inline-flex; align-items: center; gap: 6px; padding: 8px 0; border: 0; background: transparent; color: var(--agent-accent-strong); font: inherit; font-size: var(--t-small); cursor: pointer; }
-.business-personalize:hover { text-decoration: underline; text-underline-offset: 3px; }
+.business-personalize { display: inline-flex; align-items: center; gap: 7px; padding: 6px 14px; border: 1px solid color-mix(in srgb, var(--agent-accent-strong, #c91429) 22%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--agent-accent-strong, #c91429) 6%, #fff); color: var(--agent-accent-strong); font: inherit; font-size: 15px; font-weight: 800; letter-spacing: 0.03em; cursor: pointer; }
+.business-personalize:hover { background: color-mix(in srgb, var(--agent-accent-strong, #c91429) 12%, #fff); text-decoration: none; }
+.business-assistant-page .example-banner { margin-bottom: 10px; }
+.business-assistant-page .example-banner.is-wide .example-banner-steps span { font-size: 14.5px; font-weight: 600; line-height: 1.5; }
+.business-assistant-page .example-banner.is-wide .example-banner-steps strong { font-size: 16px; font-weight: 800; }
+@media (max-width: 760px) { .page.business-assistant-page { padding: 10px 12px 18px; } }
 .business-assistant-page button:focus-visible { outline: 2px solid var(--agent-accent-strong); outline-offset: 3px; }
 .business-module-nav { display:grid; gap:0; margin:24px 0; border-top:1px solid var(--business-border); }
 .business-module-nav > button { display:flex; align-items:center; gap:22px; width:100%; padding:28px 16px; border:0; border-bottom:1px solid var(--business-border); background:transparent; color:var(--agent-accent-strong); text-align:left; font:inherit; cursor:pointer; }

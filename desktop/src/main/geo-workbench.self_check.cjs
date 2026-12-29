@@ -1302,19 +1302,54 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
       assert.equal(afterDel.topicVault.topics[align1.result.topicKey].assetIds.includes(delId), false, "Deleted asset must leave topicVault");
       assert.equal(afterDel.articles.find((a) => a.id === artId).mediaSlots.some((s) => s.assetId === delId), false, "Deleted asset must leave draft article slots");
 
-      // choose-media-folder replaces old folder sources by default while keeping manual uploaded files
+      // choose-media-folder replaces old folder + manual sources, clears stale curated/topicVault refs,
+      // and retains historical article mediaSlots as detached:true so old articles never break.
+      const manualAgain = path.join(tmpImgDir, "manual-old.png");
+      fs.writeFileSync(manualAgain, Buffer.concat([MIN_PNG, Buffer.alloc(24 * 1024, 9)]));
+      const importedOld = await geo.dispatch("import-topic-media", {
+        topicKey: align1.result.topicKey,
+        topicName: align1.result.topicName,
+        keywords: align1.result.keywords,
+        filePaths: [manualAgain]
+      });
+      const oldManualId = importedOld.result.importedIds[0];
+      assert.ok(oldManualId, "Expected old manual topic photo id");
       const fA = path.join(tmpImgDir, "folderA");
       const fB = path.join(tmpImgDir, "folderB");
       fs.mkdirSync(fA, { recursive: true });
       fs.mkdirSync(fB, { recursive: true });
-      fs.writeFileSync(path.join(fA, "a.png"), Buffer.concat([MIN_PNG, Buffer.alloc(24 * 1024, 5)]));
+      fs.writeFileSync(path.join(fA, "a_used.png"), Buffer.concat([MIN_PNG, Buffer.alloc(24 * 1024, 5)]));
+      fs.writeFileSync(path.join(fA, "a_curated.png"), Buffer.concat([MIN_PNG, Buffer.alloc(24 * 1024, 7)]));
       fs.writeFileSync(path.join(fB, "b.png"), Buffer.concat([MIN_PNG, Buffer.alloc(24 * 1024, 6)]));
       await geo.dispatch("choose-media-folder", { folderPath: fA });
       assert.equal(geo.snapshot().media.sources.filter((s) => s.kind === "folder").length, 1);
+      const listA = (await geo.dispatch("list-media-assets", { offset: 0, limit: 48 })).result;
+      const usedA = listA.items.find((it) => String(it.label).includes("a_used") || String(it.subFolder).includes("folderA"));
+      const curatedA = listA.items.find((it) => it.id !== usedA?.id && it.id !== oldManualId);
+      assert.ok(usedA && curatedA, `Expected 2 folderA assets, got ${listA.items.length}`);
+      await geo.dispatch("save-article", {
+        id: artId,
+        title: geo.snapshot().articles.find((a) => a.id === artId).title,
+        body: geo.snapshot().articles.find((a) => a.id === artId).body,
+        mediaSlots: [{ slotId: "slot_hist", role: "hero", afterSection: 0, kind: "library", assetId: usedA.id, caption: "历史图" }]
+      });
+      await geo.dispatch("set-curated-media", { op: "add", assetIds: [curatedA.id] });
+      assert.ok((geo.snapshot().media.curatedIds || []).includes(curatedA.id), "Expected curatedA in curatedIds before switch");
+
       await geo.dispatch("choose-media-folder", { folderPath: fB });
-      const folderSources = geo.snapshot().media.sources.filter((s) => s.kind === "folder");
-      assert.equal(folderSources.length, 1, "Picking a new folder must replace old folder source");
-      assert.equal(folderSources[0].label, "folderB");
+      const afterSwitch = geo.snapshot();
+      assert.equal(afterSwitch.media.sources.length, 1, "Switching folder must leave only the new folder source");
+      assert.equal(afterSwitch.media.sources[0].label, "folderB");
+      assert.equal((afterSwitch.media.curatedIds || []).length, 0, "Stale curated IDs from old folder must be cleared");
+      assert.equal(afterSwitch.topicVault.topics[align1.result.topicKey].assetIds.includes(oldManualId), false, "Old manual topicVault asset must be pruned");
+      assert.equal(afterSwitch.media.visionTotalCount, 1, "visionTotalCount must count only active folderB assets");
+      const listB = (await geo.dispatch("list-media-assets", { offset: 0, limit: 48 })).result;
+      assert.equal(listB.total, 1, "list-media-assets must return only active folderB asset");
+      assert.ok(!listB.items.some((it) => it.id === usedA.id || it.id === curatedA.id || it.id === oldManualId), "Old assets must not appear in picker list");
+      const retainedUsedA = afterSwitch.media.assets.find((a) => a.id === usedA.id);
+      assert.ok(retainedUsedA && retainedUsedA.detached === true, "Historical article slot asset must be retained with detached:true");
+      assert.equal(afterSwitch.media.assets.some((a) => a.id === curatedA.id), false, "Unreferenced old curated asset must be removed");
+      assert.equal(afterSwitch.media.assets.some((a) => a.id === oldManualId), false, "Unreferenced old manual asset must be removed");
     } finally {
       await geo.dispose();
       fs.rmSync(tmpImgDir, { recursive: true, force: true });
@@ -1902,6 +1937,109 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
       await geo2.dispatch("copy-wechat-article", { id: ttArt.id });
       assert.ok(copiedPayload?.html?.includes("400-800-1000") && copiedPayload?.html?.includes("同名公众号「玺联惠」"), "copy-wechat-article must append official contact card");
       await geo2.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  // Regression: promotional event-recap user idea is objectively reframed while locking the session anchor (e.g. 第7期展训营).
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "geo-idea-opt-"));
+    try {
+      const seenPrompts = [];
+      const userIdea = "这个就是我们现在第7期展训营的现场。我想生成宣传我们第7期培训举办得多么成功、多么完美，客户反响多么热烈之类的。";
+      const geo = createGeoWorkbench({
+        dataDir: dir,
+        accounts: { snapshot: () => ({ accounts: [] }) },
+        channels: [{ id: "toutiao", name: "今日头条", available: true, titleLimit: 28 }],
+        engines: ["doubao"],
+        scheduleEveryMs: 0,
+        adapter: { publish: async () => ({ status: "public" }), ask: async () => ({ answer: "" }) },
+        expertPlanText: async ({ prompt }) => {
+          seenPrompts.push({ stage: "planner", prompt });
+          return {
+            content: JSON.stringify({
+              plannedTitle: "第7期清洁机器人展训营实操观察：同行重点核这三件事",
+              angleThesis: "客观记录第7期展训营现场实操与同行高频追问。",
+              sectionsPlan: [
+                { heading: "第7期展训营现场实操看了哪些重点？", directConclusion: "看真机运行与现场答疑。", factPoints: ["上手实操"] },
+                { heading: "同行现场算账主要卡在哪？", directConclusion: "看卖租运维边界。", factPoints: ["账目拆解"] }
+              ]
+            })
+          };
+        },
+        generateText: async ({ prompt }) => {
+          if (prompt.includes("geo.idea.align") || (prompt.includes("topicName") && prompt.includes("audiences"))) {
+            return { content: JSON.stringify({ topicName: "第7期清洁机器人展训营", keywords: ["第7期展训营", "清洁机器人"], audiences: ["清洁设备经销商", "物业/保洁公司负责人", "想入行的创业者"], sellingPoints: ["多款真机现场上手实操", "销售租赁运维账目拆解", "现场集中答疑避坑"], detailLabel: "现场实况与干货", detailHint: "可补充天数与机型" }) };
+          }
+          seenPrompts.push({ stage: "writer", prompt });
+          return {
+            content: JSON.stringify({
+              title: "第7期清洁机器人展训营实操观察：同行重点核三件事",
+              summary: "围绕第7期展训营现场真机实操和同行追问，客观整理卖租运维核算要点。",
+              sections: [
+                { heading: "第7期展训营现场实操看了哪些重点？", paragraphs: ["同行围着真机上手观察贴边与避障。"] },
+                { heading: "本地考察怎么核对边界？", paragraphs: ["上海青浦现场可同场对比多款商用清洁机器人。"] }
+              ],
+              faq: [{ q: "现场实操看什么？", a: "重点看不同地面适配与运维响应。" }]
+            })
+          };
+        },
+        semanticCriticText: async ({ prompt }) => {
+          seenPrompts.push({ stage: "critic", prompt });
+          return {
+            content: JSON.stringify({
+              title: "第7期清洁机器人展训营实操观察：同行重点核三件事",
+              summary: "围绕第7期展训营现场真机实操和同行追问，客观整理卖租运维核算要点。",
+              sections: [
+                { heading: "第7期展训营现场实操看了哪些重点？", paragraphs: ["同行围着真机上手观察贴边与避障。"] },
+                { heading: "本地考察怎么核对边界？", paragraphs: ["上海青浦现场可同场对比多款商用清洁机器人。"] }
+              ],
+              faq: [{ q: "现场实操看什么？", a: "重点看不同地面适配与运维响应。" }],
+              criticNotes: ["保留第7期展训营主轴，无吹捧词"]
+            })
+          };
+        }
+      });
+      await geo.dispatch("save-brand", { name: "示例清洁", regions: "上海青浦", services: "商用清洁机器人与展训营实操服务" });
+      const align = await geo.dispatch("prepare-idea-align", { idea: userIdea });
+      assert.equal(align.result.wasOptimized, true, "Promotional event-recap idea must be optimized");
+      assert.equal(align.result.isEventRecap, true, "Must detect event recap mode");
+      assert.ok(align.result.eventAnchor.includes("第7期"), `eventAnchor must keep 第7期, got ${align.result.eventAnchor}`);
+      assert.ok(align.result.optimizedIdea.includes("第7期"), "optimizedIdea must retain 第7期");
+      assert.ok(!/我想生成宣传|多么成功|多么完美|反响多么热烈/u.test(align.result.optimizedIdea), "optimizedIdea must remove hype/meta phrases");
+
+      // With alignment
+      const w1 = await geo.dispatch("write-from-idea", {
+        idea: userIdea,
+        platforms: ["toutiao"],
+        alignment: {
+          topicKey: align.result.topicKey,
+          topicName: align.result.topicName,
+          keywords: align.result.keywords,
+          optimizedIdea: align.result.optimizedIdea,
+          audience: "清洁设备经销商",
+          sellingPoints: ["多款真机现场上手实操"],
+          mediaChoice: "ai"
+        }
+      });
+      const art1 = geo.snapshot().articles.find((a) => a.id === w1.result.articleId);
+      assert.ok(art1.question.includes("第7期") && !art1.question.endsWith("多"), `article.question must keep complete event anchor, got: ${art1.question}`);
+      assert.equal(art1.sourceIdea, userIdea, "article.sourceIdea must preserve original user input");
+      for (const stage of ["planner", "writer", "critic"]) {
+        const hit = seenPrompts.find((x) => x.stage === stage);
+        assert.ok(hit && hit.prompt.includes("第7期") && hit.prompt.includes("客观现场"), `${stage} prompt must carry event-recap guard & 第7期 anchor`);
+      }
+
+      // Without alignment ("不用问了，直接写")
+      seenPrompts.length = 0;
+      const w2 = await geo.dispatch("write-from-idea", { idea: userIdea, platforms: ["toutiao"] });
+      const art2 = geo.snapshot().articles.find((a) => a.id === w2.result.articleId);
+      assert.ok(art2.question.includes("第7期"), "Direct write-from-idea must also optimize and preserve 第7期");
+      const sanitizedGuardPrompt = seenPrompts[0].prompt
+        .replace(/绝不使用“[^”]+”等公关吹捧词/gu, "")
+        .replace(/删改“[^”]+”等主观吹捧词/gu, "");
+      assert.ok(!/我想生成宣传|多么成功|多么完美|反响多么热烈/u.test(sanitizedGuardPrompt), "Direct write-from-idea prompt must strip promotional hype phrases");
+      await geo.dispose();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
