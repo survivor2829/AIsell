@@ -35,6 +35,7 @@ const CONTENT_ENGINE_CHANNELS = Object.freeze({
   openFinished: "content-engine:open-finished",
   revealFinished: "content-engine:reveal-finished",
   downloadFinished: "content-engine:download-finished",
+  deleteFinished: "content-engine:delete-finished",
   settingsStatus: "content-engine:settings-status",
   chooseCacheDirectory: "content-engine:choose-cache-directory",
   updateCacheLimit: "content-engine:update-cache-limit",

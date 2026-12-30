@@ -304,6 +304,9 @@ function createContentEngineApi(ipcRenderer) {
       }),
       download: (payload) => ipcRenderer.invoke("content-engine:download-finished", {
         finishedVideoId: String(payload?.finishedVideoId || "")
+      }),
+      delete: (payload) => ipcRenderer.invoke("content-engine:delete-finished", {
+        finishedVideoId: String(payload?.finishedVideoId || "")
       })
     },
     settings: {

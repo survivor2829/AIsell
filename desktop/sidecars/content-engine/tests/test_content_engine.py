@@ -824,6 +824,37 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(RemotionRenderError):
             renderer._validate_media_contract({**base_meta, "fps": 30.0}, expected_duration_ms=10_000, final=True, expected_fps=60)
 
+    def test_delete_finished_removes_generated_files_and_db_record(self):
+        # (a) Generated video inside data_dir/generated/ should be wiped from disk + DB.
+        gen_dir = self.data_dir / "generated" / "creative_project_test" / "generated_video_deadbeef"
+        gen_dir.mkdir(parents=True, exist_ok=True)
+        gen_video = gen_dir / "video.mp4"
+        gen_cover = gen_dir / "cover.jpg"
+        gen_video.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        gen_cover.write_bytes(b"\xff\xd8\xff\xd9")
+        registered = self.service.register_finished(
+            str(gen_video),
+            title="测试成片",
+            metadata={"generated_video_id": "generated_video_deadbeef"},
+        )
+        fid = registered["finished_video_id"]
+        res = self.service.delete_finished(fid)
+        self.assertTrue(res["deleted"])
+        self.assertTrue(res["disk_deleted"])
+        self.assertFalse(gen_dir.exists(), "generated_video_* folder should be deleted completely")
+        self.assertEqual([], self.service.list_finished()["items"])
+
+        # (b) External video outside data_dir/generated/ should only remove DB record, keeping original file.
+        ext_dir = self.data_dir / "external_videos"
+        ext_dir.mkdir(parents=True, exist_ok=True)
+        ext_video = ext_dir / "keep_me.mp4"
+        ext_video.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        ext_reg = self.service.register_finished(str(ext_video), title="外部成片", metadata={})
+        ext_res = self.service.delete_finished(ext_reg["finished_video_id"])
+        self.assertTrue(ext_res["deleted"])
+        self.assertFalse(ext_res["disk_deleted"])
+        self.assertTrue(ext_video.is_file(), "external file outside generated/ must never be deleted")
+
 
 class WorkerProtocolTests(unittest.TestCase):
     def test_jsonl_protocol_emits_one_ready_and_echoes_request_ids(self):

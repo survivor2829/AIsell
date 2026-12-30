@@ -2864,6 +2864,65 @@ class ContentEngineService:
             **self._finished_copy_facts(row["metadata_json"], path),
         }
 
+    def delete_finished(self, finished_video_id: str) -> dict[str, Any]:
+        """Permanently delete a finished video record and, when stored under
+        data_dir/generated/, remove its generated folder/file from disk."""
+        import shutil
+        _validate_id(finished_video_id, "finished_video_id")
+        row = self.connection.execute(
+            "SELECT output_path, metadata_json FROM finished_videos WHERE id = ?",
+            (finished_video_id,),
+        ).fetchone()
+        if row is None:
+            raise ContentEngineError(
+                "finished_video_not_found", "The finished video was not found."
+            )
+        try:
+            metadata = json.loads(row["metadata_json"] or "{}")
+        except (TypeError, ValueError):
+            metadata = {}
+        generated_video_id = str(
+            metadata.get("generated_video_id") or metadata.get("generatedVideoId") or ""
+        )
+        generated_root = (self.database.data_dir / "generated").resolve()
+        output_path = Path(row["output_path"])
+        disk_deleted = False
+        if not has_unsafe_component(output_path):
+            try:
+                resolved_out = output_path.resolve()
+                resolved_parent = output_path.parent.resolve()
+                if generated_root in resolved_out.parents:
+                    if (
+                        generated_root in resolved_parent.parents
+                        and resolved_parent.name.startswith("generated_video_")
+                    ):
+                        if resolved_parent.exists():
+                            shutil.rmtree(resolved_parent, ignore_errors=True)
+                        disk_deleted = not resolved_parent.exists()
+                    else:
+                        if resolved_out.exists():
+                            resolved_out.unlink(missing_ok=True)
+                        disk_deleted = not resolved_out.exists()
+            except OSError:
+                disk_deleted = False
+        with self.database.transaction() as connection:
+            connection.execute(
+                "DELETE FROM finished_videos WHERE id = ?", (finished_video_id,)
+            )
+            if generated_video_id:
+                connection.execute(
+                    "DELETE FROM generated_publish_queue WHERE generated_video_id = ?",
+                    (generated_video_id,),
+                )
+                connection.execute(
+                    "DELETE FROM generated_videos WHERE id = ?", (generated_video_id,)
+                )
+        return {
+            "deleted": True,
+            "finished_video_id": finished_video_id,
+            "disk_deleted": disk_deleted,
+        }
+
     def _finished_copy_facts(self, metadata_json: str, output_path: Path) -> dict[str, str]:
         """What the video actually says, for writing its publish copy (customers found copy
         written from the title alone too vague, 2026-11-24). Never fails the path resolution
