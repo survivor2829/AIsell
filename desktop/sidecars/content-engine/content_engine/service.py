@@ -373,6 +373,12 @@ class ContentEngineService:
         previews = getattr(self, "_asset_preview_executor", None)
         if previews is not None:
             previews.shutdown(wait=False, cancel_futures=True)
+        thumbs = getattr(self, "_asset_thumb_executor", None)
+        if thumbs is not None:
+            thumbs.shutdown(wait=False, cancel_futures=True)
+        kill_previews = getattr(self, "_kill_active_preview_procs", None)
+        if callable(kill_previews):
+            kill_previews()
         close_renderer = getattr(self.creative_renderer, "close", None)
         if callable(close_renderer):
             close_renderer(timeout_seconds=3.0)
@@ -836,6 +842,22 @@ class ContentEngineService:
                 }
         return None
 
+    def _kill_active_preview_procs(self) -> None:
+        lock = getattr(self, "_active_preview_procs_lock", None)
+        procs = getattr(self, "_active_preview_procs", None)
+        if lock is None or procs is None:
+            return
+        with lock:
+            active = list(procs)
+            procs.clear()
+        for proc in active:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            except Exception:
+                pass
+
     def _made_thumbnail(self, asset_id: str) -> dict[str, Any] | None:
         """The thumbnail already made on this computer for the file as last seen; the source drive is not touched.
 
@@ -857,9 +879,17 @@ class ContentEngineService:
         made = self.database.data_dir / "asset-previews" / (digest + ".jpg")
         if not made.is_file() or has_unsafe_component(made):
             return None
+        try:
+            if made.stat().st_size <= 0:
+                with contextlib.suppress(OSError):
+                    made.unlink()
+                return None
+        except OSError:
+            return None
         return {"asset_id": asset_id, "variant": "thumbnail", "absolute_path": str(made.resolve()), "mime_type": "image/jpeg"}
 
     def resolve_asset_preview(self, asset_id, variant="thumbnail"):
+        import atexit
         import subprocess
         from .auto_mix_v2 import canonical_hash
         if variant not in {"thumbnail", "preview"}:
@@ -898,33 +928,116 @@ class ContentEngineService:
         destination = directory / (digest + extension)
         if destination.exists() and has_unsafe_component(destination):
             raise ContentEngineError("asset_path_unavailable", "素材预览缓存不可用。")
-        if not destination.is_file():
-            temporary = directory / (digest + ".part" + extension)
+        dest_ready = False
+        if destination.is_file():
+            try:
+                if destination.stat().st_size > 0:
+                    dest_ready = True
+                else:
+                    with contextlib.suppress(OSError):
+                        destination.unlink()
+            except OSError:
+                dest_ready = False
+        if not dest_ready:
+            temporary = directory / f"{digest}.{os.getpid()}.part{extension}"
             if temporary.exists() and has_unsafe_component(temporary):
                 raise ContentEngineError("asset_path_unavailable", "素材预览缓存不可用。")
-            command = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-i", str(source)]
             if extension == ".jpg":
-                command += ["-frames:v", "1", "-vf", "scale=480:480:force_original_aspect_ratio=decrease", "-q:v", "3"]
+                commands = [
+                    [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-ss", "00:00:01", "-i", str(source),
+                     "-frames:v", "1", "-vf", "scale=480:480:force_original_aspect_ratio=decrease", "-q:v", "3", str(temporary)],
+                    [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+                     "-frames:v", "1", "-vf", "scale=480:480:force_original_aspect_ratio=decrease", "-q:v", "3", str(temporary)],
+                ]
+                timeout_seconds = 20
             else:
-                command += ["-vf", "scale=960:960:force_original_aspect_ratio=decrease:force_divisible_by=2",
-                            "-c:v", "h264_mf", "-rate_control", "quality", "-quality", "50",
-                            "-scenario", "archive", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"]
-            command.append(str(temporary))
+                commands = [
+                    [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+                     "-t", "30",
+                     "-vf", "scale=960:960:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                     "-c:v", "h264_mf", "-rate_control", "quality", "-quality", "50",
+                     "-scenario", "archive", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart",
+                     str(temporary)],
+                ]
+                timeout_seconds = 60
             if not hasattr(self, "_asset_preview_executor"):
-                from concurrent.futures import ThreadPoolExecutor
-                self._asset_preview_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="asset-preview")
+                self._asset_preview_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="asset-preview")
+            if not hasattr(self, "_asset_thumb_executor"):
+                self._asset_thumb_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="asset-thumb")
+            if not hasattr(self, "_asset_preview_jobs"):
                 self._asset_preview_jobs = {}
+            if not hasattr(self, "_active_preview_procs"):
+                self._active_preview_procs_lock = threading.Lock()
+                self._active_preview_procs = set()
+                atexit.register(self._kill_active_preview_procs)
+            executor = self._asset_thumb_executor if extension == ".jpg" else self._asset_preview_executor
             job = self._asset_preview_jobs.get(digest)
             if job is None:
-                def generate():
+                closing = getattr(self, "_closing", None)
+                def run_ffmpeg_once(cmd: list[str]) -> bool:
+                    if closing is not None and closing.is_set():
+                        return False
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    with self._active_preview_procs_lock:
+                        if closing is not None and closing.is_set():
+                            with contextlib.suppress(Exception):
+                                proc.kill()
+                                proc.wait(timeout=5)
+                            stderr = getattr(proc, "stderr", None)
+                            if stderr is not None:
+                                with contextlib.suppress(Exception):
+                                    stderr.close()
+                            return False
+                        self._active_preview_procs.add(proc)
                     try:
-                        completed = subprocess.run(command, capture_output=True, timeout=90, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                        if completed.returncode or not temporary.is_file():
-                            raise ContentEngineError("asset_preview_failed", "无法生成该素材的预览。")
-                        temporary.replace(destination)
+                        proc.communicate(timeout=timeout_seconds)
                     except subprocess.TimeoutExpired as error:
+                        with contextlib.suppress(Exception):
+                            proc.kill()
+                            proc.wait(timeout=5)
+                        stderr = getattr(proc, "stderr", None)
+                        if stderr is not None:
+                            with contextlib.suppress(Exception):
+                                stderr.close()
+                        with contextlib.suppress(OSError):
+                            temporary.unlink(missing_ok=True)
                         raise ContentEngineError("asset_preview_failed", "素材预览耗时较长，请稍后重试。") from error
-                job = self._asset_preview_executor.submit(generate)
+                    finally:
+                        with self._active_preview_procs_lock:
+                            self._active_preview_procs.discard(proc)
+                    try:
+                        return proc.returncode == 0 and temporary.is_file() and temporary.stat().st_size > 0
+                    except OSError:
+                        return False
+
+                def generate():
+                    ok = False
+                    for cmd in commands:
+                        if closing is not None and closing.is_set():
+                            with contextlib.suppress(OSError):
+                                temporary.unlink(missing_ok=True)
+                            return
+                        with contextlib.suppress(OSError):
+                            temporary.unlink(missing_ok=True)
+                        if run_ffmpeg_once(cmd):
+                            ok = True
+                            break
+                    if closing is not None and closing.is_set():
+                        with contextlib.suppress(OSError):
+                            temporary.unlink(missing_ok=True)
+                        return
+                    if not ok:
+                        with contextlib.suppress(OSError):
+                            temporary.unlink(missing_ok=True)
+                        raise ContentEngineError("asset_preview_failed", "无法生成该素材的预览。")
+                    temporary.replace(destination)
+
+                job = executor.submit(generate)
                 self._asset_preview_jobs[digest] = job
             if not job.done():
                 return {"asset_id": asset_id, "variant": variant, "pending": True}
