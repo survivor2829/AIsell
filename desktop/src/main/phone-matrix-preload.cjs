@@ -6,6 +6,8 @@ function createPhoneMatrixApi(ipcRenderer) {
     refresh: () => invoke("refresh"),
     update: (serial, fields) => invoke("update", { serial: String(serial || ""), ...fields }),
     forget: (serial) => invoke("forget", { serial: String(serial || "") }),
+    takeoverOpen: (serial, platform) => invoke("takeoverOpen", { serial: String(serial || ""), platform: String(platform || "") }),
+    markTakenOver: (serial, id, platform, name) => invoke("markTakenOver", { serial: String(serial || ""), id: String(id || ""), platform: String(platform || ""), name: String(name || "") }),
     watch: (serials, main) => invoke("watch", { serials: Array.isArray(serials) ? serials.map(String) : [], main: String(main || "") }),
     batchStart: (kind, serials, options) => invoke("batchStart", { kind: String(kind || ""), serials: Array.isArray(serials) ? serials.map(String) : [], options: options || {} }),
     batchStop: () => invoke("batchStop"),

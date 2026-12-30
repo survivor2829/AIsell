@@ -178,7 +178,7 @@ function replyPrompt({ context, expert, clarificationAllowed = true, recoveryMod
   return [
     {
       role: "system",
-      content: `${promptRef("wechat.reply.system.p1")}${clarificationAllowed === false ? "本轮禁止再次选择clarify，必须answer、handoff或silent。" : "本轮允许最多选择一次clarify。"}${promptRef("wechat.reply.system.p2")}${recoveryInstruction}`
+      content: `${promptRef("wechat.reply.system.p1", 2)}${clarificationAllowed === false ? "本轮禁止再次选择clarify，必须answer、handoff或silent。" : "本轮允许最多选择一次clarify。"}${promptRef("wechat.reply.system.p2", 2)}${recoveryInstruction}`
     },
     {
       role: "system",

@@ -2,7 +2,10 @@ const { createPhoneMatrix, VENDOR_DIR } = require("./phone-matrix.cjs");
 const { createPhoneScreens, serverPathIn } = require("./phone-screens.cjs");
 const { createPhoneBatch } = require("./phone-batch.cjs");
 const { reportFeatureOutcome } = require("./feature-outcome.cjs");
+const crypto = require("node:crypto");
 const path = require("node:path");
+
+const MAX_PICKED_TOKENS = 500;
 
 // 手机矩阵: the page reads the phone list, edits a phone's name / number / note / group, and gets
 // updates as phones are plugged in or allow debugging.
@@ -14,6 +17,37 @@ function registerPhoneMatrixIpc({ ipcMain, dialog, shell, dataDir, screenshotDir
   const batch = createPhoneBatch({ adbPath: matrix.adbPath, screenshotDir, paste: (serial, text) => screens.paste(serial, text),
     onState: (state) => { toPage("phone-matrix:batch", state); onActivity(batchActivity(state)); },
     onFailure: ({ kind, code }) => logger?.event?.("phone_matrix", "batch_phone_failed", { batch_kind: kind }, { level: "error", code: String(code).toLowerCase() }) });
+  // Renderer zero-path registry (SECURITY.md §2): renderer only sees opaque selection IDs + basenames.
+  const pickedFiles = new Map(); // tokenId -> absolutePath
+  const rememberPickedFile = (filePath) => {
+    const id = `pmf_${crypto.randomBytes(12).toString("hex")}`;
+    pickedFiles.set(id, filePath);
+    while (pickedFiles.size > MAX_PICKED_TOKENS) {
+      const oldest = pickedFiles.keys().next().value;
+      if (!oldest) break;
+      pickedFiles.delete(oldest);
+    }
+    return { id, name: path.basename(filePath) };
+  };
+  const resolveBatchOptions = (kind, rawOptions = {}) => {
+    const safe = { ...(rawOptions && typeof rawOptions === "object" ? rawOptions : {}) };
+    // Strip any direct raw paths from renderer IPC so unchosen local paths can never be pushed over ADB.
+    delete safe.apk;
+    delete safe.files;
+    if (kind === "install") {
+      const apkPath = pickedFiles.get(String(safe.apkId || ""));
+      if (!apkPath) throw Object.assign(new Error("请重新选择要安装的 .apk 文件。"), { code: "PHONE_BATCH_INPUT" });
+      delete safe.apkId;
+      safe.apk = apkPath;
+    } else if (kind === "media" || kind === "dispatch_video") {
+      const ids = Array.isArray(safe.fileIds) ? safe.fileIds.map(String) : [];
+      const resolved = ids.map((id) => pickedFiles.get(id)).filter(Boolean);
+      if (!resolved.length) throw Object.assign(new Error("请先通过文件选择框选好要发送的视频或图片。"), { code: "PHONE_BATCH_INPUT" });
+      delete safe.fileIds;
+      safe.files = resolved;
+    }
+    return safe;
+  };
   const fromPage = (event) => { const trusted = getMainWindow()?.webContents; return Boolean(trusted && event.sender === trusted); };
   const methods = {
     status: () => matrix.snapshot(),
@@ -25,12 +59,29 @@ function registerPhoneMatrixIpc({ ipcMain, dialog, shell, dataDir, screenshotDir
       ...(payload?.number !== undefined ? { number: payload.number } : {}), ...(payload?.group !== undefined ? { group: payload.group } : {})
     }),
     forget: (payload) => matrix.forget(String(payload?.serial || "")),
+    takeoverOpen: (payload) => {
+      screens.clearPendingInputs?.();
+      return matrix.takeoverOpen(String(payload?.serial || ""), { platform: String(payload?.platform || "") });
+    },
+    markTakenOver: (payload) => matrix.markTakenOver(String(payload?.serial || ""), {
+      id: String(payload?.id || ""),
+      platform: String(payload?.platform || ""),
+      name: String(payload?.name || "")
+    }),
     // Batch actions answer at once with the batch; its progress comes through phone-matrix:batch.
     batchStart: (payload) => {
-      const { batch: started, finished } = batch.start({ kind: String(payload?.kind || ""), serials: Array.isArray(payload?.serials) ? payload.serials : [], options: payload?.options || {} });
+      const kind = String(payload?.kind || "");
+      const optionsResolved = resolveBatchOptions(kind, payload?.options);
+      const { batch: started, finished } = batch.start({ kind, serials: Array.isArray(payload?.serials) ? payload.serials : [], options: optionsResolved });
       void finished.then((done) => {
-        if (done && done.failed === 0 && done.done > 0) {
-          reportFeatureOutcome(logger, { module: "phone_matrix", taskKind: "phone_batch", status: "succeeded", done: done.done, total: done.total });
+        if (done) {
+          const okCount = done.results.filter((item) => item.status === "done").length;
+          const skippedCount = done.results.filter((item) => item.status === "skipped").length;
+          if (done.failed === 0 && skippedCount === 0 && okCount > 0) {
+            reportFeatureOutcome(logger, { module: "phone_matrix", taskKind: "phone_batch", status: "succeeded", done: okCount, total: done.total });
+          } else if (done.failed > 0) {
+            reportFeatureOutcome(logger, { module: "phone_matrix", taskKind: "phone_batch", status: okCount > 0 ? "degraded" : "failed", done: okCount, total: done.total });
+          }
         }
         sayDone(batchSummary(done));
       });
@@ -40,12 +91,21 @@ function registerPhoneMatrixIpc({ ipcMain, dialog, shell, dataDir, screenshotDir
     batchStatus: () => batch.status(),
     // The files for 传到相册 / 装 App, chosen in the system dialog.
     pickFiles: async (payload) => {
-      const apk = payload?.kind === "install";
-      const settings = { title: apk ? "选要安装的 App（.apk）" : "选要传到手机相册的视频或图片", properties: apk ? ["openFile"] : ["openFile", "multiSelections"],
-        filters: apk ? [{ name: "安卓安装包", extensions: ["apk"] }] : [{ name: "视频和图片", extensions: ["mp4", "mov", "m4v", "3gp", "webm", "jpg", "jpeg", "png", "gif", "webp", "heic"] }] };
+      const kind = String(payload?.kind || "");
+      const apk = kind === "install";
+      const videoOnly = kind === "video";
+      const settings = {
+        title: apk ? "选要安装的 App（.apk）" : videoOnly ? "选要按一机一片派发给手机的视频（可多选）" : "选要传到手机相册的视频或图片",
+        properties: apk ? ["openFile"] : ["openFile", "multiSelections"],
+        filters: apk
+          ? [{ name: "安卓安装包", extensions: ["apk"] }]
+          : videoOnly
+            ? [{ name: "视频文件", extensions: ["mp4", "mov", "m4v", "3gp", "webm"] }]
+            : [{ name: "视频和图片", extensions: ["mp4", "mov", "m4v", "3gp", "webm", "jpg", "jpeg", "png", "gif", "webp", "heic"] }]
+      };
       const window = getMainWindow();
       const result = await (window ? dialog.showOpenDialog(window, settings) : dialog.showOpenDialog(settings));
-      return result.canceled ? [] : result.filePaths;
+      return result.canceled ? [] : result.filePaths.map(rememberPickedFile);
     },
     openFolder: async (payload) => {
       const folder = String(payload?.folder || "");
@@ -88,8 +148,10 @@ function batchActivity(state) {
 }
 function batchSummary(state) {
   const ok = state.results.filter((item) => item.status === "done").length;
-  if (!state.failed) return { text: `${state.label}：${ok} 部手机都做好了`, mood: "done" };
-  return { text: `${state.label}：${ok} 部做好，${state.failed} 部没成`, sub: "回到手机矩阵看是哪几部", mood: "error" };
+  const skipped = state.results.filter((item) => item.status === "skipped").length;
+  if (!state.failed && !skipped) return { text: `${state.label}：${ok} 部手机都做好了`, mood: "done" };
+  if (!state.failed && skipped) return { text: `${state.label}：已停下（${ok} 部做好，${skipped} 部跳过）`, mood: "done" };
+  return { text: `${state.label}：${ok} 部做好，${state.failed} 部没成${skipped ? `，${skipped} 部跳过` : ""}`, sub: "回到手机矩阵看是哪几部", mood: "error" };
 }
 
 module.exports = { registerPhoneMatrixIpc, batchActivity, batchSummary };

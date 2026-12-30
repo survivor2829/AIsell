@@ -10,7 +10,18 @@ const { writeJsonAtomic } = require("./atomic-file.cjs");
 
 const POLL_MS = 3000;
 const DETAIL_REFRESH_MS = 30000;
+const LEADS_REFRESH_MS = 6000;
 const DETAIL_CONCURRENCY = 6;
+const MOBILE_PKG = "com.xiaoxi.mobile";
+const MOBILE_FILES_DIR = `/sdcard/Android/data/${MOBILE_PKG}/files`;
+const RUNTIME_SPLIT = "---XIAOXI_RUNTIME_SPLIT---";
+const PLATFORM_PACKAGES = {
+  douyin: "com.ss.android.ugc.aweme",
+  kuaishou: "com.smile.gifmaker",
+  xhs: "com.xingin.xhs",
+  shipinhao: "com.tencent.mm",
+  wechat: "com.tencent.mm"
+};
 
 // The scrcpy server and the ADB that ships with it (vendor/scrcpy, app/vendor/scrcpy once packaged).
 const VENDOR_DIR = path.resolve(__dirname, "../../vendor/scrcpy");
@@ -56,6 +67,47 @@ function parseSize(text) {
   return size ? { width: size.width, height: size.height } : null;
 }
 
+function parseJsonSafe(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed || trimmed[0] !== "{") return null;
+  try { return JSON.parse(trimmed); } catch { return null; }
+}
+
+function parsePhoneRuntime(text) {
+  const [leadsPart = "", runPart = ""] = String(text || "").split(RUNTIME_SPLIT);
+  const leadsDoc = parseJsonSafe(leadsPart);
+  const runDoc = parseJsonSafe(runPart);
+  const rawLeads = Array.isArray(leadsDoc?.leads) ? leadsDoc.leads : (Array.isArray(leadsDoc?.handoffQueue) ? leadsDoc.handoffQueue : []);
+  const handoffLeads = rawLeads
+    .filter((item) => item && typeof item === "object" && (item.needsHumanTakeover === true || item.stage === "DM_HANDOFF"))
+    .slice(0, 10)
+    .map((item) => ({
+      id: String(item.id || `${item.platform || ""}|${item.name || ""}`).trim().slice(0, 160),
+      platform: String(item.platform || "douyin").trim().toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, 24) || "douyin",
+      name: String(item.name || "").replace(/[\r\n\0]/g, "").trim().slice(0, 120),
+      buyerQuote: String(item.buyerQuote || "").trim().slice(0, 160),
+      hookOrReply: String(item.hookOrReply || "").trim().slice(0, 160),
+      updatedAt: String(item.updatedAt || "").trim().slice(0, 40)
+    }))
+    .filter((item) => item.name);
+  const counts = leadsDoc?.counts && typeof leadsDoc.counts === "object" ? leadsDoc.counts : {};
+  const hasLeadList = Array.isArray(leadsDoc?.leads) || Array.isArray(leadsDoc?.handoffQueue);
+  const pendingHandoff = hasLeadList ? handoffLeads.length : Math.max(0, Number(counts.pendingHandoff) || 0);
+  const todayLeads = Math.max(0, Number(counts.todayLeads) || 0);
+  const leadAlert = pendingHandoff > 0 ? "RED_HANDOFF" : (todayLeads > 0 ? "AMBER_LEAD" : "IDLE");
+  const patrol = runDoc && typeof runDoc === "object" && runDoc.task
+    ? {
+        task: String(runDoc.task || "").slice(0, 40),
+        platform: String(runDoc.platform || "").slice(0, 24),
+        state: String(runDoc.state || "").slice(0, 24),
+        status: String(runDoc.status || "").slice(0, 24),
+        detail: String(runDoc.detail || "").slice(0, 120),
+        at: Number(runDoc.at) || 0
+      }
+    : null;
+  return { leadAlert, pendingHandoff, todayLeads, handoffLeads, patrol };
+}
+
 function createPhoneMatrix({ dataDir, onChange = () => {}, adbPath = findAdb(), run = runFile, isLaixiRunning = laixiRunning, now = Date.now,
   setTimer = setInterval, clearTimer = clearInterval }) {
   const file = path.join(dataDir, "devices.json");
@@ -65,8 +117,23 @@ function createPhoneMatrix({ dataDir, onChange = () => {}, adbPath = findAdb(), 
     if (value?.version === 1 && value.devices && typeof value.devices === "object") saved = { version: 1, devices: value.devices, groups: Array.isArray(value.groups) ? value.groups : [] };
   } catch { /* First run: nothing saved yet. */ }
   const save = () => { try { fs.mkdirSync(dataDir, { recursive: true }); writeJsonAtomic(file, saved); } catch { /* Names are kept in memory until the next save works. */ } };
-  const live = new Map(); // serial -> { state, model, detail, detailAt }
+  const live = new Map(); // serial -> { state, model, detail, detailAt, runtime, runtimeAt }
+  const runtimeEpochs = new Map(); // serial -> monotonic generation counter
+  const serialLocks = new Map(); // serial -> tail Promise
+  let tmpSeq = 0;
   let error = "", laixi = false, timer = null, polling = false;
+
+  const bumpEpoch = (serial) => {
+    const next = (runtimeEpochs.get(serial) || 0) + 1;
+    runtimeEpochs.set(serial, next);
+    return next;
+  };
+  const withSerialLock = (serial, task) => {
+    const prev = serialLocks.get(serial) || Promise.resolve();
+    const next = prev.then(task, task);
+    serialLocks.set(serial, next.catch(() => {}));
+    return next;
+  };
 
   const adb = (args, timeout = 8000) => run(adbPath, args, timeout);
   const emit = () => { try { onChange(snapshot()); } catch { /* The page reads the state again when it opens. */ } };
@@ -87,6 +154,14 @@ function createPhoneMatrix({ dataDir, onChange = () => {}, adbPath = findAdb(), 
     ]);
     const [brand = "", model = "", android = ""] = String(props).split(/\r?\n/).map((value) => value.trim());
     return { brand, model, android, ...parseBattery(battery), screen: parseSize(size) };
+  }
+
+  async function readRuntime(serial) {
+    const out = await adb([
+      "-s", serial, "shell",
+      `cat ${MOBILE_FILES_DIR}/matrix_leads.json 2>/dev/null; echo "${RUNTIME_SPLIT}"; cat ${MOBILE_FILES_DIR}/run_state.json 2>/dev/null`
+    ], 6000).catch(() => "");
+    return parsePhoneRuntime(out);
   }
 
   async function poll() {
@@ -117,6 +192,18 @@ function createPhoneMatrix({ dataDir, onChange = () => {}, adbPath = findAdb(), 
           if (record && !record.name && detail.model) { record.name = detail.model; changed = true; }
         }));
       }
+      const runtimeDue = [...live.entries()]
+        .filter(([, item]) => item.state === "device" && (!item.runtimeAt || now() - item.runtimeAt >= LEADS_REFRESH_MS))
+        .map(([serial]) => serial);
+      for (let i = 0; i < runtimeDue.length; i += DETAIL_CONCURRENCY) {
+        await Promise.all(runtimeDue.slice(i, i + DETAIL_CONCURRENCY).map(async (serial) => {
+          const epochBefore = runtimeEpochs.get(serial) || 0;
+          const runtime = await readRuntime(serial);
+          if ((runtimeEpochs.get(serial) || 0) !== epochBefore) return;
+          const item = live.get(serial);
+          if (item) live.set(serial, { ...item, runtime, runtimeAt: now() });
+        }));
+      }
       if (changed) save();
     } catch (failure) {
       error = failure?.code === "ENOENT" ? "ADB 工具打不开，请重新安装软件。" : "读取手机列表失败，稍后会自动重试。";
@@ -129,14 +216,36 @@ function createPhoneMatrix({ dataDir, onChange = () => {}, adbPath = findAdb(), 
   function snapshot() {
     const devices = [...new Set([...live.keys(), ...Object.keys(saved.devices)])].map((serial) => {
       const item = live.get(serial), record = saved.devices[serial] || {};
+      const runtime = item?.state === "device" ? item?.runtime : null;
       return {
         serial, state: item?.state || "disconnected", number: record.number || null, name: record.name || item?.detail?.model || item?.model || serial,
         note: record.note || "", group: record.group || "", brand: item?.detail?.brand || "", model: item?.detail?.model || item?.model || "",
-        android: item?.detail?.android || "", battery: item?.detail?.battery ?? null, charging: item?.detail?.charging ?? null, screen: item?.detail?.screen || null
+        android: item?.detail?.android || "", battery: item?.detail?.battery ?? null, charging: item?.detail?.charging ?? null, screen: item?.detail?.screen || null,
+        leadAlert: runtime?.leadAlert || "IDLE",
+        pendingHandoff: runtime?.pendingHandoff || 0,
+        todayLeads: runtime?.todayLeads || 0,
+        handoffLeads: runtime?.handoffLeads || [],
+        patrol: runtime?.patrol || null
       };
     }).sort((a, b) => (a.number || 9999) - (b.number || 9999) || a.serial.localeCompare(b.serial));
+    const handoffQueue = devices
+      .filter((device) => device.state === "device" && device.handoffLeads.length > 0)
+      .flatMap((device) => device.handoffLeads.map((lead) => ({
+        ...lead,
+        serial: device.serial,
+        phoneNumber: device.number,
+        phoneName: device.name
+      })))
+      .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
     // Only groups some phone is in; an emptied group drops out of the filter.
-    return { adb: Boolean(adbPath), error, laixiRunning: laixi, groups: [...new Set(devices.map((device) => device.group).filter(Boolean))], devices };
+    return {
+      adb: Boolean(adbPath),
+      error,
+      laixiRunning: laixi,
+      groups: [...new Set(devices.map((device) => device.group).filter(Boolean))],
+      handoffQueue,
+      devices
+    };
   }
 
   function update(serial, fields = {}) {
@@ -165,8 +274,135 @@ function createPhoneMatrix({ dataDir, onChange = () => {}, adbPath = findAdb(), 
     return snapshot();
   }
 
+  // Wakes the phone, pauses phone-side Autopilot for 15 minutes, and brings the buyer's platform app to front.
+  async function takeoverOpen(serial, { platform = "" } = {}) {
+    const targetSerial = String(serial || "").trim();
+    if (live.get(targetSerial)?.state !== "device") throw Object.assign(new Error("这部手机当前不在线。"), { code: "PHONE_OFFLINE" });
+    const cleanPlatform = String(platform || "").trim().toLowerCase().replace(/[^a-z0-9_.-]/g, "").slice(0, 24);
+    const pkg = PLATFORM_PACKAGES[cleanPlatform] || "";
+    try {
+      await adb(["-s", targetSerial, "shell", "input", "keyevent", "224"], 5000);
+      await adb(["-s", targetSerial, "shell", "wm", "dismiss-keyguard"], 5000).catch(() => {});
+      await adb([
+        "-s", targetSerial, "shell", "am", "broadcast",
+        "-n", `${MOBILE_PKG}/.ScheduleReceiver`,
+        "-a", `${MOBILE_PKG}.LEAD_ACTION`,
+        "--es", "action", "hold_autopilot",
+        "--ei", "minutes", "15"
+      ], 5000).catch(() => {});
+      if (pkg) {
+        const monkeyOut = await adb(["-s", targetSerial, "shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"], 8000);
+        if (!/Events injected:\s*1/.test(String(monkeyOut || ""))) {
+          throw Object.assign(new Error("这部手机上还没装对应的平台 App。"), { code: "PHONE_APP_MISSING" });
+        }
+      }
+    } catch (err) {
+      if (/^PHONE_/.test(String(err?.code || ""))) throw err;
+      throw Object.assign(new Error("手机连接不稳定或没响应，请检查数据线后重试。"), { code: "PHONE_ADB_FAILED" });
+    }
+    return snapshot();
+  }
+
+  // Clears a phone's red takeover light serialized per phone, without shell-quoting user strings.
+  async function markTakenOver(serial, { id = "", platform = "", name = "" } = {}) {
+    const targetSerial = String(serial || "").trim();
+    const cleanPlatform = String(platform || "").trim().toLowerCase();
+    const cleanName = String(name || "").replace(/[\r\n\0]/g, "").trim().slice(0, 120);
+    const cleanId = String(id || "").replace(/[\r\n\0]/g, "").trim().slice(0, 160);
+    if (live.get(targetSerial)?.state !== "device") throw Object.assign(new Error("这部手机当前不在线。"), { code: "PHONE_OFFLINE" });
+    if (!/^[a-z0-9_.-]{1,24}$/.test(cleanPlatform) || (!cleanName && !cleanId)) {
+      throw Object.assign(new Error("缺少要归档的线索信息。"), { code: "PHONE_LEAD_INVALID" });
+    }
+    const normName = cleanName.replace(/^@+/, "");
+    const leadKey = cleanId || `${cleanPlatform.split(".")[0]}|${normName}`;
+    const matchesLead = (lead) => {
+      const rawId = String(lead?.id || "").trim();
+      const rawPlat = (String(lead?.platform || "").trim().toLowerCase() || "douyin").split(".")[0];
+      const rawName = String(lead?.name || "").replace(/[\r\n\0]/g, "").trim().replace(/^@+/, "");
+      if (cleanId && rawId && rawId === cleanId) return true;
+      if (`${rawPlat}|${rawName}` === `${cleanPlatform.split(".")[0]}|${normName}`) return true;
+      if (normName && rawPlat === cleanPlatform.split(".")[0] && (rawName === normName || rawName.slice(0, 60) === normName.slice(0, 60))) return true;
+      return false;
+    };
+
+    return withSerialLock(targetSerial, async () => {
+      if (live.get(targetSerial)?.state !== "device") throw Object.assign(new Error("这部手机当前不在线。"), { code: "PHONE_OFFLINE" });
+      bumpEpoch(targetSerial);
+
+      try {
+        const raw = await adb(["-s", targetSerial, "shell", `cat ${MOBILE_FILES_DIR}/matrix_leads.json 2>/dev/null`], 6000);
+        const doc = parseJsonSafe(raw);
+        if (doc && Array.isArray(doc.leads)) {
+          const nowIso = new Date(now()).toISOString().slice(0, 19);
+          for (const lead of doc.leads) {
+            if (matchesLead(lead)) {
+              lead.stage = "TAKEN_OVER";
+              lead.stageLabel = "已接管转微信";
+              lead.needsHumanTakeover = false;
+              lead.updatedAt = nowIso;
+            }
+          }
+          const remaining = doc.leads.filter((lead) => lead?.needsHumanTakeover === true || lead?.stage === "DM_HANDOFF");
+          doc.handoffQueue = remaining;
+          doc.counts = {
+            ...(doc.counts && typeof doc.counts === "object" ? doc.counts : {}),
+            pendingHandoff: remaining.length,
+            takenOver: doc.leads.filter((lead) => lead?.stage === "TAKEN_OVER").length
+          };
+          doc.alertLight = remaining.length > 0 ? "RED_HANDOFF" : ((Number(doc.counts.todayLeads) || 0) > 0 ? "AMBER_LEAD" : "IDLE");
+          doc.alertText = remaining.length > 0 ? `${remaining.length} 位已回私信 · 待人工接管转微信` : "暂无待接管线索";
+          const seq = ++tmpSeq;
+          const tmpLocal = path.join(os.tmpdir(), `xiaoxi-leads-${process.pid}-${now()}-${seq}.json`);
+          try {
+            fs.writeFileSync(tmpLocal, JSON.stringify(doc), "utf8");
+            const remoteTmp = `${MOBILE_FILES_DIR}/matrix_leads.${seq}.pc.tmp`;
+            await adb(["-s", targetSerial, "push", tmpLocal, remoteTmp], 8000);
+            await adb(["-s", targetSerial, "shell", `mv ${remoteTmp} ${MOBILE_FILES_DIR}/matrix_leads.json`], 5000);
+          } finally {
+            try { fs.rmSync(tmpLocal, { force: true }); } catch {}
+          }
+        }
+
+        // Push JSON command file + fixed-token broadcast so phone internal storage syncs without shell-quoting names.
+        const actSeq = ++tmpSeq;
+        const actLocal = path.join(os.tmpdir(), `xiaoxi-lead-act-${process.pid}-${now()}-${actSeq}.json`);
+        try {
+          fs.writeFileSync(actLocal, JSON.stringify({ action: "mark_taken_over", id: cleanId, platform: cleanPlatform, name: normName, at: now() }), "utf8");
+          const remoteActTmp = `${MOBILE_FILES_DIR}/lead_action.${actSeq}.tmp`;
+          await adb(["-s", targetSerial, "push", actLocal, remoteActTmp], 6000);
+          await adb(["-s", targetSerial, "shell", `mv ${remoteActTmp} ${MOBILE_FILES_DIR}/lead_action.json`], 5000);
+          await adb([
+            "-s", targetSerial, "shell", "am", "broadcast",
+            "-n", `${MOBILE_PKG}/.ScheduleReceiver`,
+            "-a", `${MOBILE_PKG}.LEAD_ACTION`,
+            "--es", "action", "sync_from_file"
+          ], 5000).catch(() => {});
+        } finally {
+          try { fs.rmSync(actLocal, { force: true }); } catch {}
+        }
+      } catch (err) {
+        if (/^PHONE_/.test(String(err?.code || ""))) throw err;
+        throw Object.assign(new Error("归档线索失败，请检查手机连接后重试。"), { code: "PHONE_ADB_FAILED" });
+      }
+
+      bumpEpoch(targetSerial);
+      const item = live.get(targetSerial);
+      if (item?.runtime) {
+        const nextHandoffs = (item.runtime.handoffLeads || []).filter((lead) => lead.id !== leadKey && !matchesLead(lead));
+        item.runtime = {
+          ...item.runtime,
+          handoffLeads: nextHandoffs,
+          pendingHandoff: nextHandoffs.length,
+          leadAlert: nextHandoffs.length > 0 ? "RED_HANDOFF" : (item.runtime.todayLeads > 0 ? "AMBER_LEAD" : "IDLE")
+        };
+        emit();
+      }
+      return snapshot();
+    });
+  }
+
   return {
-    adbPath, snapshot, update, forget, poll,
+    adbPath, snapshot, update, forget, takeoverOpen, markTakenOver, poll,
     start() { if (!timer) { void poll(); timer = setTimer(() => void poll(), POLL_MS); timer?.unref?.(); } },
     stop() { clearTimer(timer); timer = null; },
     // On closing: adb leaves its server running after the app exits (seen 2026-11-19). End it, unless
@@ -192,4 +428,4 @@ function laixiRunning({ unknownAs = false } = {}) {
   return runFile("tasklist.exe", ["/FI", "IMAGENAME eq Laixi.exe", "/NH"], 5000).then((out) => /Laixi\.exe/i.test(out)).catch(() => unknownAs);
 }
 
-module.exports = { VENDOR_DIR, createPhoneMatrix, findAdb, adbCandidates, parseDevices, parseBattery, parseSize };
+module.exports = { VENDOR_DIR, createPhoneMatrix, findAdb, adbCandidates, parseDevices, parseBattery, parseSize, parsePhoneRuntime };

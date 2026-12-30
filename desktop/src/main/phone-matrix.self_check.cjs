@@ -2,7 +2,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { createPhoneMatrix, findAdb, parseDevices, parseBattery, parseSize } = require("./phone-matrix.cjs");
+const { createPhoneMatrix, findAdb, parseDevices, parseBattery, parseSize, parsePhoneRuntime } = require("./phone-matrix.cjs");
+const { createPhoneBatch } = require("./phone-batch.cjs");
 
 // 手机矩阵 part 1 (user project of 2026-10-30): reading the hub's phones through ADB.
 assert.deepEqual(parseDevices(`List of devices attached
@@ -81,5 +82,98 @@ assert.equal(findAdb({ env: {}, resourcesPath: "" }, () => false), "");
   const none = createPhoneMatrix({ dataDir, adbPath: "", run, isLaixiRunning: () => true, setTimer: () => null, clearTimer: () => {} });
   await none.poll();
   assert.equal(none.snapshot().adb, false); assert.match(none.snapshot().error, /ADB/); assert.equal(none.snapshot().laixiRunning, true);
+
+  // 问价亮红灯总控、一键接管（防群控误发）与临时挂 POI 错片派发 / 同行大号首评巡逻自检
+  {
+    const parsed = parsePhoneRuntime(JSON.stringify({
+      counts: { pendingHandoff: 1, todayLeads: 3 },
+      leads: [
+        { id: "douyin|王总物业", platform: "douyin", name: "王总物业", stage: "DM_HANDOFF", needsHumanTakeover: true, buyerQuote: "2万平车库洗地机多少钱", updatedAt: "2026-12-29T10:20:00" },
+        { id: "douyin|路人甲", platform: "douyin", name: "路人甲", stage: "HOOK_SENT", needsHumanTakeover: false, buyerQuote: "怎么选", updatedAt: "2026-12-29T09:00:00" }
+      ]
+    }) + "\n---XIAOXI_RUNTIME_SPLIT---\n" + JSON.stringify({ task: "prospect", platform: "douyin", state: "running", status: "RUNNING", detail: "白名单巡逻", at: 100 }));
+    assert.equal(parsed.leadAlert, "RED_HANDOFF");
+    assert.equal(parsed.pendingHandoff, 1);
+    assert.equal(parsed.handoffLeads.length, 1);
+    assert.equal(parsed.handoffLeads[0].name, "王总物业");
+    assert.equal(parsed.patrol.task, "prospect");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "phone-dispatch-"));
+    const v1 = path.join(tmpDir, "实拍车库洗地_01.mp4");
+    const v2 = path.join(tmpDir, "无人机外墙清洗_02.mp4");
+    fs.writeFileSync(v1, "video1");
+    fs.writeFileSync(v2, "video2");
+    const pushedPayloads = [];
+    const adbLog = [];
+    const batch = createPhoneBatch({
+      adbPath: "adb.exe",
+      screenshotDir: tmpDir,
+      adb: async (args) => {
+        adbLog.push(args.join(" "));
+        if (args[2] === "shell" && args[3] === "pm") return "package:/data/app/com.xiaoxi.mobile/base.apk";
+        if (args[2] === "push" && args[3].endsWith(".json")) {
+          pushedPayloads.push({ serial: args[1], remote: args[4], json: JSON.parse(fs.readFileSync(args[3], "utf8")) });
+        }
+        return "Success";
+      }
+    });
+    const res1 = batch.start({
+      kind: "dispatch_video",
+      serials: ["S1", "S2", "S3", "S4"],
+      options: { files: [v1, v2], platform: "douyin", locations: "青浦展训中心，昆山模具工业园" }
+    });
+    const done1 = await res1.finished;
+    assert.equal(done1.failed, 0);
+    assert.equal(pushedPayloads.length, 4);
+    const bySerial = Object.fromEntries(pushedPayloads.map((p) => [p.serial, p.json]));
+    assert.equal(bySerial.S1.location, "青浦展训中心");
+    assert.equal(bySerial.S2.location, "昆山模具工业园");
+    // 第 2 轮（S3/S4）自动偏移定位，避免 2 片 × 2 定位同余锁死成一模一样的组合
+    assert.equal(bySerial.S3.location, "昆山模具工业园");
+    assert.equal(bySerial.S4.location, "青浦展训中心");
+    assert.notEqual(bySerial.S1.file, bySerial.S2.file, "1号机与2号机应分到不同视频文件");
+
+    // 渲染层零真实路径校验：pickFiles 只返回不透明 token + 文件名，直接传原始 files 路径被拒绝
+    {
+      const { registerPhoneMatrixIpc, batchSummary } = require("./phone-matrix-ipc.cjs");
+      const handlers = new Map(), sender = { send() {} };
+      const ipcMain = { handle: (name, fn) => handlers.set(name, fn), removeHandler: (name) => handlers.delete(name), on() {}, removeListener() {} };
+      const reg = registerPhoneMatrixIpc({
+        ipcMain,
+        dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [v1] }) },
+        shell: {},
+        dataDir: fs.mkdtempSync(path.join(os.tmpdir(), "phone-zero-path-")),
+        screenshotDir: tmpDir,
+        getMainWindow: () => ({ isDestroyed: () => false, webContents: sender }),
+        options: { adbPath: "adb.exe", isLaixiRunning: () => false, setTimer: () => null, clearTimer: () => {}, run: async () => "package:/data/app/com.xiaoxi.mobile/base.apk" }
+      });
+      const pickedRes = await handlers.get("phone-matrix:pickFiles")({ sender }, { kind: "video" });
+      assert.equal(pickedRes.ok, true);
+      assert.equal(pickedRes.state.length, 1);
+      assert.match(pickedRes.state[0].id, /^pmf_/);
+      assert.equal(pickedRes.state[0].name, path.basename(v1));
+      assert.equal("path" in pickedRes.state[0], false, "不向渲染层暴露本地真实路径");
+
+      const forgedRes = await handlers.get("phone-matrix:batchStart")({ sender }, { kind: "dispatch_video", serials: ["S1"], options: { files: [v1], platform: "douyin" } });
+      assert.equal(forgedRes.ok, false, "未通过主进程选框授权的原始路径一律拒绝");
+
+      const stoppedSummary = batchSummary({ label: "派发视频", failed: 0, results: [{ status: "done" }, { status: "skipped" }] });
+      assert.match(stoppedSummary.text, /已停下.*1 部做好，1 部跳过/, "中途停下不得谎报全部做好");
+      reg.dispose();
+    }
+
+    pushedPayloads.length = 0;
+    const res2 = batch.start({
+      kind: "dispatch_patrol",
+      serials: ["S1", "S2"],
+      options: { accounts: "同行大号A, @同行大号B, 同行大号C, 同行大号D", platform: "douyin", hookPreset: "quote_sheet" }
+    });
+    const done2 = await res2.finished;
+    assert.equal(done2.failed, 0);
+    const patrolBySerial = Object.fromEntries(pushedPayloads.map((p) => [p.serial, p.json]));
+    assert.deepEqual(patrolBySerial.S1.accounts, ["同行大号A", "同行大号C"]);
+    assert.deepEqual(patrolBySerial.S2.accounts, ["同行大号B", "同行大号D"]);
+  }
+
   console.log("phone matrix self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

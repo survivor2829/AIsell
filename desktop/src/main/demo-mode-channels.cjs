@@ -92,7 +92,7 @@ const ACTIONS = new Set([
   "keyword-acquisition:send-draft", "keyword-acquisition:start-task", "keyword-acquisition:sync-conversation",
   "moments-campaign:configure-daily", "moments-campaign:run-daily-now", "moments-campaign:start",
   "moments-publish:choose-media", "phone-matrix:batchStart", "phone-matrix:forget", "phone-matrix:input",
-  "phone-matrix:pickFiles", "phone-matrix:refresh", "phone-matrix:update", "product-detail-ai-settings:delete",
+  "phone-matrix:markTakenOver", "phone-matrix:pickFiles", "phone-matrix:refresh", "phone-matrix:takeoverOpen", "phone-matrix:update", "product-detail-ai-settings:delete",
   "product-detail-ai-settings:save", "product-detail-ai-settings:validate", "product-detail:choose-export-dir", "product-detail:download-update", "product-detail:set-auto-open-folder",
   "product-detail:update", "product-video:create", "product-video:export", "product-video:export-source",
   "product-video:import-facts", "product-video:import-image", "product-video:retry-shot", "product-video:start",

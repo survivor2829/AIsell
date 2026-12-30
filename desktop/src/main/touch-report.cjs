@@ -201,6 +201,7 @@ function createTouchReportService(options = {}) {
     const results = Array.isArray(task?.results) ? task.results : [];
     const sentRows = [];
     const unreachableWxids = new Set();
+    const unreachableContactIds = new Set();
     let blockedCount = 0;
     let deletedCount = 0;
     let lastActivityMs = Date.parse(task?.completed_at || task?.updated_at || "") || 0;
@@ -211,6 +212,8 @@ function createTouchReportService(options = {}) {
         else if (row.unreachable_kind === "deleted") deletedCount += 1;
         const skippedWxid = String(row.contact?.wxid || "").trim();
         if (skippedWxid) unreachableWxids.add(skippedWxid);
+        const skippedId = String(row.id || row.contact?.id || "").trim();
+        if (skippedId) unreachableContactIds.add(skippedId);
         continue;
       }
       if (row?.status === "sent_verified") {
@@ -226,7 +229,7 @@ function createTouchReportService(options = {}) {
         });
       }
     }
-    return { sentRows, unreachableWxids, blockedCount, deletedCount, lastActivityMs };
+    return { sentRows, unreachableWxids, unreachableContactIds, blockedCount, deletedCount, lastActivityMs };
   }
 
   async function scanReceiptsBatch(targets) {
@@ -639,6 +642,9 @@ function createTouchReportService(options = {}) {
     const batchScan = refreshDb ? await scanReceiptsBatch(enriched) : null;
 
     const tasks = {};
+    const unreachableContactIds = new Set();
+    const latestFeedbackByContact = new Map(); // contactId -> { category, ts }
+    const recentCutoffMs = now() - 30 * 86_400_000;
     const overview = {
       sent: 0,
       feedback: 0,
@@ -648,11 +654,24 @@ function createTouchReportService(options = {}) {
       deleted: 0,
       dbAvailable: true,
       dbNotice: "",
-      hasFeedbackData: false
+      hasFeedbackData: false,
+      inquiryContactIds: []
     };
 
     for (const entry of enriched) {
+      for (const cid of entry.collected?.unreachableContactIds || []) unreachableContactIds.add(cid);
       const report = await computeTaskReport(entry, sentTimesByWxid, { refreshDb, runAi, windowDays, batchScan });
+      if (Array.isArray(report.leads)) {
+        for (const lead of report.leads) {
+          const cid = String(lead?.contactId || "").trim();
+          if (!cid) continue;
+          const ts = Date.parse(lead.lastReplyAt || lead.firstReplyAt || lead.sentAt || "") || entry.collected?.lastActivityMs || 0;
+          const prev = latestFeedbackByContact.get(cid);
+          if (!prev || ts >= prev.ts) {
+            latestFeedbackByContact.set(cid, { category: lead.category, ts });
+          }
+        }
+      }
       tasks[entry.record.id] = summarizeReport(report);
       overview.sent += report.sentCount;
       overview.blocked += report.unreachable.blockedCount;
@@ -672,6 +691,11 @@ function createTouchReportService(options = {}) {
       if (batchScan) overview.dbAvailable = Boolean(batchScan.dbAvailable);
       else if (!scanReceiptsAsync) overview.dbAvailable = Boolean(getReceipts?.()?.available?.());
     }
+    overview.inquiryContactIds = [...latestFeedbackByContact.entries()]
+      .filter(([cid, info]) => info.category === "inquiry" && !unreachableContactIds.has(cid) && (info.ts <= 0 || info.ts >= recentCutoffMs))
+      .sort((a, b) => b[1].ts - a[1].ts)
+      .slice(0, 500)
+      .map(([cid]) => cid);
     return { ok: true, overview, tasks };
   }
 
