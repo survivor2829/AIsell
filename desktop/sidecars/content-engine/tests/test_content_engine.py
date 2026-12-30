@@ -714,6 +714,92 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual("image/jpeg", preview["mime_type"])
         self.assertEqual(str(keyframe_path.resolve()), preview["absolute_path"])
 
+    def test_zero_byte_thumbnail_is_ignored_and_removed(self):
+        from content_engine.auto_mix_v2 import canonical_hash
+        source = self._make_video("zero-thumb.mp4")
+        asset_id = self.service.import_files([str(source)])["items"][0]["asset_id"]
+        info = source.stat()
+        made = self.data_dir / "asset-previews" / (
+            canonical_hash([asset_id, info.st_size, info.st_mtime_ns, "thumbnail"]) + ".jpg")
+        made.parent.mkdir(parents=True, exist_ok=True)
+        made.write_bytes(b"")
+        self.assertIsNone(self.service._made_thumbnail(asset_id))
+        self.assertFalse(made.exists(), "0-byte cached thumbnail should be removed")
+
+    def test_preview_caps_duration_and_uses_separate_executors(self):
+        source = self._make_video("cap-preview.mp4")
+        asset_id = self.service.import_files([str(source)])["items"][0]["asset_id"]
+        self.service.creative_analyzer.ffmpeg_path = Path("ffmpeg.exe")
+        seen_cmds = []
+
+        class _FakeProc:
+            returncode = 0
+            def __init__(self, cmd, **_kwargs):
+                seen_cmds.append(list(cmd))
+                Path(cmd[-1]).write_bytes(b"\x00\x00\x00\x18ftypmp42")
+            def communicate(self, timeout=None):
+                return (b"", b"")
+            def poll(self):
+                return 0
+            def kill(self):
+                pass
+            def wait(self, timeout=None):
+                return 0
+
+        with mock.patch("subprocess.Popen", side_effect=_FakeProc):
+            res_prev = self.service.resolve_asset_preview(asset_id, "preview")
+            if res_prev.get("pending"):
+                list(self.service._asset_preview_jobs.values())[0].result(timeout=5)
+                res_prev = self.service.resolve_asset_preview(asset_id, "preview")
+            res_thumb = self.service.resolve_asset_preview(asset_id, "thumbnail")
+            if res_thumb.get("pending"):
+                for job in list(self.service._asset_preview_jobs.values()):
+                    job.result(timeout=5)
+                res_thumb = self.service.resolve_asset_preview(asset_id, "thumbnail")
+
+        self.assertTrue(any("-t" in cmd and "30" in cmd for cmd in seen_cmds), f"preview command must include -t 30: {seen_cmds}")
+        self.assertTrue(hasattr(self.service, "_asset_preview_executor"))
+        self.assertTrue(hasattr(self.service, "_asset_thumb_executor"))
+        self.assertIsNot(self.service._asset_preview_executor, self.service._asset_thumb_executor)
+        self.assertTrue(Path(res_prev["absolute_path"]).is_file())
+        self.assertTrue(Path(res_thumb["absolute_path"]).is_file())
+
+    def test_preview_timeout_kills_process_and_cleans_part_file(self):
+        import subprocess
+        source = self._make_video("timeout-thumb.mp4")
+        asset_id = self.service.import_files([str(source)])["items"][0]["asset_id"]
+        self.service.creative_analyzer.ffmpeg_path = Path("ffmpeg.exe")
+        killed = []
+        created_parts = []
+
+        class _TimeoutProc:
+            returncode = -9
+            def __init__(self, cmd, **_kwargs):
+                part = Path(cmd[-1])
+                part.write_bytes(b"partial")
+                created_parts.append(part)
+            def communicate(self, timeout=None):
+                raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=timeout)
+            def poll(self):
+                return None
+            def kill(self):
+                killed.append(True)
+            def wait(self, timeout=None):
+                return -9
+
+        with mock.patch("subprocess.Popen", side_effect=_TimeoutProc):
+            res = self.service.resolve_asset_preview(asset_id, "thumbnail")
+            self.assertTrue(res.get("pending"))
+            job = list(self.service._asset_preview_jobs.values())[0]
+            with self.assertRaises(ContentEngineError) as ctx:
+                job.result(timeout=5)
+        self.assertEqual("asset_preview_failed", ctx.exception.code)
+        self.assertTrue(killed, "timed-out ffmpeg process must be killed")
+        for part in created_parts:
+            self.assertFalse(part.exists(), "partial temp file must be cleaned up on timeout")
+        previews_dir = self.data_dir / "asset-previews"
+        self.assertEqual([], list(previews_dir.glob("*.jpg")), "no 0-byte destination .jpg should be created")
+
 
 class WorkerProtocolTests(unittest.TestCase):
     def test_jsonl_protocol_emits_one_ready_and_echoes_request_ids(self):
