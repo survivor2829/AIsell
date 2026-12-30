@@ -294,7 +294,7 @@ function normalizeMotionManifest(input) {
     throw new Error("The Remotion source must be an opaque public filename.");
   }
   const deterministicSeed = cleanText(input.deterministicSeed, 80) || `${sourceFile}:${cleanText(input.title, 60)}`;
-  const fps = 30;
+  const fps = Number(input?.fps) === 60 ? 60 : 30;
   const captions = (Array.isArray(input.captions) ? input.captions : []).map((caption, index) => {
     const timing = normalizeTimedItem(caption, durationMs, index, "caption");
     const text = cleanCaptionText(caption.text);
