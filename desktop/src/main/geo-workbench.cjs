@@ -895,10 +895,26 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
     return titles;
   };
 
+  const GEO_TITLE_ARCHETYPES = [
+    "痛点避坑实录型（直接点出真实踩坑后果，不要写“先核/先算/先看/几笔账/几条路线”）",
+    "真实对比拆解型（拿两种常见做法或场景直接对比差异，不要写“先核/先算/先看/几笔账”）",
+    "场景配置方案型（直接按面积/行业/场景给配置判断，不要写“先核/先算/先看/几条路线”）",
+    "成本回收真相型（直戳容易漏掉的隐性开销或回本周期，不要写“算清X笔账/核哪X笔账”）",
+    "合同条款避雷型（从验收、维保、替换机或售后边界切入，不要写“先核X项/先算”）",
+    "一线实操经验型（用行内人复盘口吻讲最容易看走眼的细节，不要套用问号+先X公式）"
+  ];
+  const pickTitleArchetype = (platformKey, variantIndex = 0) => {
+    const dayIdx = Math.floor(Date.now() / 86_400_000);
+    const platOffset = ["toutiao", "baijiahao", "zhihu", "sohu", "wechat"].indexOf(String(platformKey || ""));
+    const usedCount = (state.publications || []).length + (state.articles || []).length;
+    const idx = Math.abs(dayIdx + (platOffset >= 0 ? platOffset : 0) + usedCount + Number(variantIndex || 0)) % GEO_TITLE_ARCHETYPES.length;
+    return GEO_TITLE_ARCHETYPES[idx];
+  };
+
   let preferredQuestionPromptVer = 5;
-  let preferredArticlePromptVer = 12;
-  let preferredPlannerPromptVer = 9;
-  let preferredWriterPromptVer = 9;
+  let preferredArticlePromptVer = 13;
+  let preferredPlannerPromptVer = 10;
+  let preferredWriterPromptVer = 10;
   let preferredSemanticCriticVer = 2;
 
   const recentHistoryRecords = () => {
@@ -1187,6 +1203,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           文章意图骨架: framework,
           目标平台: PLATFORM_DISPLAY[effectivePlatform] || persona.label,
           标题安全字数上限: maxTitleChars,
+          本篇强制标题句式原型: pickTitleArchetype(effectivePlatform, written),
           目标平台文体要求: guardedPersonaInstruction,
           ...(empiricalBrief ? { 本机最新AI真实回答与引用实证: empiricalBrief } : {}),
           ...(cleanAvoidAngles.length ? { 同题其他平台已占用切入点: cleanAvoidAngles } : {}),
@@ -1197,7 +1214,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {}),
           ...(effectiveWinnerBrief ? { TOP赢家信源逆向拆解与超车要点: effectiveWinnerBrief } : {})
         };
-        for (const pVer of [preferredPlannerPromptVer, 8, 7, 6, 5, 4, 3, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
+        for (const pVer of [preferredPlannerPromptVer, 9, 8, 7, 6, 5, 4, 3, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
           try {
             const plannerPrompt = `${ideaDirective}${promptRef("geo.expert.planner_visual.user", pVer)}${JSON.stringify(plannerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月\n${timeAnchor.rule}`;
             blueprint = await generate("geo-expert-plan", `策略规划：${question.text}`, plannerPrompt, (content) => {
@@ -1228,6 +1245,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           本篇时间与拍摄日期锚定: { 日期: timeAnchor.capturedDate, 年月: timeAnchor.yearMonth, 约束: timeAnchor.rule },
           目标平台: PLATFORM_DISPLAY[effectivePlatform] || persona.label,
           标题安全字数上限: maxTitleChars,
+          本篇强制标题句式原型: pickTitleArchetype(effectivePlatform, written),
           目标平台文体要求: guardedPersonaInstruction,
           ...(empiricalBrief ? { 本机最新AI真实回答与引用实证: empiricalBrief } : {}),
           ...(cleanAvoidAngles.length ? { 同题其他平台已占用切入点: cleanAvoidAngles } : {}),
@@ -1236,7 +1254,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
           ...(effectiveWinnerBrief ? { TOP赢家信源逆向拆解与超车要点: effectiveWinnerBrief } : {}),
           ...(retrievedPhotos.length ? { 本篇候选高清实拍与视频帧: retrievedPhotos } : {})
         };
-        for (const wVer of [preferredWriterPromptVer, 8, 7, 6, 5, 4, 3, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
+        for (const wVer of [preferredWriterPromptVer, 9, 8, 7, 6, 5, 4, 3, 2, 1].filter((v, i, a) => v >= 1 && a.indexOf(v) === i)) {
           try {
             const writerPrompt = `${ideaDirective}${promptRef("geo.expert.writer_critic.user", wVer)}${JSON.stringify(writerInput)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月\n${timeAnchor.rule}`;
             norm = await generate("geo-article", question.text, writerPrompt, parseArticleOutput, generateText, { expertMode: true });
@@ -1260,6 +1278,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         ...facts,
         本篇时间与拍摄日期锚定: { 日期: timeAnchor.capturedDate, 年月: timeAnchor.yearMonth, 约束: timeAnchor.rule },
         文章意图骨架: framework,
+        本篇强制标题句式原型: pickTitleArchetype(effectivePlatform, written),
         目标平台文体要求: guardedPersonaInstruction,
         ...(recentTitles.length ? { 近期已发标题避重列表: recentTitles } : {}),
         ...(siblingQuestions.length ? { 同批其余文章题目与切入点: siblingQuestions } : {}),
@@ -1276,7 +1295,7 @@ function createGeoWorkbench({ dataDir, adapter, accounts, generateText, expertPl
         ...(citationGaps.length ? { 竞品信源缺口参考: citationGaps } : {})
       };
       const buildPrompt = (ver) => `${ideaDirective}${promptRef("geo.article_request.p1")}${question.text}」。${written ? `这是第 ${written + 1} 版，请换一个角度和结构来写，不要和前面的版本雷同。` : ""}${promptRef("geo.article_request.p2", ver)}${JSON.stringify(ver >= 5 ? contextPayload5 : ver >= 4 ? contextPayload4 : facts)}\n当前年月：${now.getFullYear()} 年 ${now.getMonth() + 1} 月\n${timeAnchor.rule}`;
-      for (const ver of [preferredArticlePromptVer, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
+      for (const ver of [preferredArticlePromptVer, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2].filter((v, i, a) => v >= 2 && a.indexOf(v) === i)) {
         try {
           norm = await generate("geo-article", question.text, buildPrompt(ver), parseArticleOutput);
           preferredArticlePromptVer = ver;

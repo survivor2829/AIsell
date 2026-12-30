@@ -1128,6 +1128,8 @@ class FFmpegCreativeRenderer:
                             str(source),
                             "-t",
                             f"{(end_ms - start_ms) / 1000:.3f}",
+                            "-vf",
+                            f"setpts=PTS-STARTPTS,fps={fps}",
                             "-an",
                         ],
                         bounded,

@@ -16,6 +16,7 @@ import {
   Search,
   Settings2,
   Square,
+  Trash2,
   Video
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -139,6 +140,7 @@ type ContentApi = {
     open: (payload: { finishedVideoId: string }) => Promise<ContentResult<{ opened: boolean }>>;
     reveal: (payload: { finishedVideoId: string }) => Promise<ContentResult<{ available: boolean }>>;
     download: (payload: { finishedVideoId: string }) => Promise<ContentResult<{ finishedVideoId: string; canceled: boolean; filename?: string }>>;
+    delete?: (payload: { finishedVideoId: string }) => Promise<ContentResult<{ deleted: boolean; finishedVideoId: string; diskDeleted: boolean }>>;
   };
   settings: {
     status: () => Promise<ContentResult<ContentSettings>>;
@@ -798,6 +800,8 @@ export function FinishedVideoCenterPage({ onOpenProductions }: { onOpenProductio
   const [items, setItems] = useState<FinishedVideoItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [downloadingId, setDownloadingId] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState("");
+  const [deletingId, setDeletingId] = useState("");
   const [notice, setNotice] = useState("");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(FINISHED_PAGE_SIZE);
@@ -914,6 +918,31 @@ export function FinishedVideoCenterPage({ onOpenProductions }: { onOpenProductio
     }
   };
 
+  const deleteVideo = async (item: FinishedVideoItem) => {
+    if (deletingId) return;
+    const api = window.xiaoxiContent?.finished.delete;
+    if (!api) {
+      setNotice("彻底删除功能尚未加载，请重启软件后再试。");
+      return;
+    }
+    setDeletingId(item.finishedVideoId);
+    setNotice("");
+    try {
+      const result = await api({ finishedVideoId: item.finishedVideoId });
+      if (result.ok && result.data) {
+        setConfirmDeleteId("");
+        setNotice(result.data.diskDeleted ? "已彻底删除成片及本地文件。" : "已从成片中心移除记录（外部原文件未删除）。");
+        await refresh({ silent: true });
+      } else {
+        setNotice(result.error || "彻底删除失败，请重试。");
+      }
+    } catch (error) {
+      setNotice((error as Error).message || "彻底删除失败，请重试。");
+    } finally {
+      setDeletingId("");
+    }
+  };
+
   const ready = status.state === "ready";
   const showInitialSkeleton = ready && busy && items.length === 0;
   const emptyTitle = query.trim() ? `没有找到“${query.trim()}”` : "还没有可用成片";
@@ -1007,13 +1036,46 @@ export function FinishedVideoCenterPage({ onOpenProductions }: { onOpenProductio
                         {generatedVideoId && <button onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); void saveCover(generatedVideoId); }} disabled={!ready}>保存封面</button>}
                       </div>
                     </details>
-                    <button className="secondary-button" onClick={() => void revealVideo(item)} disabled={!ready || Boolean(downloadingId)}>
+                    <button className="secondary-button" onClick={() => void revealVideo(item)} disabled={!ready || Boolean(downloadingId) || Boolean(deletingId)}>
                       <FolderOpen size={15} />
                       定位文件
                     </button>
+                    {confirmDeleteId === item.finishedVideoId ? (
+                      <>
+                        <button
+                          className="secondary-button"
+                          style={{ color: "#b91c1c", borderColor: "#fca5a5", background: "#fef2f2" }}
+                          onClick={() => void deleteVideo(item)}
+                          disabled={!ready || deletingId === item.finishedVideoId}
+                        >
+                          {deletingId === item.finishedVideoId ? "删除中…" : "确认彻底删除"}
+                        </button>
+                        <button className="secondary-button" onClick={() => setConfirmDeleteId("")} disabled={Boolean(deletingId)}>取消</button>
+                      </>
+                    ) : (
+                      <button
+                        className="secondary-button"
+                        onClick={() => setConfirmDeleteId(item.finishedVideoId)}
+                        disabled={!ready || Boolean(downloadingId) || Boolean(deletingId)}
+                        title="彻底删除成片记录与软件生成的本地视频文件"
+                      >
+                        <Trash2 size={15} />
+                        彻底删除
+                      </button>
+                    )}
                   </div>
                 ) : (
-                  <p className="finished-card-missing">本地文件已删除或不可访问，已从可用成片中移出。</p>
+                  <div className="finished-card-actions">
+                    <p className="finished-card-missing">本地文件已删除或不可访问，已从可用成片中移出。</p>
+                    <button
+                      className="secondary-button"
+                      onClick={() => void deleteVideo(item)}
+                      disabled={!ready || deletingId === item.finishedVideoId}
+                    >
+                      <Trash2 size={15} />
+                      移除记录
+                    </button>
+                  </div>
                 )}
               </div>
             </article>

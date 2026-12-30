@@ -119,6 +119,9 @@ METHODS = {
     "resolve_finished_path": lambda service, params: service.resolve_finished_path(
         params.get("finished_video_id")
     ),
+    "delete_finished": lambda service, params: service.delete_finished(
+        params.get("finished_video_id")
+    ),
     "get_setting": lambda service, params: service.get_setting(
         params.get("key"), params.get("default")
     ),

@@ -77,6 +77,7 @@ async function assertPreloadContract() {
   assert.deepEqual(Object.keys(api.productions).sort(), ["list", "summary", "usage"]);
   assert.deepEqual(Object.keys(api.finished).sort(), [
     "chooseAndRegister",
+    "delete",
     "download",
     "list",
     "open",

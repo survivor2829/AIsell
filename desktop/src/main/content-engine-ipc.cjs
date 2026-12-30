@@ -738,6 +738,16 @@ function registerContentEngineIpc(options = {}) {
       ...(await saveVideoToChosenLocation(trustedPath))
     };
   });
+  handle(CONTENT_ENGINE_CHANNELS.deleteFinished, async (payload) => {
+    assertKeys(payload, new Set(["finishedVideoId"]));
+    const finishedVideoId = validateId(payload.finishedVideoId, "finished");
+    const result = await controller.deleteFinished(finishedVideoId);
+    return {
+      deleted: true,
+      finishedVideoId,
+      diskDeleted: Boolean(result?.disk_deleted)
+    };
+  });
   registerContentEngineSettingsIpc({ handle, controller, options, openDialog, bailianKeyStore });
   registerContentEngineAutoMixIpc({ handle, controller, options, shell, openDialog, requireTrustedAutoMixClick, saveVideoToChosenLocation });
   registerContentEngineMixIpc({ handle, controller, shell });

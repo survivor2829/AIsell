@@ -887,6 +887,7 @@ function createContentEngineSidecar(options = {}) {
       limit: optionsForList.limit
     }),
     listFinished: (limit) => request("list_finished", { limit }),
+    deleteFinished: (finishedVideoId) => request("delete_finished", { finished_video_id: finishedVideoId }),
     getGeneratedVideo: (candidateId) => request("get_generated_video", { generated_video_id: candidateId }),
     listGeneratedVideos: (optionsForList = {}) => request(
       "list_generated_videos",
