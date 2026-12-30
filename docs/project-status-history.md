@@ -2,6 +2,8 @@
 
 按版本的修改记录，新的在上。当前能力与验证状态见 [PROJECT_STATUS.md](../PROJECT_STATUS.md)。2026-11-10 从 PROJECT_STATUS.md 原样移入，内容未删改；文中链接已改为相对 docs/ 目录。
 
+- 1.4.47（2026-12-30，beta 内测候选）修复小红书扫码登录成功后仍显示「扫码登录」的问题（`desktop/src/main/social-accounts.cjs`）：小红书创作服务平台不再下发旧的 `access-token-creator.xiaohongshu.com` / `galaxy_creator_session_id`，改用 `id_token`（`web_session` 属游客 Cookie 仍排除在外）；在 `PLATFORMS.xiaohongshu.loginCookies` 中补齐 `id_token`（保留旧名兼容并继续受 `gate: /login/` 与发布页登录态校验保护），并在 `social-accounts.self_check.cjs` 新增回归用例。已通过自检与 `build:test`，待 `beta` 内测机刷新复验。
+
 - 1.4.46（2026-12-30，beta 内测候选）修复素材库大视频预览拖慢共享盘/CPU 与缩略图大片变灰问题（`desktop/sidecars/content-engine/content_engine/service.py`）：①`_made_thumbnail` 与 `resolve_asset_preview` 拦截并自动清理 `0 KB` 坏缓存，落盘前校验临时文件非空；②缩略图（`_asset_thumb_executor`，4 并发）与视频预览转码（`_asset_preview_executor`，1 并发）拆分独立线程池，避免大视频堵死整页缩略图；③视频预览代理增加 `-t 30`（超时 60s）不再整条重编码十几 GB 原片，缩略图改走 `-ss 00:00:01` 快定位（超时 20s，短片自动回退无 `-ss`），临时文件加 `PID` 后缀防多进程冲突；④使用 `Popen` 跟踪活跃预览 `ffmpeg` 子进程，超时、`close()` 与 `atexit` 统一强杀并清理 `.part` 文件防孤儿进程。已通过 `test_content_engine.py`（36/36）、`check:clean-runtime`、`check:edition-boundaries` 与 `build:test`，待 `beta` 内测机在共享盘大素材下实测复验。
 
 - 1.4.45（2026-12-30，beta 内测候选）修复知乎专栏配图上传失败及知乎机构号后台核实入口：①`geo-publish-drivers.cjs`（`insertInlineImage`）：知乎发文优先走原生「图片」弹窗 `setFile` 上传（微裁剪临时图失败时自动回退原图重试，仅原生未成功时回退粘贴），`UPLOADING_TEXT_RE` 新增 `正在校验`，轮询上限提至 50 次（25s），兼容 `插入 / 插入图片 / 确定 / 确认` 按钮并记录 `hadStaleError` 与 `staleFailedCount`，防止历史残留红框「上传失败」误判取消进行中的上传，同时修正知乎上传失败提示文案不再误导未实名；②`GEO_ACCOUNT_PLATFORMS.zhihu.worksUrl` 改为 `https://www.zhihu.com/draft`（保留 `ZHIHU.listUrl` 不动），兼容个人号与知乎机构号点击眼睛查看草稿；`check()` 对 `该账号类型无法开通创作中心` 立即返回 `unchecked` 避免机构号空等 40 秒。已通过相关自检与 `build:test`，待 `beta` 内测机实发复验。
