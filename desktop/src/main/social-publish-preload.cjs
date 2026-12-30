@@ -7,6 +7,7 @@ function createSocialPublishApi(ipcRenderer) {
       videos: (Array.isArray(payload?.videos) ? payload.videos : []).map((video) => ({ finishedVideoId: String(video?.finishedVideoId || ""), name: String(video?.name || "") })),
       accountIds: (Array.isArray(payload?.accountIds) ? payload.accountIds : []).map(String),
       title: String(payload?.title || ""), description: String(payload?.description || ""), visibility: payload?.visibility === "private" ? "private" : "public",
+      staggerSamePlatform: payload?.staggerSamePlatform !== false,
       copies: Object.fromEntries(Object.entries(payload?.copies && typeof payload.copies === "object" ? payload.copies : {}).map(([platform, copy]) => [String(platform), { title: String(copy?.title || ""), description: String(copy?.description || "") }]))
     }),
     covers: (ids) => invoke("covers", { ids: (Array.isArray(ids) ? ids : []).map(String) }),

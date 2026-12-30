@@ -502,6 +502,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
   const [openSkipList, setOpenSkipList] = useState("");
   const [openReportId, setOpenReportId] = useState("");
   const [reportOverview, setReportOverview] = useState<TouchReportOverview | null>(null);
+  const [replyHeldCount, setReplyHeldCount] = useState(0);
   const [reportSummaries, setReportSummaries] = useState<Record<string, TouchReportData>>({});
   const [reportDetails, setReportDetails] = useState<Record<string, TouchReportData>>({});
   const [reportLoadingId, setReportLoadingId] = useState("");
@@ -524,7 +525,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
     return () => { cancelled = true; };
   }, [api, mode, cleanupOpen, touchSignature]);
   useEffect(() => {
-    if (mode !== "touch" || !api?.getTouchReport) return;
+    if ((mode !== "touch" && mode !== "home") || !api?.getTouchReport) return;
     let disposed = false;
     void api.getTouchReport("", false).then((res) => {
       if (disposed || !res?.ok) return;
@@ -545,6 +546,19 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
     }, 300);
     return () => { disposed = true; window.clearTimeout(timer); };
   }, [api, mode, touchReportStructureKey]);
+  useEffect(() => {
+    if (mode !== "home") return;
+    const replyApi = (window as Window & { xiaoxiAutoReply?: { status: () => Promise<{ state?: { held_contacts?: unknown[] } }>; onUpdate?: (cb: (res: { state?: { held_contacts?: unknown[] } }) => void) => () => void } }).xiaoxiAutoReply;
+    if (!replyApi?.status) return;
+    let active = true;
+    void replyApi.status().then((res) => {
+      if (active) setReplyHeldCount(Array.isArray(res?.state?.held_contacts) ? res.state!.held_contacts!.length : 0);
+    }).catch(() => undefined);
+    const off = replyApi.onUpdate?.((res) => {
+      if (active) setReplyHeldCount(Array.isArray(res?.state?.held_contacts) ? res.state!.held_contacts!.length : 0);
+    });
+    return () => { active = false; off?.(); };
+  }, [mode]);
   const loadTaskReport = useCallback(async (taskId: string, refreshDb = true, windowDays?: 1 | 3) => {
     if (!api?.getTouchReport || !taskId) return;
     const targetWindow = windowDays ?? reportWindowDays[taskId];
@@ -943,6 +957,12 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
       />
     )}
     {state.replyBackoff ? <div className="workflow-notice" role="status">{state.replyStatus}</div> : state.replyError && <ModuleFailureBanner message={`自动回复需处理：${state.replyError}`} />}
+    {mode === "home" && replyHeldCount > 0 && (
+      <div className="workflow-notice" role="status">
+        <span>🔴 有 <strong>{replyHeldCount}</strong> 位高意向客户已触发真人接手（AI 已单独停手稳住对方），建议去微信发条语音跟进。</span>
+        <button type="button" className="text-button" onClick={() => onOpenSettings("reply")}>去查看并恢复 AI <ChevronRight size={14} /></button>
+      </div>
+    )}
     {notice && <div className="workflow-notice" role="status"><Check size={16} />{notice}</div>}
     {savedPlannedTask && !state.enabled && <div className="workflow-ready-start" role="status">
       <div><strong>已安排：{savedPlannedTask.title || TASK_LABELS[savedPlannedTask.type]}</strong><p>{savedPlannedTask.type === "touch"
@@ -966,6 +986,7 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
         workflow={workflow}
         eligible={eligibleContacts}
         eligibleIds={allowedContactIdSet}
+        recentInquiryIds={(reportOverview?.inquiryContactIds || []).filter((id) => allowedContactIdSet.has(id))}
         syncBusy={syncBusy}
         syncError={syncError}
         onSync={onSync}
@@ -985,11 +1006,12 @@ export function WechatWorkflowPage({ workflow, contacts, mode = "home", editorRe
   </section>;
 }
 
-function WorkflowTaskEditor({ request, workflow, eligible, eligibleIds, syncBusy, syncError, onSync, onCancel, onSaved }: {
+function WorkflowTaskEditor({ request, workflow, eligible, eligibleIds, recentInquiryIds = [], syncBusy, syncError, onSync, onCancel, onSaved }: {
   request: EditorRequest;
   workflow: WorkflowController;
   eligible: WorkflowContact[];
   eligibleIds: ReadonlySet<string>;
+  recentInquiryIds?: string[];
   syncBusy?: boolean;
   syncError?: string;
   onSync: () => void;
@@ -1094,7 +1116,12 @@ function WorkflowTaskEditor({ request, workflow, eligible, eligibleIds, syncBusy
     {type === "touch" && <>
       <div className="workflow-field-head"><label htmlFor="workflow-contact-search">联系人 <span>已选 {selectedIds.length} 人</span></label><button type="button" className="text-button" onClick={onSync} disabled={locked || syncBusy || state.enabled}>{syncBusy ? "同步中…" : "同步联系人"}</button></div>
       {eligible.length ? <div className="workflow-contact-picker">
-        <div className="workflow-contact-toolbar"><input id="workflow-contact-search" value={query} onChange={(event) => { setQuery(event.target.value); setVisibleLimit(60); }} placeholder="搜索备注、昵称或微信号" disabled={locked || startedTouchEdit} /><button type="button" className="text-button" disabled={locked || startedTouchEdit} onClick={() => setSelectedIds((ids) => [...new Set([...ids, ...filtered.map((contact) => contact.id)])])}>{query ? "选中搜索结果" : "全选"}</button><button type="button" className="text-button" disabled={locked || startedTouchEdit || !selectedIds.length} onClick={() => setSelectedIds([])}>清空</button></div>
+        <div className="workflow-contact-toolbar">
+          <input id="workflow-contact-search" value={query} onChange={(event) => { setQuery(event.target.value); setVisibleLimit(60); }} placeholder="搜索备注、昵称或微信号" disabled={locked || startedTouchEdit} />
+          <button type="button" className="text-button" disabled={locked || startedTouchEdit} onClick={() => setSelectedIds((ids) => [...new Set([...ids, ...filtered.map((contact) => contact.id)])])}>{query ? "选中搜索结果" : "全选"}</button>
+          {recentInquiryIds.length > 0 && <button type="button" className="text-button" disabled={locked || startedTouchEdit} title="一键选中近期触达后主动问过价格、参数或合作意向的准客户" onClick={() => setSelectedIds([...new Set(recentInquiryIds)])}>只选近期问价准客户（{recentInquiryIds.length}人）</button>}
+          <button type="button" className="text-button" disabled={locked || startedTouchEdit || !selectedIds.length} onClick={() => setSelectedIds([])}>清空</button>
+        </div>
         <div className="workflow-contact-list">
           {filtered.slice(0, visibleLimit).map((contact) => <label className="workflow-contact-option" key={contact.id}><input type="checkbox" checked={selectedSet.has(contact.id)} disabled={locked || startedTouchEdit} onChange={(event) => setSelectedIds((ids) => event.target.checked ? [...ids, contact.id] : ids.filter((id) => id !== contact.id))} /><span><strong>{contactLabel(contact)}</strong>{contact.wechatId && <small>{contact.wechatId}</small>}</span></label>)}
           {!filtered.length && <p className="workflow-small-note">没有找到相关联系人。</p>}

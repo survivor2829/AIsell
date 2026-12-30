@@ -547,20 +547,12 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
         />
       )}
 
-      {workflow && <>
-        {(workflow.error || workflow.state.replyError) && (
-          <ModuleFailureBanner message={workflow.error || workflow.state.replyError} />
-        )}
-        <WorkflowRecipients workflow={workflow} contacts={contacts} />
-        <AutoReplyReportSection />
-      </>}
-
       {heldContacts.length > 0 && (
-        <section className="auto-reply-held" aria-labelledby="auto-reply-held-title">
+        <section className="auto-reply-held is-priority" aria-labelledby="auto-reply-held-title">
           <div className="auto-reply-held-head">
             <div>
-              <h2 id="auto-reply-held-title">待人工客户</h2>
-              <p>这些客户已单独暂停 AI，其他客户仍继续自动服务。</p>
+              <h2 id="auto-reply-held-title">🔴 高意向客户待真人接手</h2>
+              <p>以下客户已聊出具体需求、报价或合作意向，AI 已单独停手稳住对方；建议去微信发条 10 秒真人语音跟进，聊完点右侧按钮即可恢复 AI 接待。</p>
             </div>
             <span>{heldContacts.length} 位</span>
           </div>
@@ -584,6 +576,14 @@ export function AutoReply({ workflow, onNavigate, contacts = [] }: { workflow?: 
           </ul>
         </section>
       )}
+
+      {workflow && <>
+        {(workflow.error || workflow.state.replyError) && (
+          <ModuleFailureBanner message={workflow.error || workflow.state.replyError} />
+        )}
+        <WorkflowRecipients workflow={workflow} contacts={contacts} />
+        <AutoReplyReportSection />
+      </>}
 
       {DEVELOPMENT_EDITION && !workflow && (
         <section className="auto-reply-test-scope" aria-labelledby="auto-reply-test-scope-title">

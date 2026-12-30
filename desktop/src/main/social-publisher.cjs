@@ -118,16 +118,26 @@ function createSocialPublisher({ dataDir, accounts, launch = launchBrowser, exec
   }
 
   // `copies` gives each platform its own title and text; platforms without one use `title`/`description`.
-  function submit({ videos = [], accountIds = [], title = "", description = "", visibility = "public", copies = {} } = {}) {
+  // When `staggerSamePlatform` is enabled (default true) and any platform has >= 2 selected accounts,
+  // accounts on the same platform receive distinct videos (1-to-1 anti-collision), while different platforms
+  // may still reuse the same lead video.
+  function submit({ videos = [], accountIds = [], title = "", description = "", visibility = "public", copies = {}, staggerSamePlatform = true } = {}) {
     const tidy = (copy) => ({ title: String(copy?.title ?? "").trim().replace(/\s+/g, " "), description: String(copy?.description ?? "").trim().slice(0, 1000) });
     const shared = tidy({ title, description });
     const copyFor = (platform) => copies && copies[platform] ? tidy(copies[platform]) : shared;
     if (!["public", "private"].includes(visibility)) throw fail("SOCIAL_VISIBILITY_INVALID", "请选择公开或仅自己可见。");
     if (!videos.length) throw fail("SOCIAL_VIDEO_REQUIRED", "请至少选择一条视频。");
-    if (!accountIds.length) throw fail("SOCIAL_ACCOUNT_REQUIRED", "请至少选择一个账号。");
-    if (videos.length * accountIds.length > MAX_SUBMIT) throw fail("SOCIAL_SUBMIT_TOO_LARGE", `一次最多排 ${MAX_SUBMIT} 条（视频数 × 账号数），请分批发布。`);
+    const uniqueAccountIds = [...new Set(accountIds.map((id) => String(id ?? "").trim()).filter(Boolean))];
+    if (!uniqueAccountIds.length) throw fail("SOCIAL_ACCOUNT_REQUIRED", "请至少选择一个账号。");
     const known = new Map(accounts.snapshot().accounts.map((account) => [account.id, account]));
-    const targets = accountIds.map((id) => { const account = known.get(id); if (!account) throw fail("SOCIAL_ACCOUNT_NOT_FOUND", "有账号已被删除，请刷新后重选。"); return account; });
+    const targets = uniqueAccountIds.map((id) => { const account = known.get(id); if (!account) throw fail("SOCIAL_ACCOUNT_NOT_FOUND", "有账号已被删除，请刷新后重选。"); return account; });
+    const byPlatform = new Map();
+    for (const account of targets) {
+      const list = byPlatform.get(account.platform) || [];
+      list.push(account);
+      byPlatform.set(account.platform, list);
+    }
+    const hasMultiAccountPlatform = [...byPlatform.values()].some((list) => list.length > 1);
     for (const account of targets) {
       const driver = driverFor(account.platform);
       const copy = copyFor(account.platform);
@@ -135,29 +145,88 @@ function createSocialPublisher({ dataDir, accounts, launch = launchBrowser, exec
       if (driver.titleLimit && copy.title.length > driver.titleLimit) throw fail("SOCIAL_TITLE_TOO_LONG", `${driver.name}标题最多 ${driver.titleLimit} 个字，现在是 ${copy.title.length} 个字。`);
       if (visibility === "private" && !driver.supportsPrivate) throw fail("SOCIAL_PRIVATE_UNSUPPORTED", `${driver.name}发表时不能设为仅自己可见，请取消勾选${driver.name}或改为公开。`);
     }
-    for (const video of videos) if (!VIDEO.test(String(video.path || "")) || !fs.existsSync(video.path)) throw fail("SOCIAL_VIDEO_MISSING", `找不到视频文件：${video.name || "所选视频"}`);
+    const pathKey = (p) => (process.platform === "win32" ? path.normalize(String(p || "")).toLowerCase() : path.normalize(String(p || "")));
+    const uniqueVideos = [];
+    const seenVideoPaths = new Set();
+    for (const video of videos) {
+      if (!VIDEO.test(String(video.path || "")) || !fs.existsSync(video.path)) throw fail("SOCIAL_VIDEO_MISSING", `找不到视频文件：${video.name || "所选视频"}`);
+      const key = pathKey(video.path);
+      if (!seenVideoPaths.has(key)) {
+        seenVideoPaths.add(key);
+        uniqueVideos.push(video);
+      }
+    }
+    const effectiveStagger = staggerSamePlatform !== false && hasMultiAccountPlatform && videos.length > 1;
+    const estimatedPairs = effectiveStagger
+      ? [...byPlatform.values()].reduce((sum, list) => sum + Math.min(list.length, uniqueVideos.length), 0)
+      : videos.length * targets.length;
+    if (estimatedPairs > MAX_SUBMIT) throw fail("SOCIAL_SUBMIT_TOO_LARGE", `一次最多排 ${MAX_SUBMIT} 条，请分批发布。`);
     const created = [], skipped = [], pending = [], seenPending = new Set();
-    for (const video of videos) for (const account of targets) {
-      const { title, description } = copyFor(account.platform);
-      const dedupeKey = `${account.id}\0${video.path}\0${title}`;
-      // The same video with the same title on the same account is never queued twice.
-      if (seenPending.has(dedupeKey) || state.jobs.some((job) => job.accountId === account.id && job.videoPath === video.path && job.title === title && KEEP.has(job.status))) { skipped.push(`${video.name} → ${account.label}`); continue; }
-      seenPending.add(dedupeKey);
-      pending.push({ video, account, title, description });
+    const hasKeptExact = (accountId, videoPath, copyTitle) => {
+      const vKey = pathKey(videoPath);
+      return state.jobs.some((job) => job.accountId === accountId && pathKey(job.videoPath) === vKey && job.title === copyTitle && KEEP.has(job.status));
+    };
+    const hasKeptAnyTitleOnAccount = (accountId, videoPath) => {
+      const vKey = pathKey(videoPath);
+      return state.jobs.some((job) => job.accountId === accountId && pathKey(job.videoPath) === vKey && KEEP.has(job.status));
+    };
+    const todayKey = localDay(now());
+    const hasKeptTodayOnPlatform = (platform, videoPath) => {
+      const vKey = pathKey(videoPath);
+      return state.jobs.some((job) => job.platform === platform && pathKey(job.videoPath) === vKey && KEEP.has(job.status) && localDay(job.clickedAt || job.createdAt) === todayKey);
+    };
+
+    if (effectiveStagger) {
+      for (const [platform, platAccounts] of byPlatform.entries()) {
+        const { title: copyTitle, description: copyDesc } = copyFor(platform);
+        const usedPathsOnPlatform = new Set();
+        for (let accIdx = 0; accIdx < platAccounts.length; accIdx++) {
+          const account = platAccounts[accIdx];
+          const rotated = uniqueVideos.map((_, offset) => uniqueVideos[(accIdx + offset) % uniqueVideos.length]);
+          const available = rotated.filter((v) => !usedPathsOnPlatform.has(pathKey(v.path)));
+          if (!available.length) {
+            skipped.push(`${account.label}（同平台防撞片：所选不同视频少于同平台账号数，已自动跳过）`);
+            continue;
+          }
+          const chosen = available.find((v) => !hasKeptAnyTitleOnAccount(account.id, v.path) && !hasKeptTodayOnPlatform(platform, v.path))
+            || available.find((v) => !hasKeptAnyTitleOnAccount(account.id, v.path))
+            || available.find((v) => !hasKeptExact(account.id, v.path, copyTitle))
+            || available[0];
+          const chosenKey = pathKey(chosen.path);
+          const dedupeKey = `${account.id}\0${chosenKey}\0${copyTitle}`;
+          if (seenPending.has(dedupeKey) || hasKeptExact(account.id, chosen.path, copyTitle)) {
+            skipped.push(`${chosen.name || path.basename(chosen.path)} → ${account.label}`);
+            continue;
+          }
+          usedPathsOnPlatform.add(chosenKey);
+          seenPending.add(dedupeKey);
+          pending.push({ video: chosen, account, title: copyTitle, description: copyDesc });
+        }
+      }
+    } else {
+      for (const video of videos) for (const account of targets) {
+        const { title: copyTitle, description: copyDesc } = copyFor(account.platform);
+        const dedupeKey = `${account.id}\0${pathKey(video.path)}\0${copyTitle}`;
+        // The same video with the same title on the same account is never queued twice.
+        if (seenPending.has(dedupeKey) || hasKeptExact(account.id, video.path, copyTitle)) { skipped.push(`${video.name} → ${account.label}`); continue; }
+        seenPending.add(dedupeKey);
+        pending.push({ video, account, title: copyTitle, description: copyDesc });
+      }
     }
     const nonArchivable = state.jobs.filter((job) => ACTIVE.has(job.status) || job.status === "unknown").length;
     if (nonArchivable + pending.length > MAX_RECORDS) throw fail("SOCIAL_SUBMIT_TOO_LARGE", "进行中和待核对的发布太多了，请先处理完再继续。");
     prune(Math.max(0, MAX_RECORDS - pending.length));
     if (state.jobs.length + pending.length > MAX_RECORDS) throw fail("SOCIAL_SUBMIT_TOO_LARGE", "进行中和待核对的发布太多了，请先处理完再继续。");
-    for (const { video, account, title, description } of pending) {
+    for (const { video, account, title: copyTitle, description: copyDesc } of pending) {
       // The finished video's own cover goes with it where the platform takes one.
       const coverPath = COVER.test(String(video.cover || "")) && fs.existsSync(video.cover) ? video.cover : "";
-      const job = { id: crypto.randomUUID(), accountId: account.id, accountLabel: account.label, platform: account.platform, videoPath: video.path, coverPath, videoName: String(video.name || path.basename(video.path)).slice(0, 80),
-        title, description, visibility, status: "queued", step: "", reason: "", createdAt: stamp(), updatedAt: stamp(), clickedAt: "", finishedAt: "", notBefore: 0 };
+      const finishedId = /^finished_[a-f0-9]{32}$/.test(String(video.finishedVideoId || "")) ? String(video.finishedVideoId) : undefined;
+      const job = { id: crypto.randomUUID(), accountId: account.id, accountLabel: account.label, platform: account.platform, ...(finishedId ? { finishedVideoId: finishedId } : {}), videoPath: video.path, coverPath, videoName: String(video.name || path.basename(video.path)).slice(0, 80),
+        title: copyTitle, description: copyDesc, visibility, status: "queued", step: "", reason: "", createdAt: stamp(), updatedAt: stamp(), clickedAt: "", finishedAt: "", notBefore: 0 };
       state.jobs.unshift(job); created.push(job.id);
     }
     prune(); save(); emit(); pump();
-    return { created: created.length, skipped, state: snapshot() };
+    return { created: created.length, skipped, staggered: effectiveStagger, state: snapshot() };
   }
 
   async function run(job) {

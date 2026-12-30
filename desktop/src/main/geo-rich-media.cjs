@@ -928,10 +928,11 @@ function synthesizeFallbackCharts(sections = [], title = "") {
   const rawTitle = str(title, 40);
   const shortClause = rawTitle.split(/[，,：:？?]/u)[0] || rawTitle;
   const chartTitle = shortClause.length >= 6 && shortClause.length <= 22 ? `${shortClause}：关键步骤` : "核心判断与执行路径";
+  const dynamicSub = steps.map((s) => str(s.title, 9)).slice(0, 3).join(" → ");
   return [{
     kind: "process_flow",
     title: chartTitle,
-    subtitle: "按先后顺序逐项核对，少走弯路",
+    subtitle: dynamicSub || "",
     takeaway: "",
     sourceNote: "",
     steps
@@ -1778,17 +1779,20 @@ function buildPublishPayload({ article, platform, resolveAssetFile, resolveAsset
     blocks.push({ type: "h2", html, text: plain, fallbackText: plain });
     plainChunks.push(plain);
   };
+  const seenInlineAssets = new Set();
   const addImageSlot = (slot) => {
-    if (!slot?.assetId) return;
+    if (!slot?.assetId || seenInlineAssets.has(slot.assetId)) return;
     const file = typeof resolveAssetFile === "function" ? resolveAssetFile(slot.assetId) : "";
     if (!file || !fs.existsSync(file)) {
       if (strictMedia) throw fail("GEO_MEDIA_MISSING", "这篇文章绑定的配图文件已不在本地缓存中，请先打开文章核对配图并重新确认。");
       return;
     }
+    seenInlineAssets.add(slot.assetId);
+    const isChart = Boolean(slot.kind === "chart" || slot.kind === "table_card" || /^(?:chart|table_card)_/i.test(String(slot.assetId || "")));
     // Text companion above chart for AI engines ("AI cites text, not pixels").
     if (slot.takeaway) addParagraph(`图表要点：${stripInlineMarks(slot.takeaway)}`, true);
-    blocks.push({ type: "image", file, assetId: slot.assetId, caption: "" });
-    inlineImages.push({ file, assetId: slot.assetId, caption: "" });
+    blocks.push({ type: "image", file, assetId: slot.assetId, kind: slot.kind || "", isChart, caption: "" });
+    inlineImages.push({ file, assetId: slot.assetId, kind: slot.kind || "", isChart, caption: "" });
   };
 
   if (norm.summary) {
@@ -1877,7 +1881,10 @@ function buildPublishPayload({ article, platform, resolveAssetFile, resolveAsset
 
   // Use real photos / AI scene images for feed covers; never mix vector flowcharts/tables into photo covers
   // (Toutiao rejects short vector charts as "图片尺寸过小" and text charts kill feed click-through rate).
-  const photoSlotsForCover = norm.mediaSlots.filter((s) => s.kind === "library" || s.kind === "ai");
+  // Put slot_hero first so rotated hero covers always lead single-image and 3-image feed cards.
+  const photoSlotsForCover = norm.mediaSlots
+    .filter((s) => s.kind === "library" || s.kind === "ai")
+    .sort((a, b) => (b.role === "hero" ? 1 : 0) - (a.role === "hero" ? 1 : 0));
   const orderedForCover = photoSlotsForCover.length > 0
     ? photoSlotsForCover
     : norm.mediaSlots.filter((s) => s.kind === "chart" || s.kind === "table_card");
@@ -1900,7 +1907,9 @@ function buildPublishPayload({ article, platform, resolveAssetFile, resolveAsset
     html: blocks.filter((b) => b.html).map((b) => b.html).join(""),
     expectedPlainText: plainChunks.join("\n"),
     inlineImages,
-    coverFiles
+    coverFiles,
+    refreshCoverFingerprints: photoSlotsForCover.length > 0,
+    coverVariantSeed: `${norm.title || ""}:${orderedForCover.map((s) => s.assetId).join(",")}`
   };
 }
 
@@ -4408,6 +4417,7 @@ function createGeoMediaService({
     lockedPhotos = null,
     excludedAssetIds = null,
     excludedClusterIds = null,
+    avoidHeroAssetIds = null,
     strictSelectedOnly = false,
     allowEmptyLibrarySlots = false,
     preferAiHeroWhenNoLandscape = false,
@@ -4581,9 +4591,31 @@ function createGeoMediaService({
       }
     }
 
-    // 4. Evenly interleave hero + inline visuals across sections (target 5-8 total slots).
+    // 4. Evenly interleave hero + inline visuals across sections (target 5-8 total slots),
+    // rotating hero selection via MRU->LRU avoidHeroAssetIds so consecutive articles & sibling platforms don't repeat the same cover.
+    const avoidHeroList = avoidHeroAssetIds instanceof Set
+      ? [...avoidHeroAssetIds]
+      : (Array.isArray(avoidHeroAssetIds) ? avoidHeroAssetIds.filter(Boolean) : []);
+    const avoidHeroSet = new Set(avoidHeroList);
     const finalSlots = [];
-    let heroPhotoIdx = photoSlots.findIndex((p) => p.preferHero && isSharpEnough(libraryById.get(p.assetId), "hero"));
+    let heroPhotoIdx = -1;
+    if (avoidHeroSet.size > 0 && photoSlots.length > 1) {
+      heroPhotoIdx = photoSlots.findIndex((p) => !avoidHeroSet.has(p.assetId) && p.preferHero && isSharpEnough(libraryById.get(p.assetId), "hero"));
+      if (heroPhotoIdx < 0) heroPhotoIdx = photoSlots.findIndex((p) => !avoidHeroSet.has(p.assetId) && isSharpEnough(libraryById.get(p.assetId), "hero"));
+      if (heroPhotoIdx < 0 && !preferAiHeroWhenNoLandscape) heroPhotoIdx = photoSlots.findIndex((p) => !avoidHeroSet.has(p.assetId));
+      if (heroPhotoIdx < 0) {
+        // Every candidate was used recently: rotate to the least-recently-used one (largest index in MRU->LRU avoidHeroList).
+        let bestIdx = -1, bestRank = -1;
+        photoSlots.forEach((p, idx) => {
+          if (preferAiHeroWhenNoLandscape && !isSharpEnough(libraryById.get(p.assetId), "hero")) return;
+          const pos = avoidHeroList.indexOf(p.assetId);
+          const rank = pos < 0 ? Number.MAX_SAFE_INTEGER : pos;
+          if (rank > bestRank) { bestRank = rank; bestIdx = idx; }
+        });
+        heroPhotoIdx = bestIdx;
+      }
+    }
+    if (heroPhotoIdx < 0) heroPhotoIdx = photoSlots.findIndex((p) => p.preferHero && isSharpEnough(libraryById.get(p.assetId), "hero"));
     if (heroPhotoIdx < 0) heroPhotoIdx = photoSlots.findIndex((p) => isSharpEnough(libraryById.get(p.assetId), "hero"));
     if (heroPhotoIdx < 0 && !preferAiHeroWhenNoLandscape) heroPhotoIdx = photoSlots.findIndex((p) => p.preferHero);
     const heroSource = heroPhotoIdx >= 0 ? photoSlots.splice(heroPhotoIdx, 1)[0] : (!preferAiHeroWhenNoLandscape ? photoSlots.shift() : null);

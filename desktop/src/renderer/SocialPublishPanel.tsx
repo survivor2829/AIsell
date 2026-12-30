@@ -55,6 +55,7 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
   const [references, setReferences] = useState<SocialCopyReference[]>([]);
   const [referenceDraft, setReferenceDraft] = useState("");
   const [visibility, setVisibility] = useState<"public" | "private">("public");
+  const [staggerSamePlatform, setStaggerSamePlatform] = useState(true);
   const [pending, setPending] = useState("");
   const [writing, setWriting] = useState(false);
   const [showDone, setShowDone] = useState(false);
@@ -129,19 +130,68 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
   const previewVideo = chosenVideos[0];
   const previewAccount = chosenAccounts.find((account) => account.platform === activePlatform);
   const syncToOthers = () => setCopies((all) => Object.fromEntries(copyPlatforms.map((platform) => [platform, { ...(all[activePlatform] || EMPTY_COPY) }])) as Partial<Record<SocialPlatformKey, Copy>>);
-  const problems = useMemo(() => {
-    const list: string[] = [];
-    for (const account of chosenAccounts) {
-      const limit = TITLE_LIMITS[account.platform];
-      if (limit && copyOf(account.platform).title.trim().length > limit) list.push(`${PLATFORM_NAMES[account.platform]}标题最多 ${limit} 个字`);
-      if (visibility === "private" && account.platform === "channels") list.push("视频号发表时不能设为仅自己可见");
-    }
-    return [...new Set(list)];
-  }, [chosenAccounts, copies, visibility]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const jobs = state?.jobs || [];
   const running = jobs.filter((job) => ACTIVE.has(job.status));
   const batch = jobs.filter((job) => batchIds.current.has(job.id));
+
+  const accountsBySelectedPlatform = useMemo(() => {
+    const grouped = new Map<SocialPlatformKey, SocialAccount[]>();
+    for (const acc of chosenAccounts) {
+      const list = grouped.get(acc.platform) || [];
+      list.push(acc);
+      grouped.set(acc.platform, list);
+    }
+    return grouped;
+  }, [chosenAccounts]);
+  const hasSamePlatformMulti = useMemo(
+    () => [...accountsBySelectedPlatform.values()].some((list) => list.length > 1),
+    [accountsBySelectedPlatform]
+  );
+  const effectiveStagger = staggerSamePlatform && hasSamePlatformMulti && chosenVideos.length > 1;
+  const staggerPreview = useMemo(() => {
+    if (!effectiveStagger || !chosenVideos.length || !chosenAccounts.length) {
+      return { assignments: [] as { account: SocialAccount; video: FinishedItem }[], unassigned: [] as { account: SocialAccount; reason: string }[], warnings: [] as string[] };
+    }
+    const keptJobs = jobs.filter((j) => ACTIVE.has(j.status) || j.status === "unknown" || j.status === "published");
+    const todayStr = (() => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; })();
+    const localDayStr = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+    const assignments: { account: SocialAccount; video: FinishedItem }[] = [];
+    const unassigned: { account: SocialAccount; reason: string }[] = [];
+    const warnings: string[] = [];
+    const vName = (v: FinishedItem) => videoName(v).slice(0, 80);
+    const sameVideo = (j: SocialPublishJob, v: FinishedItem) => (j.finishedVideoId ? j.finishedVideoId === v.finishedVideoId : j.videoName === vName(v));
+    for (const [platform, platAccs] of accountsBySelectedPlatform.entries()) {
+      if (platAccs.length > chosenVideos.length) {
+        warnings.push(`${PLATFORM_NAMES[platform]}选了 ${platAccs.length} 个号但仅选 ${chosenVideos.length} 条成片，建议再补选 ${platAccs.length - chosenVideos.length} 条混剪变体片（多余同平台账号将自动跳过防撞片）`);
+      }
+      const usedVideoIds = new Set<string>();
+      const copyTitle = copyOf(platform).title.trim().replace(/\s+/g, " ");
+      for (let idx = 0; idx < platAccs.length; idx++) {
+        const acc = platAccs[idx];
+        const rotated = chosenVideos.map((_, offset) => chosenVideos[(idx + offset) % chosenVideos.length]);
+        const avail = rotated.filter((v) => !usedVideoIds.has(v.finishedVideoId));
+        if (!avail.length) {
+          unassigned.push({ account: acc, reason: "防撞片跳过" });
+          continue;
+        }
+        const sentOnAcc = (v: FinishedItem) => keptJobs.some((j) => j.accountId === acc.id && sameVideo(j, v));
+        const sentTodayOnPlat = (v: FinishedItem) => keptJobs.some((j) => j.platform === platform && sameVideo(j, v) && localDayStr(j.clickedAt || j.createdAt) === todayStr);
+        const sentExact = (v: FinishedItem) => Boolean(copyTitle) && keptJobs.some((j) => j.accountId === acc.id && sameVideo(j, v) && j.title === copyTitle);
+        const chosen = avail.find((v) => !sentOnAcc(v) && !sentTodayOnPlat(v))
+          || avail.find((v) => !sentOnAcc(v))
+          || avail.find((v) => !sentExact(v))
+          || avail[0];
+        if (sentExact(chosen)) {
+          unassigned.push({ account: acc, reason: "同标题已发过跳过" });
+          continue;
+        }
+        usedVideoIds.add(chosen.finishedVideoId);
+        assignments.push({ account: acc, video: chosen });
+      }
+    }
+    return { assignments, unassigned, warnings };
+  }, [effectiveStagger, chosenVideos, chosenAccounts, accountsBySelectedPlatform, jobs, copies]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const writeCopy = async (auto = false) => {
     if (!publishApi || !chosenVideos.length) return;
@@ -178,19 +228,23 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
   const submit = async () => {
     if (!publishApi) return;
     // Publishing is visible to followers at once; say exactly where it goes before anything starts.
-    const targets = chosenAccounts.map((account) => `${PLATFORM_NAMES[account.platform]} · ${account.label}`).join("\n");
+    const targets = effectiveStagger && staggerPreview.assignments.length
+      ? staggerPreview.assignments.map(({ account, video }) => `${PLATFORM_NAMES[account.platform]} · ${account.label} → 《${videoName(video)}》`).join("\n")
+      : chosenAccounts.map((account) => `${PLATFORM_NAMES[account.platform]} · ${account.label}`).join("\n");
     const scope = visibility === "public" ? "公开发布（所有人可见）" : "仅自己可见";
     const titles = copyPlatforms.map((platform) => `${PLATFORM_NAMES[platform]}：${copyOf(platform).title.trim()}`).join("\n");
-    if (!window.confirm(`确认发布 ${chosenVideos.length} 条视频，${scope}，发到这些账号？\n\n${targets}\n\n各平台标题：\n${titles}`)) return;
+    const countLabel = effectiveStagger ? `${staggerPreview.assignments.length} 条（同平台一人一片防撞片）` : `${chosenVideos.length} 条视频`;
+    if (!window.confirm(`确认发布 ${countLabel}，${scope}，发到这些账号？\n\n${targets}\n\n各平台标题：\n${titles}`)) return;
     const before = new Set(jobs.map((job) => job.id));
     const ok = await run("submit", async () => {
       const result = await publishApi.submit({ videos: chosenVideos.map((item) => ({ finishedVideoId: item.finishedVideoId, name: videoName(item) })), accountIds: chosenAccounts.map((account) => account.id), visibility,
+        staggerSamePlatform,
         title: copyOf(copyPlatforms[0]).title, description: "",
         copies: Object.fromEntries(copyPlatforms.map((platform) => [platform, { title: copyOf(platform).title, description: [copyOf(platform).description.trim(), topicText(parseTopics(copyOf(platform).topics))].filter(Boolean).join(" ") }])) });
       if (result.ok && result.state) {
         batchIds.current = new Set(result.state.jobs.filter((job) => !before.has(job.id)).map((job) => job.id));
         const skipped = result.state.skipped || [];
-        setNotice(`已加入发布队列 ${result.state.created || 0} 条。${skipped.length ? `已跳过 ${skipped.length} 条重复发布。` : ""}发布时会自动打开 Chrome 窗口，请不要在窗口里打字。`);
+        setNotice(`已加入发布队列 ${result.state.created || 0} 条${result.state.staggered ? "（已启用同平台自动错片）" : ""}。${skipped.length ? `已跳过 ${skipped.length} 条重复或防撞片项。` : ""}发布时会自动打开 Chrome 窗口，请不要在窗口里打字。`);
       }
       return result;
     });
@@ -201,7 +255,17 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
   const sorted = [...jobs].sort((a, b) => Number(!ATTENTION.has(a.status)) - Number(!ATTENTION.has(b.status)));
   const open = sorted.filter((job) => ATTENTION.has(job.status));
   const done = sorted.filter((job) => !ATTENTION.has(job.status)).slice(0, 80);
-  const total = chosenVideos.length * chosenAccounts.length;
+  const total = effectiveStagger ? staggerPreview.assignments.length : chosenVideos.length * chosenAccounts.length;
+  const problems = useMemo(() => {
+    const list: string[] = [];
+    for (const account of chosenAccounts) {
+      const limit = TITLE_LIMITS[account.platform];
+      if (limit && copyOf(account.platform).title.trim().length > limit) list.push(`${PLATFORM_NAMES[account.platform]}标题最多 ${limit} 个字`);
+      if (visibility === "private" && account.platform === "channels") list.push("视频号发表时不能设为仅自己可见");
+    }
+    if (total > 100) list.push("一次最多排 100 条，请分批发布或开启同平台自动错片");
+    return [...new Set(list)];
+  }, [chosenAccounts, copies, visibility, total]); // eslint-disable-line react-hooks/exhaustive-deps
   const progress = running.length || batch.some((job) => ACTIVE.has(job.status)) ? { sent: batch.filter((job) => job.status === "published").length, all: batch.length || running.length } : null;
   const canSubmit = Boolean(publishApi) && !pending && !writing && total > 0 && missingTitle.length === 0 && problems.length === 0;
 
@@ -211,7 +275,7 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
       <span className="dist-job-media">{cover ? <img src={cover} alt="" /> : <span />}<PlatformIcon platform={job.platform} size={24} /></span>
       <div className="dist-job-copy">
         <strong>{job.title}</strong>
-        <span>{PLATFORM_NAMES[job.platform]} · {job.accountLabel} · {job.visibility === "private" ? "仅自己可见" : "公开"}</span>
+        <span>{PLATFORM_NAMES[job.platform]} · {job.accountLabel}{job.videoName ? ` · 《${job.videoName}》` : ""} · {job.visibility === "private" ? "仅自己可见" : "公开"}</span>
         {job.reason && <small>{job.reason}</small>}
       </div>
       <div className="dist-job-track">
@@ -283,7 +347,7 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
               const selected = selectedAccounts.includes(account.id);
               return <button type="button" key={account.id} className={`dist-account ${selected ? "is-on" : ""}`} aria-pressed={selected} disabled={!usable(account) && !selected} onClick={() => {
                   if (!selected && !usable(account)) return;
-                  setSelectedAccounts(toggle(selectedAccounts, account.id));
+                  setSelectedAccounts(toggle(selectedAccounts, account.id, 80));
                   if (!selected && account.uploadTroubleAt) { setError(""); setNotice(`「${account.label}」上次上传异常（账号或网络问题），这次可能还会失败；发成功后会自动去掉这个提醒。`); }
                 }}>
                 <PlatformIcon platform={account.platform} size={36} />
@@ -292,6 +356,25 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
                 <span className="ns-pick" aria-hidden="true" />
               </button>;
             })}
+          </div>}
+          {hasSamePlatformMulti && <div className="dist-stagger-box" role="region" aria-label="同平台多号错片设置">
+            <div className="dist-stagger-head">
+              <strong>同平台多号防撞片</strong>
+              <div className="dist-stagger-modes" role="radiogroup" aria-label="同平台分发策略">
+                <button type="button" role="radio" aria-checked={staggerSamePlatform} className={staggerSamePlatform ? "is-on" : ""} onClick={() => setStaggerSamePlatform(true)}>一人一片自动错片（推荐）</button>
+                <button type="button" role="radio" aria-checked={!staggerSamePlatform} className={!staggerSamePlatform ? "is-on" : ""} onClick={() => setStaggerSamePlatform(false)}>全部成片发所有号</button>
+              </div>
+            </div>
+            <p className="dist-stagger-note">{!staggerSamePlatform
+              ? "已切换为全量排发：每条所选视频都会发给所有勾选账号。"
+              : chosenVideos.length <= 1
+                ? "当前仅选 1 条成片，将发给所选全部账号；勾选 2 条以上混剪变体片时，同平台多号自动一人一片错开发布防限流。"
+                : "跨平台可共用同一条精修片，同一平台多个账号自动分配不同变体成片，避免撞片限流。"}</p>
+            {effectiveStagger && staggerPreview.warnings.map((w) => <p key={w} className="dist-stagger-warn">{w}</p>)}
+            {effectiveStagger && (staggerPreview.assignments.length > 0 || staggerPreview.unassigned.length > 0) && <ul className="dist-stagger-list" aria-label="各账号分配成片预览">
+              {staggerPreview.assignments.map(({ account, video }) => <li key={account.id}><PlatformIcon platform={account.platform} size={16} /><span>{account.label} →</span><em>{videoName(video)}</em></li>)}
+              {staggerPreview.unassigned.map(({ account, reason }) => <li key={account.id} className="is-skip"><PlatformIcon platform={account.platform} size={16} /><span>{account.label}（{reason}）</span></li>)}
+            </ul>}
           </div>}
         </section>
 
@@ -346,7 +429,9 @@ export function SocialPublishPanel({ onManageAccounts }: { onManageAccounts: () 
     <div className="ns-bar dist-bar">
       <div className="ns-bar-in">
         <div className="ns-sel">
-          {total ? <>已选 {chosenVideos.length} 条视频 × {chosenAccounts.length} 个账号 = <em className="dist-total">{total} 条</em></> : "选好视频和账号，就可以一键发布"}
+          {total ? (effectiveStagger
+            ? <>已选 {chosenVideos.length} 条成片 → 同平台错片分配 <em className="dist-total">{total} 条</em></>
+            : <>已选 {chosenVideos.length} 条视频 × {chosenAccounts.length} 个账号 = <em className="dist-total">{total} 条</em></>) : "选好视频和账号，就可以一键发布"}
           <small>
             <span className="dist-bar-icons">{[...new Set(chosenAccounts.map((account) => account.platform))].map((platform) => <PlatformIcon key={platform} platform={platform} size={20} />)}</span>
             {visibility === "public" ? "公开发布" : "仅自己可见"}{progress ? ` · 本轮已发出 ${progress.sent}/${progress.all}` : ""}

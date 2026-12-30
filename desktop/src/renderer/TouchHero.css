@@ -88,6 +88,9 @@
 .auto-reply-page.is-full .reply-scope-toggle input { width: 1.1em; height: 1.1em; }
 .auto-reply-page.is-full .auto-reply-held, .auto-reply-page.is-full .auto-reply-system-error { width: 100%; margin-bottom: clamp(16px, 1.4vw, 26px); border-radius: clamp(18px, 1.4vw, 28px); }
 .auto-reply-page.is-full .auto-reply-held { border-color: color-mix(in srgb, var(--brand-red) 12%, white); box-shadow: 0 10px 26px #1720330a; }
+.auto-reply-held.is-priority { border: 2px solid #f97066; background: #fffafa; box-shadow: 0 10px 28px rgba(217, 45, 32, .10); }
+.auto-reply-held.is-priority .auto-reply-held-head { background: linear-gradient(90deg, #fff1f0 0%, #fff8f7 100%); }
+.auto-reply-held.is-priority h2 { color: #b42318; }
 .auto-reply-page.is-full .auto-reply-held-head, .auto-reply-page.is-full .auto-reply-held li { padding: clamp(13px, 1.1vw, 22px) clamp(16px, 1.6vw, 32px); }
 .auto-reply-page.is-full .auto-reply-held-head { background: color-mix(in srgb, var(--workspace-role-surface, #fff5f6) 30%, white); }
 .auto-reply-page.is-full .auto-reply-held-head > span { font-size: clamp(14px, 1vw, 19px); }

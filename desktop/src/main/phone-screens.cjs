@@ -11,15 +11,24 @@ const PORT_RANGE = 1500;
 const START_CONCURRENCY = 4;
 const RESTART_DELAY_MS = 2500;
 
-function createPhoneScreens({ adbPath, serverPath, send, createStream = createPhoneStream, setTimer = setTimeout, now = Date.now, random = Math.random }) {
+function createPhoneScreens({ adbPath, serverPath, send, createStream = createPhoneStream, setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now, random = Math.random }) {
   const sessions = new Map(); // serial -> { stream, quality, starting }
   let wanted = new Map();      // serial -> quality
+  let currentMain = "";
   let nextPort = 0;
   const takePort = () => FIRST_PORT + (nextPort++ % PORT_RANGE);
   let queue = Promise.resolve();
   // 随机延迟: each following phone waits its own while for one gesture (press, drags, release keep
   // the same wait so the stroke stays whole); the main phone (first target) never waits.
   const gestureDelay = new Map();
+  const pendingTimers = new Set();
+  const clearPendingInputs = () => {
+    for (const handle of pendingTimers) {
+      try { clearTimer(handle); } catch {}
+    }
+    pendingTimers.clear();
+    gestureDelay.clear();
+  };
 
   function open(serial, quality) {
     const port = takePort();
@@ -55,14 +64,21 @@ function createPhoneScreens({ adbPath, serverPath, send, createStream = createPh
   return {
     // serials: the phones on the wall; main: the one opened large (sharper stream) or "".
     watch({ serials = [], main = "" } = {}) {
-      wanted = new Map(serials.map((serial) => [String(serial), String(serial) === main ? "main" : "tile"]));
-      if (main && !wanted.has(main)) wanted.set(main, "main");
+      const nextMain = String(main || "");
+      if (nextMain !== currentMain) {
+        clearPendingInputs();
+        currentMain = nextMain;
+      }
+      wanted = new Map(serials.map((serial) => [String(serial), String(serial) === nextMain ? "main" : "tile"]));
+      if (nextMain && !wanted.has(nextMain)) wanted.set(nextMain, "main");
       return sync();
     },
     // One input to the main phone, or with sync to all targets. Positions are 0–1 of the screen.
     // jitterMs: the most a following phone may lag behind, so the phones do not move in lockstep.
     input({ targets = [], kind, action, x, y, keycode, text, on, jitterMs = 0 } = {}) {
-      [...new Set(targets)].forEach((serial, index) => {
+      const uniqueTargets = [...new Set(targets)];
+      if (uniqueTargets.length <= 1) clearPendingInputs();
+      uniqueTargets.forEach((serial, index) => {
         const apply = () => {
           const stream = sessions.get(serial)?.stream;
           if (!stream) return;
@@ -78,13 +94,17 @@ function createPhoneScreens({ adbPath, serverPath, send, createStream = createPh
           if (kind !== "touch" || action === 0 || !gestureDelay.has(serial)) gestureDelay.set(serial, Math.round(random() * Math.min(jitterMs, 5000)));
           wait = gestureDelay.get(serial);
         }
-        if (wait) setTimer(apply, wait); else apply();
+        if (wait) {
+          const handle = setTimer(() => { pendingTimers.delete(handle); apply(); }, wait);
+          pendingTimers.add(handle);
+        } else apply();
       });
     },
+    clearPendingInputs,
     // Text to one phone through its open screen; false when that phone has no screen running.
     paste(serial, text) { const stream = sessions.get(serial)?.stream; if (!stream) return false; stream.paste(text); return true; },
     running: () => [...sessions.entries()].map(([serial, entry]) => ({ serial, quality: entry.quality })),
-    stopAll() { wanted = new Map(); for (const [serial, entry] of [...sessions]) { sessions.delete(serial); entry.stream.stop("stopped"); } }
+    stopAll() { clearPendingInputs(); currentMain = ""; wanted = new Map(); for (const [serial, entry] of [...sessions]) { sessions.delete(serial); entry.stream.stop("stopped"); } }
   };
 }
 

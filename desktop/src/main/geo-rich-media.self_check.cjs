@@ -1700,6 +1700,79 @@ const MIN_PNG = Buffer.concat([
       const heroCtrSvc = createGeoMediaService({ dataDir: heroCtrDir, clock: () => nowV4 });
       const heroPick = heroCtrSvc.retrievePhotosForQuestion({ questionText: "洗地机怎么选", limit: 2 });
       assert.equal(heroPick[0].refId, "hero_action", "Hero tie-breaker must prefer natural human+equipment action cover");
+
+      // Stage 1 regressions: 3-photo locked pool MRU->LRU hero rotation (A -> B -> C -> A), slot_hero leads coverFiles,
+      // and fallback chart subtitle derives dynamically from steps instead of boilerplate.
+      const rotDir = path.join(root, "geo_hero_lru_rot");
+      const rotLib = path.join(rotDir, "media-cache", "library");
+      fs.mkdirSync(rotLib, { recursive: true });
+      const mkRotImg = (name) => { const p = path.join(rotLib, name); fs.writeFileSync(p, MIN_PNG); return p; };
+      const fA = mkRotImg("a.png"), fB = mkRotImg("b.png"), fC = mkRotImg("c.png");
+      fs.writeFileSync(path.join(rotDir, "media-cache", "index.json"), JSON.stringify({
+        version: 3,
+        sources: [],
+        assets: [
+          { id: "rot_a", kind: "photo", clusterId: "ra", label: "图A", usableForArticle: true, qualityScore: 9, width: 1920, height: 1080, cacheFile: fA, mtimeMs: nowV4 },
+          { id: "rot_b", kind: "photo", clusterId: "rb", label: "图B", usableForArticle: true, qualityScore: 9, width: 1920, height: 1080, cacheFile: fB, mtimeMs: nowV4 - 1000 },
+          { id: "rot_c", kind: "photo", clusterId: "rc", label: "图C", usableForArticle: true, qualityScore: 9, width: 1920, height: 1080, cacheFile: fC, mtimeMs: nowV4 - 2000 }
+        ]
+      }));
+      const rotSvc = createGeoMediaService({ dataDir: rotDir, clock: () => nowV4 });
+      const baseDraft = {
+        title: "实训现场复盘",
+        sections: [{ heading: "看什么？", paragraphs: ["看实操。"] }, { heading: "怎么算？", paragraphs: ["算耗材。"] }],
+        selectedPhotos: [
+          { refId: "rot_a", role: "hero", afterSection: 0, caption: "A" },
+          { refId: "rot_b", role: "inline", afterSection: 0, caption: "B" },
+          { refId: "rot_c", role: "inline", afterSection: 1, caption: "C" }
+        ]
+      };
+      const locked3 = [{ refId: "rot_a" }, { refId: "rot_b" }, { refId: "rot_c" }];
+      const mruHeroes = [];
+      const pickedHeroes = [];
+      for (let run = 0; run < 4; run++) {
+        const slots = rotSvc.autoBindArticleMedia(baseDraft, { lockedPhotos: locked3, avoidHeroAssetIds: mruHeroes, strictSelectedOnly: true });
+        const heroId = slots.find((s) => s.role === "hero")?.assetId;
+        pickedHeroes.push(heroId);
+        const existingAt = mruHeroes.indexOf(heroId);
+        if (existingAt >= 0) mruHeroes.splice(existingAt, 1);
+        mruHeroes.unshift(heroId);
+      }
+      assert.deepEqual(pickedHeroes, ["rot_a", "rot_b", "rot_c", "rot_a"], "MRU->LRU hero rotation must cycle A -> B -> C -> A across 3-photo pool");
+
+      const slotsWithBHero = rotSvc.autoBindArticleMedia(baseDraft, { lockedPhotos: locked3, avoidHeroAssetIds: ["rot_a"], strictSelectedOnly: true });
+      const covPayload = buildPublishPayload({
+        article: { title: "实训现场复盘", summary: "导语", sections: baseDraft.sections, mediaSlots: slotsWithBHero },
+        platform: "toutiao",
+        resolveAssetFile: rotSvc.resolveAssetFile
+      });
+      assert.equal(covPayload.coverFiles[0], fB, "coverFiles[0] must start with rotated slot_hero file");
+      assert.equal(covPayload.coverFiles.length, 3, "coverFiles must include all 3 distinct photo covers");
+      assert.equal(covPayload.refreshCoverFingerprints, true, "Photo covers must request cover fingerprint refresh");
+
+      const dupSlotPayload = buildPublishPayload({
+        article: {
+          title: "重复槽位去重",
+          summary: "导语",
+          sections: baseDraft.sections,
+          mediaSlots: [
+            { slotId: "s_hero", role: "hero", afterSection: 0, kind: "library", assetId: "rot_a", caption: "A" },
+            { slotId: "s_dup", role: "inline", afterSection: 0, kind: "library", assetId: "rot_a", caption: "A2" },
+            { slotId: "s_b", role: "inline", afterSection: 1, kind: "library", assetId: "rot_b", caption: "B" }
+          ]
+        },
+        platform: "zhihu",
+        resolveAssetFile: rotSvc.resolveAssetFile
+      });
+      assert.equal(dupSlotPayload.inlineImages.length, 2, "Duplicate inline image slots pointing to same asset/file must be deduplicated");
+
+      const { synthesizeFallbackCharts } = require("./geo-rich-media.cjs");
+      const fbCharts = synthesizeFallbackCharts([
+        { heading: "怎么测地面坡度？", paragraphs: ["先看地库坡道排水。"] },
+        { heading: "怎么核易损备件？", paragraphs: ["核对胶条刷盘更换周期。"] },
+        { heading: "怎么定驻场响应？", paragraphs: ["明确报修到场时限。"] }
+      ], "商用清洁设备验收流程");
+      assert.ok(fbCharts.length === 1 && !String(fbCharts[0].subtitle || "").includes("按先后顺序逐项核对，少走弯路"), "Fallback chart subtitle must be dynamic, not boilerplate");
     }
 
     console.log("geo-rich-media.self_check.cjs passed");

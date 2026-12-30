@@ -83,7 +83,7 @@ function registerSocialPublishIpc({ ipcMain, dataDir, accounts, resolveFinishedV
       const id = String(item?.finishedVideoId || "");
       if (!FINISHED_ID.test(id)) throw Object.assign(new Error("invalid video"), { code: "SOCIAL_VIDEO_MISSING", message: "有视频已不在成片中心，请刷新后重选。" });
       const file = await resolveFinishedVideo(id).catch(() => { throw Object.assign(new Error("找不到这条成片的文件，请在成片中心确认它还在。"), { code: "SOCIAL_VIDEO_MISSING" }); });
-      videos.push({ path: file, name: text(item?.name, 80) || path.basename(file), cover: await resolveFinishedCover(id).catch(() => "") });
+      videos.push({ finishedVideoId: id, path: file, name: text(item?.name, 80) || path.basename(file), cover: await resolveFinishedCover(id).catch(() => "") });
     }
     const accountIds = rawAccountIds.map((id) => String(id || ""));
     const copies = {};
@@ -91,8 +91,9 @@ function registerSocialPublishIpc({ ipcMain, dataDir, accounts, resolveFinishedV
       const copy = payload?.copies?.[platform];
       if (copy && typeof copy === "object") copies[platform] = { title: text(copy.title, 60), description: text(copy.description, 1000) };
     }
-    const result = publisher.submit({ videos, accountIds, title: text(payload?.title, 60), description: text(payload?.description, 1000), copies, visibility: payload?.visibility === "private" ? "private" : "public" });
-    return { ...result.state, created: result.created, skipped: result.skipped };
+    const staggerSamePlatform = payload?.staggerSamePlatform !== false;
+    const result = publisher.submit({ videos, accountIds, title: text(payload?.title, 60), description: text(payload?.description, 1000), copies, visibility: payload?.visibility === "private" ? "private" : "public", staggerSamePlatform });
+    return { ...result.state, created: result.created, skipped: result.skipped, staggered: result.staggered };
   }
   const methods = {
     status: () => publisher.snapshot(),

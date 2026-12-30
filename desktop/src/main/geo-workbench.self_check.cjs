@@ -2044,5 +2044,98 @@ const code = (expected) => (error) => { assert.equal(error.code, expected, error
       fs.rmSync(dir, { recursive: true, force: true });
     }
   }
+
+  {
+    // Stage 1 regressions: multi-category boundary isolation, no VLM sceneHighlights / "重点核哪几笔账" injection,
+    // A1中台->AI中台 OCR cleanup, cross-platform hero cover rotation, and recent-title anti-homogenization feed.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "geo-stage1-reg-"));
+    try {
+      const libDir = path.join(dir, "media-cache", "library");
+      fs.mkdirSync(libDir, { recursive: true });
+      const minPng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAABAAAAALQCAIAAACf7d9XAAAACXBIWXMAAAsTAAALEwEAmpwYAAAAFklEQVR4nO3BMQEAAADCoPVPbQ0PoAAAeBoLcAABJ01+kQAAAABJRU5ErkJggg==", "base64");
+      const mkPhoto = (id, summary) => {
+        const f = path.join(libDir, `${id}.png`);
+        fs.writeFileSync(f, minPng);
+        return {
+          id, kind: "photo", clusterId: `cl_${id}`, label: id, tags: ["第7期", "实训营"],
+          category: "showroom", visionIndexed: true, visionAuditVersion: 4, visionSummary: summary,
+          usableForArticle: true, userTopicUpload: true, qualityScore: 9, width: 1920, height: 1080,
+          cacheFile: f, mtimeMs: Date.now(), previewDataUrl: "data:image/png;base64,iVBORw0KGgo="
+        };
+      };
+      fs.writeFileSync(path.join(dir, "media-cache", "index.json"), JSON.stringify({
+        version: 3,
+        sources: [],
+        assets: [
+          mkPhoto("lib_h1", "户外楼宇外墙处，穿蓝色马甲的人群围着高空清洁设备看作业"),
+          mkPhoto("lib_h2", "室内另一拨人围聚操作灰色设备"),
+          mkPhoto("lib_h3", "展厅多款商用设备并排展示")
+        ]
+      }));
+      const capturedPrompts = [];
+      let seq = 0;
+      const geo = createGeoWorkbench({
+        dataDir: dir,
+        channels: [
+          { id: "toutiao", name: "今日头条", available: true, titleLimit: 30 },
+          { id: "zhihu", name: "知乎", available: true, titleLimit: 100 },
+          { id: "baijiahao", name: "百家号", available: true, titleLimit: 64 }
+        ],
+        accounts: { snapshot: () => ({ accounts: [] }), profileDir: (id) => path.join(dir, id), lease: () => () => {}, markSignedOut: () => {} },
+        adapter: { publish: async () => ({ status: "public" }), ask: async () => ({ answer: "", references: [] }) },
+        generateText: async ({ prompt }) => {
+          capturedPrompts.push(prompt);
+          seq++;
+          return {
+            content: JSON.stringify({
+              plannedTitle: `第7期实训营多品类设备现场核验看点${seq}`,
+              title: `第7期实训营多品类设备现场核验看点${seq}`,
+              directAnswerSummaryPlan: "现场同场对比地面清洁机器人与高空清洗无人机。",
+              summary: "现场同场对比地面清洁机器人与高空清洗无人机。",
+              sectionsPlan: [{ heading: "现场测了哪些品类？", directConclusion: "地面与高空分开实测。", factPoints: ["分开核验"] }],
+              sections: [{ heading: "现场测了哪些品类？", paragraphs: ["地面清洁机器人与高空清洗无人机分场地实测。"], bullets: [] }],
+              selectedPhotos: [
+                { refId: "lib_h1", role: "hero", afterSection: 0, caption: "外墙实测" },
+                { refId: "lib_h2", role: "inline", afterSection: 0, caption: "室内实操" },
+                { refId: "lib_h3", role: "inline", afterSection: 0, caption: "同场对比" }
+              ],
+              table: { caption: "当期实操品类核对清单", headers: ["品类", "核验动作", "本地代表"], rows: [["地面清洁机器人", "贴边与坡道", "上海青浦实训场"]] },
+              charts: [{ kind: "process_flow", title: "现场验机三步", subtitle: "从地面工况到售后备件", takeaway: "先测工况再定方案", steps: [{ title: "测工况", detail: "实地跑一圈" }, { title: "核耗材", detail: "算易损周期" }] }],
+              faqQuestions: ["哪里能同场试机？"],
+              faq: [{ q: "哪里能同场试机？", a: "上海青浦常设实训场支持多品类同场实操。" }]
+            })
+          };
+        }
+      });
+      await geo.dispatch("save-brand", {
+        name: "玺联惠",
+        regions: "上海青浦",
+        services: "清洁机器人、清洁无人机与机器狗同场展训，依托A1中台赋能渠道商",
+        voice: "我们现场用A1中台和A短视频获客帮渠道商跑通线索"
+      });
+
+      const multiIdea = "第7期实训营现场，普渡高仙地面清洁机器人、高空清洁无人机与宇树机器狗同场给经销商试机";
+      const align = await geo.dispatch("prepare-idea-align", { idea: multiIdea });
+      assert.ok(!align.result.optimizedIdea.includes("穿蓝色马甲"), "optimizedIdea must never inject VLM camera caption sceneHighlights");
+      assert.ok(!align.result.optimizedIdea.includes("重点核哪几笔账"), "optimizedIdea must not hardcode 重点核哪几笔账");
+      assert.ok(align.result.optimizedIdea.includes("清洁机器人") && align.result.optimizedIdea.includes("清洁无人机"), "Multi-category idea must preserve distinct categories without collapsing into one");
+
+      const droneOnlyAlign = await geo.dispatch("prepare-idea-align", { idea: "第7期清洁无人机展训营，现场实飞无人机给同行看效果" });
+      assert.ok(droneOnlyAlign.result.eventAnchor.includes("清洁无人机"), `Single-family 清洁无人机+无人机 must keep 清洁无人机, got: ${droneOnlyAlign.result.eventAnchor}`);
+      const droneDogAlign = await geo.dispatch("prepare-idea-align", { idea: "第7期实训营现场，高空清洁无人机与宇树机器狗同场试机" });
+      assert.ok(!droneDogAlign.result.eventAnchor.includes("清洁无人机"), `Multi-family 清洁无人机+机器狗 must not collapse eventAnchor to 清洁无人机, got: ${droneDogAlign.result.eventAnchor}`);
+
+      const res = await geo.dispatch("write-from-idea", { idea: multiIdea, platforms: ["toutiao", "zhihu", "baijiahao"] });
+      assert.equal(res.result.articleIds.length, 3);
+      assert.ok(capturedPrompts.some((p) => p.includes("AI中台") && p.includes("AI短视频")) && capturedPrompts.every((p) => !p.includes("A1中台")), "brandFacts/distillBrandVoice must fix A1中台 and A短视频 OCR typos across all prompts");
+      const arts = res.result.articleIds.map((id) => geo.snapshot().articles.find((a) => a.id === id));
+      const heroIds = arts.map((a) => a.mediaSlots.find((s) => s.role === "hero")?.assetId);
+      assert.equal(new Set(heroIds).size, 3, `Cross-platform articles on 3-photo pool must rotate 3 distinct hero covers, got: ${JSON.stringify(heroIds)}`);
+      assert.ok(capturedPrompts.some((p) => p.includes("近期已发标题避重列表") && p.includes(arts[0].title)), "Subsequent articles must receive recent titles blacklist");
+      await geo.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
   console.log("geo workbench self-check passed");
 })().catch((error) => { console.error(error); process.exit(1); });

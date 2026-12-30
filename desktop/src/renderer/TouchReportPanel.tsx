@@ -94,6 +94,7 @@ export type TouchReportOverview = {
   dbAvailable: boolean;
   dbNotice: string;
   hasFeedbackData?: boolean;
+  inquiryContactIds?: string[];
 };
 
 export function formatReportPercent(rate: number | null | undefined) {
