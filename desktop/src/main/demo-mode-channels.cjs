@@ -63,7 +63,7 @@ const ACTIONS = new Set([
   "content-engine:batch-save-collection", "content-engine:batch-scripts", "content-engine:batch-voice-resolve",
   "content-engine:choose-and-register-finished", "content-engine:choose-cache-directory", "content-engine:choose-files",
   "content-engine:choose-folder", "content-engine:create-mix-project", "content-engine:create-visual-comparison-task",
-  "content-engine:delete-bailian-key", "content-engine:design-auto-mix-voice-persona", "content-engine:download-candidate",
+  "content-engine:delete-bailian-key", "content-engine:delete-finished", "content-engine:design-auto-mix-voice-persona", "content-engine:download-candidate",
   "content-engine:download-finished", "content-engine:export-candidate", "content-engine:generate-mix-candidates",
   "content-engine:import-music-catalog-track", "content-engine:import-paths", "content-engine:package-generated-videos",
   "content-engine:preflight-visual-comparison", "content-engine:preview-auto-mix-voice-persona", "content-engine:probe-pending",
