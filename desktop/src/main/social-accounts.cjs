@@ -20,7 +20,7 @@ const PLATFORMS = {
   // staying on the creator site is the platform's own "signed in" (douyin.com and cp.kuaishou.com
   // stay open to visitors, so they have no gate).
   channels: { name: "视频号", home: "https://channels.weixin.qq.com/platform", hosts: ["channels.weixin.qq.com"], loginCookies: ["sessionid"], gate: /login/ },
-  xiaohongshu: { name: "小红书", home: "https://creator.xiaohongshu.com/", hosts: ["xiaohongshu.com"], loginCookies: ["access-token-creator.xiaohongshu.com", "galaxy_creator_session_id"], gate: /login/ }
+  xiaohongshu: { name: "小红书", home: "https://creator.xiaohongshu.com/", hosts: ["xiaohongshu.com"], loginCookies: ["access-token-creator.xiaohongshu.com", "galaxy_creator_session_id", "id_token"], gate: /login/ }
 };
 // Polls in a row the login window has to stay on the creator site before that counts (redirects take a moment).
 const GATE_POLLS = 3;

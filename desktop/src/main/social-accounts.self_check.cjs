@@ -369,6 +369,17 @@ assert.equal(findBrowser(env, () => false), "");
     fs.rmSync(wDir, { recursive: true, force: true });
   }
 
+  // 小红书新版登录 Cookie（2026-12-30 实测）：认 id_token，不认访客 Cookie（含 web_session）。
+  const future = Math.floor(Date.now() / 1000) + 3600;
+  assert.equal(loggedIn("xiaohongshu", [{ name: "id_token", value: "v", domain: ".xiaohongshu.com", expires: future }]), true, "小红书应识别 id_token");
+  assert.equal(loggedIn("xiaohongshu", [
+    { name: "a1", value: "v", domain: ".xiaohongshu.com", expires: future },
+    { name: "webId", value: "v", domain: ".xiaohongshu.com", expires: future },
+    { name: "gid", value: "v", domain: ".xiaohongshu.com", expires: future },
+    { name: "_gray_did", value: "v", domain: "creator.xiaohongshu.com", expires: future },
+    { name: "web_session", value: "v", domain: ".xiaohongshu.com", expires: future }
+  ]), false, "小红书访客 Cookie 不能误判为已登录");
+
   // 没装浏览器时界面能提示。
   assert.equal(createSocialAccounts({ dataDir, launch, executable: "" }).snapshot().browserReady, false);
 
