@@ -4222,7 +4222,7 @@ class NarratedBatchDomain:
                                  "topic": b["title"], "user_information": b["description"], "cta": b["cta"],
                                  "shots": planning_shots,
                                  "existing_angles": [c["angle"] for c in candidates]},
-                                prompt_ref("video.narrated.writer")
+                                prompt_ref("video.narrated.writer", 2)
                                 + SCENE_COPY_GUIDANCE +
                                 prompt_ref("video.narrated.writer_context") +
                                 (prompt_ref("video.narrated.writer_format")
@@ -4331,7 +4331,7 @@ class NarratedBatchDomain:
                                    "avoid_sequences": [[s["segment_id"] for s in c["shots"]] for c in candidates]
                                        + [[s["segment_id"] for s in sequence] for sequence in history[-100:]
                                           if all(s.get("segment_id") in {shot["segment_id"] for shot in planning_shots} for s in sequence)]},
-                                  prompt_ref("video.narrated.director")
+                                  prompt_ref("video.narrated.director", 2)
                                   + SCENE_COPY_GUIDANCE +
                                   prompt_ref("video.narrated.director_format"),
                                    validation_error=plan_response_issue)
@@ -4431,7 +4431,7 @@ class NarratedBatchDomain:
                         return rewrite_validation_error(result) is None
                     try:
                         rewritten = self._cloud({"scripts": [source]},
-                            prompt_ref("video.narrated.draft_polish"),
+                            prompt_ref("video.narrated.draft_polish", 2),
                             validate=valid_rewrite, validation_error=rewrite_validation_error)
                         issue = rewrite_validation_error(rewritten)
                         require(issue is None, "narrated_script_length_invalid", issue or "AI 口播字数无效。")

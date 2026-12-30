@@ -353,6 +353,89 @@ class FFmpegCreativeRenderer:
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise
 
+    def _probe_source_fps(self, path: Path) -> float | None:
+        cache = getattr(self, "_source_fps_cache", None)
+        if cache is None:
+            cache = {}
+            self._source_fps_cache = cache
+        key = str(path)
+        if key in cache:
+            return cache[key]
+        fps: float | None = None
+        try:
+            result = self._command(
+                [
+                    self.ffprobe_path,
+                    "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=avg_frame_rate,r_frame_rate",
+                    "-of", "json", str(path),
+                ],
+                timeout=30,
+                allow_failure=True,
+            )
+            if result.returncode == 0:
+                payload = json.loads(result.stdout or "{}")
+                streams = payload.get("streams") if isinstance(payload, dict) else None
+                stream = streams[0] if isinstance(streams, list) and streams else None
+                if isinstance(stream, dict):
+                    for field in ("avg_frame_rate", "r_frame_rate"):
+                        raw = str(stream.get(field) or "")
+                        if "/" in raw:
+                            num, den = raw.split("/", 1)
+                            d = float(den)
+                            if d > 0:
+                                val = float(num) / d
+                                if 1.0 < val <= 240.0:
+                                    fps = val
+                                    break
+        except Exception:
+            fps = None
+        cache[key] = fps
+        return fps
+
+    def _resolve_target_fps(
+        self,
+        recipe: dict[str, Any],
+        resolve_asset_path: Callable[[str], str | Path],
+    ) -> int:
+        candidates: list[Path] = []
+        seen: set[str] = set()
+        if recipe.get("imported_base_video"):
+            try:
+                p = self._managed_audio_path(
+                    recipe["imported_base_video"],
+                    code="imported_video_missing",
+                    message="数字人基础视频已不可用。",
+                )
+                candidates.append(p)
+            except Exception:
+                pass
+        else:
+            for seg in recipe.get("visual_segments") or []:
+                if not isinstance(seg, dict) or seg.get("media_kind") == "image":
+                    continue
+                aid = str(seg.get("asset_id") or "")
+                if not aid or aid in seen:
+                    continue
+                seen.add(aid)
+                try:
+                    candidates.append(Path(resolve_asset_path(aid)))
+                except Exception:
+                    continue
+                if len(candidates) >= 6:
+                    break
+            if not candidates and isinstance(recipe.get("voice_segment"), dict):
+                aid = str(recipe["voice_segment"].get("asset_id") or "")
+                if aid:
+                    try:
+                        candidates.append(Path(resolve_asset_path(aid)))
+                    except Exception:
+                        pass
+        probed = [val for path in candidates if (val := self._probe_source_fps(path)) is not None]
+        if probed and sum(1 for val in probed if val >= 48.0) >= len(probed) / 2:
+            return 60
+        return 30
+
     def render_mezzanine(
         self,
         *,
@@ -360,14 +443,16 @@ class FFmpegCreativeRenderer:
         output: Path,
         temp_dir: Path,
         resolve_asset_path: Callable[[str], str | Path],
+        fps: int | None = None,
     ) -> Path:
         """Render normalized picture and the final audio master, without overlays."""
         self._validate_auto_mix_v2_recipe(recipe)
         output = Path(output)
         temp_dir = Path(temp_dir)
+        target_fps = 60 if fps == 60 else (30 if fps == 30 else self._resolve_target_fps(recipe, resolve_asset_path))
         if recipe.get("imported_base_video"):
             source = self._managed_audio_path(recipe["imported_base_video"], code="imported_video_missing", message="数字人基础视频已不可用。")
-            video_filter = "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30"
+            video_filter = f"scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={target_fps}"
             args = ["-i", str(source)]
             if recipe.get("imported_audio_profile") == "narration_v2":
                 duration = self.probe_audio_duration_ms(source) / 1000
@@ -402,7 +487,7 @@ class FFmpegCreativeRenderer:
                             labels.append(f"[sfx{index}]")
                         filters.append("".join(labels) + f"amix=inputs={len(labels)}:duration=first:dropout_transition=0:normalize=0[a]")
                 self._encode_mezzanine([*args, "-filter_complex", ";".join(filters), "-map", "[v]", "-map", "[a]",
-                    "-t", str(duration), "-b:v", "8M"], output)
+                    "-t", str(duration), "-b:v", "8M"], output, **({"fps": target_fps} if target_fps != 30 else {}))
                 self.calibrate_final_loudness(output, target_lufs=-16, max_true_peak=-1.5)
                 return output
             if recipe.get("imported_music_path"):
@@ -414,7 +499,7 @@ class FFmpegCreativeRenderer:
                          "-map", "[v]", "-map", "[a]"]
             else:
                 args += ["-map", "0:v:0", "-map", "0:a:0", "-vf", video_filter]
-            self._encode_mezzanine([*args, "-b:v", "8M"], output)
+            self._encode_mezzanine([*args, "-b:v", "8M"], output, **({"fps": target_fps} if target_fps != 30 else {}))
             return output
         kind = recipe.get("kind")
         packaging = recipe.get("packaging") or {}
@@ -424,10 +509,10 @@ class FFmpegCreativeRenderer:
             else output
         )
         if kind == "course":
-            self._render_course_mezzanine(recipe, base_output, resolve_asset_path)
+            self._render_course_mezzanine(recipe, base_output, resolve_asset_path, fps=target_fps)
         elif kind == "mix":
             self._render_mix_mezzanine(
-                recipe, base_output, temp_dir, resolve_asset_path
+                recipe, base_output, temp_dir, resolve_asset_path, fps=target_fps
             )
         else:
             raise ContentEngineError("invalid_recipe", "The render recipe kind is invalid.")
@@ -438,6 +523,7 @@ class FFmpegCreativeRenderer:
                 recipe,
                 resolve_asset_path,
                 include_visual_overlays=False,
+                **({"fps": target_fps} if target_fps != 30 else {}),
             )
         return output
 
@@ -458,7 +544,7 @@ class FFmpegCreativeRenderer:
             "aresample=48000:async=1:first_pts=0,asetpts=PTS-STARTPTS"
         )
 
-    def _render_course_mezzanine(self, recipe, output, resolve_asset_path):
+    def _render_course_mezzanine(self, recipe, output, resolve_asset_path, *, fps=30):
         voice = recipe["voice_segment"]
         source = Path(resolve_asset_path(voice["asset_id"]))
         start_ms = int(voice["start_ms"])
@@ -468,7 +554,7 @@ class FFmpegCreativeRenderer:
             "-t", f"{duration_ms / 1000:.3f}",
         ]
         layout_filter = self._course_layout_filter(
-            recipe, None, include_overlays=False, reset_pts=True
+            recipe, None, include_overlays=False, reset_pts=True, fps=fps
         )
         if layout_filter:
             args.extend(("-filter_complex", layout_filter))
@@ -477,7 +563,7 @@ class FFmpegCreativeRenderer:
             args.extend(
                 (
                     "-vf",
-                    f"{self._portrait_base_filter()},setpts=PTS-STARTPTS",
+                    f"{self._portrait_base_filter(fps)},setpts=PTS-STARTPTS",
                 )
             )
             video_map = "0:v:0"
@@ -487,10 +573,10 @@ class FFmpegCreativeRenderer:
                 "-map", video_map, "-map", "0:a:0?",
             )
         )
-        self._encode_mezzanine(args, output)
+        self._encode_mezzanine(args, output, **({"fps": fps} if fps != 30 else {}))
 
     def _render_mix_mezzanine(
-        self, recipe, output, temp_dir, resolve_asset_path
+        self, recipe, output, temp_dir, resolve_asset_path, *, fps=30
     ):
         self._render_mix(
             recipe,
@@ -500,14 +586,15 @@ class FFmpegCreativeRenderer:
             resolve_asset_path,
             include_overlays=False,
             mezzanine=True,
+            fps=fps,
         )
 
-    def _encode_mezzanine(self, input_args, output, *, audio=True, cwd=None):
+    def _encode_mezzanine(self, input_args, output, *, audio=True, cwd=None, fps=30):
         command = [self.ffmpeg_path, "-y", *input_args, "-c:v", self._encoder()]
         command.extend(
             (
                 "-rate_control", "quality", "-quality", "80", "-scenario", "archive",
-                "-pix_fmt", "yuv420p", "-r", "30", "-fps_mode", "cfr",
+                "-pix_fmt", "yuv420p", "-r", str(fps), "-fps_mode", "cfr",
                 "-color_primaries", "bt709", "-color_trc", "bt709",
                 "-colorspace", "bt709",
                 "-bsf:v",
@@ -849,7 +936,7 @@ class FFmpegCreativeRenderer:
         return match.group(1).lower()
 
     @staticmethod
-    def _validate_media_contract(metadata, *, expected_duration_ms, final):
+    def _validate_media_contract(metadata, *, expected_duration_ms, final, expected_fps=30):
         expected_video = "h264" if final else None
         expected_duration_ms = int(expected_duration_ms)
         video_duration_ms = metadata.get("video_duration_ms", metadata.get("duration_ms"))
@@ -860,7 +947,7 @@ class FFmpegCreativeRenderer:
             metadata["audio_codec"] != "aac"
             or metadata["width"] != 1080
             or metadata["height"] != 1920
-            or abs(metadata["fps"] - 30) > 0.01
+            or abs(metadata["fps"] - expected_fps) > 0.01
             or metadata["pixel_format"] != "yuv420p"
             or metadata["sample_rate"] != 48_000
             or abs(metadata["video_start_ms"]) > 50
@@ -882,10 +969,10 @@ class FFmpegCreativeRenderer:
         ):
             raise RemotionRenderError("output-quality", "mezzanine_color_mismatch")
 
-    def validate_mezzanine(self, path: Path, *, expected_duration_ms: int):
+    def validate_mezzanine(self, path: Path, *, expected_duration_ms: int, expected_fps: int = 30):
         metadata = self._probe_rendered_media(path)
         self._validate_media_contract(
-            metadata, expected_duration_ms=expected_duration_ms, final=False
+            metadata, expected_duration_ms=expected_duration_ms, final=False, expected_fps=expected_fps
         )
         metadata["audio_digest"] = self._audio_digest(path)
         return metadata
@@ -896,10 +983,11 @@ class FFmpegCreativeRenderer:
         *,
         expected_duration_ms: int,
         expected_audio_digest: str,
+        expected_fps: int = 30,
     ):
         metadata = self._probe_rendered_media(path)
         self._validate_media_contract(
-            metadata, expected_duration_ms=expected_duration_ms, final=True
+            metadata, expected_duration_ms=expected_duration_ms, final=True, expected_fps=expected_fps
         )
         metadata["audio_digest"] = self._audio_digest(path)
         if metadata["audio_digest"] != expected_audio_digest:
@@ -995,6 +1083,7 @@ class FFmpegCreativeRenderer:
         *,
         include_overlays=True,
         mezzanine=False,
+        fps=30,
     ):
         auto_mix_v2 = self._is_auto_mix_v2(recipe)
         normalized_dir = temp_dir / "visuals"
@@ -1043,6 +1132,7 @@ class FFmpegCreativeRenderer:
                         ],
                         bounded,
                         audio=False,
+                        **({"fps": fps} if fps != 30 else {}),
                     )
                     source_args = ["-i", str(bounded)]
                 self._encode_with_fallback(
@@ -1051,13 +1141,14 @@ class FFmpegCreativeRenderer:
                         "-t",
                         f"{target_ms / 1000:.3f}",
                         "-filter_complex",
-                        self._auto_mix_v2_canvas_filter(),
+                        self._auto_mix_v2_canvas_filter(fps),
                         "-map",
                         "[auto_mix_vout]",
                         "-an",
                     ],
                     target,
                     audio=False,
+                    **({"fps": fps} if fps != 30 else {}),
                 )
                 visual_outputs.append(target)
                 continue
@@ -1067,15 +1158,15 @@ class FFmpegCreativeRenderer:
             if product_showcase and segment.get("media_kind") == "image":
                 # Still images are never held as a frozen full-screen frame:
                 # a bounded zoom-pan gives every product image a visual beat.
-                frames = max(1, round(target_ms / 1000 * 30))
+                frames = max(1, round(target_ms / 1000 * fps))
                 motion_filter = (
                     "scale=1400:-2:force_original_aspect_ratio=increase,"
                     "crop=1080:1920,"
                     f"zoompan=z='min(zoom+0.0015,1.12)':d={frames}:"
-                    "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30"
+                    f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps={fps}"
                 )
             else:
-                motion_filter = self._portrait_filter(None)
+                motion_filter = self._portrait_filter(None, fps=fps)
             common = ["-t", f"{target_ms / 1000:.3f}", "-vf", motion_filter]
             if not montage_audio:
                 common.append("-an")
@@ -1096,11 +1187,12 @@ class FFmpegCreativeRenderer:
                         "-t",
                         f"{(end_ms - start_ms) / 1000:.3f}",
                         "-vf",
-                        self._portrait_filter(None),
+                        self._portrait_filter(None, fps=fps),
                         *([] if montage_audio else ["-an"]),
                     ],
                     bounded,
                     audio=montage_audio,
+                    **({"fps": fps} if fps != 30 else {}),
                 )
                 # Product recipes are capacity-bounded by the planner: their
                 # target duration is exactly the selected source-window
@@ -1114,7 +1206,7 @@ class FFmpegCreativeRenderer:
                     else ["-stream_loop", "-1", "-i", str(bounded)]
                 )
             self._encode_with_fallback(
-                [*source_args, *common], target, audio=montage_audio
+                [*source_args, *common], target, audio=montage_audio, **({"fps": fps} if fps != 30 else {})
             )
             visual_outputs.append(target)
         if not visual_outputs:
@@ -1129,7 +1221,7 @@ class FFmpegCreativeRenderer:
         # those packets produces a track that reports the right container
         # duration but loses frames when the next CFR encode normalizes it.
         # Re-encode the assembled track once so video and audio share one
-        # continuous 30fps timeline before the final mezzanine encode.
+        # continuous timeline before the final mezzanine encode.
         self._encode_mezzanine(
             [
                 "-f",
@@ -1142,6 +1234,7 @@ class FFmpegCreativeRenderer:
             visuals,
             audio=montage_audio,
             cwd=normalized_dir,
+            **({"fps": fps} if fps != 30 else {}),
         )
         voice = recipe["voice_segment"]
         voice_audio_path = recipe.get("voice_audio_path")
@@ -1221,16 +1314,16 @@ class FFmpegCreativeRenderer:
         if auto_mix_v2:
             args.extend(("-shortest", "-t", f"{duration_ms / 1000:.3f}"))
         if mezzanine:
-            self._encode_mezzanine(args, output)
+            self._encode_mezzanine(args, output, **({"fps": fps} if fps != 30 else {}))
         else:
-            self._encode_with_fallback(args, output)
+            self._encode_with_fallback(args, output, **({"fps": fps} if fps != 30 else {}))
 
-    def _encode_with_fallback(self, input_args, output, *, audio=True):
+    def _encode_with_fallback(self, input_args, output, *, audio=True, fps=30):
         command = [self.ffmpeg_path, "-y", *input_args, "-c:v", self._encoder()]
         command.extend(
             (
                 "-rate_control", "quality", "-quality", "75", "-scenario", "archive",
-                "-pix_fmt", "yuv420p", "-r", "30",
+                "-pix_fmt", "yuv420p", "-r", str(fps),
             )
         )
         if audio:
@@ -1281,9 +1374,10 @@ class FFmpegCreativeRenderer:
         resolve_asset_path,
         *,
         include_visual_overlays=True,
+        fps=30,
     ):
         if self._is_auto_mix_v2(recipe):
-            return self._finish_auto_mix_v2(source, output, recipe)
+            return self._finish_auto_mix_v2(source, output, recipe, fps=fps)
         packaging = recipe.get("packaging") or {}
         brand = packaging.get("brand") or {}
         audio = packaging.get("audio") or {}
@@ -1412,9 +1506,9 @@ class FFmpegCreativeRenderer:
         args.extend(("-map", "[aout]" if len(audio_labels) > 1 else "0:a:0?"))
         args.extend(("-t", f"{duration:.3f}"))
         if include_visual_overlays:
-            self._encode_with_fallback(args, output)
+            self._encode_with_fallback(args, output, **({"fps": fps} if fps != 30 else {}))
         else:
-            self._encode_mezzanine(args, output)
+            self._encode_mezzanine(args, output, **({"fps": fps} if fps != 30 else {}))
 
     def _auto_mix_music_input(self, music_path, recipe, required_duration_ms, output):
         meta = recipe.get("licensed_music") or {}
@@ -1750,7 +1844,7 @@ class FFmpegCreativeRenderer:
             return ""
         return f",volume='pow(10,({db_expression})/20)':eval=frame"
 
-    def _finish_auto_mix_v2(self, source, output, recipe):
+    def _finish_auto_mix_v2(self, source, output, recipe, *, fps=30):
         """Mix verified TTS with one managed, licensed music track.
 
         This path intentionally shares no V1 procedural-music or fixed-gain
@@ -1764,7 +1858,7 @@ class FFmpegCreativeRenderer:
             duration = (int(voice.get('end_ms') or 0) - int(voice.get('start_ms') or 0)) / 1000
             self._encode_mezzanine(['-i', str(source), '-map', '0:v:0', '-map', '0:a:0',
                 '-af', f'highpass=f=70,loudnorm=I={AUTO_MIX_TARGET_LUFS}:LRA=8:TP=-1.2,alimiter=limit=0.86:attack=5:release=50:level=false',
-                '-t', f'{duration:.3f}'], output)
+                '-t', f'{duration:.3f}'], output, **({"fps": fps} if fps != 30 else {}))
             self._auto_mix_margin_report_path(output).write_text(
                 json.dumps({'music_mode': 'none', 'speech_music_margin_lu': None}), encoding='utf-8')
             return
@@ -1911,7 +2005,7 @@ class FFmpegCreativeRenderer:
                 f"{duration:.3f}",
                 "-shortest",
             ]
-            self._encode_mezzanine(args, output)
+            self._encode_mezzanine(args, output, **({"fps": fps} if fps != 30 else {}))
             report = {
                 "speech_music_margin_lu": min(
                     item["marginLu"] for item in measured_windows
@@ -1936,37 +2030,37 @@ class FFmpegCreativeRenderer:
                 loop_path.unlink(missing_ok=True)
 
     @staticmethod
-    def _portrait_base_filter():
+    def _portrait_base_filter(fps=30):
         return (
             "scale=1215:2160:force_original_aspect_ratio=increase,"
-            "crop=1080:1920:(in_w-1080)/2:max(0\\,(in_h-1920)*0.58),fps=30,format=yuv420p"
+            f"crop=1080:1920:(in_w-1080)/2:max(0\\,(in_h-1920)*0.58),fps={fps},format=yuv420p"
         )
 
     @staticmethod
-    def _auto_mix_v2_canvas_filter():
+    def _auto_mix_v2_canvas_filter(fps=30):
         """Build V2's 9:16 source canvas without cropping a landscape shot."""
         return (
             "[0:v]setpts=PTS-STARTPTS,split=2[auto_mix_bg_src][auto_mix_fg_src];"
             "[auto_mix_bg_src]scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920:(iw-1080)/2:(ih-1920)/2,gblur=sigma=18:steps=2,setsar=1,fps=30[auto_mix_bg];"
+            f"crop=1080:1920:(iw-1080)/2:(ih-1920)/2,gblur=sigma=18:steps=2,setsar=1,fps={fps}[auto_mix_bg];"
             "[auto_mix_fg_src]scale=1080:1920:force_original_aspect_ratio=decrease:"
-            "force_divisible_by=2,setsar=1,fps=30[auto_mix_fg];"
+            f"force_divisible_by=2,setsar=1,fps={fps}[auto_mix_fg];"
             "[auto_mix_bg][auto_mix_fg]overlay=(W-w)/2:(H-h)/2,format=yuv420p[auto_mix_vout]"
         )
 
-    def _portrait_filter(self, subtitle, packaging=None):
-        base = self._portrait_base_filter()
+    def _portrait_filter(self, subtitle, packaging=None, *, fps=30):
+        base = self._portrait_base_filter(fps)
         overlay = self._overlay_filter(packaging, subtitle)
         return f"{base},{overlay}" if overlay else base
 
     @staticmethod
-    def _presentation_base_filter():
+    def _presentation_base_filter(fps=30):
         return (
             "[slide_source]crop=iw:ih*0.58:0:0,"
             "scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,fps=30[slide];"
+            f"crop=1080:1920,fps={fps}[slide];"
             "[classroom_source]scale=324:576:force_original_aspect_ratio=decrease,"
-            "pad=324:576:(ow-iw)/2:(oh-ih)/2:black,fps=30[classroom];"
+            f"pad=324:576:(ow-iw)/2:(oh-ih)/2:black,fps={fps}[classroom];"
             "[slide][classroom]overlay=W-w-36:H-h-180[slide_composed]"
         )
 
@@ -1992,7 +2086,7 @@ class FFmpegCreativeRenderer:
         )
 
     def _course_layout_filter(
-        self, recipe, subtitle, *, include_overlays=True, reset_pts=False
+        self, recipe, subtitle, *, include_overlays=True, reset_pts=False, fps=30
     ):
         packaging = recipe.get("packaging") or {}
         effects = packaging.get("effects") or {}
@@ -2003,8 +2097,8 @@ class FFmpegCreativeRenderer:
             enable = self._enable_expression(slide_intervals)
             filters = (
                 "[0:v]split=3[teacher_source][slide_source][classroom_source];"
-                f"[teacher_source]{self._portrait_base_filter()}[teacher];"
-                f"{self._presentation_base_filter()};"
+                f"[teacher_source]{self._portrait_base_filter(fps)}[teacher];"
+                f"{self._presentation_base_filter(fps)};"
                 f"[teacher][slide_composed]overlay=0:0:enable='{enable}'[layout]"
             )
         elif effects.get("classroom_broll"):
@@ -2016,11 +2110,11 @@ class FFmpegCreativeRenderer:
             enable = self._enable_expression(intervals)
             filters = (
                 "[0:v]split=3[teacher_source][wide_background_source][wide_source];"
-                f"[teacher_source]{self._portrait_base_filter()}[teacher];"
+                f"[teacher_source]{self._portrait_base_filter(fps)}[teacher];"
                 "[wide_background_source]scale=1080:1920:force_original_aspect_ratio=increase,"
-                "crop=1080:1920,gblur=sigma=18:steps=2,fps=30[wide_background];"
+                f"crop=1080:1920,gblur=sigma=18:steps=2,fps={fps}[wide_background];"
                 "[wide_source]scale=990:1680:force_original_aspect_ratio=decrease,"
-                "pad=990:1680:(ow-iw)/2:(oh-ih)/2:black,fps=30[wide_foreground];"
+                f"pad=990:1680:(ow-iw)/2:(oh-ih)/2:black,fps={fps}[wide_foreground];"
                 "[wide_background][wide_foreground]overlay=(W-w)/2:(H-h)/2[wide];"
                 f"[teacher][wide]overlay=0:0:enable='{enable}'[layout]"
             )
@@ -2958,7 +3052,7 @@ class HybridCreativeRenderer:
         return canonical_json_sha256(copied)
 
     @classmethod
-    def _public_props(cls, recipe, config):
+    def _public_props(cls, recipe, config, *, fps=30):
         duration = cls._duration_ms(recipe)
         base = int(recipe.get("voice_segment", {}).get("start_ms") or 0)
         packaging = recipe.get("packaging") or {}
@@ -3090,6 +3184,7 @@ class HybridCreativeRenderer:
         director = packaging.get("director") or {}
         return {
             "version": 1,
+            **({"fps": 60} if fps == 60 else {}),
             "semanticPresetId": semantic_preset,
             "styleId": str(
                 cls._value(config, "visualStyleId", "visual_style_id", "social_pop")
@@ -3409,16 +3504,21 @@ class HybridCreativeRenderer:
                 raise RemotionRenderError("contract", "runtime_hash_invalid")
             mezzanine = staging / "mezzanine.mp4"
             duration_ms = self._duration_ms(recipe)
+            resolve_fps = getattr(self.ffmpeg_renderer, "_resolve_target_fps", None)
+            target_fps = resolve_fps(recipe, resolve_asset_path) if callable(resolve_fps) else 30
+            fps_kw = {"fps": target_fps} if target_fps != 30 else {}
+            expected_fps_kw = {"expected_fps": target_fps} if target_fps != 30 else {}
             report("正在整理原始镜头", 10)
             self.ffmpeg_renderer.render_mezzanine(
                 recipe=recipe,
                 output=mezzanine,
                 temp_dir=staging,
                 resolve_asset_path=resolve_asset_path,
+                **fps_kw,
             )
             self._raise_if_cancelled()
             mezzanine_info = self.ffmpeg_renderer.validate_mezzanine(
-                mezzanine, expected_duration_ms=duration_ms
+                mezzanine, expected_duration_ms=duration_ms, **expected_fps_kw
             )
             report("正在渲染字幕与动效", 40)
             self._raise_if_cancelled()
@@ -3426,7 +3526,7 @@ class HybridCreativeRenderer:
             worker_args = {
                 "source_path": mezzanine,
                 "output_path": visual_output,
-                "public_props": self._public_props(recipe, config),
+                "public_props": self._public_props(recipe, config, fps=target_fps),
                 "expected_runtime_hash": expected_runtime_hash,
             }
             if isinstance(self.worker_client, RemotionWorkerClient):
@@ -3455,6 +3555,7 @@ class HybridCreativeRenderer:
                 final_video,
                 expected_duration_ms=duration_ms,
                 expected_audio_digest=mezzanine_info["audio_digest"],
+                **expected_fps_kw,
             )
             report("正在校验成片", 95)
             audio_quality_report = None

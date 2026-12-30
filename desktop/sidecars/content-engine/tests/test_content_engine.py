@@ -800,6 +800,30 @@ class ServiceTests(unittest.TestCase):
         previews_dir = self.data_dir / "asset-previews"
         self.assertEqual([], list(previews_dir.glob("*.jpg")), "no 0-byte destination .jpg should be created")
 
+    def test_adaptive_60fps_resolution_and_media_contract(self):
+        from content_engine.creative_render import FFmpegCreativeRenderer
+        from content_engine.remotion_render import RemotionRenderError
+        renderer = FFmpegCreativeRenderer(ffmpeg_path="ffmpeg", ffprobe_path="ffprobe", data_dir=self.data_dir)
+        recipe = {"visual_segments": [{"asset_id": "a1", "media_kind": "video"}, {"asset_id": "a2", "media_kind": "video"}]}
+        resolver = lambda aid: str(self.data_dir / f"{aid}.mp4")
+
+        with mock.patch.object(renderer, "_probe_source_fps", side_effect=[60.04, 59.94]):
+            self.assertEqual(60, renderer._resolve_target_fps(recipe, resolver))
+        renderer._source_fps_cache = {}
+        with mock.patch.object(renderer, "_probe_source_fps", side_effect=[30.0, 29.97]):
+            self.assertEqual(30, renderer._resolve_target_fps(recipe, resolver))
+
+        base_meta = {
+            "video_codec": "h264", "audio_codec": "aac", "width": 1080, "height": 1920,
+            "fps": 60.0, "pixel_format": "yuv420p", "sample_rate": 48_000,
+            "video_start_ms": 0, "audio_start_ms": 0,
+            "duration_ms": 10_000, "video_duration_ms": 10_000, "audio_duration_ms": 10_000,
+            "color_space": "bt709", "color_primaries": "bt709", "color_transfer": "bt709",
+        }
+        renderer._validate_media_contract(base_meta, expected_duration_ms=10_000, final=True, expected_fps=60)
+        with self.assertRaises(RemotionRenderError):
+            renderer._validate_media_contract({**base_meta, "fps": 30.0}, expected_duration_ms=10_000, final=True, expected_fps=60)
+
 
 class WorkerProtocolTests(unittest.TestCase):
     def test_jsonl_protocol_emits_one_ready_and_echoes_request_ids(self):

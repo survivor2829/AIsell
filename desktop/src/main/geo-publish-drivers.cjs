@@ -296,7 +296,12 @@ async function pasteHtmlFragment(page, editor, html, fallbackLines) {
     return normLine.length >= 6 && !afterNorm.includes(normLine);
   });
   if (stillMissing.length) {
+    await page.click(editor).catch(() => {});
+    await sleep(80);
     await moveCaretToEnd(page, editor);
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 }).catch(() => {});
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 }).catch(() => {});
+    await sleep(60);
     await pressEnter(page).catch(() => {});
     await sleep(60);
     for (const [index, line] of stillMissing.entries()) {

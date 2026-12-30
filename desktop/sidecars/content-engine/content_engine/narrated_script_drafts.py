@@ -174,11 +174,11 @@ def prepare(domain, task_id, batch):
             **({'existing_choices': [{key: option.get(key, '') for key in
                 ('title', 'summary', 'pain_point', 'angle', 'narration')} for option in options]} if modern else {}),
             'previous_feedback': feedback},
-            prompt_ref("video.drafts.writer")
+            prompt_ref("video.drafts.writer", 2)
             + ('本次是用户明确选择的' + ('扩写' if batch['script_action'] == 'expand' else '改写') + prompt_ref("video.drafts.edit_source")
                + (f"{prompt_ref('video.drafts.too_short.p1')}{source_chars}{prompt_ref('video.drafts.too_short.p2')}" if source_too_short else '')
                if editing else '')
-            + (narrated_brief.RULES + prompt_ref("video.drafts.frameworks") if modern else ''),
+            + (narrated_brief.RULES + prompt_ref("video.drafts.frameworks", 2) if modern else ''),
             validation_error=validate_drafts, generation_rules=False, purpose='文案生成')
         scripts = response['scripts']
         if modern:
