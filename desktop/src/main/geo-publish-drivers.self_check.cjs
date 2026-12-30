@@ -712,6 +712,7 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
     const { GEO_ACCOUNT_PLATFORMS } = require("./geo-publish-drivers.cjs");
     assert.equal(GEO_ACCOUNT_PLATFORMS.sohu.home, "https://mp.sohu.com/mpfe/v4/contentManagement/first/page", "搜狐号登录入口应直达有效首页避免 404");
     assert.equal(GEO_ACCOUNT_PLATFORMS.sohu.recoverUrl, "https://mp.sohu.com/mpfe/v4/contentManagement/first/page");
+    assert.equal(GEO_ACCOUNT_PLATFORMS.zhihu.worksUrl, "https://www.zhihu.com/draft", "知乎后台核实入口应打开草稿箱以兼容机构号");
     for (const pid of ["toutiao", "zhihu", "baijiahao", "sohu"]) {
       assert.ok(String(GEO_ACCOUNT_PLATFORMS[pid]?.worksUrl || "").startsWith("https://"), `${pid} 必须提供 https:// worksUrl 供后台核实`);
     }
@@ -1145,32 +1146,75 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
             else delete require.cache[electronId];
           }
 
-          // (3) Zhihu slow pending paste (55 polls > 45) must never double-paste or click toolbar "图片" modal button
+          // (3) Zhihu native-upload-first: uses toolbar "图片" modal + setFile first (0 pastes),
+          //     waits patiently through "正在校验...", and ignores stale "上传失败" red boxes from prior attempts.
           const { insertInlineImage } = require("./geo-publish-drivers.cjs");
-          let zhPasteCount = 0;
-          let zhPollCount = 0;
-          let zhToolbarClicked = false;
-          const zhSlowPage = {
-            url: async () => "https://zhuanlan.zhihu.com/write",
-            call: async (_node, fnStr) => {
-              if (fnStr.includes("ClipboardEvent")) { zhPasteCount++; return true; }
-              if (fnStr.includes("emptyFigures")) {
-                zhPollCount++;
-                return zhPollCount < 56 ? { ready: 0, any: 1, pending: true } : { ready: 1, any: 1, pending: false };
-              }
-              return false;
-            },
-            evaluate: async (expr) => {
-              if (String(expr).includes('label === "图片"')) { zhToolbarClicked = true; return true; }
-              return "";
-            },
-            send: async () => {},
-            findInJs: async () => null,
-            setFile: async () => { zhToolbarClicked = true; }
-          };
-          await insertInlineImage(zhSlowPage, { editor: true }, p1);
-          assert.equal(zhPasteCount, 1, "Zhihu slow in-flight paste must NOT dispatch a second duplicate paste");
-          assert.equal(zhToolbarClicked, false, "Zhihu slow in-flight paste must NOT click toolbar 图片 modal button");
+          {
+            let zhPasteCount = 0;
+            let zhSetFileCount = 0;
+            let zhModalOpened = false;
+            let zhEscSent = false;
+            let zhPollCount = 0;
+            const zhNativePage = {
+              url: async () => "https://zhuanlan.zhihu.com/write",
+              call: async (_node, fnStr) => {
+                if (fnStr.includes("ClipboardEvent")) { zhPasteCount++; return true; }
+                if (fnStr.includes("emptyFigures")) {
+                  zhPollCount++;
+                  return zhPollCount < 12 ? { ready: 0, any: 0, pending: false } : { ready: 1, any: 1, pending: false };
+                }
+                return false;
+              },
+              evaluate: async (expr) => {
+                const s = String(expr);
+                if (s.includes('label === "图片"')) { zhModalOpened = true; return true; }
+                if (s.includes("innerText") && s.includes("document.body")) {
+                  return zhPollCount < 12 ? "正在校验..." : "";
+                }
+                return "";
+              },
+              send: async (_method, params) => {
+                if (params?.key === "Escape") zhEscSent = true;
+              },
+              findInJs: async () => (zhModalOpened ? { nodeId: 42 } : null),
+              setFile: async () => { zhSetFileCount++; }
+            };
+            await insertInlineImage(zhNativePage, { editor: true }, p1);
+            assert.equal(zhPasteCount, 0, "Zhihu must prefer native 图片 modal + setFile over synthetic paste");
+            assert.equal(zhModalOpened, true, "Zhihu must open toolbar 图片 modal when file input is not yet mounted");
+            assert.equal(zhSetFileCount, 1, "Zhihu must call setFile once");
+            assert.equal(zhEscSent, false, "Zhihu must wait through 正在校验... without aborting with Escape");
+          }
+          {
+            let zhStaleEscSent = false;
+            let zhStalePoll = 0;
+            let zhStaleModalOpened = false;
+            const zhStaleErrPage = {
+              url: async () => "https://zhuanlan.zhihu.com/p/123456/edit",
+              call: async (_node, fnStr) => {
+                if (fnStr.includes("emptyFigures")) {
+                  zhStalePoll++;
+                  // 1 stale failed image remains in editor (any=1, ready=0) before upload; after poll 8 new ready image appears (ready=1, any=2, pending=true from stale node)
+                  return zhStalePoll < 8 ? { ready: 0, any: 1, pending: true } : { ready: 1, any: 2, pending: true };
+                }
+                if (fnStr.includes("ClipboardEvent")) return true;
+                if (fnStr.includes("上传失败")) return true;
+                return false;
+              },
+              evaluate: async (expr) => {
+                const s = String(expr);
+                if (s.includes('label === "图片"')) { zhStaleModalOpened = true; return true; }
+                return "";
+              },
+              send: async (_method, params) => {
+                if (params?.key === "Escape") zhStaleEscSent = true;
+              },
+              findInJs: async () => (zhStaleModalOpened ? { nodeId: 43 } : null),
+              setFile: async () => {}
+            };
+            await insertInlineImage(zhStaleErrPage, { editor: true }, p1);
+            assert.equal(zhStaleEscSent, false, "Stale 上传失败 box must NOT abort an in-progress setFile upload");
+          }
         } finally {
           global.setTimeout = realSetTimeout;
         }
