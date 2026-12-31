@@ -11,7 +11,8 @@ const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { generateFixedScriptFallback, generatePersonalizedDraft, validateTouchMessage, fillRespectfulTemplate, refreshGreeting } = require("./ai-draft.cjs");
 const { diagnostics } = require("./diagnostics.cjs");
 const { summarizeSendResult } = require("../shared/wechat-send-diagnostics.cjs");
-const { normalizeTouchLink } = require("./touch-media.cjs");
+const { normalizeTouchLink, normalizeTouchFavorite } = require("./touch-media.cjs");
+const { sendWechatFavoriteAsync } = require("../../rpa/active_touch/wechat_favorite_driver.cjs");
 const { classifyWechatFailure } = require("../shared/wechat-failure-policy.cjs");
 const { executeMessageSequence, messageParts, clearMessageSequence, canContinueTouchResult, unknownMessagePart, resolveUnknownMessagePart } = require("./touch-message-sequence.cjs");
 const {
@@ -200,7 +201,7 @@ function createTouchWorkflow(options = {}) {
     if (restoredMidStep || interrupted) {
       const media = current?.delivery_media || payload;
       const parts = media && Array.isArray(current?.message_parts)
-        ? messageParts(current.message, media.imageIds, media.link) : undefined;
+        ? messageParts(current.message, media.imageIds, media.link, media.favorite) : undefined;
       task = recoverInterruptedTask(taskDir, parts);
       // A rejected receipt must fail again on Continue, never enter the cache.
       if (task.integrity_error) return task;
@@ -242,6 +243,7 @@ function createTouchWorkflow(options = {}) {
     const script = String(input.script || "");
     if (!script.trim()) throw new Error("请填写触达话术");
     const link = normalizeTouchLink(input.link);
+    const favorite = normalizeTouchFavorite(input.favorite);
     const imageIds = options.mediaStore ? options.mediaStore.validateIds(input.imageIds || []) : [];
     if (!options.mediaStore && input.imageIds?.length) throw new Error("图片服务未连接，请重新打开程序。");
     if (!Array.isArray(input.contactIds) || !input.contactIds.length) throw new Error("请选择本次触达的联系人");
@@ -267,7 +269,7 @@ function createTouchWorkflow(options = {}) {
     return {
       script,
       aiPolish: input.aiPolish === true,
-      ...(imageIds.length || link ? { imageIds, link } : {}),
+      ...(imageIds.length || link || favorite ? { imageIds, link, ...(favorite ? { favorite } : {}) } : {}),
       contacts: snapshot.results.map((result) => result.contact),
       excluded: classification.excluded.filter((entry) => requested.has(String(entry.contact.id))),
       preparedAt: now().toISOString()
@@ -303,9 +305,10 @@ function createTouchWorkflow(options = {}) {
     const taskDir = workflowDirectory(id);
     let imageIds = Array.isArray(payload?.imageIds) ? payload.imageIds : [];
     let link = String(payload?.link || "");
-    let multipart = imageIds.length > 0 || Boolean(link);
+    let favorite = payload?.favorite || null;
+    let multipart = imageIds.length > 0 || Boolean(link) || Boolean(favorite);
     const aiPolish = payload?.aiPolish === true;
-    const signature = workflowSignature({ script, contacts, imageIds, link, aiPolish });
+    const signature = workflowSignature({ script, contacts, imageIds, link, favorite, aiPolish });
     let searchCaptureBytes = null;
     let legacyCopyMode = false;
     const bindingFile = path.join(taskDir, "workflow-binding.json");
@@ -320,7 +323,7 @@ function createTouchWorkflow(options = {}) {
       const row = task?.results?.[task.current_index];
       try {
         context.onProgress?.({ contactIndex: (task?.current_index || 0) + 1, contactTotal: task?.total || contacts.length,
-          partTotal: 1 + imageIds.length + (link ? 1 : 0),
+          partTotal: 1 + imageIds.length + (link ? 1 : 0) + (favorite ? 1 : 0),
           verifiedParts: row?.message_parts?.filter(verifiedPart).length || 0,
           textSent: row?.message_parts?.some((part) => part.kind === "text" && verifiedPart(part)) === true,
           aiFound: Array.isArray(task?.ai_found_contacts) ? task.ai_found_contacts.length : 0,
@@ -565,7 +568,8 @@ function createTouchWorkflow(options = {}) {
       if (deliveryMedia) {
         imageIds = deliveryMedia.imageIds;
         link = deliveryMedia.link;
-        multipart = imageIds.length > 0 || Boolean(link);
+        favorite = deliveryMedia.favorite || null;
+        multipart = imageIds.length > 0 || Boolean(link) || Boolean(favorite);
       }
       if (task.manual_resolution_pending && taskRecord?.status !== "needs_attention") {
         delete task.manual_resolution_pending;
@@ -853,7 +857,7 @@ function createTouchWorkflow(options = {}) {
       // WeChat's own message database settles what the screen could not: true when it recorded
       // this text or image to the contact, false when it did not, null when it cannot be read.
       const databaseReceipt = async (partIndex) => {
-        const part = partIndex === null ? { kind: "text", message: current.message } : messageParts(current.message, imageIds, link)[partIndex];
+        const part = partIndex === null ? { kind: "text", message: current.message } : messageParts(current.message, imageIds, link, favorite)[partIndex];
         if (!part) return null;
         try {
           // Image receipts only give us a count, so do not include earlier
@@ -1116,6 +1120,50 @@ function createTouchWorkflow(options = {}) {
             try { image = options.mediaStore.resolve(part.imageId); }
             catch (error) { sessionAnchor = null; return { ok: false, send_attempted: false, blocked_reason: "touch_image_unavailable", error: error.message }; }
           }
+          if (part.kind === "favorite") {
+            const expectedRecipient = String(liveContact?.remark || liveContact?.nickname || liveContact?.name || "").trim();
+            const sendFavorite = typeof options.favoriteDriver === "function" ? options.favoriteDriver : sendWechatFavoriteAsync;
+            observer.step("executor");
+            const favResult = await sendFavorite({
+              expectedRecipient,
+              favorite: part.favorite,
+              signal: context.signal,
+              isExecutionAllowed: enabled,
+              onPrepared: () => {
+                observer.receipt("prepared");
+                if (multipart) {
+                  onPartTransition("prepared");
+                }
+              },
+              onClicked: () => {
+                observer.receipt("clicked");
+                if (multipart) {
+                  onPartTransition("clicked");
+                }
+              }
+            });
+            const verified = favResult?.ok === true && favResult?.verified === true;
+            observer.step("executor", verified ? "ok" : "fail");
+            if (verified) {
+              chatSurfaceSettled = { taskId: id, at: Date.now() };
+              observer.receipt("sent_verified");
+              if (multipart) {
+                onPartTransition("sent_verified");
+                reportProgress({ ...partProgress, stage: "part_complete" });
+              }
+              return { ok: true, send_attempted: true, state: { real_send_status: "sent_verified" } };
+            }
+            sessionAnchor = null;
+            sourcePartIndex = null;
+            const uncertain = favResult?.sendAttempted === true || favResult?.sendAttempted === null;
+            if (uncertain && multipart) onPartTransition("outcome_unknown");
+            return {
+              ok: false,
+              send_attempted: favResult?.sendAttempted ?? false,
+              blocked_reason: favResult?.blocked_reason || favResult?.reason || (uncertain ? "favorite_outcome_unknown" : "favorite_send_failed"),
+              error: favResult?.error || (uncertain ? "收藏卡片发送结果未确认，请查看微信；软件不会自动重发。" : "收藏卡片未能发出。")
+            };
+          }
           observer.step("executor");
           let partOutcome = await options.execute({
             actionObserver: observer,
@@ -1224,7 +1272,7 @@ function createTouchWorkflow(options = {}) {
         if (multipart) {
           current = task.results[index];
           result = await executeMessageSequence({
-            row: current, parts: messageParts(current.message, imageIds, link), execute: executePart, isEnabled: enabled, now,
+            row: current, parts: messageParts(current.message, imageIds, link, favorite), execute: executePart, isEnabled: enabled, now,
             // After the text goes out, a "not a friend" notice ends the contact: its images would bounce too.
             stopAfter: async (part) => {
               if (part.kind !== "text" || typeof options.detectDeliveryNotice !== "function" || !lastSentWindow) return false;

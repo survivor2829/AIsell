@@ -1,11 +1,12 @@
 const { partSignature } = require("../../rpa/active_touch/touch_task_state.cjs");
 
 const UNKNOWN = new Set(["sending", "prepared", "clicked", "outcome_unknown"]);
-function messageParts(message, imageIds = [], link = "") {
+function messageParts(message, imageIds = [], link = "", favorite = null) {
   return [
     { kind: "text", message },
     ...imageIds.map((imageId) => ({ kind: "image", imageId })),
-    ...(link ? [{ kind: "link", message: link }] : [])
+    ...(link ? [{ kind: "link", message: link }] : []),
+    ...(favorite ? [{ kind: "favorite", favorite }] : [])
   ];
 }
 function canContinueSequence(row) {
@@ -67,7 +68,7 @@ async function executeMessageSequence({ row, parts, execute, persist, isEnabled,
   for (let index = 0; index < parts.length; index += 1) {
     const part = row.message_parts[index];
     if (part.status === "sent_verified") continue;
-    const label = part.kind === "text" ? "文字" : part.kind === "link" ? "网址" : `第 ${index} 张图片`;
+    const label = part.kind === "text" ? "文字" : part.kind === "link" ? "网址" : part.kind === "favorite" ? "收藏卡片" : `第 ${index} 张图片`;
     if (UNKNOWN.has(part.status) || !["pending", "not_attempted"].includes(part.status)) {
       return { ok: false, send_attempted: null, blocked_reason: "touch_part_outcome_unknown", error: `${label}的发送结果未确认，请查看微信；不会自动补发。` };
     }

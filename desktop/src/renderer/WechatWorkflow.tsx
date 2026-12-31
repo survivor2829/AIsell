@@ -17,6 +17,7 @@ export type WorkflowPayload = {
   aiPolish?: boolean;
   imageIds?: string[];
   link?: string;
+  favorite?: TouchFavorite | null;
   content?: string;
   selectionId?: string;
   sourceTaskId?: string;
@@ -31,6 +32,7 @@ export type WorkflowMedia = {
   files: Array<{ name: string; size: number; kind: "image" | "video" }>;
 };
 type TouchImage = { id: string; name: string; size?: number; preview: string };
+export type TouchFavorite = { category: string; title: string; rawName: string; query: string };
 type TouchSkipRecord = { contactId: string; displayName: string; index: number; reasonCode: string; blockedReason: string; at: string; traceId: string; status: string; retryable?: boolean; retry_blocked_reason?: string; bulk_retryable?: boolean; bulk_retry_blocked_reason?: string; unreachable_kind?: "blocked" | "deleted"; partial_sent?: boolean; needs_internal_review?: boolean };
 export type WorkflowTaskInput = {
   type: WorkflowTaskType;
@@ -129,6 +131,7 @@ declare global {
       pause: () => Promise<WorkflowResult>;
       resume: () => Promise<WorkflowResult>;
       chooseTouchImages: () => Promise<{ ok: boolean; canceled?: boolean; images?: TouchImage[]; error?: string }>;
+      listTouchFavorites?: () => Promise<{ ok: boolean; items?: TouchFavorite[]; error?: string }>;
       showFloating: () => Promise<WorkflowResult>;
       spriteInteractive?: (interactive: boolean) => void;
       spriteDragStart?: () => void;
@@ -1025,6 +1028,10 @@ function WorkflowTaskEditor({ request, workflow, eligible, eligibleIds, recentIn
   // Every touch task polishes with AI (user 2026-11-13: no checkbox; 2026-11-27: older original-text tasks too).
   const aiPolish = true;
   const [images, setImages] = useState<TouchImage[]>(task?.images || []);
+  const [favorite, setFavorite] = useState<TouchFavorite | null>(payload.favorite || null);
+  const [favoriteCandidates, setFavoriteCandidates] = useState<TouchFavorite[]>([]);
+  const [favoriteBusy, setFavoriteBusy] = useState(false);
+  const [favoriteError, setFavoriteError] = useState("");
   const [content, setContent] = useState(payload.content || "");
   const [selectedIds, setSelectedIds] = useState<string[]>(prefill?.contactIds || payload.contactIds || []);
   const [query, setQuery] = useState("");
@@ -1084,6 +1091,19 @@ function WorkflowTaskEditor({ request, workflow, eligible, eligibleIds, recentIn
     return next;
   });
 
+  const loadFavorites = async () => {
+    if (!window.xiaoxiWorkflow?.listTouchFavorites || locked || favoriteBusy) return;
+    setFavoriteBusy(true);
+    setFavoriteError("");
+    try {
+      const result = await window.xiaoxiWorkflow.listTouchFavorites();
+      if (!result.ok || !result.items) { setFavoriteError(result.error || "未能读取微信收藏，请先打开电脑微信聊天窗口后重试。"); return; }
+      if (!result.items.length) { setFavoriteError("微信收藏里暂时没有可用卡片，请先在手机或电脑微信里收藏链接或视频号。"); setFavoriteCandidates([]); return; }
+      setFavoriteCandidates(result.items);
+    } catch { setFavoriteError("读取微信收藏失败，请重试。"); }
+    finally { setFavoriteBusy(false); }
+  };
+
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (!window.xiaoxiWorkflow || locked) return;
@@ -1099,7 +1119,7 @@ function WorkflowTaskEditor({ request, workflow, eligible, eligibleIds, recentIn
       scheduledAt: scheduled && !daily ? new Date(scheduledAt).toISOString() : null,
       repeat: daily && type === "interact" ? "daily" : null,
       startTime: daily && scheduled ? startTime : null,
-      payload: type === "touch" ? { contactIds: selectedIds, script, aiPolish, imageIds: images.map((image) => image.id) }
+      payload: type === "touch" ? { contactIds: selectedIds, script, aiPolish, imageIds: images.map((image) => image.id), ...(favorite ? { favorite } : {}) }
         : type === "publish" ? { content: content.trim(), ...(media?.selection_id ? { selectionId: media.selection_id } : duplicate && task ? { sourceTaskId: task.id } : {}) }
           : { maxPosts, likeEnabled, commentEnabled, commentGuidance: commentGuidance.trim() }
     };
@@ -1141,7 +1161,18 @@ function WorkflowTaskEditor({ request, workflow, eligible, eligibleIds, recentIn
           <button type="button" className="workflow-icon-button" aria-label={`移除${image.name}`} disabled={locked} onClick={() => setImages((current) => current.filter((entry) => entry.id !== image.id))}><X size={15} /></button>
         </div>
       </li>)}</ol>}
-      <p className="workflow-touch-order" aria-live="polite">发送顺序：话术{images.length > 0 ? ` → ${images.length} 张图片` : ""}{task && !duplicate && payload.link ? " → 已保存的网址（保留）" : ""}</p>
+      <div className="workflow-media-field"><div><strong>接着发微信收藏卡片 <small>选填（链接卡片 / 视频号 / 小程序）</small></strong><span>零 OCR 直读电脑微信原生「发送收藏」，发出去就是带标题封面的卡片</span></div><button type="button" className="secondary-button" disabled={locked || favoriteBusy} onClick={() => void loadFavorites()}>{favoriteBusy ? "读取中…" : "读取微信收藏"}</button></div>
+      {favoriteError && <p className="workflow-inline-warning" role="alert">{favoriteError}</p>}
+      {favorite && <div className="workflow-touch-favorite-selected" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "8px 12px", borderRadius: 8, border: "1px solid #e2e8f0", background: "#f8fafc", marginTop: 6 }}>
+        <span style={{ fontSize: 13 }}><strong>[{favorite.category}]</strong> {favorite.title}</span>
+        <button type="button" className="workflow-icon-button" aria-label="移除收藏卡片" disabled={locked} onClick={() => setFavorite(null)}><X size={15} /></button>
+      </div>}
+      {favoriteCandidates.length > 0 && <div style={{ display: "grid", gap: 6, maxHeight: 200, overflowY: "auto", marginTop: 8, padding: 8, borderRadius: 8, border: "1px solid #e2e8f0", background: "#fff" }}>
+        {favoriteCandidates.map((item, idx) => <button key={`${item.rawName}-${idx}`} type="button" className="text-button" style={{ textAlign: "left", justifyContent: "flex-start", padding: "6px 8px", borderRadius: 6, border: favorite?.rawName === item.rawName ? "1px solid #dc2626" : "1px solid transparent", background: favorite?.rawName === item.rawName ? "#fef2f2" : "transparent" }} onClick={() => { setFavorite(item); setFavoriteCandidates([]); }}>
+          <strong>[{item.category}]</strong> {item.title}
+        </button>)}
+      </div>}
+      <p className="workflow-touch-order" aria-live="polite">发送顺序：话术{images.length > 0 ? ` → ${images.length} 张图片` : ""}{task && !duplicate && payload.link ? " → 已保存的网址（保留）" : ""}{favorite ? ` → 收藏卡片（${favorite.category}）` : ""}</p>
       <p className="workflow-small-note">{startedTouchEdit ? "新内容用于尚未开始发送的联系人；部分已发送的联系人会跳过剩余内容，已完成的联系人不会重发。" : "所选客户加入自动接待范围。本次触达完成后不会自动重发。"}</p>
     </>}
 

@@ -1215,6 +1215,38 @@ global.setTimeout = (fn, ms, ...rest) => realTimeout(fn, Math.min(ms, 1), ...res
             await insertInlineImage(zhStaleErrPage, { editor: true }, p1);
             assert.equal(zhStaleEscSent, false, "Stale 上传失败 box must NOT abort an in-progress setFile upload");
           }
+          {
+            // Zhihu transient 上传失败 on a PNG modal upload: closes modal and retries once cleanly.
+            let zhRetrySetFile = 0;
+            let zhRetryCloseClicked = false;
+            let zhRetryModalOpened = false;
+            let zhRetryPoll = 0;
+            const zhRetryPngPage = {
+              url: async () => "https://zhuanlan.zhihu.com/p/999999/edit",
+              call: async (_node, fnStr) => {
+                if (fnStr.includes("emptyFigures")) {
+                  zhRetryPoll++;
+                  if (zhRetrySetFile < 2) return { ready: 0, any: 0, pending: false };
+                  return zhRetryPoll >= 10 ? { ready: 1, any: 1, pending: false } : { ready: 0, any: 1, pending: true };
+                }
+                if (fnStr.includes("ClipboardEvent")) return true;
+                if (fnStr.includes("上传失败")) return zhRetrySetFile === 1;
+                return false;
+              },
+              evaluate: async (expr) => {
+                const s = String(expr);
+                if (s.includes('label === "图片"')) { zhRetryModalOpened = true; return true; }
+                if (s.includes("Modal-closeButton")) { zhRetryCloseClicked = true; return true; }
+                return "";
+              },
+              send: async () => {},
+              findInJs: async () => (zhRetryModalOpened ? { nodeId: 44 } : null),
+              setFile: async () => { zhRetrySetFile++; }
+            };
+            await insertInlineImage(zhRetryPngPage, { editor: true }, p1);
+            assert.equal(zhRetryCloseClicked, true, "Zhihu must click modal close button after transient 上传失败");
+            assert.equal(zhRetrySetFile, 2, "Zhihu must retry setFile once after closing the failed modal");
+          }
         } finally {
           global.setTimeout = realSetTimeout;
         }

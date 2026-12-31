@@ -174,13 +174,13 @@ function resumableFreshEdit(task, multipart) {
     && current?.send_attempted === false);
 }
 
-function workflowSignature({ script, contacts, imageIds = [], link = "", aiPolish = false }) {
-  const multipart = imageIds.length > 0 || Boolean(link);
+function workflowSignature({ script, contacts, imageIds = [], link = "", favorite = null, aiPolish = false }) {
+  const multipart = imageIds.length > 0 || Boolean(link) || Boolean(favorite);
   return crypto.createHash("sha256").update(JSON.stringify({
     script: String(script || ""),
     ...(aiPolish === true ? { aiPolish: true } : {}),
     contacts: contacts.map(identityKey),
-    ...(multipart ? { imageIds, link } : {})
+    ...(multipart ? { imageIds, link, ...(favorite ? { favorite } : {}) } : {})
   })).digest("hex");
 }
 

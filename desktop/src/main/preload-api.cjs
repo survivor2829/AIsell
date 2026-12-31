@@ -780,6 +780,7 @@ function createPreloadApis(ipcRenderer) {
       pause: () => ipcRenderer.invoke("wechat-workflow:pause"),
       resume: () => ipcRenderer.invoke("wechat-workflow:resume", { clickToken: consumeWorkflowStart() }),
       chooseTouchImages: () => ipcRenderer.invoke("wechat-workflow:choose-touch-images", { clickToken: consumeTouchImages() }),
+      listTouchFavorites: () => ipcRenderer.invoke("wechat-workflow:list-touch-favorites"),
       addTask: (payload) => ipcRenderer.invoke("wechat-workflow:add-task", { ...payload, clickToken: consumeWorkflowSave() }),
       updateTask: (payload) => ipcRenderer.invoke("wechat-workflow:update-task", { ...payload, clickToken: consumeWorkflowSave() }),
       getTask: (id) => ipcRenderer.invoke("wechat-workflow:get-task", { id: String(id || "") }),

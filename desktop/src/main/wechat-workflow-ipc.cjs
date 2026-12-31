@@ -629,6 +629,11 @@ function registerWechatWorkflowIpc(options) {
     try { return { ok: true, images: options.executors.touch.importImages(selection.filePaths) }; }
     catch (error) { throw new Error(/^(请|每次|单张|图片|已保存)/.test(error.message) ? error.message : "图片无法读取，请检查文件后重新添加。"); }
   }, true);
+  handle("list-touch-favorites", async () => {
+    if (active()) throw new Error("请先暂停微信拓客，再读取微信收藏。");
+    const { listWechatFavoritesAsync } = require("../../rpa/active_touch/wechat_favorite_driver.cjs");
+    return listWechatFavoritesAsync();
+  }, true);
   handle("add-task", (payload) => controller.addTask(payload), true);
   handle("update-task", (payload) => controller.updateTask(payload), true);
   handle("get-task", (payload) => controller.getTask(String(payload?.id || "")));

@@ -489,9 +489,34 @@ function prepareUploadImageFile(file, options = {}) {
   return { uploadFile: tempFile, cleanup: () => { try { fs.unlinkSync(tempFile); } catch {} } };
 }
 
+function convertPngToJpegFallback(file) {
+  if (!/\.png$/i.test(String(file || ""))) {
+    return { uploadFile: file, cleanup: () => {} };
+  }
+  let ni = null;
+  try { ni = require("electron")?.nativeImage || null; } catch {}
+  if (!ni || typeof ni.createFromPath !== "function") {
+    return { uploadFile: file, cleanup: () => {} };
+  }
+  try {
+    const img = ni.createFromPath(file);
+    if (!img || img.isEmpty() || typeof img.toJPEG !== "function") {
+      return { uploadFile: file, cleanup: () => {} };
+    }
+    const buf = img.toJPEG(92);
+    if (!buf || !buf.length) return { uploadFile: file, cleanup: () => {} };
+    const tempFile = path.join(os.tmpdir(), `geo-up-retry-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`);
+    fs.writeFileSync(tempFile, buf);
+    return { uploadFile: tempFile, cleanup: () => { try { fs.unlinkSync(tempFile); } catch {} } };
+  } catch {
+    return { uploadFile: file, cleanup: () => {} };
+  }
+}
+
 async function insertInlineImage(page, editor, file, shouldStop = () => false, uploadOptions = null) {
   if (!file || !fs.existsSync(file)) throw fail("GEO_MEDIA_MISSING", "有配图文件不存在，已停止发布。");
   const prepared = prepareUploadImageFile(file, uploadOptions || {});
+  const cleanups = [prepared.cleanup];
   try {
   const uploadFile = prepared.uploadFile;
   const uploadStat = fs.statSync(uploadFile);
@@ -603,10 +628,20 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false, u
         break;
       }
     }
-    if (!uploaded && typeof page.send === "function") {
-      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
-      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
-      await sleep(200);
+    if (!uploaded) {
+      if (typeof page.evaluate === "function") {
+        await page.evaluate(`(() => {
+          const btn = document.querySelector('.Modal-closeButton, .Modal button[aria-label*="关闭"], [role="dialog"] button[aria-label*="关闭"]')
+            || [...document.querySelectorAll('.Modal button, [role="dialog"] button')].find((b) => /^[×✕✖]$|^关闭$|^取消$/.test((b.innerText || "").trim()) && b.getClientRects().length);
+          if (btn) { btn.click(); return true; }
+          return false;
+        })()`).catch(() => {});
+      }
+      if (typeof page.send === "function") {
+        await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+        await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+      }
+      await sleep(300);
     }
     return uploaded;
   };
@@ -616,6 +651,14 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false, u
     if (!uploaded && uploadFile !== file) {
       sawUploadError = false;
       await trySetFileUpload(file);
+    }
+    if (!uploaded) {
+      if (shouldStop()) throw fail("GEO_STOPPED", "已停下，这篇没有发。");
+      await sleep(1200);
+      sawUploadError = false;
+      const retryMedia = convertPngToJpegFallback(file);
+      cleanups.push(retryMedia.cleanup);
+      await trySetFileUpload(retryMedia.uploadFile);
     }
   }
 
@@ -745,7 +788,9 @@ async function insertInlineImage(page, editor, file, shouldStop = () => false, u
   await pressEnter(page);
   await sleep(120);
   } finally {
-    prepared.cleanup();
+    for (const fn of cleanups) {
+      try { fn(); } catch {}
+    }
   }
 }
 
@@ -1709,7 +1754,7 @@ const QIANWEN = {
   answers: `document.querySelectorAll('[data-chat-answers-wrap]').length`,
   answer: `[...document.querySelectorAll('[data-chat-answers-wrap]')].at(-1)?.querySelector('.qk-markdown')`,
   finished: `(() => { const last = [...document.querySelectorAll('[data-chat-answers-wrap]')].at(-1); return Boolean(last?.querySelector('.qk-markdown-complete') && last.querySelector('[data-answer-feedback-toolbar]')); })()`,
-  clickSend: `(() => { const el = document.querySelector('button[aria-label="发送消息"]'); if (!el || el.disabled || el.getAttribute("aria-disabled") === "true") return false; el.click(); return true; })()`,
+  clickSend: `(() => { const isOk = (el) => el && !el.disabled && el.getAttribute("aria-disabled") !== "true" && el.getClientRects().length > 0; const el = document.querySelector('button[aria-label="发送消息"]') || [...document.querySelectorAll('button[aria-label*="发送"], [role="button"][aria-label*="发送"]')].find(isOk); if (!isOk(el)) return false; el.click(); return true; })()`,
   referencesControl: `[...document.querySelectorAll('[data-chat-answers-wrap]')].at(-1)?.querySelector('[class*="reference-wrap-"]')`, referencesBy: "mouse",
   references: `[...document.querySelectorAll('#qianwen-layout-right-panel [class*="source-item-"][data-click-extra]')].map((el) => { try { const x = JSON.parse(el.getAttribute("data-click-extra")); return { title: String(x.title || "").replace(/\\s+/g, " ").trim().slice(0, 200), url: String(x.url || x.ref_url || "") }; } catch { return null; } }).filter((row) => row && /^https?:\\/\\//.test(row.url)).slice(0, 50)`
 };
@@ -1724,7 +1769,7 @@ const DEEPSEEK = {
   prepare: `(() => { const el = [...document.querySelectorAll('.ds-toggle-button')].find((b) => /智能搜索|联网搜索/.test(b.innerText || "")); if (!el) return "none"; if (el.classList.contains("ds-toggle-button--selected")) return "on"; el.click(); return "switched"; })()`,
   answers: `document.querySelectorAll('.ds-assistant-message-main-content').length`,
   answer: `[...document.querySelectorAll('.ds-assistant-message-main-content')].at(-1)`,
-  finished: `Boolean([...document.querySelectorAll('.ds-assistant-message-main-content')].at(-1)?.closest('[data-virtual-list-item-key]')?.querySelector('[aria-label="朗读"], [aria-label="Read aloud"]'))`,
+  finished: `Boolean([...document.querySelectorAll('.ds-assistant-message-main-content')].at(-1)?.closest('[data-virtual-list-item-key]')?.querySelector('[aria-label="朗读"], [aria-label="Read aloud"], [aria-label="复制"], [aria-label="Copy"], [aria-label="重新生成"], [aria-label="Regenerate"]'))`,
   clickSend: `(() => { const isVisible = (el) => { if (!el) return false; if (el.disabled || el.getAttribute("aria-disabled") === "true") return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }; const explicit = [...document.querySelectorAll('[aria-label*="发送"], [aria-label*="Send"], button[type="submit"]')].find(isVisible); if (explicit) { explicit.click(); return true; } const ta = document.querySelector("textarea"); let box = ta?.parentElement || null; while (box && box.getBoundingClientRect().height < 420) { const btns = [...box.querySelectorAll('button, [role="button"]')].filter((b) => isVisible(b) && !b.classList.contains("ds-toggle-button") && b.querySelector("svg")); if (btns.length) { btns.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right); btns[0].click(); return true; } box = box.parentElement; } return false; })()`,
   referencesControl: `[...([...document.querySelectorAll('.ds-assistant-message-main-content')].at(-1)?.closest('[data-virtual-list-item-key]')?.querySelectorAll("span") || [])].filter((n) => /^[0-9]+ 个网页$/.test((n.innerText || "").trim())).at(-1)`, referencesBy: "mouse",
   // The panel's cards, plus the numbered links inside the answer (the panel list can be cut short).
@@ -2037,6 +2082,8 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
         if (site.focus) { await page.evaluate(`(${site.input})?.focus()`); await sleep(250); }
         // Clear any leftover draft before inserting the prompt so read-back matches the question.
         await page.evaluate(`(() => { const el = ${site.input}; if (!el) return; el.focus(); if (typeof el.select === "function") { el.select(); } else { const range = document.createRange(); range.selectNodeContents(el); const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(range); } })()`);
+        await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
+        await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
         await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
         await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
         if (useExecCommand) {
@@ -2050,6 +2097,13 @@ function createGeoBrowserAdapter({ launch = launchBrowser, executable = findBrow
       let typed = await fillInput(false);
       if (squash(typed) !== squash(question)) typed = await fillInput(false);
       if (squash(typed) !== squash(question)) typed = await fillInput(true);
+      if (squash(typed) !== squash(question)) {
+        // Dismiss any late hydrating popover/dialog covering the editor, then retry once.
+        await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+        await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
+        await sleep(1500);
+        typed = await fillInput(false);
+      }
       if (squash(typed) !== squash(question)) {
         const meta = await page.evaluate(`(() => { const el = ${site.input}; return { tag: el?.tagName || "", testid: el?.getAttribute?.("data-testid") || "" }; })()`).catch(() => ({ tag: "", testid: "" }));
         console.warn("[geo-ask] input mismatch", { engine, tag: meta.tag, testid: meta.testid, typedLen: typed.length, expectedLen: question.length });

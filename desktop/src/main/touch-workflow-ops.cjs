@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { writeJsonAtomic } = require("./atomic-file.cjs");
 const { fillRespectfulTemplate, validateTouchMessage } = require("./ai-draft.cjs");
-const { normalizeTouchLink } = require("./touch-media.cjs");
+const { normalizeTouchLink, normalizeTouchFavorite } = require("./touch-media.cjs");
 const { canContinueTouchResult, clearMessageSequence, unknownMessagePart, resolveUnknownMessagePart } = require("./touch-message-sequence.cjs");
 const { UNCERTAIN_SEND_STATES } = require("../shared/wechat-module-state.cjs");
 const {
@@ -169,6 +169,7 @@ function createTouchWorkflowOps({
     const imageIds = options.mediaStore ? options.mediaStore.validateIds(payload.imageIds || []) : [];
     if (!options.mediaStore && payload.imageIds?.length) throw new Error("图片服务未连接，请重新打开程序。");
     const link = normalizeTouchLink(payload.link);
+    const favorite = normalizeTouchFavorite(payload.favorite);
     const binding = JSON.parse(fs.readFileSync(bindingFile, "utf8"));
     if (binding.taskId !== taskId || binding.signature !== workflowSignature(previousPayload)) {
       throw new Error("触达任务内容与执行记录不一致，请重新打开任务后再编辑。");
@@ -223,8 +224,8 @@ function createTouchWorkflowOps({
     task.snapshot_hash = taskSnapshotHash(task);
     task = authorizeTask(task, now().toISOString());
     saveTaskState(taskDir, task);
-    writeJsonAtomic(bindingFile, { taskId, signature: workflowSignature({ script, contacts: task.results.map((result) => result.contact), imageIds, link, aiPolish }), copyMode: aiPolish ? "polish" : "original" });
-    return { script, aiPolish, ...(imageIds.length || link ? { imageIds, link } : {}), contacts: task.results.map((result) => result.contact), preparedAt: now().toISOString() };
+    writeJsonAtomic(bindingFile, { taskId, signature: workflowSignature({ script, contacts: task.results.map((result) => result.contact), imageIds, link, favorite, aiPolish }), copyMode: aiPolish ? "polish" : "original" });
+    return { script, aiPolish, ...(imageIds.length || link || favorite ? { imageIds, link, ...(favorite ? { favorite } : {}) } : {}), contacts: task.results.map((result) => result.contact), preparedAt: now().toISOString() };
   }
 
   function hasStartedWorkflowTask(id) {

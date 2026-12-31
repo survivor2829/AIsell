@@ -2083,4 +2083,70 @@ async function checkEditedTaskSequence() {
 }
 
 module.exports = { checkTouchMessageSequence, checkMultipartReuse, checkEditedTaskSequence };
-if (require.main === module) checkTouchMessageSequence().then(checkEditedTaskSequence).then(() => process.stdout.write("Touch sequence checks passed: order, restart, partial failure, pause, unknown outcome and image receipts.\n")).catch(error => { console.error(error); process.exitCode = 1; });
+async function checkTouchFavoriteSequence() {
+  const { normalizeTouchFavorite } = require("./touch-media.cjs");
+  const {
+    parseFavoriteItemName,
+    matchFavoriteItem,
+    extractRecipientFromHeader,
+    recipientMatches
+  } = require("../../rpa/active_touch/wechat_favorite_driver.cjs");
+
+  assert.equal(normalizeTouchFavorite(null), null);
+  assert.throws(() => normalizeTouchFavorite({ title: "" }));
+  const norm = normalizeTouchFavorite({ category: "链接", title: "玺联惠 · AI短视频获客", rawName: "链接玺联惠 · AI短视频获客11月16日" });
+  assert.equal(norm.category, "链接");
+  assert.equal(norm.title, "玺联惠 · AI短视频获客");
+  assert.ok(norm.query.length > 0);
+
+  const parsedLink = parseFavoriteItemName("链接玺联惠 · AI短视频获客 — 6 位 AI 员工11月16日");
+  assert.equal(parsedLink.category, "链接");
+  const parsedVideo = parseFavoriteItemName("视频号为玺哥点赞！罗钧的号11月25日");
+  assert.equal(parsedVideo.category, "视频号");
+
+  assert.equal(extractRecipientFromHeader('发送收藏给"玺联惠 陈张胜"'), "玺联惠 陈张胜");
+  assert.equal(recipientMatches("玺联惠 陈张胜", "玺联惠 陈张胜"), true);
+  assert.equal(recipientMatches("玺联惠 陈张胜@玺联惠", "玺联惠 陈张胜"), true);
+  assert.equal(recipientMatches("张三", "李四"), false);
+
+  assert.equal(matchFavoriteItem([parsedLink, parsedVideo], parsedLink).status, "matched");
+  assert.equal(matchFavoriteItem([parsedVideo], parsedLink).status, "not_found");
+  assert.equal(matchFavoriteItem([parsedLink, parsedLink], parsedLink).status, "ambiguous");
+
+  const favParts = messageParts("你好", [], "", norm);
+  assert.deepEqual(favParts.map((p) => p.kind), ["text", "favorite"]);
+
+  const row = {};
+  const calls = [];
+  const res = await executeMessageSequence({
+    row, parts: favParts, persist() {}, isEnabled: () => true,
+    execute: async (part, _idx, onTransition) => {
+      calls.push(part.kind);
+      onTransition("prepared");
+      onTransition("sent_verified");
+      return { ok: true, send_attempted: true, state: { real_send_status: "sent_verified" } };
+    }
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(calls, ["text", "favorite"]);
+  assert.equal(row.message_parts.every((p) => p.status === "sent_verified"), true);
+
+  const unknownRow = {};
+  const uRes = await executeMessageSequence({
+    row: unknownRow, parts: favParts, persist() {}, isEnabled: () => true,
+    execute: async (part, _idx, onTransition) => {
+      onTransition("prepared");
+      if (part.kind === "favorite") {
+        onTransition("outcome_unknown");
+        return { ok: false, send_attempted: true, blocked_reason: "favorite_outcome_unknown" };
+      }
+      onTransition("sent_verified");
+      return { ok: true, send_attempted: true, state: { real_send_status: "sent_verified" } };
+    }
+  });
+  assert.equal(uRes.ok, false);
+  assert.equal(unknownRow.message_parts[0].status, "sent_verified");
+  assert.equal(unknownRow.message_parts[1].status, "outcome_unknown");
+}
+
+if (require.main === module) checkTouchMessageSequence().then(checkEditedTaskSequence).then(checkTouchFavoriteSequence).then(() => process.stdout.write("Touch sequence checks passed: order, restart, partial failure, pause, unknown outcome, favorites and image receipts.\n")).catch(error => { console.error(error); process.exitCode = 1; });
