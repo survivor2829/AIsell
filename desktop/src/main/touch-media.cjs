@@ -17,6 +17,19 @@ function normalizeTouchLink(value) {
   return link;
 }
 
+function normalizeTouchFavorite(value) {
+  if (!value) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("收藏卡片信息无效，请重新从微信收藏选择。");
+  }
+  const title = String(value.title || "").replace(/\r?\n/g, " ").trim().slice(0, 200);
+  const rawName = String(value.rawName || "").replace(/\r?\n/g, " ").trim().slice(0, 400);
+  const category = String(value.category || "").trim().slice(0, 20) || "其他";
+  const query = String(value.query || "").trim().slice(0, 80) || title.slice(0, 20).trim();
+  if (!title) throw new Error("收藏卡片标题为空，请重新从微信收藏选择。");
+  return { category, title, rawName: rawName || title, query };
+}
+
 function createTouchMediaStore({ dataDir, nativeImage }) {
   const root = path.join(dataDir, "message-images");
   function file(id, extension) {
@@ -67,4 +80,4 @@ function createTouchMediaStore({ dataDir, nativeImage }) {
   return { importFiles, resolve, describe, validateIds };
 }
 
-module.exports = { createTouchMediaStore, normalizeTouchLink, MAX_IMAGES };
+module.exports = { createTouchMediaStore, normalizeTouchLink, normalizeTouchFavorite, MAX_IMAGES };
